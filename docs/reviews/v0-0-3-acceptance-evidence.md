@@ -33,14 +33,15 @@ The 105 rows use the original inventory's task line numbers. The 24
 previously accepted rows already include C03. The 25th build supplies
 evidence for 11 more rows. The
 [installed Linux and Server rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal)
-supplies evidence for another five on the rehearsal build. The
+supplies evidence for five on the rehearsal build and two more in the
+Linux follow-up. The
 [release criteria](../roadmap/v0-0-3.md#completion-criteria) still apply to
 the exact release build.
 
 | Disposition | Rows |
 | --- | ---: |
-| Closed | 40 |
-| Close with the 25th candidate checks | 4 |
+| Closed | 42 |
+| Close with the 25th candidate checks | 2 |
 | Close with the Windows overnight checks alone | 0 |
 | Wait for the isolated Mac installed run | 14 |
 | Wait for the standard-user Windows GUI run | 13 |
@@ -48,14 +49,17 @@ the exact release build.
 | Next release | 31 |
 | **Total** | **105** |
 
-The 25th candidate is `b49b7d963b9cad480fa4087b28025730bf776194`.
-That build passed 2,061 Mac tests, 1,994 Linux tests, 141 PostgreSQL 19 tests,
-and 22
-assembly checks. Overnight Windows verification still qualifies the
-candidate. Windows GUI rows require an interactive standard-user login,
-installation evidence, or both. Cross-platform rows are counted once,
-against the last required run. The five Linux follow-ups cover three
-candidate-check rows and two rows that also need Mac or Windows logins.
+The 25th candidate is `e6013402c59cd669f01d6db4aec118197e040f7e`.
+It passed 2,064 macOS tests, 1,997 Linux tests, 141 PostgreSQL 19 tests,
+and 56 substitute end-to-end scenes. The real-agent run passed 14 of
+15 trials. Herdr Team creation timed out in the harness before
+Task read. The installed runs still have login, provider, and
+deployment conditions beyond those trials. The overnight Windows
+verification qualifies the candidate. Standard-user GUI rows still
+require an interactive login, installation evidence, or both.
+Cross-platform rows are counted once. Linux completed its part of
+enrollment and daily-operation checks. The actual HTTP deployment
+replacement and the candidate container readiness probe remain open.
 
 | Original task row | Disposition | Evidence or remaining check |
 | --- | --- | --- |
@@ -125,7 +129,7 @@ candidate-check rows and two rows that also need Mac or Windows logins.
 | `rebind-member-session:10` | Closed | Both Ledgers grant zero open Tasks to an unverified or ambiguous successor and preserve the verified-success control. |
 | `rebind-member-session:11` | Closed | Revoked-coordinator recovery tests preserve work, reject retired authority, and reconcile the original ID after a lost reply. |
 | `rebind-member-session:15` | Mac installed run | Switch a real Claude conversation during input. Require zero remaining bytes in the new conversation and a late Receipt attached only to the old attempt. |
-| `rebind-member-session:16` | Mac installed run | Verify installed ordinary-terminal and Herdr recovery. The seat fix in the 25th build passed 40 Herdr comparisons covering 120 restart operations. |
+| `rebind-member-session:16` | Mac installed run | The candidate passed ordinary-terminal and Herdr substitute cases. Three real Herdr resume trials retained the seat, pending Message and Task, and Report authority. The installed ordinary-terminal workflow and old-seat checks remain. |
 | `rebind-member-session:20` | Closed | The existing Worker tests refuse a changed Claude conversation after connecting and write zero bytes under the old observation. |
 | `record-runtime-quota-notices:5` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `record-runtime-quota-notices:12` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
@@ -134,13 +138,13 @@ candidate-check rows and two rows that also need Mac or Windows logins.
 | `recover-commands-during-server-replacement:9` | Closed | Previously accepted in the evidence table above. |
 | `recover-commands-during-server-replacement:10` | Closed | Previously accepted in the evidence table above. |
 | `recover-commands-during-server-replacement:28` | Closed | Previously accepted in the evidence table above. |
-| `recover-commands-during-server-replacement:12` | Candidate checks | The former child-only fixture could not run. Complete the actual child replacement and loopback HTTP control alongside separate-Node TLS on PostgreSQL 19. |
+| `recover-commands-during-server-replacement:12` | Candidate checks | Linux child-only and separate-Node TLS Server replacement passed on PostgreSQL 19, with the original body and Report. Loopback HTTP controls passed. The actual HTTP deployment swap with the CLI and hook remains open. |
 | `recover-commands-during-server-replacement:24` | Windows GUI run | Keep the Windows Member, Status, Report and original subscription across replacement. Share both Ledger restores and verify old-authority refusal. |
 | `recover-commands-during-server-replacement:17` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `recover-commands-during-server-replacement:18` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `recover-commands-during-server-replacement:19` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
-| `recover-commands-during-server-replacement:11` | Candidate checks | The rehearsal observed durable hook ACK, one body, and one Ledger Receipt. Record zero new permits from the old Worker generation. |
-| `recover-commands-during-server-replacement:20` | Candidate checks | PostgreSQL restore retained the original IDs and Receipt. Match the Command IDs and Receipt across the SQLite restore. |
+| `recover-commands-during-server-replacement:11` | Closed | In the Linux follow-up, the hook acknowledged locally during both the Worker child swap and full Server outage. Both cases retained one original Ledger Receipt, with zero old-generation and one new-generation permit. |
+| `recover-commands-during-server-replacement:20` | Closed | The Linux follow-up restored the SQLite copy using SQLite CLI 3.38.0. Three original Command IDs and one start Receipt matched with zero repeat input, complementing the same-build PostgreSQL restore. |
 | `seated-run-commands:5` | Closed | Previously accepted in the evidence table above. |
 | `seated-run-commands:20` | Closed | Previously accepted in the evidence table above. |
 | `seated-run-commands:16` | Closed | The added active-Team test rejects Role creation by an ordinary Member and records zero Events. |
@@ -156,11 +160,11 @@ candidate-check rows and two rows that also need Mac or Windows logins.
 | `support-native-windows-worker:47` | Publication | Verify the package through the published channel after listing. |
 | `use-code-enrollment-only:7` | Windows GUI run | Check Windows credentials in a standard interactive login before and after interrupted enrollment. |
 | `use-code-enrollment-only:11` | Mac installed run | Verify the same Node, new Worker generation, old-generation refusal, and original Receipt after the Mac login or reboot. |
-| `use-code-enrollment-only:15` | Windows GUI run | Linux trusted and negative controls passed. Complete the trust and wrong-name checks in Mac and Windows logins. Count the row once. |
+| `use-code-enrollment-only:15` | Windows GUI run | Linux accepted the trusted name and rejected both an untrusted CA and a name absent from the certificate with zero registrations. Complete the Mac and Windows login controls. |
 | `use-enrolled-nodes-for-daily-operations:3` | Closed | Previously accepted in the evidence table above. |
 | `use-enrolled-nodes-for-daily-operations:8` | Closed | Previously accepted in the evidence table above. |
 | `use-enrolled-nodes-for-daily-operations:14` | Closed | Previously accepted in the evidence table above. |
 | `use-enrolled-nodes-for-daily-operations:16` | Closed | Previously accepted in the evidence table above. |
-| `use-enrolled-nodes-for-daily-operations:6` | Windows GUI run | Linux enrollment and cleanup passed. Finish other-user and revoked-credential refusals in the Linux follow-up and the Windows same-logon control. |
+| `use-enrolled-nodes-for-daily-operations:6` | Windows GUI run | Linux enrollment, cleanup, and other-user and revoked-credential refusals passed with zero denied writes or input. Complete the Windows same-logon control. |
 | `use-enrolled-nodes-for-daily-operations:15` | Closed | Linux rehearsal: all services stopped before backup. The matching build restored original PostgreSQL IDs, Report, and Receipt without rewriting. |
 | `use-enrolled-nodes-for-daily-operations:10` | Windows GUI run | Create a Team from an eligible unlabeled Herdr window and check refusal for foreign, occupied, and Member-only cases. |
