@@ -157,6 +157,168 @@ async fn postgres_withdrawn_unattached_window_does_not_receive_first_input() {
 }
 
 #[tokio::test]
+async fn sqlite_snapshot_timeout_withdraws_unattached_window_before_delivery() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(fixture.url(), Arrival::SnapshotTimeout).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+async fn retained_claude_and_owned_codex_can_prepare_member_commands() {
+    use azami_protocol::{
+        WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+        azami::v1::{OwnedLaunchObservation, OwnedLaunchProvider},
+        formation_entry::Route,
+        owned_session::OwnedSessionProvider,
+    };
+
+    Fixture::sqlite(async |fixture| {
+        let connections = &fixture.transport.connections;
+        connections.connect(
+            "node",
+            "retained",
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+            ]
+            .map(str::to_owned)
+            .into(),
+        );
+        let _subscription = connections.subscribe("node", "retained").unwrap();
+        let launch = "ab".repeat(16);
+        let codex = OwnedSessionProvider::Codex.session_id(&launch);
+        let claude = r#"["herdr:claude","claude","retained-thread"]"#;
+        fixture.seed_at_session("codex", "owner", &codex).await;
+        fixture.seed_at_session("claude", "owner", claude).await;
+        let pane = |id: &str, session: ObservedSession| ObservedPane {
+            pane_id: id.into(),
+            session: session.into(),
+            ..Default::default()
+        };
+        let snapshot = || {
+            Observation::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![
+                    pane(
+                        "codex",
+                        ObservedSession {
+                            session_id: codex.clone(),
+                            agent_runtime_id: Some("codex".into()),
+                            owned_launch: OwnedLaunchObservation {
+                                launch_id: launch.clone(),
+                                provider: OwnedLaunchProvider::Codex.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        },
+                    ),
+                    pane(
+                        "claude",
+                        ObservedSession {
+                            session_id: claude.into(),
+                            agent_runtime_id: Some("claude-code".into()),
+                            ..Default::default()
+                        },
+                    ),
+                    ObservedPane {
+                        pane_id: "unattached".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }))
+        };
+        for (sequence, report) in [
+            (1, snapshot()),
+            (2, Observation::PaneRemovedId("unattached".into())),
+            (3, Observation::PaneRemovedId("codex".into())),
+            (4, Observation::PaneRemovedId("claude".into())),
+            (5, snapshot()),
+        ] {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "retained".into(),
+                        sequence,
+                        report: Some(report),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            if sequence == 3 {
+                continue;
+            }
+            for (id, session, owned_generation, missing_status) in [
+                (
+                    "codex",
+                    codex.as_str(),
+                    "retained",
+                    reqwest::StatusCode::FORBIDDEN,
+                ),
+                (
+                    "claude",
+                    claude,
+                    "",
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                ),
+            ] {
+                for route in [Route::MemberShow, Route::MessageWrite] {
+                    let body = digest("fixture message");
+                    let write = route == Route::MessageWrite;
+                    let response = fixture
+                        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                        .body(
+                            encode_proto(&PrepareFormationEntryRequest {
+                                version: 1,
+                                team_id: id.into(),
+                                pane_id: id.into(),
+                                session_id: session.into(),
+                                owned_generation: owned_generation.into(),
+                                route: i32::from(route as u8).into(),
+                                payload_digest: if write {
+                                    Intent::MessageWrite(body).payload_digest().to_vec()
+                                } else {
+                                    vec![0; 32]
+                                },
+                                message_write: write
+                                    .then(|| PrepareTeamMessage {
+                                        destination: Some(Destination::OwnMemberId(
+                                            "leader".into(),
+                                        )),
+                                        body_sha256: body.to_vec(),
+                                        ..Default::default()
+                                    })
+                                    .into(),
+                                ..Default::default()
+                            })
+                            .unwrap(),
+                        )
+                        .send()
+                        .await
+                        .unwrap();
+                    let expected = if sequence == 4 {
+                        missing_status
+                    } else {
+                        reqwest::StatusCode::OK
+                    };
+                    assert_eq!(
+                        response.status(),
+                        expected,
+                        "{id} {route:?} {sequence}: {}",
+                        response.text().await.unwrap()
+                    );
+                }
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
@@ -3786,6 +3948,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 enum Arrival {
     Immediate,
     WithdrawnFirstInput { message_first: bool },
+    SnapshotTimeout,
     FirstInputDisconnected,
     FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
@@ -3817,6 +3980,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     Arrival::FirstInputDisconnected
                         | Arrival::FirstInputReformed { .. }
                         | Arrival::WithdrawnFirstInput { .. }
+                        | Arrival::SnapshotTimeout
                 ) {
                     capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
                 }
@@ -4337,6 +4501,9 @@ async fn exercise(url: &str, arrival: Arrival) {
                     stale_pass = Some(resume);
                 }
             }
+            if arrival == Arrival::SnapshotTimeout {
+                observe(6, Observation::PaneRemovedId("reader".into())).await;
+            }
             let request = CreateAssignmentRequest {
                 command_id: "waiting-task".into(),
                 run_id: run.0.clone(),
@@ -4500,18 +4667,21 @@ async fn exercise(url: &str, arrival: Arrival) {
             let delivery = DeliveryId("delivery:waiting-task".into());
             assert!(read().await.delivery_receipts(&delivery).is_empty());
             assert!(!read().await.has_unresolved_delivery_input(&delivery));
-            assert!(
-                tokio::time::timeout(
-                    Duration::from_millis(20),
-                    futures_util::StreamExt::next(&mut subscription)
-                )
-                .await
-                .is_err()
-            );
-
-            let mut panes = fresh();
-            panes[1] = pane("reader", "w-different-reader", Some("different-session"));
-            observe(6, snapshot(panes)).await;
+            if arrival == Arrival::SnapshotTimeout {
+                fixture
+                    .observe_and_wait_for_direct_dispatch(heartbeat())
+                    .await;
+                assert!(subscription.next().now_or_never().is_none());
+            } else {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(20), subscription.next())
+                        .await
+                        .is_err()
+                );
+                let mut panes = fresh();
+                panes[1] = pane("reader", "w-different-reader", Some("different-session"));
+                observe(6, snapshot(panes)).await;
+            }
             assert!(
                 read()
                     .await
@@ -4638,6 +4808,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                 .unwrap()
                 .unwrap();
                 assert_eq!(offer.pane_id, "reader");
+                if arrival == Arrival::SnapshotTimeout {
+                    assert_ne!(offer.action.as_known(), Some(DeliveryAction::FirstInput));
+                    assert_eq!(offer.expected_session_id, current);
+                }
                 if offer.delivery_id == delivery.0 {
                     assert_eq!(offer.expected_session_id, current);
                     task_seen = true;

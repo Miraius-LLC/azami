@@ -272,7 +272,7 @@ async fn subscribe(
         current,
         pending: VecDeque::new(),
         window_layout_changed: false,
-        needs_refresh: false,
+        retry_until: None,
         reconcile_at: Instant::now() + QUIET_RECONCILIATION_INTERVAL,
         ended: None,
     })
@@ -1040,7 +1040,7 @@ struct Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pending: VecDeque<ObservationChange>,
     window_layout_changed: bool,
-    needs_refresh: bool,
+    retry_until: Option<Instant>,
     reconcile_at: Instant,
     ended: Option<ContinuityLost>,
 }
@@ -1063,18 +1063,40 @@ impl Updates {
     }
 
     async fn refresh(&mut self) -> Result<(), ContinuityLost> {
-        self.needs_refresh = true;
         let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
         let result = tokio::time::timeout_at(
-            deadline,
+            self.retry_until.unwrap_or(deadline).min(deadline),
             read_stable_snapshot(&self.socket, &mut self.stream),
         )
-        .await
-        .unwrap_or_else(|_| {
+        .await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use ObservationChange::PaneRemoved;
+            let now = Instant::now();
+            let end = self.retry_until.unwrap_or(now + Duration::from_secs(600));
+            if result.is_err() && !self.stream.snapshot_invalidated && now < end {
+                self.retry_until = Some(end);
+                self.reconcile_at = end.min(now + QUIET_RECONCILIATION_INTERVAL);
+                let (claude, owned) = (&self.reported_claude, &self.reported_owned);
+                let removed = self.current.extract_if(.., |id, pane| {
+                    pane.window_id.is_none()
+                        || match owned.get(id) {
+                            Some(launch) => !launch.message_delivery_supported,
+                            None => {
+                                pane.session.is_none()
+                                    || claude.get(id).is_none_or(|seen| seen.continuity_only)
+                            }
+                        }
+                });
+                self.pending = removed.map(|(_, pane)| PaneRemoved(pane.target)).collect();
+                self.window_layout_changed = !self.pending.is_empty();
+                return Ok(());
+            }
+        }
+        let mut refreshed = match result.unwrap_or_else(|_| {
             tracing::warn!("Herdr observation snapshot timed out; continuity lost");
             Err(ContinuityLost::Gap)
-        });
-        let mut refreshed = match result {
+        }) {
             Ok(refreshed) => refreshed,
             Err(lost) => {
                 self.ended = Some(lost);
@@ -1140,7 +1162,7 @@ impl Updates {
                     .is_none_or(|old| old.window_id != pane.window_id)
             });
         self.current = refreshed;
-        self.needs_refresh = false;
+        self.retry_until = None;
         self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
         self.record_observation(true);
         Ok(())
@@ -1153,6 +1175,10 @@ impl Updates {
         };
         let current = watch.borrow_and_update();
         if *current == self.reported_owned {
+            return;
+        }
+        if self.retry_until.is_some() {
+            self.ended = Some(ContinuityLost::Gap);
             return;
         }
         for (id, pane) in &self.current {
@@ -1200,12 +1226,13 @@ impl ObservationUpdates for Updates {
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
         Box::pin(async {
-            if let Some(lost) = self.ended {
-                return Err(lost);
-            }
             loop {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 self.owned_updates();
+                if let Some(lost) = self.ended {
+                    self.record_observation(false);
+                    return Err(lost);
+                }
                 if let Some(change) = self.pending.pop_front() {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
@@ -1239,7 +1266,7 @@ impl ObservationUpdates for Updates {
                     }
                     return Ok(change);
                 }
-                if !self.needs_refresh {
+                {
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     let owned_changed = async {
                         if let Some(watch) = &mut self.owned
@@ -1262,11 +1289,12 @@ impl ObservationUpdates for Updates {
                     let conversation_ready = self.dedicated_codex.ready();
                     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                     let conversation_ready = std::future::pending::<()>();
+                    self.stream.snapshot_invalidated = true;
                     let result = tokio::select! {
                         event = self.stream.event() => event,
                         () = native_changed => Ok(()),
                         () = conversation_ready => Ok(()),
-                        () = tokio::time::sleep_until(self.reconcile_at) => Ok(()),
+                        () = tokio::time::sleep_until(self.reconcile_at) => { self.stream.snapshot_invalidated = false; Ok(()) }
                         () = owned_changed => continue,
                     };
                     if let Err(lost) = result {
@@ -1640,6 +1668,7 @@ where
                 biased;
                 event = stream.event() => {
                     event?;
+                    stream.snapshot_invalidated = true;
                     dirty = true;
                 }
                 result = &mut reading => {
@@ -2255,6 +2284,7 @@ pub(crate) async fn prompt_before(
 pub(crate) struct Wire {
     socket: BufReader<UnixStream>,
     frame: Vec<u8>,
+    snapshot_invalidated: bool,
 }
 
 impl Wire {
@@ -2272,6 +2302,7 @@ impl Wire {
         Ok(Self {
             socket: BufReader::new(socket),
             frame: Vec::new(),
+            snapshot_invalidated: false,
         })
     }
 
@@ -2516,6 +2547,7 @@ mod tests {
         Wire {
             socket: BufReader::new(socket),
             frame: Vec::new(),
+            snapshot_invalidated: false,
         }
     }
 
@@ -4532,6 +4564,206 @@ mod tests {
         })
         .await
         .expect("provider must apply lifecycle changes without resubscribing");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn quiet_snapshot_timeouts_keep_verified_conversations_on_the_same_subscription() {
+        use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider, PaneQualification};
+
+        struct Qualifier;
+        impl PaneQualifier for Qualifier {
+            fn reconcile<'a>(
+                &'a mut self,
+                panes: &'a mut Panes,
+                _: &'a Panes,
+                _: std::time::Instant,
+            ) -> HostFuture<'a, BTreeMap<String, PaneQualification>> {
+                Box::pin(async move {
+                    panes
+                        .values()
+                        .filter(|pane| {
+                            pane.session
+                                .as_ref()
+                                .is_some_and(|session| parse_claude_binding(&session.id).is_some())
+                        })
+                        .map(|pane| {
+                            (
+                                pane.target.0.clone(),
+                                PaneQualification {
+                                    process: (1, NonZeroU64::MIN),
+                                    continuity_only: false,
+                                },
+                            )
+                        })
+                        .collect()
+                })
+            }
+
+            fn changed(&self) -> HostFuture<'_, ()> {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        for slow_replies in [1, 2, 44, 88] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(socket.as_ref()).unwrap();
+            let pane = |id, session: Value| {
+                json!({
+                    "pane_id": id, "terminal_id": id, "agent_session": session,
+                })
+            };
+            let claude =
+                |id| json!({"agent":"claude", "source":"herdr:claude", "kind":"id", "value":id});
+            let mut panes = vec![
+                pane("claude", claude("claude-thread")),
+                pane("owned", Value::Null),
+                pane("unattached", Value::Null),
+                pane(
+                    "stock",
+                    json!({"agent":"codex", "source":"herdr:codex", "kind":"id", "value":"stock-thread"}),
+                ),
+            ];
+            let (_owner, owned) = tokio::sync::watch::channel(BTreeMap::from([(
+                "owned".into(),
+                OwnedLaunch {
+                    provider: OwnedLaunchProvider::Codex,
+                    id: [1; 16],
+                    connection_generation: "fixture-generation".into(),
+                    task_delivery_supported: true,
+                    message_delivery_supported: true,
+                    ended_launch_id: None,
+                },
+            )]));
+            let (finish, finished) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let _subscription = accept_subscription(&listener).await;
+                let (mut initial, request) = accept_snapshot(&listener).await;
+                reply_snapshot(&mut initial, &request, panes.clone()).await;
+                let started = Instant::now();
+                for index in 0..slow_replies {
+                    let (mut delayed, request) = accept_snapshot(&listener).await;
+                    if index == 0 {
+                        panes[2] = pane("unattached", claude("new-thread"));
+                    }
+                    let payload = json!({
+                        "id": request["id"], "result": {"type":"session_snapshot", "snapshot":{"panes":panes}}
+                    });
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(2_050)).await;
+                        let _ = delayed
+                            .socket
+                            .get_mut()
+                            .write_all(format!("{payload}\n").as_bytes())
+                            .await;
+                    });
+                }
+                let (mut recovered, request) = accept_snapshot(&listener).await;
+                reply_snapshot(&mut recovered, &request, panes).await;
+                finish.send(started.elapsed()).unwrap();
+                std::future::pending::<()>().await;
+            });
+            let mut subscription = super::subscribe(
+                socket,
+                Arc::default(),
+                (Some(Box::new(Qualifier)), Some(owned), None, None, None),
+                None,
+            )
+            .await
+            .unwrap()
+            .into_subscription();
+            assert_eq!(subscription.initial.panes.len(), 4);
+            let updates = &mut subscription.updates;
+            let mut withdrawn = None;
+            for id in ["stock", "unattached"] {
+                assert_eq!(
+                    updates.next().await,
+                    Ok(ObservationChange::PaneRemoved(TargetId(id.into()))),
+                    "quiet snapshot timeout {slow_replies}",
+                );
+                withdrawn.get_or_insert_with(Instant::now);
+            }
+            assert!(updates.owned_launch(&TargetId("owned".into())).is_some());
+            assert_eq!(
+                updates.foreground_claude_conversation(&TargetId("claude".into())),
+                Some("claude-thread")
+            );
+            if slow_replies == 88 {
+                assert_eq!(updates.next().await, Err(ContinuityLost::Gap));
+                assert_eq!(withdrawn.unwrap().elapsed(), Duration::from_secs(600));
+                server.abort();
+                continue;
+            }
+            for id in ["stock", "unattached"] {
+                let Ok(ObservationChange::PaneUpdated(pane)) = updates.next().await else {
+                    panic!("expected recovered pane {id}");
+                };
+                assert_eq!(pane.target.0, id);
+                assert!(pane.session.is_some());
+            }
+            if slow_replies == 44 {
+                assert!(finished.await.unwrap() >= Duration::from_secs(5 * 60));
+            }
+            server.abort();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn snapshot_timeout_respects_lifecycle_events_and_disconnect() {
+        for (event, split) in [
+            (Some("pane_closed"), false),
+            (Some("pane_updated"), false),
+            (Some("pane_updated"), true),
+            (None, false),
+        ] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = Arc::new(directory.path().join("herdr.sock"));
+            let listener = UnixListener::bind(path.as_ref()).unwrap();
+            let (mut observed, mut subscription) =
+                observe_fixture(path, &listener, "initial").await;
+            let server = async {
+                let (_snapshot, _) = accept_snapshot(&listener).await;
+                if let Some(event) = event {
+                    let frame = format!(
+                        "{}\n",
+                        json!({"event": event, "data": {"pane_id": "w1:p1"}})
+                    );
+                    let stream = subscription.socket.get_mut();
+                    if split {
+                        stream.write_all(&frame.as_bytes()[..10]).await.unwrap();
+                        tokio::time::sleep(Duration::from_millis(2_050)).await;
+                        stream.write_all(&frame.as_bytes()[10..]).await.unwrap();
+                        let (_retried, _) = accept_snapshot(&listener).await;
+                        tokio::time::sleep(Duration::from_millis(2_050)).await;
+                    } else {
+                        stream.write_all(frame.as_bytes()).await.unwrap();
+                        tokio::time::sleep(Duration::from_millis(2_050)).await;
+                    }
+                }
+                drop(subscription);
+            };
+            let checks = async {
+                if split {
+                    assert_eq!(
+                        observed.updates.next().await,
+                        Ok(ObservationChange::PaneRemoved(TargetId("w1:p1".into())))
+                    );
+                }
+                let expected = if event.is_some() {
+                    ContinuityLost::Gap
+                } else {
+                    ContinuityLost::Disconnected
+                };
+                assert_eq!(observed.updates.next().await, Err(expected));
+            };
+            timeout(Duration::from_secs(12), async {
+                tokio::join!(server, checks)
+            })
+            .await
+            .unwrap();
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
