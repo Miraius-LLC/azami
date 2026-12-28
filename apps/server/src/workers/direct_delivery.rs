@@ -715,15 +715,10 @@ impl DirectDispatcher {
         pane: &str,
         admission: Option<crate::AdmittedRequest>,
     ) -> Option<watch::Receiver<()>> {
-        let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
-            return None;
-        };
-        let Some(retry) =
+        let (generation, dispatch) = self.connections.direct_gate(node)?;
+        let retry =
             self.connections
-                .direct_retry_for_dispatch(node, &generation, Some(&dispatch))
-        else {
-            return None;
-        };
+                .direct_retry_for_dispatch(node, &generation, Some(&dispatch))?;
         let mut completion = None;
         self.request_retry(
             node,
