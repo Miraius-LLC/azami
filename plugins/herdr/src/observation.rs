@@ -1090,6 +1090,9 @@ impl Updates {
                 self.pending = removed.map(|(_, pane)| PaneRemoved(pane.target)).collect();
                 self.window_layout_changed = !self.pending.is_empty();
                 if self.retry_until.is_none() {
+                    if !self.current.is_empty() {
+                        tracing::warn!("Herdr snapshot timed out; keeping verified windows");
+                    }
                     for (id, pane) in &mut self.current {
                         pane.kind = azami_plugin::worker::TargetKind::Adapter;
                         let session = pane.session.as_mut().expect("retained Claude session");
