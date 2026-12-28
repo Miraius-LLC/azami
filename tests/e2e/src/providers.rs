@@ -475,6 +475,10 @@ pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Fixture names for long-lived processes alongside the Claude substitute.
+pub const FOREGROUND_HELPERS: [&str; 5] =
+    ["caffeinate", "node", "rust-analyzer", "watchman", "git"];
+
 pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
     match PROVIDERS.iter().find_map(|provider| (provider.peer)(args)) {
         Some(run) => run.await,

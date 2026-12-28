@@ -3748,6 +3748,165 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn background_claude_rebind_checks_the_owner_with_persistent_helpers() {
+        const SESSION: &str = "00000000-0000-0000-0000-000000000001";
+        let helpers = [
+            (201, "caffeinate"),
+            (202, "node"),
+            (203, "rust-analyzer"),
+            (204, "watchman"),
+            (205, "git"),
+        ];
+        for (case, agents, same_generation, stopped, terminal_after, verified) in [
+            (
+                "helpers",
+                &[(123, "claude")][..],
+                true,
+                false,
+                "original",
+                true,
+            ),
+            (
+                "other agent",
+                &[(123, "claude"), (124, "codex")],
+                true,
+                false,
+                "original",
+                false,
+            ),
+            (
+                "missing PID",
+                &[(124, "claude")],
+                true,
+                false,
+                "original",
+                false,
+            ),
+            (
+                "duplicate PID",
+                &[(123, "claude"), (123, "claude")],
+                true,
+                false,
+                "original",
+                false,
+            ),
+            (
+                "new generation",
+                &[(123, "claude")],
+                false,
+                false,
+                "original",
+                false,
+            ),
+            (
+                "stopped job",
+                &[(123, "claude")],
+                true,
+                true,
+                "original",
+                false,
+            ),
+            (
+                "changed window",
+                &[(123, "claude")],
+                true,
+                false,
+                "replacement",
+                false,
+            ),
+        ] {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = directory.path().join("herdr.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let mut pane = PaneObservation {
+                alternate_target_id: None,
+                kind: azami_plugin::worker::TargetKind::Adapter,
+                target: TargetId("pane".into()),
+                window_id: Some(window_identity(
+                    &window_namespace(&socket).unwrap(),
+                    "original",
+                )),
+                workspace_id: None,
+                label: None,
+                session: Some(SessionObservation {
+                    ended_predecessor: None,
+                    id: claude_binding(SESSION),
+                    agent_label: Some("claude-code".into()),
+                    activity: None,
+                    window_rebind_verified: false,
+                }),
+            };
+            let evidence = ClaudeEvidence {
+                owner: ProcessConversation {
+                    pid: 123,
+                    generation: std::num::NonZeroU64::new(if same_generation { 1 } else { 2 })
+                        .unwrap(),
+                    session_id: SESSION.into(),
+                },
+                continuity_only: false,
+            };
+            let rows = agents
+                .iter()
+                .chain(&helpers)
+                .map(|(pid, name)| json!({"pid":pid,"name":name}))
+                .collect::<Vec<_>>();
+            let mock = async {
+                let mut snapshots = 0;
+                loop {
+                    let mut wire = accept(&listener).await;
+                    let request = wire.frame().await.unwrap();
+                    match request["method"].as_str().unwrap() {
+                        "session.snapshot" => {
+                            let terminal = if snapshots == 0 {
+                                "original"
+                            } else {
+                                terminal_after
+                            };
+                            snapshots += 1;
+                            reply_snapshot(
+                                &mut wire,
+                                &request,
+                                vec![json!({"pane_id":"pane","terminal_id":terminal})],
+                            )
+                            .await;
+                        }
+                        "pane.process_info" => {
+                            send(&mut wire, json!({"id":request["id"], "result":{"type":"pane_process_info","process_info":{
+                                "pane_id":"pane","foreground_processes":rows
+                            }}})).await;
+                        }
+                        other => panic!("unexpected Herdr request {other}"),
+                    }
+                }
+            };
+            let probe: ForegroundSessionProbe = if stopped {
+                |_, _, _| None
+            } else {
+                |pid, evidence, _| {
+                    let evidence = evidence?;
+                    (pid == 123 && evidence.pid == pid && evidence.generation.get() == 1)
+                        .then(|| evidence.session_id.clone())
+                }
+            };
+            let check = reconcile_window_session(
+                WindowRead::live(&socket),
+                &mut pane,
+                Some(&evidence),
+                snapshot_deadline(),
+                Some(probe),
+            );
+            let result = tokio::select! { result = check => result, () = mock => unreachable!() };
+            assert_eq!(result.is_ok(), verified, "{case}: {result:?}");
+            assert_eq!(
+                pane.session.unwrap().window_rebind_verified,
+                verified,
+                "{case}"
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn selected_claude_uses_the_qualified_foreground_without_reading_it_again() {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let socket = directory.path().join("herdr.sock");

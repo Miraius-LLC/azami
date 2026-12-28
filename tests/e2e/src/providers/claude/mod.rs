@@ -69,6 +69,26 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
 mod registration;
 
 pub(crate) async fn serve() -> io::Result<()> {
+    let _helpers = match env::var_os("AZAMI_E2E_FOREGROUND_HELPERS") {
+        Some(directory) => {
+            let executable = env::current_exe()?;
+            let directory = std::path::PathBuf::from(directory);
+            super::FOREGROUND_HELPERS
+                .iter()
+                .map(|name| {
+                    let helper = directory.join(name);
+                    std::fs::hard_link(&executable, &helper)?;
+                    Command::new(helper)
+                        .arg("foreground-helper")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .kill_on_drop(true)
+                        .spawn()
+                })
+                .collect::<io::Result<Vec<_>>>()?
+        }
+        None => Vec::new(),
+    };
     let session = env::var("CLAUDE_CODE_SESSION_ID").map_err(io::Error::other)?;
     let source = env::var("AZAMI_E2E_CLAUDE_SESSION_SOURCE").map_err(io::Error::other)?;
     let socket = variable("AZAMI_E2E_CLAUDE_SOCKET")?;

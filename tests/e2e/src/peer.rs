@@ -25,6 +25,11 @@ pub async fn run() -> io::Result<()> {
             Err(io::Error::other(format!("start terminal command: {error}")))
         }
         "terminal-owner" => terminal_owner(&args[2]).await,
+        "foreground-helper" => {
+            // The parent's pipe keeps this process in its foreground group.
+            io::copy(&mut io::stdin(), &mut io::sink())?;
+            Ok(())
+        }
         "retained-terminal" => retained_terminal(&args[2]).await,
         "retained-terminal-client" => retained_terminal_client(&args[2], &args[3]).await,
         _ => crate::providers::peer(&args[1..]).await,

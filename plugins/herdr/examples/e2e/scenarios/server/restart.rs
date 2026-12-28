@@ -1,11 +1,16 @@
 //! Keep working Teams through an Azami Server restart or a Herdr restart.
 
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
 use azami_e2e::{
-    Result, World, counts::RESTART_ROUNDS, providers::Provider, team::Conversation,
+    Result, World,
+    counts::RESTART_ROUNDS,
+    providers::{FOREGROUND_HELPERS, Provider},
+    team::Conversation,
     world::AgentMode,
 };
+use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
 
 use crate::{
     formation::{FormedTeam, TeamPanes},
@@ -17,6 +22,36 @@ enum Restart {
     Server,
     HerdrManual,
     HerdrAutomatic,
+    HerdrForegroundHelpers,
+}
+
+pub(super) async fn with_foreground_helpers(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    providers: &[&Provider],
+) -> Result<()> {
+    let claude = providers
+        .iter()
+        .copied()
+        .find(|provider| provider.terminal_agent() == "claude");
+    let codex = providers
+        .iter()
+        .copied()
+        .find(|provider| provider.terminal_agent() == "codex");
+    let (Some(claude), Some(codex)) = (claude, codex) else {
+        return Err(
+            io::Error::other("foreground rebind requires Claude and Codex substitutes").into(),
+        );
+    };
+    restart(
+        binary,
+        peer,
+        herdr,
+        &[claude, codex],
+        Restart::HerdrForegroundHelpers,
+    )
+    .await
 }
 
 pub(super) async fn run(
@@ -60,7 +95,9 @@ async fn restart(
             };
             let mut host = Session::start(herdr, &world).await?;
             match mode {
-                Restart::HerdrManual => host.disable_agent_resume_on_restore()?,
+                Restart::HerdrManual | Restart::HerdrForegroundHelpers => {
+                    host.disable_agent_resume_on_restore()?
+                }
                 Restart::HerdrAutomatic => host.prepare_automatic_resume([first, second])?,
                 Restart::Server => {}
             }
@@ -75,8 +112,12 @@ async fn restart(
 
             for round in 1..=RESTART_ROUNDS {
                 let mut _screen = None;
+                let restarted_at = Instant::now();
                 if mode != Restart::Server {
                     host = host.restart().await?;
+                    if mode == Restart::HerdrForegroundHelpers {
+                        host = host.with_foreground_helpers();
+                    }
                     if mode == Restart::HerdrAutomatic {
                         _screen = Some(host.attach_screen(&world)?);
                     }
@@ -99,11 +140,22 @@ async fn restart(
                 if mode == Restart::HerdrAutomatic {
                     main.await_restored_windows(&team).await?;
                     neighbor.await_restored_windows(&other).await?;
+                } else if mode == Restart::HerdrForegroundHelpers {
+                    let result =
+                        check_with_foreground_helpers(&host, &mut main, &team, restarted_at).await;
+                    if let Err(error) = result {
+                        host.stop().await?;
+                        world.finish().await?;
+                        return Err(error);
+                    }
                 } else {
                     main.await_windows().await?;
                     neighbor.await_windows().await?;
                 }
                 main.check(&team, &neighbor, Some(&other), &[], &[]).await?;
+                if mode == Restart::HerdrForegroundHelpers {
+                    break;
+                }
             }
             neighbor.check(&other, &main, Some(&team), &[], &[]).await?;
             host.stop().await?;
@@ -111,6 +163,91 @@ async fn restart(
         }
     }
     Ok(())
+}
+
+async fn check_with_foreground_helpers(
+    host: &Session,
+    main: &mut TeamPanes,
+    team: &FormedTeam,
+    restarted_at: Instant,
+) -> Result<()> {
+    let mut interval = tokio::time::interval(Duration::from_millis(100));
+    let labels = main.labels().map(str::to_owned);
+    let mut view = "unavailable";
+    let mut helpers = BTreeMap::new();
+    let result = timeout_at(restarted_at + Duration::from_secs(30), async {
+        loop {
+            interval.tick().await;
+            let observed = foreground_helpers(host, &main.lead.pane).await?;
+            if helpers.is_empty() && observed.len() == FOREGROUND_HELPERS.len() {
+                helpers = observed.clone();
+            }
+            if !helpers.is_empty() && observed != helpers {
+                return Err(
+                    io::Error::other("the foreground helpers changed during restoration").into(),
+                );
+            }
+            let output = main
+                .lead
+                .member
+                .cli_response(&["pane", "list"], None)
+                .await?;
+            if output["status"] != 0 {
+                continue;
+            }
+            let body: Value = serde_json::from_str(output["stdout"].as_str().unwrap_or_default())?;
+            let contexts = body["result"]["contexts"].as_array();
+            view = if contexts.is_some() { "Member" } else { "Node" };
+            if !helpers.is_empty()
+                && contexts.into_iter().flatten().any(|context| {
+                    context["actor"]["team_id"] == team.id
+                        && context["actor"]["member_id"] == "lead"
+                        && labels.iter().all(|label| {
+                            context["result"]["targets"]
+                                .as_array()
+                                .is_some_and(|targets| {
+                                    targets.iter().any(|target| target["label"] == *label)
+                                })
+                        })
+                })
+            {
+                return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(restarted_at.elapsed());
+            }
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(elapsed)) => {
+            println!("Foreground rebind: Member inventory after {} ms, with {} persistent helpers", elapsed.as_millis(), helpers.len());
+            if elapsed <= Duration::from_secs(8) {
+                Ok(())
+            } else {
+                Err(io::Error::other("foreground rebind exceeded 8 seconds").into())
+            }
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(io::Error::other(format!(
+            "foreground rebind: no Member inventory by 30 seconds (last view: {view}, persistent helpers: {})",
+            helpers.len()
+        )).into()),
+    }
+}
+
+async fn foreground_helpers(host: &Session, pane: &str) -> Result<BTreeMap<String, u64>> {
+    let info = host
+        .invoke(&["pane", "process-info", "--pane", pane])
+        .await?;
+    Ok(info["result"]["process_info"]["foreground_processes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|process| {
+            let name = process["name"].as_str()?.rsplit('/').next()?;
+            FOREGROUND_HELPERS
+                .contains(&name)
+                .then_some((name.to_owned(), process["pid"].as_u64()?))
+        })
+        .collect())
 }
 
 async fn write_around_restart(

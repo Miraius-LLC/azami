@@ -75,6 +75,7 @@ const PICKER_LIST: &str = "picker/list";
 const PICKER_SEATS: &str = "picker/seats";
 const SERVER_RESTART: &str = "server/restart";
 const SERVER_AUTO_RESUME: &str = "server/restart-auto-resume";
+const SERVER_FOREGROUND_REBIND: &str = "server/restart-foreground-rebind";
 const TASK_CREATE: &str = "task/create";
 const WORKER_RESTART: &str = "worker/restart";
 const WORKER_START: &str = "worker/start";
@@ -126,6 +127,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | PICKER_SEATS
                     | SERVER_RESTART
                     | SERVER_AUTO_RESUME
+                    | SERVER_FOREGROUND_REBIND
                     | WORKER_RESTART
                     | WORKER_START
                     | CODEX_CHILD_MESSAGE
@@ -220,6 +222,9 @@ async fn main() -> azami_e2e::Result<()> {
                     )
                     .await
                 }
+                SERVER_FOREGROUND_REBIND => {
+                    server_restart::with_foreground_helpers(binary, &peer, &herdr, &providers).await
+                }
                 WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
                 WORKER_START => {
                     worker_start::run(binary, &peer, &herdr, providers[0], providers[1]).await
@@ -275,6 +280,7 @@ fn list_scenarios() {
     println!("{PICKER_SEATS}\t@substitute");
     println!("{SERVER_RESTART}");
     println!("{SERVER_AUTO_RESUME}\t@substitute");
+    println!("{SERVER_FOREGROUND_REBIND}\t@substitute");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");
     println!("{WORKER_START}");

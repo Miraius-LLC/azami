@@ -54,6 +54,7 @@ pub(super) struct Session {
     server: Child,
     socket: PathBuf,
     deadline: SceneDeadline,
+    foreground_helpers: bool,
 }
 
 impl Session {
@@ -184,6 +185,7 @@ impl Session {
             socket: PathBuf::new(),
             codex_start: HostedCodexStart::default(),
             deadline,
+            foreground_helpers: false,
         };
         session.socket = session.wait_ready().await?;
         Ok(session)
@@ -191,6 +193,11 @@ impl Session {
 
     pub(super) fn with_codex_start(mut self, start: HostedCodexStart) -> Self {
         self.codex_start = start;
+        self
+    }
+
+    pub(super) fn with_foreground_helpers(mut self) -> Self {
+        self.foreground_helpers = true;
         self
     }
 
@@ -246,7 +253,10 @@ impl Session {
         pane: &str,
         session: Option<&str>,
     ) -> Result<Member> {
-        let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+        let launch = |mut command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+            if self.foreground_helpers && provider.terminal_agent() == "claude" && name.starts_with("main-a-") {
+                command.env("AZAMI_E2E_FOREGROUND_HELPERS", world.root().join(name));
+            }
             Box::pin(self.launch_substitute(pane, command))
         };
         let member = match session {
