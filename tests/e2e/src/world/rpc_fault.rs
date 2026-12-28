@@ -1,6 +1,7 @@
 //! One-shot faults on an isolated Server's RPCs. The Server remains unmodified.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     io,
     net::TcpListener,
     path::Path,
@@ -11,7 +12,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{Request, State},
-    http::{Response, StatusCode, Version, header},
+    http::{HeaderValue, Response, StatusCode, Version, header},
     response::IntoResponse,
 };
 use buffa::{
@@ -25,7 +26,7 @@ use hyper_util::{
 };
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use tokio::{
-    sync::oneshot,
+    sync::{Notify, oneshot},
     task::JoinHandle,
     time::{Instant, timeout_at},
 };
@@ -37,6 +38,8 @@ pub const RECEIPT: &str = "/azami.v1.WorkerService/RecordDeliveryReceipt";
 pub const PREPARE: &str = "/azami.v1.WorkerService/PrepareFormationEntry";
 pub const PERMIT: &str = "/azami.v1.WorkerService/BeginDeliveryInput";
 pub const DEFERRAL: &str = "/azami.v1.WorkerService/ReportDeliveryDeferral";
+pub const HEARTBEAT: &str = "/azami.v1.WorkerService/WorkerHeartbeat";
+pub const WORKER_HANDSHAKE: &str = "/azami.v1.HandshakeService/Handshake";
 
 #[derive(Clone, Copy, Debug)]
 pub enum Boundary {
@@ -54,6 +57,9 @@ struct RelayState {
     backend: String,
     client: Client<HttpsConnector<HttpConnector>, Body>,
     armed: Mutex<Option<Fault>>,
+    heartbeat_worker: Mutex<Option<HeaderValue>>,
+    started_receipts: Mutex<BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>>,
+    receipt_recorded: Notify,
 }
 
 struct Fault {
@@ -93,6 +99,9 @@ impl Relay {
             backend: backend.to_owned(),
             client,
             armed: Mutex::default(),
+            heartbeat_worker: Mutex::default(),
+            started_receipts: Mutex::default(),
+            receipt_recorded: Notify::new(),
         });
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(
             root.join("cert.pem"),
@@ -138,6 +147,14 @@ impl Relay {
             forward: release,
         })
     }
+
+    pub(crate) fn started_receipts(&self) -> BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>> {
+        self.state.started_receipts.lock().unwrap().clone()
+    }
+
+    pub(crate) async fn receipt_recorded(&self) {
+        self.state.receipt_recorded.notified().await;
+    }
 }
 
 impl Drop for Relay {
@@ -148,15 +165,17 @@ impl Drop for Relay {
 
 impl Gate {
     pub async fn arrived(&mut self, deadline: Instant, id: &str) -> Result<()> {
-        let actual = timeout_at(deadline, &mut self.observed)
-            .await
-            .map_err(|_| {
-                io::Error::other(format!("{} did not reach the gate for {id}", self.path))
-            })??;
+        let actual = self.observed_reference(deadline).await?;
         if actual.as_deref() != Some(id) {
             return Err(io::Error::other(format!("{} did not refer to {id}", self.path)).into());
         }
         Ok(())
+    }
+
+    pub async fn observed_reference(&mut self, deadline: Instant) -> Result<Option<String>> {
+        Ok(timeout_at(deadline, &mut self.observed)
+            .await
+            .map_err(|_| io::Error::other(format!("{} did not reach the gate", self.path)))??)
     }
 
     pub fn release(self, forward: bool) -> Result<()> {
@@ -194,11 +213,36 @@ async fn forward(state: &RelayState, front: Request) -> Result<Response<Body>> {
     }
     let path = parts.uri.path();
     let body = to_bytes(body, 1024 * 1024).await?;
+    let observed_receipt = (path == RECEIPT
+        && parts.headers.get(header::AUTHORIZATION)
+            == state.heartbeat_worker.lock().unwrap().as_ref()
+        && parts.headers.contains_key(header::AUTHORIZATION))
+    .then(|| bytes(&body, 2))
+    .flatten()
+    .filter(|receipt| field(receipt, 2) == Some(UnknownFieldData::Varint(3)))
+    .and_then(|receipt| bytes(&receipt, 1));
     let fault = state.armed.lock().unwrap().take_if(|fault| {
         fault.path == path
             && (path != OUTCOME || field(&body, 3) == Some(UnknownFieldData::Varint(7)))
+            && (path != WORKER_HANDSHAKE || bytes(&body, 2).is_some())
             && fault.marker.is_none_or(|marker| {
                 receipt_reference(path, &body).as_deref() == Some(marker.as_bytes())
+            })
+            && (!matches!(path, HEARTBEAT | WORKER_HANDSHAKE) || {
+                // The scene arms its first heartbeat before any other Worker
+                // starts. Later gates follow that Worker across generations.
+                parts
+                    .headers
+                    .get(header::AUTHORIZATION)
+                    .is_some_and(|caller| {
+                        state
+                            .heartbeat_worker
+                            .lock()
+                            .unwrap()
+                            .get_or_insert_with(|| caller.clone())
+                            .as_bytes()
+                            == caller.as_bytes()
+                    })
             })
     });
     let after_commit = match fault {
@@ -231,6 +275,19 @@ async fn forward(state: &RelayState, front: Request) -> Result<Response<Body>> {
         let bytes = to_bytes(upstream, 1024 * 1024).await?;
         if !fault.resume(&body).await {
             return Ok(lost_reply());
+        }
+        Body::from(bytes)
+    } else if let Some(delivery) = observed_receipt.filter(|_| response.status.is_success()) {
+        let bytes = to_bytes(upstream, 1024 * 1024).await?;
+        if let Some(event) = self::bytes(&bytes, 1) {
+            state
+                .started_receipts
+                .lock()
+                .unwrap()
+                .entry(delivery)
+                .or_default()
+                .insert(event);
+            state.receipt_recorded.notify_one();
         }
         Body::from(bytes)
     } else {

@@ -77,6 +77,18 @@ for the rules that apply when the original deployment kept delivering.
 
 ## Write a scenario
 
+The `worker/reconnect-admission` scene uses a managed Worker supervisor
+in a separate process without installing a login service. Build
+`cargo test --locked -p azami --test worker_receipts --no-run` from the
+same source as the Azami binary and set `AZAMI_E2E_MANAGED_LAUNCHER` to
+the test executable printed by Cargo. Run
+`cargo xtask e2e worker/reconnect-admission --azami PATH --ledger sqlite --agents claude,codex --substitute`.
+The relay drops two opening heartbeats and holds the next handshake reply
+while another enrolled Node submits a Task and a Message. The target Worker
+has no delivery subscription for those writes. The scene verifies the
+original child, one input per delivery, and one start Receipt per delivery
+after reconnection.
+
 Put ordinary-terminal scenarios under `tests/e2e/src/scenarios` and keep
 host-specific launchers and scenarios in the host's plugin. Follow the
 [Team creation scenario](../tests/e2e/src/scenarios/team/create.rs) for the

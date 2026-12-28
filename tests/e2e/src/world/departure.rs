@@ -218,6 +218,14 @@ pub(crate) async fn ready_seating_target(world: &World, member: &mut Member) -> 
 }
 
 pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
+    ready_window_field(world, member, "target_id").await
+}
+
+pub(crate) async fn ready_target_label(world: &World, member: &mut Member) -> Result<String> {
+    ready_window_field(world, member, "label").await
+}
+
+async fn ready_window_field(world: &World, member: &mut Member, key: &str) -> Result<String> {
     let external = member.external_label().map(str::to_owned);
     let process_label = format!(" ({})", member.provider_pid()?);
     member
@@ -233,7 +241,7 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
                             .as_str()
                             .is_some_and(|label| label.ends_with(&process_label))
                 })
-                .map(|row| field(row, "target_id"))
+                .map(|row| field(row, key))
         })
         .await?
 }

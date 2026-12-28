@@ -66,7 +66,7 @@ fn message_payload(input: &str) -> Option<(&str, &str)> {
     Some((body, reference))
 }
 
-fn has_message_input(member: &Member, body: &str) -> Result<bool> {
+pub(crate) fn has_message_input(member: &Member, body: &str) -> Result<bool> {
     member
         .has_matching_input(|input| {
             message_payload(providers::input_body(member, input))
@@ -75,13 +75,13 @@ fn has_message_input(member: &Member, body: &str) -> Result<bool> {
         .map_err(|error| io::Error::other(format!("Message input {body:?}: {error}")).into())
 }
 
-async fn await_message_input(member: &Member, body: &str) -> Result<()> {
+pub(crate) async fn await_message_input(member: &Member, body: &str) -> Result<()> {
     member
         .await_input(|| has_message_input(member, body), body)
         .await
 }
 
-fn input_once(body: &str, recipient: &Member, other_windows: &[&Member]) -> Result<()> {
+pub(crate) fn input_once(body: &str, recipient: &Member, other_windows: &[&Member]) -> Result<()> {
     let copies = has_message_input(recipient, body);
     for window in other_windows {
         window_has_no_input(window, body)?;

@@ -26,6 +26,7 @@ const SCENARIOS: &[&str] = &[
     "task/create-conversation-changed",
     "server/restart-receipt",
     "worker/restart-late-start-receipt",
+    "worker/reconnect-admission",
     "team/close",
     "worker/start",
     "worker/restart",
@@ -57,6 +58,7 @@ fn main() -> ExitCode {
                     | "member/reject-other-conversation"
                     | "worker/start"
                     | "worker/restart-late-start-receipt"
+                    | "worker/reconnect-admission"
                     | "message/write-steer-receipt"
             ) {
                 print!("\t@substitute");
@@ -113,6 +115,21 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
+                if selection == "worker/reconnect-admission" {
+                    if mode != AgentMode::Substitute {
+                        println!("SKIP {selection}: this scene uses substitute providers");
+                        return Ok(ExitCode::from(77));
+                    }
+                    let Some(launcher) = env::var_os("AZAMI_E2E_MANAGED_LAUNCHER") else {
+                        println!("SKIP {selection}: set AZAMI_E2E_MANAGED_LAUNCHER to the matching worker_receipts test executable");
+                        return Ok(ExitCode::from(77));
+                    };
+                    let [sender, recipient] = available.as_slice() else {
+                        return Err(std::io::Error::other("Select a sender and a recipient").into());
+                    };
+                    worker::reconnect::run(binary, &peer, std::path::Path::new(&launcher), sender, recipient).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if matches!(
                     selection,
                     "message/write-reconnect-before-commit"

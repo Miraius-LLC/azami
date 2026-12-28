@@ -3024,6 +3024,10 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
 mod managed_worker;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/managed_e2e.rs"]
+mod managed_e2e;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn managed_receipt_wait_preserves_lookup_and_ledger_order() {
     verify_managed_receipt_wait(None).await;

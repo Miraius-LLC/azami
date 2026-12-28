@@ -607,6 +607,68 @@ impl World {
         self.wait_for_worker().await
     }
 
+    pub(crate) fn spawn_managed_worker(&mut self, launcher: &Path) -> Result<()> {
+        if self.worker.is_some() {
+            return Err(io::Error::other("Worker is already running").into());
+        }
+        let launcher = stage(launcher, self.root().join("bin/managed-worker-fixture"))?;
+        let process = self
+            .managed_worker_command(&launcher)?
+            .stdout(fs::File::create_new(
+                self.root().join("managed-worker.log"),
+            )?)
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        self.worker = Some(process);
+        Ok(())
+    }
+
+    pub(crate) async fn managed_worker_status(&self) -> Result<Value> {
+        let pid = self
+            .worker
+            .as_ref()
+            .and_then(Child::id)
+            .ok_or_else(|| io::Error::other("managed fixture host is not running"))?;
+        let output = timeout_at(
+            self.deadline.at(),
+            self.managed_worker_command(&self.root().join("bin/managed-worker-fixture"))?
+                .env("AZAMI_E2E_MANAGED_INSPECT", pid.to_string())
+                .output(),
+        )
+        .await??;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("E2E_MANAGED_STATUS "))
+            .filter(|_| output.status.success())
+            .ok_or_else(|| io::Error::other(format!("managed fixture status failed: {stdout}")))?;
+        Ok(serde_json::from_str(line)?)
+    }
+
+    pub(crate) async fn wait_for_managed_worker_exit(
+        &mut self,
+    ) -> Result<std::process::ExitStatus> {
+        Ok(self
+            .worker
+            .as_mut()
+            .ok_or_else(|| io::Error::other("managed fixture host was not started"))?
+            .wait()
+            .await?)
+    }
+
+    fn managed_worker_command(&self, launcher: &Path) -> Result<Command> {
+        let mut command = self.command(launcher)?;
+        command
+            .args([
+                "--exact",
+                "managed_e2e::managed_worker_e2e_process",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("AZAMI_E2E_MANAGED_ROOT", self.root());
+        Ok(command)
+    }
+
     pub(crate) fn spawn_worker(&mut self, command: Command) -> Result<()> {
         self.spawn_worker_with_stderr(command, Stdio::inherit())
     }

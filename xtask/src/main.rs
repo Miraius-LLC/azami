@@ -543,6 +543,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "worker_connection::previous_cli_reads_team_after_role_additions",
     ),
     ("azami::worker_receipts", "measure_server_replacement_drain"),
+    (
+        "azami::worker_receipts",
+        "managed_e2e::managed_worker_e2e_process",
+    ),
     ("azami-client", "tests::latency::connect_latency"),
     (
         "azami-storage",
