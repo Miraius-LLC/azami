@@ -771,6 +771,30 @@ async fn postgres_first_input_rechecks_attachment_after_claim() {
 }
 
 #[tokio::test]
+async fn sqlite_first_input_resumes_after_reconnect_during_claim() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(
+        database.url(),
+        Arrival::AfterFirstInputClaim(false, FirstInputChange::Reconnected),
+    )
+    .await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_first_input_resumes_after_reconnect_during_claim() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise(
+        database.url(),
+        Arrival::AfterFirstInputClaim(false, FirstInputChange::Reconnected),
+    )
+    .await;
+}
+
+#[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
@@ -4546,6 +4570,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FirstInputChange {
     Attached,
+    Reconnected,
     Withdrawn,
     ContinuityOnly,
 }
@@ -4616,12 +4641,12 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .into(),
                 ..Default::default()
             };
-            let observe = async |sequence, report| {
+            let report_observation = async |generation: &str, sequence, report| {
                 fixture
                     .rpc("WorkerService/ReportObservations", "directory-worker")
                     .body(
                         encode_proto(&ReportObservationsRequest {
-                            connection_generation: "fresh".into(),
+                            connection_generation: generation.into(),
                             sequence,
                             report: Some(report),
                             ..Default::default()
@@ -4634,6 +4659,8 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .error_for_status()
                     .unwrap();
             };
+            let observe =
+                async |sequence, report| report_observation("fresh", sequence, report).await;
             let heartbeat = async || {
                 fixture
                     .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
@@ -5231,17 +5258,26 @@ async fn exercise(url: &str, arrival: Arrival) {
                     None => waiting_message(fixture, &run, &original_reader).await,
                 };
                 let session = "attached-after-claim";
-                let report = if change == FirstInputChange::Withdrawn {
-                    Observation::PaneRemovedId("reader".into())
+                let reconnected = change == FirstInputChange::Reconnected;
+                if reconnected {
+                    connect("replacement");
+                    subscription = connections.subscribe("node", "replacement").unwrap();
+                    let mut panes = fresh();
+                    panes[1] = pane("reader", "w-reader", Some(session));
+                    report_observation("replacement", 1, snapshot(panes)).await;
                 } else {
-                    let mut target = pane("reader", "w-reader", Some(session));
-                    target.session.as_option_mut().unwrap().continuity_only =
-                        change == FirstInputChange::ContinuityOnly;
-                    Observation::PaneUpdated(Box::new(target))
-                };
-                observe(6, report).await;
+                    let report = if change == FirstInputChange::Withdrawn {
+                        Observation::PaneRemovedId("reader".into())
+                    } else {
+                        let mut target = pane("reader", "w-reader", Some(session));
+                        target.session.as_option_mut().unwrap().continuity_only =
+                            change == FirstInputChange::ContinuityOnly;
+                        Observation::PaneUpdated(Box::new(target))
+                    };
+                    observe(6, report).await;
+                }
                 let projection = read().await;
-                let attached = change == FirstInputChange::Attached;
+                let attached = reconnected || change == FirstInputChange::Attached;
                 assert_eq!(
                     projection
                         .seat_binding(&original_reader)
@@ -5249,10 +5285,17 @@ async fn exercise(url: &str, arrival: Arrival) {
                         .session_id,
                     if attached { session } else { "" },
                 );
-                if !message_first {
+                if !message_first && !reconnected {
                     assert!(
                         subscription.next().now_or_never().is_none(),
                         "the reservation must block the Task offer until release"
+                    );
+                }
+                if reconnected {
+                    assert!(
+                        projection
+                            .fenced_delivery_generation(&DeliveryId("delivery:waiting-task".into()))
+                            .is_none()
                     );
                 }
                 resume.send(()).unwrap();

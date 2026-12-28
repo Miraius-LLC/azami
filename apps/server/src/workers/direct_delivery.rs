@@ -1627,7 +1627,7 @@ impl DirectDispatcher {
             .connections
             .send_direct(node, generation, first.placement, offer, expiry)
         {
-            self.release_first_input(node, generation, &delivery, pane, window)
+            self.release_first_input(node, &delivery, pane, window)
                 .await?;
         }
         Ok(())
@@ -1636,7 +1636,6 @@ impl DirectDispatcher {
     async fn release_first_input(
         &self,
         node: &str,
-        generation: &str,
         delivery: &str,
         pane: &str,
         window: &str,
@@ -1644,17 +1643,20 @@ impl DirectDispatcher {
         self.storage
             .release_first_input(delivery, node, window)
             .await?;
-        if let Some(observed) = self
-            .connections
-            .direct_windows(node)
-            .and_then(|mut windows| windows.remove(pane))
+        // The observation may have attached the seat on a replacement connection.
+        if let Some((generation, _)) = self.connections.direct_gate(node)
+            && let Some(observed) = self
+                .connections
+                .direct_windows(node)
+                .and_then(|mut windows| windows.remove(pane))
             && observed.window_id.as_deref() == Some(window)
             && observed.session.is_some()
-            && let Some((origin, digest)) = self.connections.connection_credential(node, generation)
+            && let Some((origin, digest)) =
+                self.connections.connection_credential(node, &generation)
         {
-            self.complete_observed_window(node, generation, pane, &observed, (&origin, &digest))
+            self.complete_observed_window(node, &generation, pane, &observed, (&origin, &digest))
                 .await;
-            self.retry_node(node, generation, None);
+            self.retry_node(node, &generation, None);
         }
         Ok(())
     }
@@ -1879,7 +1881,7 @@ impl DirectDeliveryService for WorkerTransport {
             ) {
                 if request.outcome.as_known() == Some(DirectDeliveryOutcome::NotHandedOff) {
                     self.direct_dispatcher()
-                        .release_first_input(&node, generation, delivery, &pane, window)
+                        .release_first_input(&node, delivery, &pane, window)
                         .await
                         .map_err(team_messages::message_error)?;
                 }
