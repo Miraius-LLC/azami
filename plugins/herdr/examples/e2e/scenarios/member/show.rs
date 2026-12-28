@@ -189,7 +189,12 @@ async fn real_cross_window(
             ))
         })?;
     let old_pane = old.pane.clone();
-    let new_pane = host.workspace_pane(world.root()).await?;
+    let same_pane = std::env::var_os("AZAMI_E2E_RETAIN_TERMINAL").is_some();
+    let new_pane = if same_pane {
+        old_pane.clone()
+    } else {
+        host.workspace_pane(world.root()).await?
+    };
 
     let target = format!("id={}", team.members[0]);
     let message_body = "Message sent before the conversation was resumed.";
@@ -281,22 +286,24 @@ async fn real_cross_window(
             new_pane, team.members[0]
         );
 
-        let mut stale =
-            Window::start(&world, &host, provider, "previous-window", &old_pane).await?;
-        let refused = stale
-            .member
-            .invoke_failure(
-                &["task", "write", task, "-k", "progress"],
-                Some("Old window must not report."),
-            )
-            .await?;
-        if refused["code"] != "member_selection_no_match" {
-            return Err(io::Error::other(format!(
-                "expected the old seat to be refused: {refused}"
-            ))
-            .into());
+        if !same_pane {
+            let mut stale =
+                Window::start(&world, &host, provider, "previous-window", &old_pane).await?;
+            let refused = stale
+                .member
+                .invoke_failure(
+                    &["task", "write", task, "-k", "progress"],
+                    Some("Old window must not report."),
+                )
+                .await?;
+            if refused["code"] != "member_selection_no_match" {
+                return Err(io::Error::other(format!(
+                    "expected the old seat to be refused: {refused}"
+                ))
+                .into());
+            }
+            println!("Old window refused a Report for {task}: {refused}");
         }
-        println!("Old window refused a Report for {task}: {refused}");
 
         resumed
             .invoke(

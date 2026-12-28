@@ -115,13 +115,14 @@ reconciliation. If the seat needs recovery, the coordinator can
 A coordinator can
 [restore their seat from the new window](#restore-the-coordinators-seat).
 
-## Resume Claude Code in another ordinary terminal
+## Resume Claude Code in an ordinary terminal
 
 On macOS and Linux, exit the original Claude Code process, then resume the
-same conversation in another ordinary terminal on the same machine. Once
-the Worker verifies that the original process ended and finds one eligible
-window for the resumed conversation, the existing seat and future Messages
-follow the new window. Check the seat there with `azami member show`.
+same conversation in the same or another ordinary terminal on the same
+registered machine. Once the Worker verifies that the original process
+ended and finds one eligible window for the resumed conversation, the
+existing seat and future Messages follow that conversation. Check the seat
+with `azami member show`.
 
 While the original process is running, the seat stays in its original
 window. If the old terminal closes while the Worker is stopped, automatic

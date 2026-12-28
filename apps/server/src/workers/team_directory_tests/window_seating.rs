@@ -480,6 +480,24 @@ async fn sqlite_window_follow_waits_for_a_unique_conversation() {
 }
 
 #[tokio::test]
+async fn sqlite_window_follow_keeps_the_same_terminal_after_claude_reopens() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        let destination = pane(FOLLOW_OLD, 42, "conversation", true, true);
+        test.view(2, vec![destination.clone(), second(true)]).await;
+        test.stays().await;
+
+        test.view(3, vec![destination.clone()]).await;
+        let moved = test.placement().await;
+        assert_eq!(moved.0, FOLLOW_OLD);
+        assert_ne!(moved.1, test.original.1);
+        test.view(4, vec![destination]).await;
+        assert_eq!(test.placement().await, moved);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_window_follow_waits_for_verified_destination() {
     follow_fixture(async |test| {
         test.view(1, vec![original()]).await;

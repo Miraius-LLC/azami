@@ -922,10 +922,11 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
             return None;
         }
         let next = binding();
-        let different_pane = previous.pane_id != next.pane_id;
+        let changed_binding =
+            previous.pane_id != next.pane_id || previous.session_id != next.session_id;
         let old = std::mem::replace(previous, next);
         *previous_process = Some(process);
-        *ended = different_pane.then(|| Box::new(old));
+        *ended = changed_binding.then(|| Box::new(old));
     }
     ended.clone()
 }

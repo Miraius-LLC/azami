@@ -2008,29 +2008,29 @@ impl WorkerConnections {
                 && !to_native
                 && pane.observation.target_kind
                     == azami_protocol::azami::v1::ObservedTargetKind::Adapter;
-            let unique = (native_pair && &ended.session_id != binding)
-                || !view.panes().any(|candidate| {
-                    let old = &candidate.observation;
-                    let window = old.window_id.as_ref();
-                    let unreadable_source = !native_pair
-                        && !adapter_pair
-                        && !old.can_seat_or_deliver()
-                        && (window == Some(&ended.window_id)
-                            || window.is_none() && old.pane_id == ended.pane_id);
-                    candidate.observation.pane_id != destination.pane_id
-                        && candidate.observation.session.as_ref().is_some_and(|seen| {
-                            &seen.session_id == binding
-                                || !native_pair && same_claude(&seen.session_id)
-                        })
-                        || unreadable_source
-                });
+            let window = pane.observation.window_id.as_deref()?;
+            let same_pane = ended.pane_id == destination.pane_id;
+            let same_window = ended.window_id == window;
+            // A fresh process can continue the same Claude conversation in the same terminal.
+            let continued_terminal =
+                native_pair && same_pane && same_window && &ended.session_id != binding;
+            let moved_window = !same_pane && !same_window;
+            let unique = !view.panes().any(|candidate| {
+                let old = &candidate.observation;
+                let window = old.window_id.as_ref();
+                let unreadable_source = !native_pair
+                    && !adapter_pair
+                    && !old.can_seat_or_deliver()
+                    && (window == Some(&ended.window_id)
+                        || window.is_none() && old.pane_id == ended.pane_id);
+                candidate.observation.pane_id != destination.pane_id
+                    && candidate.observation.session.as_ref().is_some_and(|seen| {
+                        &seen.session_id == binding || same_claude(&seen.session_id)
+                    })
+                    || unreadable_source
+            });
             (session.window_rebind_verified
-                && ended.pane_id != destination.pane_id
-                && pane
-                    .observation
-                    .window_id
-                    .as_deref()
-                    .is_some_and(|window| window != ended.window_id)
+                && (continued_terminal || moved_window)
                 && same_conversation
                 && unique)
                 .then(|| SeatBinding {

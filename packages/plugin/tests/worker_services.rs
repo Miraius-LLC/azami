@@ -177,6 +177,53 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
         window_id: id.into(),
     };
 
+    let native_window = |start: NonZeroU64| EndedWindow {
+        session_id: format!("claude:tty:{pid}:{start}:conversation"),
+        ..window("same")
+    };
+    let mut same_terminal = std::collections::HashMap::new();
+    follow_window(
+        &mut same_terminal,
+        "conversation",
+        ended,
+        || native_window(ended.1),
+        true,
+        uid,
+    );
+    assert_eq!(
+        follow_window(
+            &mut same_terminal,
+            "conversation",
+            live,
+            || native_window(live.1),
+            true,
+            uid,
+        ),
+        Some(Box::new(native_window(ended.1)))
+    );
+
+    let mut still_live = std::collections::HashMap::new();
+    follow_window(
+        &mut still_live,
+        "conversation",
+        live,
+        || native_window(live.1),
+        true,
+        uid,
+    );
+    assert_eq!(
+        follow_window(
+            &mut still_live,
+            "conversation",
+            ended,
+            || native_window(ended.1),
+            true,
+            uid,
+        ),
+        None,
+        "a second process in the same terminal cannot displace a live predecessor",
+    );
+
     let mut running = std::collections::HashMap::new();
     let mut closed = std::collections::HashMap::new();
     let advance = |history: &mut std::collections::HashMap<&'static str, WindowFollow>,
