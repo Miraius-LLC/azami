@@ -13,6 +13,7 @@ use connectrpc::codec::{decode_proto, encode_proto};
 mod delivery_recovery;
 mod derived_team;
 mod direct_delivery;
+mod observe_reply;
 mod window_seating;
 
 struct Fixture {
