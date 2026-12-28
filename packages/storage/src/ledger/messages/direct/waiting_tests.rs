@@ -94,6 +94,54 @@ async fn waiting_rows(tx: &mut LedgerWriteTx, sql: &str, pane: Option<&str>) -> 
 }
 
 #[tokio::test]
+async fn sqlite_waiting_ignores_historical_task_input_expiry_notices() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    waiting_ignores_historical_task_input_expiry_notices(
+        Storage::connect(database.url()).await.unwrap(),
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_waiting_ignores_historical_task_input_expiry_notices() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    waiting_ignores_historical_task_input_expiry_notices(
+        Storage::connect(database.url()).await.unwrap(),
+        true,
+    )
+    .await;
+}
+
+async fn waiting_ignores_historical_task_input_expiry_notices(storage: Storage, postgres: bool) {
+    const EXPIRED: &str = "non-delivery:delivery:expired-task";
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
+    execute!(&mut tx, |conn| sqlx::raw_sql(
+        "INSERT INTO azami_ledger_events
+             (event_id, run_id, event_type, schema_version, occurred_at, causation_id, transition)
+         VALUES ('expired-input-unknown:delivery:expired-task', 'run:waiting-fixture',
+                 'delivery_input_abandoned', 2, 15, 'delivery-input:delivery:expired-task', '{}');
+         INSERT INTO azami_direct_deliveries
+             (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
+         SELECT 'non-delivery:delivery:expired-task', 'non_delivery', run_id, 'first',
+                sequence, 'Input unconfirmed'
+         FROM azami_ledger_events
+         WHERE event_id = 'expired-input-unknown:delivery:expired-task';"
+    )
+    .execute(conn))
+    .unwrap();
+
+    let rows = waiting_rows(&mut tx, &waiting_statement(postgres), Some("pane-1")).await;
+    assert!(rows.iter().any(|row| row.delivery_id == TASK_NOTICE));
+    assert!(
+        rows.iter().all(|row| row.delivery_id != EXPIRED),
+        "the historical Task input expiry notice was selected"
+    );
+    tx.finish(Ok(())).await.unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_direct_offer_uses_verified_window_kind() {
     let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     direct_offer_uses_verified_window_kind(Storage::connect(database.url()).await.unwrap()).await;
