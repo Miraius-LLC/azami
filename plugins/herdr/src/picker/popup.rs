@@ -619,9 +619,11 @@ impl<B: Backend> Popup<B> {
         let node = self.pane_data.node.as_deref();
         let previous = std::mem::take(&mut self.panes);
         let focused = previous.get(self.draft.focus);
+        // Keep preview rows in place while their seat bindings are still being read.
         let fallback = self
             .team
             .as_ref()
+            .filter(|_| self.pane_data.verified || !self.loading())
             .and_then(|team| team.status.members.as_ref())
             .into_iter()
             .flatten()

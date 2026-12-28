@@ -28,6 +28,7 @@ pub(super) enum Scenario {
     ClosureLost,
     RemovalLost,
     StaleRemoval { split_additions: bool },
+    InitialSeatFocus,
     CustomRole,
     NameOnly(&'static str),
     ShortReview,
@@ -436,7 +437,7 @@ fn wait_for_selectable_window(popup: &mut Popup) {
     });
 }
 
-fn open_two_seated(fixture: &ServerFixture, socket: &Path) -> Popup {
+fn create_two_seated(fixture: &ServerFixture, socket: &Path) {
     let mut popup = Popup::open(fixture, socket, "en");
     wait_for_selectable_window(&mut popup);
     popup.press(b"nexchange\r");
@@ -445,12 +446,81 @@ fn open_two_seated(fixture: &ServerFixture, socket: &Path) -> Popup {
     tokio::task::block_in_place(|| popup.frame("Review initial seating"));
     popup.press(b"\r");
     tokio::task::block_in_place(|| popup.frame("Team created"));
-    drop(popup);
+}
 
+fn open_two_seated(fixture: &ServerFixture, socket: &Path) -> Popup {
+    create_two_seated(fixture, socket);
     let mut popup = Popup::open(fixture, socket, "en");
     tokio::task::block_in_place(|| popup.frame("space role"));
     focus_next(&mut popup, "verify desk");
     popup
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_keeps_window_focus_when_seats_arrive_before_verified_windows() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-initial-seat-focus"),
+        Some(Scenario::InitialSeatFocus),
+    )
+    .await;
+}
+
+pub(super) fn exercise_initial_seat_focus(fixture: &ServerFixture, socket: &Path) {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+
+    create_two_seated(fixture, socket);
+    let stub = fixture.directory.0.join("git-gate");
+    std::fs::create_dir(&stub).unwrap();
+    let gate = stub.join("git.gate");
+    mkfifoat(CWD, &gate, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut release = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(gate)
+        .unwrap();
+    crate::executable_fixture::write_executable(
+        stub.join("git"),
+        "#!/bin/sh\nIFS= read -r ready < \"$0.gate\" || exit 1\nPATH=${PATH#*:}\nexport PATH\nexec git \"$@\"\n",
+        0o700,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(stub).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut popup = Popup::open_with_host(fixture, socket, socket, "en", path);
+    let focused = |frame: &str, name: &str| {
+        frame
+            .lines()
+            .any(|row| row.contains('❯') && row.contains(name))
+    };
+    tokio::task::block_in_place(|| {
+        let initial = popup.wait_for_frame(
+            "seats before verified windows",
+            Duration::from_secs(5),
+            |frame| {
+                frame.contains("Team exchange")
+                    && frame.contains("★ Coordinator")
+                    && frame.contains("Reading windows")
+                    // A duplicated preview and seat list can precede the local Node read.
+                    && (!frame.contains("Seats in other places") || !frame.contains("lead desk"))
+            },
+        );
+        popup.press(b"\x1b[B");
+        let early = popup.wait_for_frame("a moved focus", Duration::from_secs(5), |frame| {
+            frame.contains("Reading windows")
+                && (focused(frame, "verify desk") || focused(frame, "test desk"))
+        });
+        release.write_all(b"ready\n").unwrap();
+        let settled = popup.frame("7 windows");
+        assert!(
+            focused(&initial, "lead desk") && focused(&early, "verify desk"),
+            "focus before Down:\n{initial}\nfocus after Down:\n{early}"
+        );
+        assert!(
+            focused(&settled, "verify desk"),
+            "focus after reading:\n{settled}"
+        );
+    });
 }
 
 pub(super) async fn exercise_stale_removal(

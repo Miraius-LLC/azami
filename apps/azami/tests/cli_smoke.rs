@@ -5076,6 +5076,9 @@ mod worker_connection {
                     )
                     .await;
                 }
+                picker::Scenario::InitialSeatFocus => {
+                    picker::exercise_initial_seat_focus(&fixture, &socket);
+                }
                 picker::Scenario::CustomRole => {
                     picker::exercise_custom_role(&fixture, &socket).await;
                 }
