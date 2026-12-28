@@ -1172,6 +1172,8 @@ impl DeliveryChild {
 
     fn detach(&mut self, receipts: &ReceiptHost) {
         self.receipt = None;
+        // A lookup that started on the wire must finish before the next frame.
+        drop(self.link.lookup.take_if(|(_, frame)| frame.position() == 0));
         self.reconnects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1393,13 +1395,7 @@ async fn replace_child(
     if readiness != InstallResult::Activated {
         return Ok(readiness);
     }
-    committed.save(plan, "complete")?;
-    *recovery = None;
-    context
-        .status
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .recovery_pending = false;
+    context.complete_recovery(recovery)?;
     Ok(InstallResult::Activated)
 }
 
@@ -1456,6 +1452,43 @@ struct Activation<'a> {
 }
 
 impl Activation<'_> {
+    fn complete_recovery(&self, recovery: &mut Option<Recovery>) -> io::Result<()> {
+        if let Some(pending) = recovery.as_ref() {
+            pending.save(self.plan, "complete")?;
+            *recovery = None;
+            self.status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .recovery_pending = false;
+        }
+        Ok(())
+    }
+
+    fn observe_open(
+        &self,
+        child: &mut DeliveryChild,
+        message: FromChild,
+        recovery: &mut Option<Recovery>,
+    ) {
+        match child.finish_open(self, message) {
+            Ok(OpenOutcome::Opened) => {
+                if let Err(error) = self.complete_recovery(recovery) {
+                    emit(
+                        Priority::Important,
+                        format_args!(
+                            "Managed Worker activation completion could not be saved: {error}"
+                        ),
+                    );
+                }
+            }
+            Ok(OpenOutcome::Interrupted) => {}
+            Err(error) => emit(
+                Priority::Important,
+                format_args!("Managed Worker delivery admission could not be verified: {error}"),
+            ),
+        }
+    }
+
     fn mark_stopping(&self) {
         self.status
             .lock()
@@ -1584,6 +1617,7 @@ async fn activate(
             _ => InstallResult::ReplacementWaiting,
         });
     }
+    context.complete_recovery(recovery)?;
     if request.target == current.fingerprint {
         return Ok(if current.opened {
             InstallResult::Unchanged
@@ -2155,19 +2189,7 @@ async fn serve_host(
                             }
                         }
                         Some(message @ (FromChild::Opened { .. } | FromChild::OpenInterrupted { .. })) => {
-                            match current.finish_open(activation, message) {
-                                Ok(OpenOutcome::Opened) => {
-                                    if let Some(pending) = recovery.take() {
-                                        pending.save(activation.plan, "complete")?;
-                                        activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recovery_pending = false;
-                                    }
-                                }
-                                Ok(OpenOutcome::Interrupted) => {}
-                                Err(error) => emit(
-                                    Priority::Important,
-                                    format_args!("Managed Worker delivery admission could not be verified: {error}"),
-                                ),
-                            }
+                            activation.observe_open(current, message, &mut recovery);
                         }
                         Some(_) => {}
                         None => {

@@ -501,6 +501,154 @@ async fn a_blocked_lookup_does_not_hold_up_reconnect_or_stop() {
 }
 
 #[tokio::test]
+async fn reconnect_open_retires_an_unwritten_lookup_and_finishes_a_partial_frame() {
+    use azami_protocol::{
+        WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+        azami::v1::WorkerHeartbeatResponse,
+    };
+    use tokio::sync::Notify;
+
+    let (heartbeat_arrived, mut arrival) = mpsc::channel(1);
+    let release = Arc::new(Notify::new());
+    let app = axum::Router::new()
+        .route(
+            "/azami.v1.HandshakeService/Handshake",
+            axum::routing::post(|| async {
+                admission_race::handshake(
+                    0,
+                    &[
+                        WORKER_CONNECTION_CAPABILITY,
+                        WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                    ],
+                )
+            }),
+        )
+        .route(
+            "/azami.v1.WorkerService/WorkerHeartbeat",
+            axum::routing::post({
+                let release = Arc::clone(&release);
+                move || {
+                    let release = Arc::clone(&release);
+                    let heartbeat_arrived = heartbeat_arrived.clone();
+                    async move {
+                        heartbeat_arrived.send(()).await.unwrap();
+                        release.notified().await;
+                        let reply =
+                            connectrpc::codec::encode_proto(&WorkerHeartbeatResponse::default())
+                                .unwrap();
+                        admission_race::response("application/proto", axum::body::Body::from(reply))
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = Client::new(
+        &origin,
+        2_000,
+        azami_client::Credential::Worker("fixture-token".into()),
+    )
+    .unwrap();
+    for written in [0, 2] {
+        let fixture = Fixture::for_origin(&origin);
+        let worker = client.connect_worker(Default::default()).await.unwrap();
+        let activation = fixture.activation();
+        let (mut child, mut peer) = fixture.child();
+        let (size, bytes) = encode_frame(&ToChild::ResolveTargets {
+            attempt: 1,
+            generation: "old-generation".into(),
+            request: target_resolution::Request {
+                sources: vec!["pane".into()],
+            },
+        })
+        .unwrap();
+        let writer = child.link.writer.as_mut().unwrap();
+        writer.write_all(&size[..written]).await.unwrap();
+        writer.writable().await.unwrap();
+        let mut frame = io::Cursor::new([size.as_slice(), bytes.as_slice()].concat());
+        frame.set_position(written as u64);
+        child.link.lookup = Some((Instant::now() + target_resolution::BUDGET, frame));
+
+        send(
+            &mut peer,
+            &FromChild::Ready {
+                origin: fixture.origin.clone(),
+                node: worker.node_id().into(),
+                generation: worker.generation().into(),
+                retirement_ready: false,
+                adapter: None,
+            },
+        )
+        .await
+        .unwrap();
+        // Put Ready at the head of the supervisor's receive path before it
+        // can poll the pending writer. The peer holds heartbeat confirmation.
+        child.deferred_ready = Some(child.link.next(START_BUDGET).await.unwrap());
+        let mut child = Some(child);
+        let (_install, mut requests) = mpsc::channel(1);
+        let (_seat, mut seats) = mpsc::channel(1);
+        let (_hint, mut hints) = mpsc::channel(1);
+        let mut targets = TargetLookups::new().1;
+        let mut supervise = std::pin::pin!(serve_host(
+            &mut requests,
+            &mut seats,
+            &mut targets,
+            &mut hints,
+            &mut child,
+            &activation,
+        ));
+        assert!(futures_util::poll!(&mut supervise).is_pending());
+
+        if written > 0 {
+            assert!(matches!(
+                recv::<ToChild>(&mut peer).await.unwrap(),
+                ToChild::ResolveTargets { generation, .. } if generation == "old-generation"
+            ));
+        }
+        assert!(matches!(
+            recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Open { generation } if generation == worker.generation()
+        ));
+        let mut heartbeat = std::pin::pin!(worker.heartbeat());
+        tokio::select! {
+            signal = arrival.recv() => assert_eq!(signal, Some(())),
+            result = &mut heartbeat => panic!("opening heartbeat finished before its release: {result:?}"),
+        }
+        use rustix::net::{RecvFlags, recv as peek};
+        assert_eq!(
+            peek(&peer, &mut [0_u8; 1], RecvFlags::PEEK | RecvFlags::DONTWAIT),
+            Err(rustix::io::Errno::AGAIN),
+            "an obsolete lookup reached the child while its opening heartbeat was pending"
+        );
+        release.notify_one();
+        heartbeat.await.unwrap();
+        let confirm = async {
+            send(
+                &mut peer,
+                &FromChild::Opened {
+                    generation: worker.generation().into(),
+                },
+            )
+            .await
+            .unwrap();
+            while fixture.status.lock().unwrap().admission.snapshot().state != AdmissionState::Open
+            {
+                tokio::task::yield_now().await;
+            }
+            fixture.stop.send_replace(true);
+        };
+        let (result, ()) = timeout(Duration::from_secs(2), async {
+            tokio::join!(supervise, confirm)
+        })
+        .await
+        .expect("the next generation did not open");
+        result.unwrap();
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn control_finishes_a_partially_written_lookup_before_sending_its_frame() {
     let (stream, mut peer) = UnixStream::pair().unwrap();
     let mut link = Link::<FromChild>::new(stream);
@@ -1715,6 +1863,85 @@ async fn pending_receipt_reports_a_confirmed_release_without_replacing_the_child
     assert!(recovery.is_none());
 }
 
+#[tokio::test]
+async fn late_open_keeps_forwarding_receipts_when_completion_cannot_be_saved() {
+    let fixture = Fixture::new();
+    let activation = fixture.activation();
+    let (mut child, mut peer) = fixture.child();
+    let pid = child.process.id();
+    let mut recovery = Some(Recovery {
+        transition: "transition".into(),
+        target: child.fingerprint.clone(),
+        old: child.identity.clone().unwrap(),
+    });
+    {
+        let mut status = fixture.status.lock().unwrap();
+        status.attach(&child);
+        status.recovery_pending = true;
+    }
+    let record = fixture.plan.state.join("activation.json");
+    std::fs::create_dir(&record).unwrap();
+
+    child
+        .begin_open(&activation, late_open_ready(&fixture), true)
+        .await
+        .unwrap();
+    let ToChild::Open { generation } = recv(&mut peer).await.unwrap() else {
+        panic!("replacement did not reach its admission handshake");
+    };
+    activation.observe_open(
+        &mut child,
+        FromChild::Opened {
+            generation: generation.clone(),
+        },
+        &mut recovery,
+    );
+    assert!(child.owns_generation(&generation));
+    assert!(child.process.try_wait().unwrap().is_none());
+    assert!(recovery.is_some());
+    {
+        let status = fixture
+            .status
+            .lock()
+            .unwrap()
+            .snapshot(&fixture.intake_fault);
+        assert!(status.delivery_ready && status.recovery_pending);
+    }
+
+    fixture.save_receipt().await;
+    assert!(child.start_receipt(&activation).await.unwrap().is_some());
+    assert!(matches!(
+        recv::<ToChild>(&mut peer).await.unwrap(),
+        ToChild::Receipt { generation: forwarded, .. } if forwarded == generation
+    ));
+
+    std::fs::remove_dir(&record).unwrap();
+    let request = Install {
+        version: HOST_VERSION,
+        host_pid: std::process::id(),
+        target: child.fingerprint.clone(),
+        inspect: false,
+    };
+    let (installer, _client) = UnixStream::pair().unwrap();
+    let mut child = Some(child);
+    assert_eq!(
+        activate(request, &installer, &mut child, &mut recovery, &activation)
+            .await
+            .unwrap(),
+        InstallResult::Unchanged
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    assert_eq!(saved["phase"], "complete");
+    assert!(recovery.is_none());
+    let status = fixture
+        .status
+        .lock()
+        .unwrap()
+        .snapshot(&fixture.intake_fault);
+    assert_eq!(status.delivery_pid, pid);
+    assert!(status.delivery_ready && !status.recovery_pending);
+}
+
 #[tokio::test(start_paused = true)]
 async fn replacement_admission_waits_without_opening_on_missing_confirmation() {
     let fixture = Fixture::new();
@@ -2396,14 +2623,14 @@ mod admission_race {
         }
     }
 
-    fn response(content_type: &str, body: Body) -> Response<Body> {
+    pub(super) fn response(content_type: &str, body: Body) -> Response<Body> {
         Response::builder()
             .header(header::CONTENT_TYPE, content_type)
             .body(body)
             .unwrap()
     }
 
-    fn handshake(generation: usize, capabilities: &[&str]) -> Response<Body> {
+    pub(super) fn handshake(generation: usize, capabilities: &[&str]) -> Response<Body> {
         let body = connectrpc::codec::encode_proto(&HandshakeResponse {
             peer: PeerCompatibility {
                 version: 1,
