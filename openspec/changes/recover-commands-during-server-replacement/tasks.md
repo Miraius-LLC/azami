@@ -9,7 +9,7 @@ After Stage 1 review, implement and verify it independently of Stage 2.
 - [x] 1.3 Use existing create/write reconcile-only paths and remove blind Report retries on generic unavailability. Verify lost reply after COMMIT, matching and conflicting intent, pre-execution failure, and a lookup miss while the original write can still commit.
 - [x] 1.4 Test deadline expiry, cancel, silent short requests, exactly one interactive stderr notice for a response pending longer than one second, silence while only waiting for a Result, and one final JSON diagnostic.
 - [x] 1.5 Verify that the local hook durably acknowledges a Receipt during Server loss and that reconnect, snapshot and seat re-verification lead to one Ledger Receipt without duplicate input. Keep the existing long-outage backoff and new-generation input gate.
-- [ ] 1.6 Preregister and execute the Stage 1 acceptance matrix on disposable PostgreSQL 19/SCRAM. Require zero failed commands, duplicate or missing effects, and manual recovery in routine local HTTP and remote TLS swaps. Record negative tests separately and run strict OpenSpec validation and the workspace check.
+- [ ] 1.6 Preregister and execute the Stage 1 acceptance matrix on disposable PostgreSQL 19/SCRAM. Run at least five same-build Server swaps on local HTTP and five on remote verified HTTPS. Require zero failed commands, duplicate or missing effects, and manual recovery in the routine swaps. Record negative tests separately and run strict OpenSpec validation and the workspace check.
 
 See the [acceptance inventory](../../../docs/reviews/v0-0-3-acceptance-evidence.md#remaining-rows-for-v003)
 for the recorded Receipt, permit, and swap evidence and the remaining matrix checks.
