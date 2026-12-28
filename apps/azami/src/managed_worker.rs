@@ -654,6 +654,7 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
         Err(error)
     }
 
+    #[cfg(test)]
     async fn next(&mut self, limit: Duration) -> Result<In, Error> {
         timeout(limit, self.incoming.recv())
             .await
@@ -861,6 +862,8 @@ struct DeliveryChild {
     build: String,
     selected_image: Option<ImageStamp>,
     opened: bool,
+    opening: bool,
+    deferred_ready: Option<FromChild>,
     admission: AdmissionStatus,
     instance: String,
     fingerprint: String,
@@ -1035,6 +1038,8 @@ async fn spawn_child(
         build,
         selected_image: image.selected_image,
         opened: false,
+        opening: false,
+        deferred_ready: None,
         admission,
         instance: token,
         fingerprint: selected.to_owned(),
@@ -1049,14 +1054,17 @@ enum OpenOutcome {
 }
 
 impl DeliveryChild {
-    async fn ready(
+    async fn begin_open(
         &mut self,
         context: &Activation<'_>,
         message: FromChild,
         replacing: bool,
-    ) -> Result<OpenOutcome, Error> {
+    ) -> Result<(), Error> {
         if self.committing.is_some() || *context.stop.borrow() {
             return Err(Error::Refused);
+        }
+        if self.opening {
+            return Err(self.reject_open(context.receipts));
         }
         let (receipts, origin) = (context.receipts, context.origin);
         let FromChild::Ready {
@@ -1093,57 +1101,42 @@ impl DeliveryChild {
             return Err(error.into());
         }
         self.identity = Some(identity);
+        self.adapter = adapter;
+        self.opening = true;
         self.admission.record(AdmissionState::AwaitingConfirmation);
-        if let Err(error) = self
-            .link
-            .send(&ToChild::Open {
-                generation: generation.clone(),
-            })
-            .await
-        {
+        if let Err(error) = self.link.send(&ToChild::Open { generation }).await {
             self.detach(receipts);
             self.admission.record(AdmissionState::OpenNotSent);
             return Err(error);
         }
-        let outcome = timeout(START_BUDGET, async {
-            loop {
-                match self.link.incoming.recv().await {
-                    Some(FromChild::Opened {
-                        generation: verified,
-                    }) if verified == generation => break Ok(OpenOutcome::Opened),
-                    Some(FromChild::OpenInterrupted {
-                        generation: interrupted,
-                    }) if interrupted == generation => break Ok(OpenOutcome::Interrupted),
-                    // A reply for the retired forwarding epoch can have been
-                    // queued ahead of the open acknowledgement.
-                    Some(FromChild::Receipt {
-                        generation: stale, ..
-                    }) if stale != generation => {}
-                    _ => break Err(Error::Protocol),
-                }
-            }
-        })
-        .await;
-        match outcome {
-            Ok(Ok(OpenOutcome::Opened)) => {}
-            Ok(Ok(OpenOutcome::Interrupted)) => {
-                self.detach(receipts);
-                self.admission.record(AdmissionState::ChildDisconnected);
-                return Ok(OpenOutcome::Interrupted);
-            }
-            Ok(Err(error)) => {
-                self.detach(receipts);
-                self.admission.record(AdmissionState::ConfirmationFailed);
-                return Err(error);
-            }
-            Err(_) => {
-                self.detach(receipts);
-                self.admission.record(AdmissionState::ConfirmationTimedOut);
-                return Err(Error::Timeout);
-            }
+        Ok(())
+    }
+
+    fn finish_open(
+        &mut self,
+        context: &Activation<'_>,
+        message: FromChild,
+    ) -> Result<OpenOutcome, Error> {
+        let (generation, outcome) = match message {
+            FromChild::Opened { generation } => (generation, OpenOutcome::Opened),
+            FromChild::OpenInterrupted { generation } => (generation, OpenOutcome::Interrupted),
+            _ => return Err(self.reject_open(context.receipts)),
+        };
+        if !self.opening
+            || self
+                .identity
+                .as_ref()
+                .is_none_or(|identity| identity.generation != generation)
+        {
+            return Err(self.reject_open(context.receipts));
+        }
+        self.opening = false;
+        if outcome == OpenOutcome::Interrupted {
+            self.detach(context.receipts);
+            self.admission.record(AdmissionState::ChildDisconnected);
+            return Ok(outcome);
         }
         self.opened = true;
-        self.adapter = adapter;
         let mut status = context
             .status
             .lock()
@@ -1152,7 +1145,16 @@ impl DeliveryChild {
             status.adapter = self.adapter.clone();
         }
         self.admission.record(AdmissionState::Open);
-        Ok(OpenOutcome::Opened)
+        Ok(outcome)
+    }
+
+    fn reject_open(&mut self, receipts: &ReceiptHost) -> Error {
+        self.link.writer = None;
+        self.link.lookup = None;
+        self.link.reader.abort();
+        self.detach(receipts);
+        self.admission.record(AdmissionState::ConfirmationFailed);
+        Error::Protocol
     }
 
     async fn decline_open(&mut self, generation: String) {
@@ -1176,6 +1178,7 @@ impl DeliveryChild {
             .clear();
 
         self.opened = false;
+        self.opening = false;
         self.adapter = None;
         if let Some(identity) = self.identity.take() {
             receipts.detach(&identity);
@@ -1186,6 +1189,7 @@ impl DeliveryChild {
         self.detach(receipts);
         self.admission.update(|previous| match previous {
             AdmissionState::Open
+            | AdmissionState::AwaitingConfirmation
             | AdmissionState::AwaitingChild
             | AdmissionState::Connecting
             | AdmissionState::PreparingObservations => AdmissionState::ChildDisconnected,
@@ -1296,32 +1300,31 @@ fn publish_record(plan: &HostPlan, pending: tempfile::NamedTempFile) -> io::Resu
     std::fs::File::open(&plan.state)?.sync_all()
 }
 
-async fn forward_one(
-    child: &mut DeliveryChild,
-    context: &Activation<'_>,
-    replacing: bool,
-) -> Result<bool, Error> {
+async fn forward_one(child: &mut DeliveryChild, context: &Activation<'_>) -> Result<bool, Error> {
     let Some(deadline) = child.start_receipt(context).await? else {
         return Ok(false);
     };
-    match tokio::time::timeout_at(deadline, async {
-        loop {
-            match child.link.incoming.recv().await {
-                Some(message @ FromChild::Receipt { .. }) => {
-                    if let Some(settled) = child.settle_receipt(context.receipts, message)? {
-                        return Ok(settled);
+    match tokio::select! {
+        biased;
+        () = stopping(&context.stop) => return Err(Error::Stopping),
+        result = tokio::time::timeout_at(deadline, async {
+            loop {
+                match child.link.incoming.recv().await {
+                    Some(message @ FromChild::Receipt { .. }) => {
+                        if let Some(settled) = child.settle_receipt(context.receipts, message)? {
+                            return Ok(settled);
+                        }
                     }
+                    Some(ready @ FromChild::Ready { .. }) => {
+                        // The ordinary receive loop owns opening this generation.
+                        child.deferred_ready = Some(ready);
+                        return Ok(false);
+                    }
+                    _ => return Err(Error::Protocol),
                 }
-                Some(ready @ FromChild::Ready { .. }) => {
-                    child.ready(context, ready, replacing).await?;
-                    return Ok(false);
-                }
-                _ => return Err(Error::Protocol),
             }
-        }
-    })
-    .await
-    {
+        }) => result,
+    } {
         Ok(result) => result,
         Err(_) => {
             child.expire_receipt(context.receipts)?;
@@ -1404,20 +1407,41 @@ async fn await_replacement_ready(
     next: &mut DeliveryChild,
     context: &Activation<'_>,
 ) -> Result<InstallResult, Error> {
-    let message = tokio::select! {
-        biased;
-        () = stopping(&context.stop) => return Err(Error::Stopping),
-        message = next.link.next(START_BUDGET) => match message {
-            Ok(message) => message,
-            Err(Error::Timeout) => return Ok(InstallResult::ReplacementWaiting),
-            Err(error) => return Err(error),
-        },
-    };
-    match next.ready(context, message, true).await {
-        Ok(OpenOutcome::Opened) => Ok(InstallResult::Activated),
-        Ok(OpenOutcome::Interrupted) => Ok(InstallResult::ReplacementWaiting),
-        Err(Error::ReplacementUnsupported) => Ok(InstallResult::ReplacementUnsupported),
-        Err(error) => Err(error),
+    let deadline = Instant::now() + START_BUDGET;
+    loop {
+        // This deadline bounds the installer reply. The host continues to
+        // own the generation until the child answers or its link closes.
+        let message = tokio::select! {
+            biased;
+            () = stopping(&context.stop) => return Err(Error::Stopping),
+            result = tokio::time::timeout_at(deadline, next.link.incoming.recv()) => match result {
+                Ok(Some(message)) => message,
+                Ok(None) => {
+                    next.disconnect(context.receipts);
+                    return Err(Error::Protocol);
+                }
+                Err(_) => return Ok(InstallResult::ReplacementWaiting),
+            },
+        };
+        match message {
+            ready @ FromChild::Ready { .. } => match next.begin_open(context, ready, true).await {
+                Ok(()) => {}
+                Err(Error::ReplacementUnsupported) => {
+                    return Ok(InstallResult::ReplacementUnsupported);
+                }
+                Err(error) => return Err(error),
+            },
+            reply @ (FromChild::Opened { .. } | FromChild::OpenInterrupted { .. }) => {
+                return Ok(match next.finish_open(context, reply)? {
+                    OpenOutcome::Opened => InstallResult::Activated,
+                    OpenOutcome::Interrupted => InstallResult::ReplacementWaiting,
+                });
+            }
+            message @ FromChild::Receipt { .. } => {
+                next.settle_receipt(context.receipts, message)?;
+            }
+            _ => return Err(next.reject_open(context.receipts)),
+        }
     }
 }
 
@@ -1567,6 +1591,9 @@ async fn activate(
             InstallResult::ChildUnavailable
         });
     }
+    if !current.opened || current.deferred_ready.is_some() {
+        return Ok(InstallResult::Busy);
+    }
     if intake_fault.load(Ordering::Acquire) || receipts.check_intake().is_err() {
         return Ok(InstallResult::Busy);
     }
@@ -1609,6 +1636,10 @@ async fn activate(
                 match next_activation_message(current, receipts).await? {
                     FromChild::Prepared { transition: id, ok, refusal } if id == transition => break Ok((ok, refusal)),
                     FromChild::Prepared { .. } => {}
+                    ready @ FromChild::Ready { .. } => {
+                        current.deferred_ready = Some(ready);
+                        break Ok((false, None));
+                    }
                     _ => break Err(Error::Protocol),
                 }
             }
@@ -1633,8 +1664,9 @@ async fn activate(
     };
     // A small bounded flush gives the last accepted delivery a chance to
     // settle before the server proves its reservation fence.
-    let _ = forward_one(current, context, false).await?;
-    if current.identity.as_ref() != Some(&committed.old)
+    let _ = forward_one(current, context).await?;
+    if current.deferred_ready.is_some()
+        || current.identity.as_ref() != Some(&committed.old)
         || intake_fault.load(Ordering::Acquire)
         || receipts.check_intake().is_err()
     {
@@ -2064,12 +2096,15 @@ async fn serve_host(
         let lookup_idle = child
             .as_ref()
             .is_none_or(|current| current.link.lookup.is_none());
+        let ready_deferred = child
+            .as_ref()
+            .is_some_and(|current| current.deferred_ready.is_some());
         let (incoming, lookup_write) = child
             .as_mut()
             .map(|current| {
                 let link = &mut current.link;
                 (
-                    Some(&mut link.incoming),
+                    Some((&mut current.deferred_ready, &mut link.incoming)),
                     link.writer.as_mut().zip(link.lookup.as_mut()),
                 )
             })
@@ -2077,7 +2112,7 @@ async fn serve_host(
         tokio::select! {
             biased;
             () = stopping(&activation.stop) => break,
-            request = requests.recv(), if receipt_deadline.is_none() => {
+            request = requests.recv(), if receipt_deadline.is_none() && !ready_deferred => {
                 let Some((request, mut connection)) = request else { break; };
                 let result = match activate(request, &connection, child, &mut recovery, activation).await {
                     Ok(result) => result,
@@ -2095,7 +2130,10 @@ async fn serve_host(
             }
             message = async {
                 match incoming {
-                    Some(incoming) => incoming.recv().await,
+                    Some((deferred, incoming)) => match deferred.take() {
+                        Some(ready) => Some(ready),
+                        None => incoming.recv().await,
+                    },
                     None => std::future::pending().await,
                 }
             } => {
@@ -2112,7 +2150,12 @@ async fn serve_host(
                             }
                         }
                         Some(message @ FromChild::Ready { .. }) if current.committing.is_none() && current.link.writer.is_some() => {
-                            match current.ready(activation, message, recovery.is_some()).await {
+                            if let Err(error) = current.begin_open(activation, message, recovery.is_some()).await {
+                                emit(Priority::Important, format_args!("Managed Worker delivery admission could not open: {error}"));
+                            }
+                        }
+                        Some(message @ (FromChild::Opened { .. } | FromChild::OpenInterrupted { .. })) => {
+                            match current.finish_open(activation, message) {
                                 Ok(OpenOutcome::Opened) => {
                                     if let Some(pending) = recovery.take() {
                                         pending.save(activation.plan, "complete")?;
@@ -2122,7 +2165,7 @@ async fn serve_host(
                                 Ok(OpenOutcome::Interrupted) => {}
                                 Err(error) => emit(
                                     Priority::Important,
-                                    format_args!("Managed Worker delivery admission could not open: {error}"),
+                                    format_args!("Managed Worker delivery admission could not be verified: {error}"),
                                 ),
                             }
                         }
@@ -2599,9 +2642,19 @@ async fn child_bridge(
                     if connection.generation() != generation {
                         return Err(Error::Protocol);
                     }
-                    if open.send(()).is_err()
-                        || !timeout(START_BUDGET, opened).await.is_ok_and(|result| result.is_ok())
-                    {
+                    let confirmed = if open.send(()).is_ok() {
+                        tokio::select! {
+                            biased;
+                            command = link.incoming.recv() => match command {
+                                Some(ToChild::Stop) | None => return Ok(()),
+                                Some(_) => return Err(Error::Protocol),
+                            },
+                            result = timeout(START_BUDGET, opened) => result.is_ok_and(|reply| reply.is_ok()),
+                        }
+                    } else {
+                        false
+                    };
+                    if !confirmed {
                         link.send(&FromChild::OpenInterrupted { generation }).await?;
                         continue;
                     }

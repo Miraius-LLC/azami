@@ -972,6 +972,8 @@ impl Fixture {
                 instance: identity.instance.clone(),
                 identity: Some(identity),
                 opened: true,
+                opening: false,
+                deferred_ready: None,
                 admission,
                 fingerprint: "previous-build".into(),
                 committing: None,
@@ -1371,7 +1373,7 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
     std::fs::rename(&spool, &held).unwrap();
     let (failed, first_attempt) = external_io_with_paused_time(Duration::from_secs(5), async {
         tokio::join!(
-            forward_one(&mut child, &activation, false),
+            forward_one(&mut child, &activation),
             accept(&mut peer, "hook-turn-started:test-delivery"),
         )
     })
@@ -1383,7 +1385,7 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
 
     let (later, _) = external_io_with_paused_time(Duration::from_secs(5), async {
         tokio::join!(
-            forward_one(&mut child, &activation, false),
+            forward_one(&mut child, &activation),
             accept(&mut peer, "hook-turn-started:later-delivery"),
         )
     })
@@ -1397,7 +1399,7 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
     tokio::time::advance(Duration::from_millis(250)).await;
     let (retried, retry_attempt) = external_io_with_paused_time(Duration::from_secs(5), async {
         tokio::join!(
-            forward_one(&mut child, &activation, false),
+            forward_one(&mut child, &activation),
             accept(&mut peer, "hook-turn-started:test-delivery"),
         )
     })
@@ -1428,7 +1430,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_activation() {
         .await;
     let candidate = &fixture.plan.executable;
     let activation = fixture.activation();
-    let (sent, ()) = tokio::join!(forward_one(&mut current, &activation, false), async {
+    let (sent, ()) = tokio::join!(forward_one(&mut current, &activation), async {
         let frame: serde_json::Value = recv(&mut peer).await.unwrap();
         assert_eq!(frame["receipt"]["command_id"], "hook-turn-started:ordinary");
         assert_eq!(frame["receipt"]["native_session"], "test-session");
@@ -1532,7 +1534,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_activation() {
 
     let (mut replacement, mut peer) = fixture.child();
     for index in 1..LATE_LIMIT {
-        let (sent, ()) = tokio::join!(forward_one(&mut replacement, &activation, false), async {
+        let (sent, ()) = tokio::join!(forward_one(&mut replacement, &activation), async {
             let ToChild::Receipt {
                 attempt,
                 generation,
@@ -1567,11 +1569,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_activation() {
         });
         assert!(sent.unwrap());
     }
-    assert!(
-        !forward_one(&mut replacement, &activation, false)
-            .await
-            .unwrap()
-    );
+    assert!(!forward_one(&mut replacement, &activation).await.unwrap());
 }
 
 struct Provider;
@@ -1641,7 +1639,7 @@ async fn unknown_commit_blocks_reconnecting_old_child_with_a_pending_receipt() {
     .await
     .unwrap();
     let current = child.as_mut().unwrap();
-    assert!(!forward_one(current, &activation, false).await.unwrap());
+    assert!(!forward_one(current, &activation).await.unwrap());
     let ready = current.link.next(Duration::from_secs(1)).await.unwrap();
     assert!(matches!(
         current.ready(&activation, ready, false).await,
@@ -2789,4 +2787,132 @@ mod admission_race {
         bridge.await.unwrap().unwrap();
         server.abort();
     }
+}
+
+impl DeliveryChild {
+    async fn ready(
+        &mut self,
+        context: &Activation<'_>,
+        message: FromChild,
+        replacing: bool,
+    ) -> Result<OpenOutcome, Error> {
+        self.begin_open(context, message, replacing).await?;
+        let reply = self.link.next(START_BUDGET).await?;
+        self.finish_open(context, reply)
+    }
+}
+
+fn late_open_ready(fixture: &Fixture) -> FromChild {
+    FromChild::Ready {
+        adapter: None,
+        origin: fixture.origin.clone(),
+        node: "test-node".into(),
+        generation: "late-generation".into(),
+        retirement_ready: true,
+    }
+}
+
+async fn assert_late_open_is_served(
+    fixture: &Fixture,
+    child: DeliveryChild,
+    peer: &mut UnixStream,
+    expect_open: bool,
+) {
+    let mut child = Some(child);
+    let (_installs, mut requests) = mpsc::channel(1);
+    let (_seat_sender, mut seat) = mpsc::channel(1);
+    let (_hint_sender, mut hints) = mpsc::channel(1);
+    let mut targets = TargetLookups::new().1;
+    let activation = fixture.activation();
+    let (host, ()) = external_io_with_paused_time(Duration::from_secs(3), async {
+        tokio::join!(
+            serve_host(
+                &mut requests,
+                &mut seat,
+                &mut targets,
+                &mut hints,
+                &mut child,
+                &activation
+            ),
+            async {
+                if expect_open {
+                    assert!(matches!(recv::<ToChild>(peer).await.unwrap(),
+                    ToChild::Open { generation } if generation == "late-generation"));
+                }
+                send(
+                    peer,
+                    &FromChild::Opened {
+                        generation: "late-generation".into(),
+                    },
+                )
+                .await
+                .unwrap();
+                while fixture.status.lock().unwrap().admission.snapshot().state
+                    != AdmissionState::Open
+                {
+                    tokio::task::yield_now().await;
+                }
+                fixture.stop.send_replace(true);
+            },
+        )
+    })
+    .await
+    .expect("host did not process Opened");
+    host.unwrap();
+    assert!(child.unwrap().owns_generation("late-generation"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_open_survives_replacement_reply_deadline() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    child.opened = false;
+    let activation = fixture.activation();
+    let (result, ()) = external_io_with_paused_time(Duration::from_secs(3), async {
+        tokio::join!(await_replacement_ready(&mut child, &activation), async {
+            send(&mut peer, &late_open_ready(&fixture)).await.unwrap();
+            assert!(matches!(recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Open { generation } if generation == "late-generation"));
+            tokio::time::advance(START_BUDGET * 2).await;
+        })
+    })
+    .await
+    .expect("Open did not reach the installation deadline");
+    assert_eq!(
+        result.ok(),
+        Some(InstallResult::ReplacementWaiting),
+        "the installer deadline must leave the same Open awaiting its outcome"
+    );
+    assert_late_open_is_served(&fixture, child, &mut peer, false).await;
+}
+
+#[tokio::test]
+async fn late_open_survives_receipt_flush_deadline() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    fixture.save_receipt().await;
+    tokio::time::pause();
+    let activation = fixture.activation();
+    external_io_with_paused_time(Duration::from_secs(3), async {
+    let mut ready_sent = false;
+    let mut flushed = std::pin::pin!(forward_one(&mut child, &activation));
+    tokio::select! {
+        result = &mut flushed => {
+            assert!(ready_sent, "Receipt flush ended before the peer returned Ready");
+            assert!(!result.unwrap());
+        }
+        frame = async {
+            assert!(matches!(recv::<ToChild>(&mut peer).await.unwrap(), ToChild::Receipt { .. }));
+            send(&mut peer, &late_open_ready(&fixture)).await.unwrap();
+            ready_sent = true;
+            recv::<ToChild>(&mut peer).await.unwrap()
+        } => {
+            assert!(matches!(frame, ToChild::Open { .. }));
+            tokio::time::advance(Duration::from_secs(6)).await;
+            assert!(!flushed.await.unwrap());
+            panic!("Receipt flush sent Open, then abandoned it at the Receipt deadline");
+        }
+    }
+    }).await.expect("Receipt flush did not reach the Ready boundary");
+    assert_late_open_is_served(&fixture, child, &mut peer, true).await;
 }
