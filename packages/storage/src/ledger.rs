@@ -105,7 +105,7 @@ struct LedgerTransaction {
     writer: Option<WriterHold>,
     writer_history: Option<writer_history::WriterHistory>,
     committed_histories: writer_history::WriterHistories,
-    replay_slot: Option<Arc<writer_history::ReplaySlot>>,
+    replay_slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 impl LedgerTransaction {
@@ -210,14 +210,9 @@ impl Storage {
         self.begin_ledger_read_with_slot(Some(slot)).await
     }
 
-    async fn begin_ledger_delivery_scan(&self) -> Result<LedgerReadTx, LedgerError> {
-        let slot = self.writer_histories.acquire_scan_replay_slot().await?;
-        self.begin_ledger_read_with_slot(Some(slot)).await
-    }
-
     async fn begin_ledger_read_with_slot(
         &self,
-        replay_slot: Option<Arc<writer_history::ReplaySlot>>,
+        replay_slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<LedgerReadTx, LedgerError> {
         let database = match &self.pool {
             Pool::Sqlite(pool) => {
@@ -2545,7 +2540,7 @@ impl Storage {
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
-        let mut transaction = self.begin_ledger_delivery_scan().await?;
+        let mut transaction = self.begin_ledger_read().await?;
         let result = async {
             // Writers allocate and commit sequences under the same lock.
             // Read the watermark and candidates in one snapshot.
@@ -2608,7 +2603,7 @@ impl Storage {
                 let run = RunId(run);
                 // A Team already cached at this snapshot boundary needs no SQL.
                 let history = self.writer_histories
-                    .snapshot(&mut transaction.0, &run, Some(last_sequence))
+                    .snapshot_in_transaction(&mut transaction.0, &run, Some(last_sequence))
                     .await
                     .and_then(|history| history.ok_or(LedgerError::InvalidEvent));
                 let Some(history) = delivery_scan_result(history, &run, skipped)? else { continue };
@@ -5961,7 +5956,7 @@ async fn restore_delivery_scan_team<'a>(
             let projection = transaction
                 .committed_histories
                 .clone()
-                .snapshot(transaction, run, None)
+                .snapshot_in_transaction(transaction, run, None)
                 .await
                 .and_then(|history| {
                     history

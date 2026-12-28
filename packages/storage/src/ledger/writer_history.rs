@@ -19,13 +19,6 @@ const SMALL_CHUNK: usize = 32;
 pub(crate) struct WriterHistories {
     entries: Arc<Mutex<VecDeque<Arc<TeamHistory>>>>,
     replay_slots: Arc<Semaphore>,
-    scan_slot: Arc<Semaphore>,
-}
-
-/// Scans retain their admission until any started replay has finished.
-pub(super) struct ReplaySlot {
-    _replay: OwnedSemaphorePermit,
-    _scan: Option<OwnedSemaphorePermit>,
 }
 
 impl Default for WriterHistories {
@@ -33,7 +26,6 @@ impl Default for WriterHistories {
         Self {
             entries: Arc::default(),
             replay_slots: Arc::new(Semaphore::new(2)),
-            scan_slot: Arc::new(Semaphore::new(1)),
         }
     }
 }
@@ -243,7 +235,21 @@ impl WriterHistories {
         id: &RunId,
         through: Option<i64>,
     ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
+        if transaction.writer.is_none() && transaction.replay_slot.is_none() {
+            return Err(LedgerError::Read);
+        }
+        self.snapshot_in_transaction(transaction, id, through).await
+    }
+
+    /// Delivery scans reuse committed history without taking a foreground replay permit.
+    pub(super) async fn snapshot_in_transaction(
+        &self,
+        transaction: &mut LedgerTransaction,
+        id: &RunId,
+        through: Option<i64>,
+    ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         let last = through.unwrap_or(i64::MAX);
+
         let read_only = transaction.writer.is_none();
         if let Some(prefix) = self.prefix(id, last) {
             let sequence = prefix.sequence();
@@ -320,8 +326,7 @@ impl WriterHistories {
         let row_count = rows.len();
         let replay = move || replay_snapshot_rows(prefix, rows);
         let outcome = if transaction.writer.is_none() {
-            let slot = transaction.replay_slot.as_ref().ok_or(LedgerError::Read)?;
-            Self::run_blocking_replay(slot.clone(), replay).await?
+            Self::run_blocking_replay(transaction.replay_slot.clone(), replay).await?
         } else {
             // Do not wait for replay capacity while holding the Ledger writer.
             replay()
@@ -334,44 +339,23 @@ impl WriterHistories {
         Ok(history)
     }
 
-    pub(super) async fn acquire_replay_slot(&self) -> Result<Arc<ReplaySlot>, LedgerError> {
-        self.acquire_replay(None).await
-    }
-
-    pub(super) async fn acquire_scan_replay_slot(&self) -> Result<Arc<ReplaySlot>, LedgerError> {
-        // At most one scan can take a replay slot. A waiting scan must
-        // queue here before it can compete with foreground history reads.
-        let scan = self
-            .scan_slot
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| LedgerError::Read)?;
-        self.acquire_replay(Some(scan)).await
-    }
-
-    async fn acquire_replay(
+    pub(super) async fn acquire_replay_slot(
         &self,
-        scan: Option<OwnedSemaphorePermit>,
-    ) -> Result<Arc<ReplaySlot>, LedgerError> {
-        let replay = self
-            .replay_slots
+    ) -> Result<Arc<OwnedSemaphorePermit>, LedgerError> {
+        self.replay_slots
             .clone()
             .acquire_owned()
             .await
-            .map_err(|_| LedgerError::Read)?;
-        Ok(Arc::new(ReplaySlot {
-            _replay: replay,
-            _scan: scan,
-        }))
+            .map(Arc::new)
+            .map_err(|_| LedgerError::Read)
     }
 
     async fn run_blocking_replay<T: Send + 'static>(
-        permit: Arc<ReplaySlot>,
+        permit: Option<Arc<OwnedSemaphorePermit>>,
         replay: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, LedgerError> {
         let job = tokio::task::spawn_blocking(move || {
-            // A started job keeps its permits even after its caller is cancelled.
+            // A started job keeps its permit even after its caller is cancelled.
             let _permit = permit;
             replay()
         });
@@ -618,7 +602,7 @@ mod tests {
         cache: &WriterHistories,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, LedgerError> {
-        WriterHistories::run_blocking_replay(cache.acquire_replay_slot().await?, work).await
+        WriterHistories::run_blocking_replay(Some(cache.acquire_replay_slot().await?), work).await
     }
 
     #[test]
@@ -661,14 +645,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancelling_a_running_scan_replay_keeps_both_slots_until_completion() {
+    async fn cancelling_a_running_replay_keeps_its_slot_until_completion() {
         let cache = one_replay_slot();
         let running_cache = cache.clone();
         let (busy, started) = tokio::sync::oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
         let running = tokio::spawn(async move {
-            let permits = running_cache.acquire_scan_replay_slot().await.unwrap();
-            WriterHistories::run_blocking_replay(permits, move || {
+            replay(&running_cache, move || {
                 busy.send(()).unwrap();
                 blocked.recv().unwrap();
             })
@@ -689,37 +672,14 @@ mod tests {
         assert_waiting(waiting.as_mut()).await;
         drop(waiting);
         assert_eq!(cache.replay_slots.available_permits(), 0);
-        assert_eq!(cache.scan_slot.available_permits(), 0);
 
         release.send(()).unwrap();
-        tokio::time::timeout(TEST_DEADLINE, cache.acquire_scan_replay_slot())
+        tokio::time::timeout(TEST_DEADLINE, replay(&cache, || ()))
             .await
             .unwrap()
             .unwrap();
         assert!(!executed.load(Ordering::Relaxed));
         assert_eq!(cache.replay_slots.available_permits(), 1);
-        assert_eq!(cache.scan_slot.available_permits(), 1);
-    }
-
-    #[tokio::test]
-    async fn cancelling_or_failing_to_acquire_replay_returns_the_scan_slot() {
-        let cache = one_replay_slot();
-        let replay = cache.acquire_replay_slot().await.unwrap();
-        let mut scan = Box::pin(cache.acquire_scan_replay_slot());
-        assert_waiting(scan.as_mut()).await;
-        assert_eq!(cache.scan_slot.available_permits(), 0);
-
-        drop(scan);
-        assert_eq!(cache.scan_slot.available_permits(), 1);
-        drop(replay);
-        assert_eq!(cache.replay_slots.available_permits(), 1);
-
-        cache.replay_slots.close();
-        assert!(matches!(
-            cache.acquire_scan_replay_slot().await,
-            Err(LedgerError::Read)
-        ));
-        assert_eq!(cache.scan_slot.available_permits(), 1);
     }
 
     #[tokio::test]
@@ -762,6 +722,11 @@ mod tests {
         .expect("writer must proceed while the replay slot is busy");
         assert!(cache.prefix(&id, i64::MAX).is_none());
         drop(occupied);
+
+        let mut unreserved = storage.begin_ledger_read().await.unwrap();
+        let missing_permit = cache.snapshot(&mut unreserved.0, &id, None).await;
+        assert!(matches!(missing_permit, Err(LedgerError::Read)));
+        unreserved.finish(Ok(())).await.unwrap();
 
         let mut reader = storage.begin_ledger_history_read().await.unwrap();
         let current = cache.snapshot(&mut reader.0, &id, None).await;
@@ -829,19 +794,6 @@ mod tests {
             assert_waiting(read.as_mut()).await;
             readers.push(read);
         }
-        let mut scan_skips = vec![HashSet::new(); connections as usize];
-        let mut scans = Vec::new();
-        for skipped in &mut scan_skips {
-            let mut scan = Box::pin(storage.deferred_delivery_candidates(
-                "node",
-                "generation",
-                None,
-                0,
-                skipped,
-            ));
-            assert_waiting(scan.as_mut()).await;
-            scans.push(scan);
-        }
         let actor = SeatingActor::Operator {
             operator_id: "operator".into(),
         };
@@ -859,17 +811,14 @@ mod tests {
         ));
         assert_waiting(write.as_mut()).await;
 
-        // History readers and delivery scans must wait for replay slots
-        // before they can compete with the writer for a connection.
+        // Foreground history readers must wait for replay slots before
+        // they can compete with the writer for a connection.
         for transaction in held {
             transaction.finish(Ok(())).await.unwrap();
         }
         let still_waiting = poll_fn(|context| {
             for reader in &mut readers {
                 assert!(reader.as_mut().poll(context).is_pending());
-            }
-            for scan in &mut scans {
-                assert!(scan.as_mut().poll(context).is_pending());
             }
             Poll::<()>::Pending
         });
@@ -884,11 +833,6 @@ mod tests {
         drop(replay_hold);
         for read in readers {
             assert_eq!(read.await.unwrap(), Some(cold.clone()));
-        }
-        for scan in scans {
-            let (cursor, candidates) = scan.await.unwrap();
-            assert_eq!(cursor, 0);
-            assert!(candidates.is_empty());
         }
     }
 
