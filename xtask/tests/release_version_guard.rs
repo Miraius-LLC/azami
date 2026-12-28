@@ -244,7 +244,12 @@ mod unix {
         assert!(preflight.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh"));
         let position = workflow.find(&guard).unwrap();
         assert!(position < workflow.find("host --steps=create").unwrap());
-        assert!(position < workflow.find("gh release create").unwrap());
+        assert!(
+            position
+                < workflow
+                    .find("run: bash .config/release/publish-candidate.sh")
+                    .unwrap()
+        );
         assert!(guard.contains("if: github.event_name == 'push'"));
         assert!(guard.contains("require-release-version"));
         let manifest: toml::Value =

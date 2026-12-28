@@ -5,17 +5,21 @@ const TAG: &str = "v0.0.3-rc.1";
 const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const TAG_SHA: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ZIP: &[u8] = b"fixture candidate bytes";
+const INVOCATION: &str = "https://github.com/Miraius-LLC/azami/actions/runs/1234/attempts/2";
 
 struct Fixture {
     reference: Value,
     tag: Value,
     run: Value,
     jobs: Value,
+    artifacts: Value,
     evidence: Value,
     zip: Vec<u8>,
     sidecar: String,
     allow_download: bool,
     allow_attestation: bool,
+    invocation: &'static str,
+    certified_invocation: &'static str,
 }
 
 impl Fixture {
@@ -47,6 +51,9 @@ impl Fixture {
                 "event": "workflow_dispatch", "conclusion": "success", "status": "completed"
             }),
             jobs: json!({"total_count": jobs.len(), "jobs": jobs}),
+            artifacts: json!({"total_count": 1, "artifacts": [{
+                "name": "windows-candidate-1234-2", "expired": false
+            }]}),
             evidence: json!({
                 "run_id": 1234, "run_attempt": 2, "commit": COMMIT,
                 "version": "0.0.3-rc.1", "sha256": digest
@@ -55,6 +62,8 @@ impl Fixture {
             sidecar: format!("{digest}  {ARCHIVE}\n"),
             allow_download: true,
             allow_attestation: true,
+            invocation: INVOCATION,
+            certified_invocation: INVOCATION,
         }
     }
 
@@ -66,6 +75,9 @@ impl Fixture {
                     Some(endpoint) if endpoint == format!("git/tags/{TAG_SHA}") => &self.tag,
                     Some("actions/runs/1234/attempts/2") => &self.run,
                     Some("actions/runs/1234/attempts/2/jobs?per_page=100") => &self.jobs,
+                    Some("actions/runs/1234/artifacts?name=windows-candidate-1234-2") => {
+                        &self.artifacts
+                    }
                     _ => panic!("unexpected API endpoint: {endpoint}"),
                 };
                 Ok(serde_json::to_vec(value)?)
@@ -105,6 +117,8 @@ impl Fixture {
                 workflow,
                 "--source-digest",
                 COMMIT,
+                "--format",
+                "json",
             ] => {
                 assert_eq!(*workflow, format!("{REPO}/{WORKFLOW}"));
                 assert_eq!(Path::new(path).file_name().unwrap(), ARCHIVE);
@@ -112,7 +126,12 @@ impl Fixture {
                 if !self.allow_attestation {
                     return Err(Error::GitHub("candidate provenance does not match".into()));
                 }
-                Ok(Vec::new())
+                Ok(serde_json::to_vec(&json!([{"verificationResult": {
+                    "signature": {"certificate": {"runInvocationURI": self.certified_invocation}},
+                    "statement": {"predicate": {"runDetails": {
+                        "metadata": {"invocationId": self.invocation}
+                    }}}
+                }}]))?)
             }
             _ => panic!("unexpected gh arguments: {args:?}"),
         }
@@ -222,6 +241,10 @@ fn requires_all_four_successful_jobs_in_the_approved_attempt() {
     let mut fixture = Fixture::new();
     fixture.jobs["jobs"].as_array_mut().unwrap().remove(2);
     fixture.rejected("all three checks");
+
+    let mut fixture = Fixture::new();
+    fixture.jobs["jobs"][2]["conclusion"] = json!("failure");
+    fixture.rejected("candidate job did not succeed");
 }
 
 #[test]
@@ -252,4 +275,35 @@ fn refuses_artifact_identity_byte_checksum_and_provenance_mismatches() {
     let mut fixture = Fixture::new();
     fixture.allow_attestation = false;
     fixture.rejected("candidate provenance does not match");
+}
+
+#[test]
+fn rejects_missing_duplicate_and_expired_attempt_artifacts() {
+    let artifact = json!({"name": "windows-candidate-1234-2", "expired": false});
+    for entries in [
+        vec![],
+        vec![artifact.clone(), artifact],
+        vec![json!({"name": "windows-candidate-1234-2", "expired": true})],
+        vec![json!({"name": "windows-candidate-1234-1", "expired": false})],
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.artifacts = json!({"total_count": entries.len(), "artifacts": entries});
+        fixture.rejected("one retained artifact");
+    }
+}
+
+#[test]
+fn attested_bytes_must_come_from_the_approved_invocation() {
+    for invocation in [
+        "https://github.com/Miraius-LLC/azami/actions/runs/1234/attempts/1",
+        "https://github.com/Miraius-LLC/azami/actions/runs/5678/attempts/2",
+        "",
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.invocation = invocation;
+        fixture.rejected("no verified provenance from the approved run and attempt");
+        let mut fixture = Fixture::new();
+        fixture.certified_invocation = invocation;
+        fixture.rejected("no verified provenance from the approved run and attempt");
+    }
 }

@@ -77,8 +77,9 @@ explicit path instead of `release <version>` (which can create a tag too early).
 
    Review the annotation before pushing the tag. The Release workflow uses
    that exact run and attempt to get the Windows ZIP. It checks the annotated
-   commit, successful checks and package job, recorded version and hashes,
-   and matching provenance before creating a Release. The retained ZIP and
+   commit, all four successful jobs in the same attempt, recorded version
+   and hashes, and the invocation in the verified provenance before creating
+   a Release. Rerun all jobs to qualify a new attempt. The retained ZIP and
    checksum are published alongside the Unix archives. Inspect all three
    archives, checksums and attestations. For an RC, also verify prerelease
    status, unchanged stable latest and unchanged tap, and skipped image
@@ -117,17 +118,18 @@ Do not use `/latest/` URLs or assume an RC image exists.
 
 Preserve the original workflow artifacts, checksums and candidate commit. After
 separate authorization, rerun failed Release jobs using those retained artifacts.
-The RC publisher resolves the public tag commit, verifies prerelease/non-draft
-metadata and compares every already-present asset's API SHA-256 digest before
-uploading only missing files. It never uses `--clobber`. Missing digest evidence,
-API failures, changed metadata or changed bytes stop publication. Use the next RC
-for changed content; never move a tag or delete/recreate its release.
+The publisher resolves the public tag commit, verifies the release's stable
+or RC classification, and compares every already-present asset's API SHA-256
+digest before uploading only missing files. It never uses `--clobber`.
+Missing digest evidence, API failures, changed metadata or changed bytes stop
+publication. Use a new release version for changed content.
 
-A lost create/upload response stops the run. A later approved retry reads public
-state and can complete missing steps or return a verified no-op. Do not blindly
-rerun `gh release create`. If retained artifacts expired, do not assume a rebuild
-is byte-identical: compare all published bytes, or issue the next RC. Uncertain
-or incomplete channels must remain marked partial in the record. Failure to
+A lost create/upload response stops the run. A later approved retry reads release
+state and can complete missing steps or return a verified no-op. A stable draft
+left by a failed upload is published only after every expected asset is verified.
+If retained artifacts expired, compare any rebuilt archives with the published
+bytes before resuming. Uncertain or incomplete channels must remain marked
+partial in the record. Failure to
 check stable latest after uploading also means partial, not a successful release.
 
 ## Promote and recover

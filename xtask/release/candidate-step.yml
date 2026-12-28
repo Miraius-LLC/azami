@@ -1,5 +1,4 @@
-      - name: Publish or resume the immutable candidate
-        if: contains(github.ref_name, '-rc.')
+      - name: Publish or resume the immutable release
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_COMMIT: ${{ github.sha }}

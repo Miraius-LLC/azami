@@ -186,6 +186,24 @@ fn prepare(
     let jobs = gh(&["api", &format!("{attempt_api}/jobs?per_page=100")])?;
     candidate.verify_jobs(&serde_json::from_slice(&jobs)?, commit)?;
 
+    let artifact_name = format!("windows-candidate-{}-{}", candidate.run, candidate.attempt);
+    let artifacts: Value = serde_json::from_slice(&gh(&[
+        "api",
+        &format!(
+            "repos/{REPO}/actions/runs/{}/artifacts?name={artifact_name}",
+            candidate.run
+        ),
+    ])?)?;
+    let entries = artifacts["artifacts"]
+        .as_array()
+        .ok_or(Error::Mismatch("candidate artifact list missing"))?;
+    require(
+        artifacts["total_count"] == 1
+            && entries.len() == 1
+            && entries[0]["name"] == artifact_name
+            && entries[0]["expired"] == false,
+        "expected one retained artifact for the approved run and attempt",
+    )?;
     let download = tempfile::tempdir()?;
     gh(&[
         "run",
@@ -194,12 +212,12 @@ fn prepare(
         "--repo",
         REPO,
         "--name",
-        &format!("windows-candidate-{}-{}", candidate.run, candidate.attempt),
+        &artifact_name,
         "--dir",
         path_text(download.path())?,
     ])?;
     candidate.verify_artifact(download.path(), commit, version)?;
-    gh(&[
+    let attestations: Vec<Value> = serde_json::from_slice(&gh(&[
         "attestation",
         "verify",
         path_text(&download.path().join(ARCHIVE))?,
@@ -209,7 +227,22 @@ fn prepare(
         &format!("{REPO}/{WORKFLOW}"),
         "--source-digest",
         commit,
-    ])?;
+        "--format",
+        "json",
+    ])?)?;
+    let invocation = format!(
+        "https://github.com/{REPO}/actions/runs/{}/attempts/{}",
+        candidate.run, candidate.attempt
+    );
+    require(
+        attestations.iter().any(|attestation| {
+            let result = &attestation["verificationResult"];
+            // Bind the statement's invocation to the issuer-backed certificate claim.
+            result["statement"]["predicate"]["runDetails"]["metadata"]["invocationId"] == invocation
+                && result["signature"]["certificate"]["runInvocationURI"] == invocation
+        }),
+        "no verified provenance from the approved run and attempt",
+    )?;
 
     fs::create_dir(output)?;
     for name in [ARCHIVE, &format!("{ARCHIVE}.sha256")] {
