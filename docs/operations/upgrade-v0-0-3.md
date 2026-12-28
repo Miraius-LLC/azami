@@ -78,6 +78,8 @@ test -f "$ledger_file" && mkdir azami-cutover-backup &&
   sqlite3 "$ledger_file" ".backup 'azami-cutover-backup/ledger.sqlite'"
 ```
 
+Use `pg_dump` and `pg_restore` from the same major version as the server
+(PostgreSQL 19 for this deployment).
 For PostgreSQL, use the deployment's existing authenticated backup
 connection (without putting a password in argv):
 
