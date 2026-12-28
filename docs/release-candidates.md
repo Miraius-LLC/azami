@@ -62,13 +62,27 @@ explicit path instead of `release <version>` (which can create a tag too early).
    The v0.0.3 decision is to distribute the executable unsigned (2026-12-28).
    The candidate workflow checks that status before packaging. Verify the
    retained ZIP's checksum and attestation against the candidate source SHA
-   before using it for local-manifest install and upgrade. The tag workflow
-   still needs the step that verifies and attaches that retained ZIP.
+   before using it for local-manifest install and upgrade. Preserve the run
+   ID, attempt and final ZIP SHA-256 from the approved installation evidence.
 5. Only after successful exact-SHA evidence and explicit publication approval,
-   create the annotated `v0.0.3-rc.1` tag on `release_commit` and push that tag.
-   Inspect Release results, both platform archives/checksums/attestations, GitHub
-   prerelease status, unchanged stable latest and unchanged tap. Image checks and
-   publication must be skipped for this RC. Record actual results, not plan predictions.
+   create the annotated version tag on `release_commit`. For both RC and
+   stable, include these three lines once each in the annotation, replacing
+   the placeholders with the approved values:
+
+   ```text
+   Windows-Candidate-Run: <run ID>
+   Windows-Candidate-Attempt: <attempt number>
+   Windows-Candidate-SHA256: <64 lowercase hex digits>
+   ```
+
+   Review the annotation before pushing the tag. The Release workflow uses
+   that exact run and attempt to get the Windows ZIP. It checks the annotated
+   commit, successful checks and package job, recorded version and hashes,
+   and matching provenance before creating a Release. The retained ZIP and
+   checksum are published alongside the Unix archives. Inspect all three
+   archives, checksums and attestations. For an RC, also verify prerelease
+   status, unchanged stable latest and unchanged tap, and skipped image
+   checks and publication.
 
 The release workflow uses the repository's generated-workflow overlay. Follow
 the [release guide](release.md#development-versions-and-the-publication-guard)

@@ -140,9 +140,11 @@ The workflow publishes these archives and their corresponding
 | --- | --- | --- |
 | x86-64 Linux | `azami-x86_64-unknown-linux-gnu.tar.xz` | `ubuntu-22.04` |
 | Apple silicon macOS | `azami-aarch64-apple-darwin.tar.xz` | `macos-15` |
+| Windows x64 | `azami-x86_64-pc-windows-msvc.zip` | `windows-latest` (platform check) |
 
-The release also includes the combined `sha256.sum` and the workflow's
-`dist-manifest.json`.
+The release also includes cargo-dist's combined `sha256.sum` and
+`dist-manifest.json` for the Unix assets. Windows uses its own sidecar and the
+attestation from the [approved pre-tag candidate](release-candidates.md#prepare-before-tagging).
 
 On the release checkout, run `mise run third-party-notices` after
 dependency or target changes and commit the generated
@@ -150,7 +152,7 @@ dependency or target changes and commit the generated
 `mise run third-party-notices -- --check`. The task needs Cargo and jq
 and uses the version of cargo-about pinned in the mise configuration.
 Regeneration also retrieves license texts pinned to upstream revisions.
-Inspect both final archives for the project `LICENSE` and the generated
+Inspect each final archive for the project `LICENSE` and the generated
 `THIRD-PARTY-NOTICES.txt` alongside the executable.
 
 Download the `.tar.xz` archive for your platform and its matching
@@ -177,6 +179,18 @@ After the applicable checks succeed, extract the archive and keep its
 directory layout intact. Add the directory containing the extracted `azami`
 to your `PATH`, then run `azami --version`. Setup uses the bundled
 `popup/` directory next to the executable to install the Herdr plugin.
+
+For Windows, compare the SHA-256 from `Get-FileHash -Algorithm SHA256` on the
+ZIP with its `.sha256` sidecar. Resolve the release tag to its source commit
+and verify the approved platform-check provenance before extraction:
+
+```powershell
+$tag = 'v0.0.3'
+$repo = 'Miraius-LLC/azami'
+$commit = gh api "repos/$repo/commits/$tag" --jq .sha
+$signer = "$repo/.github/workflows/platform-check.yml"
+gh attestation verify azami-x86_64-pc-windows-msvc.zip --repo $repo --signer-workflow $signer --source-digest $commit
+```
 
 See [Getting started](getting-started.md#install-azami) for installation
 options. The Homebrew tap uses the published archive and SHA-256 for the

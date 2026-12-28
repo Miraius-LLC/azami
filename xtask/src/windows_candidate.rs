@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::{env, fs, io};
 
-const ARCHIVE: &str = "azami-x86_64-pc-windows-msvc.zip";
+pub(crate) const ARCHIVE: &str = "azami-x86_64-pc-windows-msvc.zip";
 const FILES: [&str; 3] = ["LICENSE", "THIRD-PARTY-NOTICES.txt", "azami.exe"];
 
 #[derive(Debug, thiserror::Error)]

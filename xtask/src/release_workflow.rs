@@ -4,6 +4,8 @@ use std::{fs, io::Write, path::Path};
 const CHECK: &str = include_str!("../release/check-step.yml");
 const CANDIDATE: &str = include_str!("../release/candidate-step.yml");
 const GUARD: &str = include_str!("../release/guard-step.yml");
+const WINDOWS_VERIFY: &str = include_str!("../release/windows-verify-step.yml");
+const WINDOWS_FETCH: &str = include_str!("../release/windows-fetch-step.yml");
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -35,8 +37,20 @@ fn guarded(source: &str) -> Result<String, Error> {
     }
     let mut source = source
         .replacen(anchor, &format!("{GUARD}{anchor}"), 1)
-        .replacen(check_anchor, &format!("{CHECK}{check_anchor}"), 1);
+        .replacen(
+            check_anchor,
+            &format!("{CHECK}{WINDOWS_VERIFY}{check_anchor}"),
+            1,
+        );
     for (old, new) in [
+        (
+            "      publishing: ${{ !github.event.pull_request }}\n    env:\n",
+            "      publishing: ${{ !github.event.pull_request }}\n      windows_artifact: ${{ steps.windows-candidate.outputs.artifact_name }}\n    permissions:\n      actions: read\n      attestations: read\n      contents: write\n    env:\n",
+        ),
+        (
+            "      - id: host\n",
+            &format!("{WINDOWS_FETCH}      - id: host\n"),
+        ),
         (
             "(!github.event.pull_request && format('host",
             "(!github.event.pull_request && !contains(github.ref_name, '-rc.') && format('host",
@@ -160,11 +174,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlays_only_the_plan_installation_and_rejects_template_drift() {
+    fn overlays_release_gates_and_rejects_template_drift() {
         let source = UPSTREAM;
         let result = guarded(source).unwrap();
         assert_eq!(result.matches(GUARD).count(), 1);
         assert!(result.find(GUARD).unwrap() < result.find("  build-local-artifacts:").unwrap());
+        assert!(result.find(WINDOWS_VERIFY).unwrap() < result.find("host --steps=create").unwrap());
+        assert!(result.find(WINDOWS_FETCH).unwrap() < result.find("dist host ").unwrap());
+        assert!(
+            result
+                .contains("windows_artifact: ${{ steps.windows-candidate.outputs.artifact_name }}")
+        );
         assert!(result.contains("    uses: ./.github/workflows/homebrew-bump.yml\n"));
         assert!(guarded(&result).is_err());
         assert!(guarded(&source.replace("Install dist", "Install distribution tool")).is_err());
@@ -195,6 +215,8 @@ mod tests {
     }
 
     const UPSTREAM: &str = r#"  plan:
+      publishing: ${{ !github.event.pull_request }}
+    env:
       - name: Install dist
       - name: Cache dist
           dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
@@ -202,6 +224,7 @@ mod tests {
   build-local-artifacts:
       - uses: actions/example@expected
   host:
+      - id: host
           dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json
       - name: Create GitHub Release
   custom-homebrew-bump:

@@ -145,7 +145,7 @@ fn invalid_tag(tag: &str) -> String {
 }
 
 // Publication accepts numbered candidates; stable comparators deliberately do not.
-fn publication_version(tag: &str) -> Option<&str> {
+pub(crate) fn publication_version(tag: &str) -> Option<&str> {
     if let Some((version, _)) = release_version(tag) {
         return Some(version);
     }

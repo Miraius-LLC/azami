@@ -15,6 +15,7 @@ mod skill_revisions;
 mod trial;
 mod windows_candidate;
 mod windows_check;
+mod windows_release;
 #[cfg(windows)]
 mod windows_test_temp;
 
@@ -188,6 +189,15 @@ fn main() -> ExitCode {
                 }
             }
         }
+        (Some("verify-windows-release"), Some(tag), Some(commit), Some(output)) => {
+            match windows_release::verify(tag, commit, Path::new(&output)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         (Some("figures"), write @ (None | Some("--write")), None, None) => {
             if check_figures(write.is_some()) {
                 ExitCode::SUCCESS
@@ -229,6 +239,7 @@ fn main() -> ExitCode {
             eprintln!("usage: cargo xtask check [--postgres]");
             eprintln!("       cargo xtask release-workflow [--write]");
             eprintln!("       cargo xtask package-windows-candidate EXE OUTPUT_DIRECTORY");
+            eprintln!("       cargo xtask verify-windows-release TAG COMMIT OUTPUT_DIRECTORY");
             eprintln!("       cargo xtask trial");
             eprintln!("       cargo xtask experiment <name> [arguments...]");
             eprintln!("       cargo xtask check-command-surface");

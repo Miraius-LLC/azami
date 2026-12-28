@@ -1,0 +1,16 @@
+      - name: Verify the approved Windows candidate
+        id: windows-candidate
+        if: github.event_name == 'push'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          cargo run --quiet --locked --package xtask -- verify-windows-release "$RELEASE_TAG" "$RELEASE_COMMIT" verified-windows
+          echo "artifact_name=verified-windows-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - name: Retain the verified Windows release files
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.windows-candidate.outputs.artifact_name }}
+          path: verified-windows/
+          if-no-files-found: error
