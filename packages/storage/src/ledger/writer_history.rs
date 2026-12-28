@@ -238,18 +238,18 @@ impl WriterHistories {
         if transaction.writer.is_none() && transaction.replay_slot.is_none() {
             return Err(LedgerError::Read);
         }
-        self.snapshot_in_transaction(transaction, id, through).await
+        self.snapshot_with_optional_replay_slot(transaction, id, through)
+            .await
     }
 
     /// Delivery scans reuse committed history without taking a foreground replay permit.
-    pub(super) async fn snapshot_in_transaction(
+    pub(super) async fn snapshot_with_optional_replay_slot(
         &self,
         transaction: &mut LedgerTransaction,
         id: &RunId,
         through: Option<i64>,
     ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         let last = through.unwrap_or(i64::MAX);
-
         let read_only = transaction.writer.is_none();
         if let Some(prefix) = self.prefix(id, last) {
             let sequence = prefix.sequence();

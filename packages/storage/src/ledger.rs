@@ -2603,7 +2603,7 @@ impl Storage {
                 let run = RunId(run);
                 // A Team already cached at this snapshot boundary needs no SQL.
                 let history = self.writer_histories
-                    .snapshot_in_transaction(&mut transaction.0, &run, Some(last_sequence))
+                    .snapshot_with_optional_replay_slot(&mut transaction.0, &run, Some(last_sequence))
                     .await
                     .and_then(|history| history.ok_or(LedgerError::InvalidEvent));
                 let Some(history) = delivery_scan_result(history, &run, skipped)? else { continue };
@@ -5956,7 +5956,7 @@ async fn restore_delivery_scan_team<'a>(
             let projection = transaction
                 .committed_histories
                 .clone()
-                .snapshot_in_transaction(transaction, run, None)
+                .snapshot_with_optional_replay_slot(transaction, run, None)
                 .await
                 .and_then(|history| {
                     history
