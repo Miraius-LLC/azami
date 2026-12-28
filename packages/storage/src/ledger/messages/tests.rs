@@ -6460,7 +6460,11 @@ async fn idle_message_notice_replays(url: &str) {
     ))
     .await;
     assert!(reserved.unwrap());
-    assert_eq!(rows, EVENTS);
+    let reserve_expected = if expected == "baseline" { EVENTS } else { 0 };
+    assert_eq!(
+        rows, reserve_expected,
+        "discovery warms the reservation history"
+    );
     println!("seat_history_rows delivery_current rows={rows}");
 }
 

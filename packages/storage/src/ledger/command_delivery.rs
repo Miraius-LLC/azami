@@ -44,7 +44,7 @@ pub(super) async fn prepare_task_delivery(
     };
     // Check registration and the current window's other seats in one read.
     let other_team_waiting = recovery::other_team_has_earlier_window_task(
-        transaction.connection(),
+        &mut transaction.0,
         projection.id(),
         destination,
         None,

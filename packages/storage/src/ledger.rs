@@ -1,7 +1,10 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use azami_formation::{
@@ -90,15 +93,6 @@ pub struct ActiveMemberSeat {
 pub(crate) enum LedgerConnection<'a> {
     Sqlite(&'a mut SqliteConnection),
     Postgres(&'a mut PgConnection),
-}
-
-impl LedgerConnection<'_> {
-    fn reborrow(&mut self) -> LedgerConnection<'_> {
-        match self {
-            Self::Sqlite(connection) => LedgerConnection::Sqlite(connection),
-            Self::Postgres(connection) => LedgerConnection::Postgres(connection),
-        }
-    }
 }
 
 enum DatabaseTransaction {
@@ -2762,7 +2756,7 @@ impl Storage {
             let order = azami_formation::WindowTaskOrder::Recovery(generation, order_probe);
             if projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
                 || recovery::other_team_has_earlier_window_task(
-                    transaction.connection(),
+                    &mut transaction.0,
                     &candidate.run,
                     destination,
                     projection.delivery_root(&candidate.delivery),
@@ -5019,7 +5013,7 @@ async fn reoffer_unadmitted_delivery(
     let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.checks.order_probe);
     if projection.has_earlier_window_task(destination, Some(&delivery), order)
         || recovery::other_team_has_earlier_window_task(
-            transaction.connection(),
+            &mut transaction.0,
             projection.id(),
             destination,
             projection.delivery_root(&delivery),
@@ -5933,16 +5927,19 @@ pub(crate) async fn read_run_events_through(
 }
 
 async fn scan_delivery_history(
-    connection: LedgerConnection<'_>,
+    transaction: &mut LedgerTransaction,
     team: &RunId,
-    through: i64,
     skipped: &mut HashSet<RunId>,
-) -> Result<Option<Run>, LedgerError> {
-    let history = read_run_events_through(connection, team, through)
+) -> Result<Option<Arc<Run>>, LedgerError> {
+    let history = transaction
+        .committed_histories
+        .clone()
+        .snapshot(transaction, team, None)
         .await
-        .and_then(|rows| {
-            let events: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
-            Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)
+        .and_then(|history| {
+            history
+                .and_then(|history| history.run.clone())
+                .ok_or(LedgerError::InvalidEvent)
         });
     delivery_scan_result(history, team, skipped)
 }
@@ -5964,21 +5961,21 @@ fn delivery_scan_result<T>(
     }
 }
 
-// Keep each result, including unreadable Teams, only for this scan page.
+// Memoize each result, including unreadable Teams, within this scan page.
 async fn restore_delivery_scan_team<'a>(
-    teams: &'a mut HashMap<RunId, Option<Run>>,
-    connection: LedgerConnection<'_>,
+    teams: &'a mut HashMap<RunId, Option<Arc<Run>>>,
+    transaction: &mut LedgerTransaction,
     run: &RunId,
     skipped: &mut HashSet<RunId>,
 ) -> Result<Option<&'a Run>, LedgerError> {
     let projection = match teams.entry(run.clone()) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            let projection = scan_delivery_history(connection, run, i64::MAX, skipped).await?;
+            let projection = scan_delivery_history(transaction, run, skipped).await?;
             entry.insert(projection)
         }
     };
-    Ok(projection.as_ref())
+    Ok(projection.as_deref())
 }
 
 async fn read_run_events_range(

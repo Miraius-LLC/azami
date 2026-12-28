@@ -1022,7 +1022,7 @@ impl Storage {
         direct_supported: bool,
         skipped: &mut HashSet<RunId>,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
+        let mut tx = self.begin_ledger_history_read().await?;
         let result = async {
             let rows = db!(
                 &mut tx,
@@ -1075,7 +1075,7 @@ impl Storage {
                     Some(scan) => scan,
                     None => {
                         let Some(run) =
-                            restore_delivery_scan_team(&mut teams, tx.connection(), &team, skipped).await?
+                            restore_delivery_scan_team(&mut teams, &mut tx.0, &team, skipped).await?
                         else {
                             continue;
                         };

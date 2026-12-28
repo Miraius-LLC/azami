@@ -776,6 +776,19 @@ mod tests {
             assert_waiting(read.as_mut()).await;
             readers.push(read);
         }
+        let mut scan_skips = vec![HashSet::new(); connections as usize];
+        let mut scans = Vec::new();
+        for skipped in &mut scan_skips {
+            let mut scan = Box::pin(storage.deferred_delivery_candidates(
+                "node",
+                "generation",
+                None,
+                0,
+                skipped,
+            ));
+            assert_waiting(scan.as_mut()).await;
+            scans.push(scan);
+        }
         let actor = SeatingActor::Operator {
             operator_id: "operator".into(),
         };
@@ -793,14 +806,17 @@ mod tests {
         ));
         assert_waiting(write.as_mut()).await;
 
-        // If the cold reads queued for connections first, they can take the
-        // whole pool and leave the writer waiting behind the stopped replays.
+        // History readers and delivery scans must wait for replay slots
+        // before they can compete with the writer for a connection.
         for transaction in held {
             transaction.finish(Ok(())).await.unwrap();
         }
         let still_waiting = poll_fn(|context| {
             for reader in &mut readers {
                 assert!(reader.as_mut().poll(context).is_pending());
+            }
+            for scan in &mut scans {
+                assert!(scan.as_mut().poll(context).is_pending());
             }
             Poll::<()>::Pending
         });
@@ -815,6 +831,11 @@ mod tests {
         drop(replay_hold);
         for read in readers {
             assert_eq!(read.await.unwrap(), Some(cold.clone()));
+        }
+        for scan in scans {
+            let (cursor, candidates) = scan.await.unwrap();
+            assert_eq!(cursor, 0);
+            assert!(candidates.is_empty());
         }
     }
 

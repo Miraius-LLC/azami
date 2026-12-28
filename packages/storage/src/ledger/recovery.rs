@@ -173,13 +173,13 @@ async fn delivery_registration_sequence(
 
 // Only read the histories of other Teams with a current seat in this window.
 pub(super) async fn other_team_has_earlier_window_task(
-    mut connection: LedgerConnection<'_>,
+    transaction: &mut LedgerTransaction,
     run: &RunId,
     destination: &SeatBinding,
     before: Option<&DeliveryId>,
     check_registration: bool,
     order: WindowTaskOrder<'_>,
-    histories: &mut HashMap<RunId, Option<Run>>,
+    histories: &mut HashMap<RunId, Option<Arc<Run>>>,
 ) -> Result<bool, LedgerError> {
     const SQL: &str = "SELECT gate.active, peers.team_id
         FROM (SELECT NOT $6 OR EXISTS (
@@ -201,7 +201,7 @@ pub(super) async fn other_team_has_earlier_window_task(
                 OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5)
             )
         ) AS peers ON TRUE";
-    let rows: Vec<(bool, Option<String>)> = match connection.reborrow() {
+    let rows: Vec<(bool, Option<String>)> = match transaction.connection() {
         LedgerConnection::Sqlite(c) => {
             sqlx::query_as(SQL)
                 .bind(&destination.node_id)
@@ -241,13 +241,8 @@ pub(super) async fn other_team_has_earlier_window_task(
     let mut skipped = HashSet::new();
     let mut before_sequence = None;
     for team in teams {
-        let Some(projection) = restore_delivery_scan_team(
-            histories,
-            connection.reborrow(),
-            &RunId(team),
-            &mut skipped,
-        )
-        .await?
+        let Some(projection) =
+            restore_delivery_scan_team(histories, transaction, &RunId(team), &mut skipped).await?
         else {
             continue;
         };
@@ -264,14 +259,14 @@ pub(super) async fn other_team_has_earlier_window_task(
             let limit = match before_sequence {
                 Some(sequence) => sequence,
                 None => {
-                    let sequence = delivery_registration_sequence(connection.reborrow(), before)
+                    let sequence = delivery_registration_sequence(transaction.connection(), before)
                         .await?
                         .ok_or(LedgerError::InvalidEvent)?;
                     before_sequence = Some(sequence);
                     sequence
                 }
             };
-            if delivery_registration_sequence(connection.reborrow(), root)
+            if delivery_registration_sequence(transaction.connection(), root)
                 .await?
                 .is_some_and(|sequence| sequence < limit)
             {
@@ -303,7 +298,7 @@ impl Storage {
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryRecoveryCandidate>), LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
+        let mut tx = self.begin_ledger_history_read().await?;
         let result = async {
             const SQL: &str = "SELECT sequence, run_id, event_id FROM azami_ledger_events WHERE node_id = $1 AND sequence > $2 AND event_type IN ('delivery_registered', 'delivery_successor_registered', 'delivery_rebound_registered') ORDER BY sequence LIMIT 32";
             let rows: Vec<(i64, String, String)> = match tx.connection() {
@@ -316,7 +311,7 @@ impl Storage {
             for (registration_sequence, run, delivery) in rows {
                 let run = RunId(run);
                 let Some(projection) =
-                    restore_delivery_scan_team(&mut teams, tx.connection(), &run, skipped).await?
+                    restore_delivery_scan_team(&mut teams, &mut tx.0, &run, skipped).await?
                 else { continue };
                 let delivery = DeliveryId(delivery);
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
@@ -336,7 +331,7 @@ impl Storage {
                     };
                     if !candidate.waiting_for_earlier_work {
                         candidate.waiting_for_earlier_work = other_team_has_earlier_window_task(
-                            tx.connection(), &candidate.run, &candidate.destination,
+                            &mut tx.0, &candidate.run, &candidate.destination,
                             Some(&candidate.root), false, WindowTaskOrder::Recovery(generation, order_probe), &mut teams,
                         ).await?;
                     }
@@ -392,7 +387,7 @@ impl Storage {
                     WindowTaskOrder::Recovery(generation, order_probe),
                 )
                 || other_team_has_earlier_window_task(
-                    tx.connection(),
+                    &mut tx.0,
                     &candidate.run,
                     &candidate.destination,
                     Some(&candidate.root),
