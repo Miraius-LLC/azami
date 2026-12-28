@@ -1358,10 +1358,11 @@ impl Storage {
                              ON original.delivery_id = substr(azami_direct_deliveries.delivery_id, $12)
                            WHERE m.sequence = azami_direct_deliveries.message_sequence AND m.expires_ms > $7
                              AND original.kind = 'message'
-                             AND (original.reason = $11 OR (
-                                  original.offer_route IS DISTINCT FROM 'legacy'
-                                  AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
-                                      WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
+                             AND (original.reason = $11
+                                  OR (original.reason = $16 AND azami_direct_deliveries.offer_route IS NULL)
+                                  OR (original.offer_route IS DISTINCT FROM 'legacy'
+                                      AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
+                                          WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
                          ) OR (kind = 'non_delivery' AND EXISTS (
                            SELECT 1 FROM azami_ledger_events e
                            WHERE e.sequence = azami_direct_deliveries.event_sequence
@@ -1377,6 +1378,7 @@ impl Storage {
                 .bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
                 .bind(window_kind == DirectWindowKind::NativeTerminal)
                 .bind(closing_placement.as_deref())
+                .bind(super::super::input_expiry::REASON)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -2767,15 +2769,23 @@ fn waiting_statement(postgres: bool) -> String {
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
                      OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
                      OR (d.kind = 'non_delivery' AND original.kind = 'message' AND m.expires_ms > $5
-                         AND (original.reason IN ($7, $8) OR (original.offer_route IS DISTINCT FROM 'legacy'
-                             AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
-                                 WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
+                         AND (original.reason = $7
+                              OR (original.reason = $8 AND d.offer_route IS NULL)
+                              OR (original.offer_route IS DISTINCT FROM 'legacy'
+                                  AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
+                                      WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
                      OR (d.kind = 'non_delivery' AND original.kind = 'report'
                          AND e.occurred_at > $5 - {retention_ms})
                      OR (d.kind = 'non_delivery' AND d.delivery_id LIKE 'start-unconfirmed:%' AND d.outcome_ms > $5)
                      OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
                          AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
+                   -- A claimed start notice can be reconciled only at its original binding.
+                   AND (d.delivery_id NOT LIKE 'start-unconfirmed:%' OR d.offer_route IS DISTINCT FROM 'direct'
+                       OR EXISTS (SELECT 1 FROM azami_delivery_references r
+                           WHERE r.delivery_id = d.delivery_id AND r.direct_node = s.node_id
+                             AND r.direct_window = s.window_id AND r.direct_session = s.session_id
+                             AND r.direct_reference IS NOT NULL))
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n
                        WHERE n.command_id = m.command_id AND n.state = 'admitted'

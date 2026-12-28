@@ -345,6 +345,457 @@ async fn assert_waiting_notices(storage: Storage, postgres: bool) {
 }
 
 #[tokio::test]
+async fn sqlite_waiting_notices_have_an_eligible_claim_or_leave_the_scan() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    waiting_notices_have_an_eligible_claim_or_leave_the_scan(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_waiting_notices_have_an_eligible_claim_or_leave_the_scan() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    waiting_notices_have_an_eligible_claim_or_leave_the_scan(database.url()).await;
+}
+
+const NOTICE_NODE: &str = "waiting-fixture-node";
+const NOTICE_ORIGIN: &str = "fixture-origin";
+const NOTICE_CREDENTIAL: [u8; 32] = [17; 32];
+
+async fn seed_claim_notices(storage: &Storage) {
+    let mut tx = waiting_fixture(storage, 11, 8).await;
+    let now = database_time_ms(&mut tx).await.unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET accepted_ms = $1, expires_ms =
+             CASE WHEN command_id IN ('waiting-fixture-1', 'waiting-fixture-2', 'waiting-fixture-7', 'waiting-fixture-8')
+                  THEN $2 ELSE $3 END"
+    )
+    .bind(now - 120_000)
+    .bind(now + 600_000)
+    .bind(now - 60_000)
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_direct_deliveries SET offer_route = 'legacy'
+         WHERE delivery_id IN ('delivery:waiting-fixture-3', 'delivery:waiting-fixture-4',
+                               'delivery:waiting-fixture-5')"
+    )
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET source_member = 'first'
+         WHERE command_id = 'waiting-fixture-3'"
+    )
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "INSERT INTO azami_message_notices
+            (command_id, delivery_id, team_id, member_id, node_id, deadline_ms, state)
+         SELECT m.command_id, d.delivery_id, d.team_id, d.member_id, $1, $2, 'admitted'
+         FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE d.delivery_id = 'delivery:waiting-fixture-3'"
+    )
+    .bind(NOTICE_NODE)
+    .bind(now - 1)
+    .execute(conn))
+    .unwrap();
+    assert!(
+        record_expired_message_input(&mut tx, &DeliveryId("delivery:waiting-fixture-3".into()))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_direct_deliveries SET reason = $1
+         WHERE delivery_id = 'delivery:waiting-fixture-5'"
+    )
+    .bind(CODEX_THREAD_MISSING)
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "INSERT INTO azami_direct_deliveries
+            (delivery_id, kind, team_id, member_id, message_sequence, notice_body)
+         SELECT 'non-delivery:' || delivery_id, 'non_delivery', team_id, 'first',
+                message_sequence, 'Message notice'
+         FROM azami_direct_deliveries WHERE delivery_id IN ('delivery:waiting-fixture-4',
+                                   'delivery:waiting-fixture-5', 'delivery:waiting-fixture-6')"
+    )
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "INSERT INTO azami_direct_deliveries
+            (delivery_id, kind, team_id, member_id, message_sequence, offer_route, outcome_ms)
+         SELECT 'start-unconfirmed:delivery:message:' || m.command_id, 'non_delivery',
+                d.team_id, CASE WHEN m.command_id IN ('waiting-fixture-2', 'waiting-fixture-8') THEN 'second' ELSE 'first' END,
+                d.message_sequence, CASE WHEN m.command_id = 'waiting-fixture-7' THEN 'socket_start_pending' END, $1
+         FROM azami_direct_deliveries d JOIN azami_messages m ON d.message_sequence = m.sequence
+         WHERE m.command_id IN ('waiting-fixture-1', 'waiting-fixture-2', 'waiting-fixture-7', 'waiting-fixture-8')"
+    ).bind(now).execute(conn)).unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_ledger_events SET occurred_at = $1 WHERE event_id = 'waiting-fixture-9'"
+    )
+    .bind(now - crate::ledger::report_content::REPORT_RETENTION_MS - 60_000)
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "INSERT INTO azami_direct_deliveries
+            (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
+         SELECT 'non-delivery:' || delivery_id, 'non_delivery', team_id, 'first',
+                event_sequence, 'Report notice'
+         FROM azami_direct_deliveries WHERE delivery_id = 'waiting-fixture-9'"
+    )
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let socket = "start-unconfirmed:delivery:message:waiting-fixture-1";
+    assert_eq!(
+        storage
+            .claim_direct_offer(
+                socket,
+                NOTICE_NODE,
+                "window-1",
+                "s1",
+                &MemberId("first".into()),
+                "old-socket-reference"
+            )
+            .await
+            .unwrap(),
+        Some(("old-socket-reference".into(), false))
+    );
+    assert!(
+        storage
+            .claim_direct_offer(
+                "start-unconfirmed:delivery:message:waiting-fixture-8",
+                NOTICE_NODE,
+                "window-2",
+                "s2",
+                &MemberId("second".into()),
+                "old-window-reference"
+            )
+            .await
+            .unwrap()
+            .is_some_and(|(_, retry)| !retry)
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    // The projected seat moves while the old socket notice is still unconfirmed.
+    execute!(&mut tx, |conn| sqlx::raw_sql(
+        "UPDATE azami_delivery_seats SET session_id = 'moved-session',
+                 placement_event_id = 'moved-placement' WHERE member_id = 'first';
+         UPDATE azami_delivery_seats SET window_id = 'window-1' WHERE member_id = 'first';
+         UPDATE azami_delivery_seats SET placement_event_id = 'moved-window-placement' WHERE member_id = 'second';
+         UPDATE azami_delivery_seats SET window_id = 'moved-window' WHERE member_id = 'second';"
+    )
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+}
+
+async fn seed_task_claim_notices(storage: &Storage) {
+    use crate::ledger::{delivery_scan_tests::append_events, member_discovery_tests::seed};
+
+    let team = RunId("run:task-notices".into());
+    let member = MemberId("member".into());
+    let binding = SeatBinding {
+        node_id: NOTICE_NODE.into(),
+        pane_id: "task-pane".into(),
+        session_id: "task-session".into(),
+        window_id: Some("task-window".into()),
+    };
+    seed(storage, &team.0, &binding, false).await;
+    storage
+        .remember_direct_window(NOTICE_NODE, "task-pane", "task-session", "task-window")
+        .await
+        .unwrap();
+    let mut history = Vec::new();
+    for name in ["failure", "socket", "closed"] {
+        let task = azami_formation::TaskId(format!("task:{name}"));
+        history.extend([
+            (
+                format!("task-notice-issue-{name}"),
+                RunTransition::IssueTask {
+                    by: member.clone(),
+                    task: azami_formation::Task {
+                        id: task.clone(),
+                        member: member.clone(),
+                        summary: "Complete the fixture Task".into(),
+                        touching: vec![],
+                        acceptance: vec!["Finish the Task".into()],
+                    },
+                },
+            ),
+            (
+                format!("delivery:{name}"),
+                RunTransition::RegisterDelivery {
+                    delivery: DeliveryId(format!("delivery:{name}")),
+                    task: task.clone(),
+                    destination: binding.clone(),
+                },
+            ),
+        ]);
+        if name == "failure" {
+            history.push((
+                "task-notice-defer".into(),
+                RunTransition::DeferDelivery {
+                    delivery: DeliveryId("delivery:failure".into()),
+                    generation: None,
+                    reason: DeliveryDeferralReason::BindingChanged,
+                },
+            ));
+        }
+        if name == "closed" {
+            history.push((
+                "task-notice-cancel".into(),
+                RunTransition::CancelTask {
+                    task,
+                    reason: "Fixture cancellation".into(),
+                },
+            ));
+        }
+    }
+    append_events(storage, &team.0, &binding, history).await;
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let now = database_time_ms(&mut tx).await.unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_ledger_events SET occurred_at = $1
+         WHERE run_id = $2 AND event_type = 'assignment_issued'"
+    )
+    .bind(now)
+    .bind(&team.0)
+    .execute(conn))
+    .unwrap();
+    let run = load_team(&mut tx.0, &team).await.unwrap().unwrap().0;
+    assert!(
+        register_task_failure(&mut tx, &run, &DeliveryId("delivery:failure".into()), false)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    for name in ["socket", "closed"] {
+        socket_start::remember(
+            &mut tx,
+            &format!("delivery:{name}"),
+            NOTICE_NODE,
+            "process",
+            Some((&team.0, &format!("task:{name}"), &member.0)),
+        )
+        .await
+        .unwrap();
+    }
+    tx.finish(Ok(())).await.unwrap();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoticePass {
+    Excluded,
+    Fresh,
+    Reconcile,
+    Unclaimed,
+}
+
+async fn waiting_notices_have_an_eligible_claim_or_leave_the_scan(url: &str) {
+    use NoticePass::{Excluded, Fresh, Reconcile, Unclaimed};
+    let storage = Storage::connect(url).await.unwrap();
+    seed_claim_notices(&storage).await;
+    seed_task_claim_notices(&storage).await;
+    crate::test_fixtures::seed_enrolled_worker(
+        &storage,
+        NOTICE_NODE,
+        NOTICE_ORIGIN,
+        &NOTICE_CREDENTIAL,
+    )
+    .await
+    .unwrap();
+    for name in ["socket", "closed"] {
+        storage
+            .confirm_socket_exit(
+                &format!("delivery:{name}"),
+                NOTICE_NODE,
+                "process",
+                (NOTICE_ORIGIN, &NOTICE_CREDENTIAL),
+                |_| {},
+            )
+            .await
+            .unwrap();
+    }
+    let cases = [
+        (
+            "Task failure notice",
+            "non-delivery:task-notice:task:failure",
+            [Fresh, Reconcile],
+        ),
+        (
+            "current Task socket notice",
+            "start-unconfirmed:delivery:socket",
+            [Fresh, Reconcile],
+        ),
+        (
+            "closed Task socket notice",
+            "start-unconfirmed:delivery:closed",
+            [Unclaimed, Excluded],
+        ),
+        (
+            "claimed socket notice after a session change",
+            "start-unconfirmed:delivery:message:waiting-fixture-1",
+            [Excluded, Excluded],
+        ),
+        (
+            "current socket notice",
+            "start-unconfirmed:delivery:message:waiting-fixture-2",
+            [Fresh, Reconcile],
+        ),
+        (
+            "claimed socket notice after a window change",
+            "start-unconfirmed:delivery:message:waiting-fixture-8",
+            [Excluded, Excluded],
+        ),
+        (
+            "unconfirmed process exit",
+            "start-unconfirmed:delivery:message:waiting-fixture-7",
+            [Excluded, Excluded],
+        ),
+        (
+            "expired legacy input notice",
+            "non-delivery:delivery:waiting-fixture-3",
+            [Fresh, Excluded],
+        ),
+        (
+            "ordinary expired legacy notice",
+            "non-delivery:delivery:waiting-fixture-4",
+            [Excluded, Excluded],
+        ),
+        (
+            "expired legacy Codex notice",
+            "non-delivery:delivery:waiting-fixture-5",
+            [Fresh, Reconcile],
+        ),
+        (
+            "expired direct Message notice",
+            "non-delivery:delivery:waiting-fixture-6",
+            [Fresh, Reconcile],
+        ),
+        (
+            "retained Report notice",
+            "non-delivery:waiting-fixture-9",
+            [Fresh, Reconcile],
+        ),
+    ];
+    let mut observed = [cases.map(|_| Excluded); 2];
+    let mut first_refs = HashMap::new();
+    let mut offered = Vec::new();
+    for (pass, pass_outcomes) in observed.iter_mut().enumerate() {
+        let rows = storage
+            .waiting_direct_messages(NOTICE_NODE, None)
+            .await
+            .unwrap();
+        for (index, (_, id, _)) in cases.iter().enumerate() {
+            let Some(row) = rows.iter().find(|row| row.delivery_id == *id) else {
+                continue;
+            };
+            let (window, session) = match row.recipient.member.0.as_str() {
+                "first" => ("window-1", "moved-session"),
+                "second" => ("moved-window", "s2"),
+                "member" => ("task-window", "task-session"),
+                member => panic!("unexpected notice recipient {member}"),
+            };
+            let reference = format!("notice-{index}-{pass}");
+            let claim = storage
+                .claim_direct_offer(
+                    id,
+                    NOTICE_NODE,
+                    window,
+                    session,
+                    &row.recipient.member,
+                    &reference,
+                )
+                .await
+                .unwrap();
+            pass_outcomes[index] = match claim {
+                None => {
+                    assert!(
+                        storage
+                            .record_direct_unavailable(
+                                id,
+                                NOTICE_NODE,
+                                &row.pane_id,
+                                window,
+                                (true, None),
+                                "No current offer"
+                            )
+                            .await
+                            .unwrap()
+                            .is_none()
+                    );
+                    Unclaimed
+                }
+                Some((value, false)) => {
+                    assert!(first_refs.insert(*id, value).is_none());
+                    offered.push((*id, window, row.placement_event_id.clone()));
+                    Fresh
+                }
+                Some((value, true)) => {
+                    assert_eq!(first_refs[id], value);
+                    Reconcile
+                }
+            };
+        }
+    }
+    let mut mismatches = Vec::new();
+    for (index, (label, _, expected)) in cases.into_iter().enumerate() {
+        let actual = observed.each_ref().map(|pass| pass[index]);
+        println!("{label}: {actual:?}");
+        if expected != actual {
+            mismatches.push((label, expected, actual));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+
+    assert!(
+        storage
+            .claim_direct_offer(
+                "non-delivery:delivery:waiting-fixture-3",
+                NOTICE_NODE,
+                "window-1",
+                "moved-session",
+                &MemberId("first".into()),
+                "stale-expired-notice",
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "a stale selection must not claim the notice a second time"
+    );
+
+    for (id, window, placement) in &offered {
+        assert!(
+            storage
+                .record_direct_message_outcome(
+                    id,
+                    NOTICE_NODE,
+                    (window, Some(placement)),
+                    (NOTICE_ORIGIN, &NOTICE_CREDENTIAL),
+                    DirectMessageOutcome::HandedOff
+                )
+                .await
+                .unwrap()
+                .0
+        );
+    }
+    let rows = storage
+        .waiting_direct_messages(NOTICE_NODE, None)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| !offered.iter().any(|(id, _, _)| row.delivery_id == *id))
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.delivery_id != "delivery:waiting-fixture-3")
+    );
+}
+
+#[tokio::test]
 #[ignore = "explicit trial on a dedicated empty PostgreSQL database"]
 async fn waiting_delivery_large_postgres_plan() {
     use sqlx::Connection as _;
