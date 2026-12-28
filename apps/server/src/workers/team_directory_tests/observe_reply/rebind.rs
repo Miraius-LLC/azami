@@ -3,7 +3,7 @@ use azami_protocol::azami::v1::DeliveryAction;
 
 #[tokio::test]
 async fn sqlite_observed_rebind_replies_while_another_node_dispatches() {
-    Fixture::sqlite(exercise_rebind_reply).await;
+    Fixture::sqlite(async |fixture| exercise_rebind_reply(fixture, false).await).await;
 }
 
 #[tokio::test]
@@ -12,19 +12,34 @@ async fn postgres_observed_rebind_replies_while_another_node_dispatches() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     Fixture::with_database(database.url())
         .await
-        .run(exercise_rebind_reply)
+        .run(async |fixture| exercise_rebind_reply(fixture, false).await)
         .await;
 }
 
-async fn exercise_rebind_reply(fixture: &mut Fixture) {
+#[tokio::test]
+async fn sqlite_rebind_notice_survives_moved_sender_read_failure() {
+    Fixture::sqlite(async |fixture| exercise_rebind_reply(fixture, true).await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_rebind_notice_survives_moved_sender_read_failure() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| exercise_rebind_reply(fixture, true).await)
+        .await;
+}
+
+async fn exercise_rebind_reply(fixture: &mut Fixture, fail_sender_read: bool) {
     const ORIGINAL: &str = r#"["adapter","claude","original"]"#;
     const REBOUND: &str = r#"["adapter","claude","cleared"]"#;
     const CLEARED: &str = r#"["adapter","claude","cleared-again"]"#;
     seed_control(fixture).await;
     let connections = &fixture.transport.connections;
-    let control = connections.subscribe(CONTROL, "control").unwrap();
+    let mut control = connections.subscribe(CONTROL, "control").unwrap();
     let (_, dispatch) = connections.direct_gate(CONTROL).unwrap();
-    let _held = dispatch.try_lock().unwrap();
+    let held = dispatch.try_lock().unwrap();
     let storage = &fixture.transport.storage;
     fixture.seed_at_session(PANE, "operator", ORIGINAL).await;
     storage
@@ -45,16 +60,91 @@ async fn exercise_rebind_reply(fixture: &mut Fixture) {
     fixture
         .seed_team("sender", "operator", "sender", CONTROL, None, None)
         .await;
+    if fail_sender_read {
+        connections
+            .report_observations(CONTROL, sender_snapshot("control"))
+            .unwrap();
+        storage
+            .remember_direct_window(CONTROL, "sender", "sender", "sender-window")
+            .await
+            .unwrap();
+        azami_storage::test_fixtures::fail_next_moved_sender_read(storage);
+    }
     let previous = record_message(fixture, "Input may already have started").await;
     fixture.transport.push_direct_node(PRIMARY, None).await;
     assert_eq!(next_offer(&mut stream).await.delivery_id, previous);
     let waiting = record_message(fixture, "Input has not been offered").await;
+    let stopped_dispatch = fail_sender_read.then(|| {
+        let (reached, wait) = oneshot::channel();
+        *fixture
+            .transport
+            .direct_dispatch
+            .before_waiting_direct_read
+            .lock()
+            .unwrap() = Some(reached);
+        wait
+    });
+    let (update_report, observed_session) = if fail_sender_read {
+        let mut relocated = verified(ORIGINAL);
+        relocated.pane_id = "relocated-pane".into();
+        relocated.window_id = Some("relocated-window".into());
+        relocated.session.as_option_mut().unwrap().ended_predecessor =
+            Some(azami_protocol::azami::v1::ContinuationBinding {
+                pane_id: PANE.into(),
+                window_id: WINDOW.into(),
+                session_id: ORIGINAL.into(),
+                ..Default::default()
+            })
+            .into();
+        (
+            report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: vec![relocated],
+                ..Default::default()
+            })),
+            ORIGINAL,
+        )
+    } else {
+        (update(REBOUND), REBOUND)
+    };
     let observation = rebind_reply(
         fixture,
-        report(fixture, generation, 2, update(REBOUND)),
-        REBOUND,
+        report(fixture, generation, 2, update_report),
+        observed_session,
     )
     .await;
+    if let Some(stopped_dispatch) = stopped_dispatch {
+        assert_eq!(observation, Some(true));
+        let seats = storage
+            .direct_seats_for_team(&RunId(PANE.into()))
+            .await
+            .unwrap();
+        assert_eq!(seats["leader"].1, "relocated-pane");
+        let notice = format!("non-delivery:{previous}");
+        assert!(
+            storage
+                .waiting_direct_messages(CONTROL, Some("sender"))
+                .await
+                .unwrap()
+                .iter()
+                .any(|entry| entry.delivery_id == notice),
+            "the rebind committed the notice"
+        );
+        let resume = tokio::time::timeout(Duration::from_secs(3), stopped_dispatch)
+            .await
+            .expect("the source runner reached its delivery read")
+            .unwrap();
+        drop(held);
+        let delivery = tokio::time::timeout(Duration::from_secs(3), control.next()).await;
+        resume.send(()).unwrap();
+        let offer = delivery
+            .expect(
+                "the committed move notice must reach the same subscription after one read failure",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, notice);
+        return;
+    }
     // The previous offer must be withdrawn before the next input is offered.
     if observation == Some(true) {
         let withdrawal = next_offer(&mut stream).await;
@@ -105,8 +195,25 @@ async fn exercise_rebind_reply(fixture: &mut Fixture) {
         ],
     );
     let mut control = connections.subscribe(CONTROL, "reconnected").unwrap();
-    let request = ReportObservationsRequestOwnedView::from_owned(&ReportObservationsRequest {
-        connection_generation: "reconnected".into(),
+    let request =
+        ReportObservationsRequestOwnedView::from_owned(&sender_snapshot("reconnected")).unwrap();
+    fixture
+        .transport
+        .report_observations(
+            context(fixture, "control-worker"),
+            ServiceRequest::from_parts(request.view(), request.bytes()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        next_offer(&mut control).await.delivery_id,
+        format!("non-delivery:{previous}")
+    );
+}
+
+fn sender_snapshot(generation: &str) -> ReportObservationsRequest {
+    ReportObservationsRequest {
+        connection_generation: generation.into(),
         sequence: 1,
         report: Some(report_observations_request::Report::Snapshot(Box::new(
             ObservationSnapshot {
@@ -124,20 +231,7 @@ async fn exercise_rebind_reply(fixture: &mut Fixture) {
             },
         ))),
         ..Default::default()
-    })
-    .unwrap();
-    fixture
-        .transport
-        .report_observations(
-            context(fixture, "control-worker"),
-            ServiceRequest::from_parts(request.view(), request.bytes()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        next_offer(&mut control).await.delivery_id,
-        format!("non-delivery:{previous}")
-    );
+    }
 }
 
 async fn rebind_reply(

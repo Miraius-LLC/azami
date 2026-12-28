@@ -109,6 +109,8 @@ pub struct Storage {
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-fixtures")]
+    fail_next_moved_sender_read: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-fixtures")]
     pause_owned_commit: std::sync::Mutex<Option<OwnedCommitPause>>,
     #[cfg(feature = "test-fixtures")]
     pause_owned_before_gate: std::sync::Mutex<Option<OwnedCommitPause>>,
@@ -171,6 +173,8 @@ impl Storage {
             writer_diagnostics,
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-fixtures")]
+            fail_next_moved_sender_read: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-fixtures")]
             pause_owned_commit: std::sync::Mutex::default(),
             #[cfg(feature = "test-fixtures")]

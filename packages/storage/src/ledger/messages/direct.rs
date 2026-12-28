@@ -1764,6 +1764,13 @@ impl Storage {
         &self,
         team: &RunId,
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
+        #[cfg(feature = "test-fixtures")]
+        if self
+            .fail_next_moved_sender_read
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(MessageError::Storage);
+        }
         let mut tx = self.begin_ledger_read().await?;
         let rows = query!(&mut tx.0, |conn| {
             sqlx::query_as::<_, (String, String)>(

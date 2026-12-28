@@ -1296,3 +1296,11 @@ pub async fn age_fixture_direct_outcome(
     })
     .await
 }
+
+/// Reject one standalone lookup of the senders owed a move notice.
+#[cfg(feature = "test-fixtures")]
+pub fn fail_next_moved_sender_read(storage: &crate::Storage) {
+    storage
+        .fail_next_moved_sender_read
+        .store(true, std::sync::atomic::Ordering::Release);
+}
