@@ -1071,25 +1071,35 @@ impl Updates {
         .await;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use ObservationChange::PaneRemoved;
+            use ObservationChange::{PaneRemoved, PaneUpdated};
             let now = Instant::now();
             let end = self.retry_until.unwrap_or(now + Duration::from_secs(600));
-            if result.is_err() && !self.stream.snapshot_invalidated && now < end {
-                self.retry_until = Some(end);
+            if result.is_err()
+                && !self.stream.snapshot_invalidated
+                && self.stream.frame.is_empty()
+                && now < end
+            {
                 self.reconcile_at = end.min(now + QUIET_RECONCILIATION_INTERVAL);
                 let (claude, owned) = (&self.reported_claude, &self.reported_owned);
                 let removed = self.current.extract_if(.., |id, pane| {
                     pane.window_id.is_none()
-                        || match owned.get(id) {
-                            Some(launch) => !launch.message_delivery_supported,
-                            None => {
-                                pane.session.is_none()
-                                    || claude.get(id).is_none_or(|seen| seen.continuity_only)
-                            }
-                        }
+                        || owned.contains_key(id)
+                        || pane.session.is_none()
+                        || claude.get(id).is_none_or(|seen| seen.continuity_only)
                 });
                 self.pending = removed.map(|(_, pane)| PaneRemoved(pane.target)).collect();
                 self.window_layout_changed = !self.pending.is_empty();
+                if self.retry_until.is_none() {
+                    for (id, pane) in &mut self.current {
+                        pane.kind = azami_plugin::worker::TargetKind::Adapter;
+                        let session = pane.session.as_mut().expect("retained Claude session");
+                        session.window_rebind_verified = false;
+                        session.ended_predecessor = None;
+                        self.continuity_only.insert(id.clone());
+                        self.pending.push_back(PaneUpdated(pane.clone()));
+                    }
+                }
+                self.retry_until = Some(end);
                 return Ok(());
             }
         }
@@ -4625,6 +4635,7 @@ mod tests {
                     json!({"agent":"codex", "source":"herdr:codex", "kind":"id", "value":"stock-thread"}),
                 ),
             ];
+            panes[0]["agent"] = json!("codex");
             let (_owner, owned) = tokio::sync::watch::channel(BTreeMap::from([(
                 "owned".into(),
                 OwnedLaunch {
@@ -4646,6 +4657,11 @@ mod tests {
                     let (mut delayed, request) = accept_snapshot(&listener).await;
                     if index == 0 {
                         panes[2] = pane("unattached", claude("new-thread"));
+                        if slow_replies == 2 {
+                            panes[0] = pane("claude", claude("different-thread"));
+                        } else if slow_replies == 1 {
+                            panes.remove(0);
+                        }
                     }
                     let payload = json!({
                         "id": request["id"], "result": {"type":"session_snapshot", "snapshot":{"panes":panes}}
@@ -4671,20 +4687,56 @@ mod tests {
                 None,
             )
             .await
-            .unwrap()
-            .into_subscription();
+            .unwrap();
+            let old_session = subscription
+                .current
+                .get_mut("claude")
+                .unwrap()
+                .session
+                .as_mut()
+                .unwrap();
+            old_session.window_rebind_verified = true;
+            old_session.ended_predecessor = Some(Box::new(EndedWindow {
+                destination_alias: None,
+                pane_id: "old-pane".into(),
+                session_id: old_session.id.0.clone(),
+                window_id: "old-window".into(),
+            }));
+            let mut subscription = subscription.into_subscription();
             assert_eq!(subscription.initial.panes.len(), 4);
             let updates = &mut subscription.updates;
+            let mut removed = BTreeSet::new();
+            let mut held = None;
             let mut withdrawn = None;
-            for id in ["stock", "unattached"] {
-                assert_eq!(
-                    updates.next().await,
-                    Ok(ObservationChange::PaneRemoved(TargetId(id.into()))),
-                    "quiet snapshot timeout {slow_replies}",
-                );
-                withdrawn.get_or_insert_with(Instant::now);
+            loop {
+                match updates.next().await.unwrap() {
+                    ObservationChange::PaneRemoved(target) => {
+                        assert!(removed.insert(target.0));
+                        withdrawn.get_or_insert_with(Instant::now);
+                    }
+                    ObservationChange::PaneUpdated(pane) => assert!(held.replace(pane).is_none()),
+                    change => panic!("unexpected timeout update: {change:?}"),
+                }
+                if !updates.refresh_has_pending_changes() {
+                    break;
+                }
             }
-            assert!(updates.owned_launch(&TargetId("owned".into())).is_some());
+            let held = held.expect("the first quiet timeout must downgrade the old Claude row");
+            assert_eq!(
+                removed,
+                ["owned".into(), "stock".into(), "unattached".into()].into()
+            );
+            assert_eq!(held.target.0, "claude");
+            assert_eq!(held.kind, azami_plugin::worker::TargetKind::Adapter);
+            let held_session = held.session.as_ref().unwrap();
+            assert_eq!(
+                parse_claude_binding(&held_session.id).unwrap(),
+                "claude-thread"
+            );
+            assert!(!held_session.window_rebind_verified);
+            assert!(held_session.ended_predecessor.is_none());
+            assert!(updates.continuity_only(&held.target));
+            assert!(updates.qualified_foreground_process(&held.target).is_some());
             assert_eq!(
                 updates.foreground_claude_conversation(&TargetId("claude".into())),
                 Some("claude-thread")
@@ -4695,13 +4747,50 @@ mod tests {
                 server.abort();
                 continue;
             }
-            for id in ["stock", "unattached"] {
-                let Ok(ObservationChange::PaneUpdated(pane)) = updates.next().await else {
-                    panic!("expected recovered pane {id}");
-                };
-                assert_eq!(pane.target.0, id);
-                assert!(pane.session.is_some());
+            let mut recovered = BTreeSet::new();
+            loop {
+                match updates.next().await.unwrap() {
+                    ObservationChange::PaneRemoved(target) => {
+                        assert_eq!(slow_replies, 1);
+                        assert_eq!(target.0, "claude");
+                        assert!(recovered.insert(target.0));
+                    }
+                    ObservationChange::PaneUpdated(pane) => {
+                        match pane.target.0.as_str() {
+                            "claude" => {
+                                assert_ne!(slow_replies, 1);
+                                let expected = if slow_replies == 2 {
+                                    "different-thread"
+                                } else {
+                                    "claude-thread"
+                                };
+                                assert!(!updates.continuity_only(&pane.target));
+                                assert_eq!(
+                                    updates.foreground_claude_conversation(&pane.target),
+                                    Some(expected)
+                                );
+                            }
+                            "owned" => assert!(updates.owned_launch(&pane.target).is_some()),
+                            _ => assert!(pane.session.is_some()),
+                        }
+                        assert!(recovered.insert(pane.target.0));
+                    }
+                    change => panic!("unexpected recovery update: {change:?}"),
+                }
+                if !updates.refresh_has_pending_changes() {
+                    break;
+                }
             }
+            assert_eq!(
+                recovered,
+                [
+                    "claude".into(),
+                    "owned".into(),
+                    "stock".into(),
+                    "unattached".into()
+                ]
+                .into()
+            );
             if slow_replies == 44 {
                 assert!(finished.await.unwrap() >= Duration::from_secs(5 * 60));
             }
@@ -4735,8 +4824,6 @@ mod tests {
                         stream.write_all(&frame.as_bytes()[..10]).await.unwrap();
                         tokio::time::sleep(Duration::from_millis(2_050)).await;
                         stream.write_all(&frame.as_bytes()[10..]).await.unwrap();
-                        let (_retried, _) = accept_snapshot(&listener).await;
-                        tokio::time::sleep(Duration::from_millis(2_050)).await;
                     } else {
                         stream.write_all(frame.as_bytes()).await.unwrap();
                         tokio::time::sleep(Duration::from_millis(2_050)).await;
@@ -4745,12 +4832,6 @@ mod tests {
                 drop(subscription);
             };
             let checks = async {
-                if split {
-                    assert_eq!(
-                        observed.updates.next().await,
-                        Ok(ObservationChange::PaneRemoved(TargetId("w1:p1".into())))
-                    );
-                }
                 let expected = if event.is_some() {
                     ContinuityLost::Gap
                 } else {

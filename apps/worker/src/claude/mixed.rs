@@ -756,6 +756,17 @@ impl Windows {
             }
         }
         for (source, pane) in plugin {
+            // A native alias cannot refresh a Herdr window that was not read.
+            if pane.continuity_only
+                && let Some(published) = current.get_mut(source)
+                && published.observation.window_id == pane.observation.window_id
+            {
+                published.continuity_only = true;
+                if let Some(session) = &mut published.observation.session {
+                    session.window_rebind_verified = false;
+                    session.ended_predecessor = None;
+                }
+            }
             if let Some(published) = current.get(source)
                 && !choices.hidden.contains(source)
                 && !unverified.contains(source)
@@ -2129,6 +2140,37 @@ mod tests {
             windows.merge(&native, &restarted, None, evidence);
             assert!(windows.resolve(&request).is_empty());
         }
+    }
+
+    #[test]
+    fn a_native_alias_keeps_the_held_adapter_window_continuity_only() {
+        let windows = Windows::default();
+        let (target, mut adapter) = pane("pane", "plugin-id", SYNTHETIC_PID);
+        let (tty, mut local) = pane("tty:plain", "tty:plain", SYNTHETIC_PID);
+        local
+            .observation
+            .session
+            .as_mut()
+            .unwrap()
+            .window_rebind_verified = true;
+        let native = Panes::from([(tty, local)]);
+        let mut plugin = Panes::from([(target.clone(), adapter.clone())]);
+        let ready = windows.merge(&native, &plugin, None, observed_terminal);
+        assert!(ready[&target].observation.session.is_some());
+        assert!(!ready[&target].continuity_only);
+
+        adapter.continuity_only = true;
+        plugin.insert(target.clone(), adapter);
+        let held = windows.merge(&native, &plugin, None, observed_terminal);
+        let row = &held[&target];
+        assert!(row.continuity_only);
+        let session = row.observation.session.as_ref().unwrap();
+        assert!(!session.window_rebind_verified);
+        assert!(session.ended_predecessor.is_none());
+
+        plugin.get_mut(&target).unwrap().continuity_only = false;
+        let restored = windows.merge(&native, &plugin, None, observed_terminal);
+        assert!(!restored[&target].continuity_only);
     }
 
     #[test]

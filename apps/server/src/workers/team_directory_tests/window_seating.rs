@@ -166,6 +166,332 @@ async fn sqlite_snapshot_timeout_withdraws_unattached_window_before_delivery() {
 }
 
 #[tokio::test]
+async fn remote_coordinator_cannot_seat_snapshot_timeout_rows() {
+    use azami_formation::Run;
+    use azami_protocol::azami::v1::{
+        DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest,
+        seating_change::Action,
+    };
+    use azami_protocol::formation_entry::Route;
+    use futures_util::{FutureExt as _, StreamExt as _};
+
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &transport.storage,
+            "other-node",
+            &fixture.origin,
+            &digest("other-worker"),
+        )
+        .await
+        .unwrap();
+        for (node, generation) in [("node", "local"), ("other-node", "remote")] {
+            connections.connect(
+                node,
+                generation,
+                WorkerResources::default(),
+                [
+                    WORKER_OBSERVATIONS_CAPABILITY,
+                    WORKER_DELIVERY_OFFERS_CAPABILITY,
+                    WORKER_DIRECT_DELIVERY_CAPABILITY,
+                ]
+                .map(str::to_owned)
+                .into(),
+            );
+        }
+        let _local = connections.subscribe("node", "local").unwrap();
+        let mut remote = connections.subscribe("other-node", "remote").unwrap();
+        let run = RunId("run:retained-window".into());
+        let member = MemberId("existing-member".into());
+        let lead_session = "lead-session";
+        let existing = r#"["herdr:claude","claude","existing"]"#;
+        let closed = r#"["herdr:claude","claude","closed"]"#;
+        let switched = r#"["herdr:claude","claude","old"]"#;
+        let recovered = r#"["herdr:claude","claude","new"]"#;
+        let seat =
+            |role: &str, member: &str, node: &str, pane: &str, session: &str| SeatingChange::Add {
+                role: RoleId(role.into()),
+                member: MemberId(member.into()),
+                binding: SeatBinding {
+                    node_id: node.into(),
+                    pane_id: pane.into(),
+                    window_id: None,
+                    session_id: session.into(),
+                },
+            };
+        let actor = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        transport
+            .lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "start",
+                    occurred_at: 1,
+                    actor: &actor,
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version=1\nid='timeout'\ncoordinator='lead'\n\
+                             [[roles]]\nid='lead'\n[[roles]]\nid='existing'\n[[roles]]\nid='new'\n",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "test".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![
+                        seat("lead", "lead-member", "node", "lead", lead_session),
+                        seat("existing", &member.0, "other-node", "existing", existing),
+                    ],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+        let pane = |id: &str, session: &str, continuity_only| ObservedPane {
+            pane_id: id.into(),
+            window_id: Some(format!("{id}-window")),
+            session: ObservedSession {
+                session_id: session.into(),
+                agent_runtime_id: Some("claude-code".into()),
+                continuity_only,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let observe = |node: &str, generation: &str, sequence, panes| {
+            connections
+                .report_observations(
+                    node,
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        observe("node", "local", 1, vec![pane("lead", lead_session, false)]);
+        let snapshot = |continuity_only| {
+            vec![
+                pane("existing", existing, continuity_only),
+                pane("closed", closed, continuity_only),
+                pane("switched", switched, continuity_only),
+            ]
+        };
+        let target = |id: &str| {
+            let observed = connections
+                .picker_observations()
+                .into_iter()
+                .find(|view| view.pane.pane_id == id)
+                .unwrap();
+            SeatTarget {
+                node_id: "other-node".into(),
+                pane_id: id.into(),
+                session_id: observed.pane.session.session_id.clone(),
+                binding_revision: observed.binding_revision.unwrap(),
+                ..Default::default()
+            }
+        };
+        observe("other-node", "remote", 1, snapshot(false));
+        let selected = [target("closed"), target("switched")];
+        observe("other-node", "remote", 2, snapshot(true));
+        let add = async |command: &str, target: SeatTarget| {
+            let revision = Run::replay(
+                &transport
+                    .storage
+                    .read_run_events(&run)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.entry.event)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+            .seating_revision(&[seat(
+                "new",
+                "new-member",
+                "other-node",
+                &target.pane_id,
+                &target.session_id,
+            )]);
+            let intent = serde_json::to_vec(&serde_json::json!([
+                2,
+                [["new", "new-member", target.pane_id]],
+                [],
+                []
+            ]))
+            .unwrap();
+            write_for_window(
+                fixture,
+                &run,
+                ("lead", lead_session),
+                Intent::MemberSeating(&intent),
+                None,
+                command,
+                ApplySeatingPlanRequest {
+                    command_id: command.into(),
+                    run_id: run.0.clone(),
+                    seating_plan_revision: crate::run_commands::seating_revision_token(&revision),
+                    seating_intent: Some(intent.clone()),
+                    changes: vec![WireChange {
+                        action: Some(Action::Add(Box::new(SeatAdd {
+                            role_id: "new".into(),
+                            member_id: "new-member".into(),
+                            target: target.into(),
+                            ..Default::default()
+                        }))),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }
+                .into(),
+            )
+            .await
+        };
+        for target in selected {
+            let key = format!("during-timeout-{}", target.pane_id);
+            let response = add(&key, target).await;
+            let status = response.status();
+            let error = response.text().await.unwrap();
+            assert!(status.is_client_error(), "stale selection {key}: {status}");
+            assert!(
+                error.contains("target_session_ineligible"),
+                "{key}: {error}"
+            );
+        }
+
+        let body = "Wait for a confirmed conversation";
+        let hash = digest(body);
+        for route in [Route::MemberShow, Route::MessageWrite] {
+            let write = route == Route::MessageWrite;
+            let prepared = fixture
+                .rpc("WorkerService/PrepareFormationEntry", "other-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        team_id: run.0.clone(),
+                        pane_id: "existing".into(),
+                        session_id: existing.into(),
+                        route: i32::from(route as u8).into(),
+                        payload_digest: if write {
+                            Intent::MessageWrite(hash).payload_digest().to_vec()
+                        } else {
+                            vec![0; 32]
+                        },
+                        message_write: write
+                            .then(|| PrepareTeamMessage {
+                                destination: Some(Destination::OwnMemberId("lead-member".into())),
+                                body_sha256: hash.to_vec(),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            if write {
+                let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+                let prepared: PrepareFormationEntryResponse =
+                    decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+                fixture
+                    .rpc("WorkerService/ExecuteFormationEntry", "other-worker")
+                    .header(FORMATION_PREPARATION_HEADER, proof)
+                    .body(
+                        encode_proto(&ExecuteFormationEntryRequest {
+                            command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                                command_id: prepared.message_command_id,
+                                body: body.as_bytes().to_vec(),
+                                ..Default::default()
+                            }))),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            }
+        }
+        let queued =
+            write_window_message(fixture, &run, &member, ("lead", lead_session), body).await;
+        let delivery_id = format!("delivery:{}", queued.message_id);
+        transport.push_direct_node("other-node", None).await;
+        assert!(remote.next().now_or_never().is_none());
+
+        observe(
+            "other-node",
+            "remote",
+            3,
+            vec![
+                pane("existing", existing, false),
+                pane("switched", recovered, false),
+            ],
+        );
+        add("after-recovery", target("switched"))
+            .await
+            .error_for_status()
+            .unwrap();
+        transport.push_direct_node("other-node", None).await;
+        let offer = tokio::time::timeout(Duration::from_secs(3), remote.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, delivery_id);
+        assert_eq!(offer.expected_session_id, existing);
+        assert_eq!(offer.message.body, body);
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "other-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id,
+                    connection_generation: "remote".into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: DirectDeliveryRoute::SessionSocket.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        transport.push_direct_node("other-node", None).await;
+        assert!(remote.next().now_or_never().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn retained_claude_and_owned_codex_can_prepare_member_commands() {
     use azami_protocol::{
         WORKER_OWNED_OBSERVATIONS_CAPABILITY,
