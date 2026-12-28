@@ -36,7 +36,6 @@ struct Evidence<'a> {
     version: &'a str,
     sha256: &'a str,
     authenticode: &'a str,
-    authenticode_decision: &'a str,
 }
 
 pub fn package(root: &Path, exe: &Path, output: &Path) -> Result<(), Error> {
@@ -53,7 +52,6 @@ pub fn package(root: &Path, exe: &Path, output: &Path) -> Result<(), Error> {
         sha256: &sha256,
         // The workflow checks the executable's signature before packaging.
         authenticode: "unsigned",
-        authenticode_decision: "Unsigned for v0.0.3 (2026-12-28)",
     };
     let json = serde_json::to_string_pretty(&evidence)?;
     fs::write(output.join("windows-candidate.json"), format!("{json}\n"))?;

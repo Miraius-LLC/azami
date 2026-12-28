@@ -57,7 +57,7 @@ explicit path instead of `release <version>` (which can create a tag too early).
    Download `windows-candidate-<run_id>-<run_attempt>` from that run. It
    contains `azami-x86_64-pc-windows-msvc.zip`, its `.sha256` sidecar, and
    `windows-candidate.json` with `run_id`, `run_attempt`, `commit`,
-   `version`, `sha256`, `authenticode`, and `authenticode_decision`. The ZIP
+   `version`, `sha256`, and `authenticode`. The ZIP
    contains `azami.exe`, `LICENSE`, and `THIRD-PARTY-NOTICES.txt` at its root.
    The v0.0.3 decision is to distribute the executable unsigned (2026-12-28).
    The candidate workflow checks that status before packaging. Verify the
