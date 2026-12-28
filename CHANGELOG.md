@@ -14,8 +14,7 @@
 - **Create a named Team from an eligible window.** Seat Members from the CLI or Herdr Picker. Use window IDs for duplicate labels on your machine and a unique label on another machine. Use short references for supported Team operations and omit selectors when the CLI can resolve them uniquely.
 - **Find active Teams across Nodes.** The directory is scoped to the verified caller. Team status puts seats, open work, and unresolved delivery first.
 - **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a verified resume in another window after the old window closes. See the [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
-- **Restore seats after restarting Herdr.** The coordinator and Members return to their original seats.
-- **Restore Claude Code seats with foreground helpers.** A Herdr restart can restore a verified Claude Code seat while helper processes share its foreground group.
+- **Restore seats after restarting Herdr.** The coordinator and Members return to their original seats. A Herdr restart can restore a verified Claude Code seat while helper processes share its foreground group.
 - **List windows while the Worker is starting.** An agent can wait for its first window observation instead of having to run `azami pane list` again.
 - **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. Managed windows keep their window context and preserve Codex startup errors in the terminal. To use a named profile, open Codex directly with its original arguments. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
 
