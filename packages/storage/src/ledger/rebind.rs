@@ -150,8 +150,17 @@ pub struct RebindOutcome {
 
 #[derive(Default)]
 pub struct ObservedWindowRebind {
-    pub moved: Vec<RebindOutcome>,
+    pub retired_placements: HashSet<String>,
+    pub moved_teams: HashSet<RunId>,
     pub notices: Vec<azami_formation::message::MessageEndpoint>,
+}
+
+impl ObservedWindowRebind {
+    pub fn extend(&mut self, other: Self) {
+        self.retired_placements.extend(other.retired_placements);
+        self.moved_teams.extend(other.moved_teams);
+        self.notices.extend(other.notices);
+    }
 }
 
 pub enum ObservedRebindSource<'a> {
@@ -336,7 +345,7 @@ impl Storage {
                 let entry = worker_rebind_event(&request, &run, &rows);
                 let has_work = !run.open_tasks_for(&member).is_empty()
                     || messages::direct::has_waiting_message(&mut tx, &team, &member, now).await?;
-                let continued = append_rebind(
+                append_rebind(
                     &mut tx,
                     &request,
                     (&old, entry),
@@ -365,10 +374,8 @@ impl Storage {
                     )
                     .await?;
                 }
-                outcome.moved.push(RebindOutcome {
-                    projection: run,
-                    continued,
-                });
+                outcome.retired_placements.insert(seat.placement_event_id);
+                outcome.moved_teams.insert(team);
             }
             guard = confirm(restored_window).await;
             if guard.is_none() {

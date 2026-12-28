@@ -1917,9 +1917,13 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
             if !reconnect {
                 // The moved Member and the notice recipient have separate dispatch wakes.
                 let notices = [&crashed, &lost, &safe].map(|id| format!("non-delivery:{id}"));
+                let previous_attempt = &notices[2];
                 tokio::time::timeout(Duration::from_secs(5), async {
                     while !seen.contains(&safe) || notices.iter().any(|id| !seen.contains(id)) {
                         let offer = offers.next().await.unwrap().unwrap();
+                        if &offer.delivery_id == previous_attempt {
+                            assert!(offer.message.body.contains("The Worker confirmed no input"));
+                        }
                         remember_offer(&mut seen, offer);
                     }
                 })

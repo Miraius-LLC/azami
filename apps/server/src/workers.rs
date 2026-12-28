@@ -63,7 +63,7 @@ use azami_protocol::{
         handshake_response,
     },
 };
-use azami_storage::{LedgerError, Storage};
+use azami_storage::{LedgerError, ObservedWindowRebind, Storage};
 use connectrpc::{Encodable, RequestContext, Response, ServiceRequest, ServiceResult};
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
@@ -1030,7 +1030,7 @@ impl WorkerService for WorkerTransport {
         // A ReportObservations RPC can be dropped after publishing the view
         // but before its seat writes finish. Check the current view even when
         // the next observation is identical.
-        let changed_panes = self
+        let (changed_panes, rebinds) = self
             .retry_window_sessions(&node, &generation, (origin, &digest))
             .await;
         self.maintain_direct_offers(&node, &generation).await;
@@ -1051,6 +1051,7 @@ impl WorkerService for WorkerTransport {
             &generation,
             recover_first_input,
             &changed_panes,
+            rebinds,
         );
         Response::ok(WorkerHeartbeatResponse::default())
     }
@@ -1396,6 +1397,7 @@ impl WorkerService for WorkerTransport {
         if let Some(after) = &after {
             let mut lost_windows = HashSet::new();
             let mut changed_panes = HashSet::new();
+            let mut rebinds = ObservedWindowRebind::default();
             for pane in after.keys().chain(
                 before
                     .iter()
@@ -1428,14 +1430,16 @@ impl WorkerService for WorkerTransport {
                                 || prior.follow != window.follow
                         })
                     {
-                        self.rebind_observed_window(
-                            &node,
-                            &generation,
-                            pane,
-                            session,
-                            (origin, &digest),
-                        )
-                        .await;
+                        rebinds.extend(
+                            self.rebind_observed_window(
+                                &node,
+                                &generation,
+                                pane,
+                                session,
+                                (origin, &digest),
+                            )
+                            .await,
+                        );
                     }
                 }
                 self.connections
@@ -1456,10 +1460,11 @@ impl WorkerService for WorkerTransport {
                 && (previously_unidentified
                     || lost_windows.iter().any(|window| !current.contains(*window)))
             {
-                changed_panes.extend(
-                    self.retry_window_sessions(&node, &generation, (origin, &digest))
-                        .await,
-                );
+                let (panes, retries) = self
+                    .retry_window_sessions(&node, &generation, (origin, &digest))
+                    .await;
+                changed_panes.extend(panes);
+                rebinds.extend(retries);
             }
             // Removing a duplicate can restore a unique match at an unchanged pane.
             for window_id in lost_windows {
@@ -1471,25 +1476,29 @@ impl WorkerService for WorkerTransport {
                     && let Some(session) = &window.session
                     && before.as_ref().and_then(|panes| panes.get(pane)) == Some(window)
                 {
-                    self.rebind_observed_window(
-                        &node,
-                        &generation,
-                        pane,
-                        session,
-                        (origin, &digest),
-                    )
-                    .await;
+                    rebinds.extend(
+                        self.rebind_observed_window(
+                            &node,
+                            &generation,
+                            pane,
+                            session,
+                            (origin, &digest),
+                        )
+                        .await,
+                    );
                     self.connections
                         .retry_direct_window(&node, &generation, pane);
                     changed_panes.insert(pane.clone());
                 }
             }
-            // A fresh snapshot also recovers work whose previous wake was lost.
+            // After restart no old subscriptions remain to withdraw. Each Node
+            // recovers its durable waiting Messages and notices on its first snapshot.
             self.queue_observed_direct_dispatch(
                 &node,
                 &generation,
                 before.is_none(),
                 &changed_panes,
+                rebinds,
             );
         }
         Response::ok(response)

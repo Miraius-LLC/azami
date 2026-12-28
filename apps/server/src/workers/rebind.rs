@@ -5,7 +5,9 @@ use azami_protocol::azami::v1::{
     MemberRebindResult, PickerSeat, RebindMember, RegisteredRebindDelivery,
 };
 use azami_protocol::owned_session::ExternalSession;
-use azami_storage::{LedgerError, MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome};
+use azami_storage::{
+    LedgerError, MemberRebind, ObservedWindowRebind, RebindAuthority, RebindDelivery, RebindOutcome,
+};
 use connectrpc::ConnectError;
 use sha2::{Digest, Sha256};
 
@@ -25,7 +27,7 @@ impl WorkerTransport {
         pane: &str,
         session: &str,
         credential: (&str, &[u8; 32]),
-    ) {
+    ) -> ObservedWindowRebind {
         let destination = SeatBinding {
             node_id: node.into(),
             pane_id: pane.into(),
@@ -33,16 +35,16 @@ impl WorkerTransport {
             window_id: None,
         };
         if ExternalSession::classify(session).is_owned_codex() {
-            self.rebind_observed_owned_window(&destination, generation, credential)
+            return self
+                .rebind_observed_owned_window(&destination, generation, credential)
                 .await;
-            return;
         }
         let Some(observation) = self
             .connections
             .observed_seat_identity(&destination)
             .filter(|(current, _, _)| current == generation)
         else {
-            return;
+            return ObservedWindowRebind::default();
         };
         let (_, revision, window) = &observation;
         let current_windows = window
@@ -99,7 +101,7 @@ impl WorkerTransport {
                 },
             )
             .await;
-        self.finish_observed_window_rebind(result).await;
+        observed_window_rebind(result)
     }
 
     async fn rebind_observed_owned_window(
@@ -107,13 +109,13 @@ impl WorkerTransport {
         destination: &SeatBinding,
         generation: &str,
         credential: (&str, &[u8; 32]),
-    ) {
+    ) -> ObservedWindowRebind {
         let Some(observation) = self
             .connections
             .owned_window_rebind(destination)
             .filter(|(current, ..)| current == generation)
         else {
-            return;
+            return ObservedWindowRebind::default();
         };
         if let Err(error) = self
             .connections
@@ -121,7 +123,7 @@ impl WorkerTransport {
             .await
         {
             tracing::warn!(%error, "Could not check owned rebind delivery");
-            return;
+            return ObservedWindowRebind::default();
         }
         let (_, revision, window, ended_session) = &observation;
         let delivery = if self.connections.owned_rebind_delivery_ready(destination) {
@@ -162,31 +164,7 @@ impl WorkerTransport {
                 },
             )
             .await;
-        self.finish_observed_window_rebind(result).await;
-    }
-
-    async fn finish_observed_window_rebind(
-        &self,
-        result: Result<azami_storage::ObservedWindowRebind, LedgerError>,
-    ) {
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => {
-                tracing::warn!(%error, "Could not rebind the observed window");
-                return;
-            }
-        };
-        for outcome in &result.moved {
-            for recipient in self
-                .withdraw_moved_direct_and_find_senders(outcome.projection.id())
-                .await
-            {
-                self.wake_direct(recipient);
-            }
-        }
-        for recipient in result.notices {
-            self.wake_direct(recipient);
-        }
+        observed_window_rebind(result)
     }
 
     fn check_replacement(
@@ -456,6 +434,15 @@ pub(super) fn rebind_error(error: LedgerError) -> ConnectError {
         LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
         _ => super::formation_entry::entry_storage_error(error),
     }
+}
+
+fn observed_window_rebind(
+    result: Result<ObservedWindowRebind, LedgerError>,
+) -> ObservedWindowRebind {
+    result.unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not rebind the observed window");
+        ObservedWindowRebind::default()
+    })
 }
 
 #[cfg(test)]

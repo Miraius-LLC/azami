@@ -14,6 +14,8 @@ use futures_util::{FutureExt, StreamExt};
 use sha2::Sha256;
 use tokio::sync::oneshot;
 
+mod rebind;
+
 const PRIMARY: &str = "node";
 const CONTROL: &str = "control-node";
 const PANE: &str = "recipient";
@@ -133,156 +135,38 @@ async fn exercise_observation_reply(fixture: &mut Fixture) {
 }
 
 #[tokio::test]
-async fn worker_changed_window_replies_while_its_direct_dispatch_is_held() {
+async fn worker_updates_reply_while_its_direct_dispatch_is_held() {
     Fixture::sqlite(async |fixture| {
         seed_control(fixture).await;
-        let generation = GENERATIONS[0];
-        let _stream = connect_primary(fixture, generation);
-        project(fixture, generation, vec![pane(None)]);
+        for (index, generation) in GENERATIONS[..2].iter().copied().enumerate() {
+            let update_window = index == 0;
+            let _stream = connect_primary(fixture, generation);
+            project(fixture, generation, vec![pane(None)]);
 
-        let (responded, resume) = hold_dispatch(
-            fixture,
-            HEARTBEAT_BUDGET,
-            report(
-                fixture,
-                generation,
-                2,
-                report_observations_request::Report::PaneUpdated(Box::new(pane(Some(SESSION)))),
-            ),
-        )
-        .await;
-        let _ = resume.send(());
-        assert!(
-            responded,
-            "changed-window observation waited for direct dispatch"
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn worker_heartbeat_replies_while_its_direct_dispatch_is_held() {
-    Fixture::sqlite(async |fixture| {
-        seed_control(fixture).await;
-        let generation = GENERATIONS[0];
-        let _stream = connect_primary(fixture, generation);
-        project(fixture, generation, vec![pane(None)]);
-
-        let (responded, resume) = hold_dispatch(
-            fixture,
-            HEARTBEAT_BUDGET,
-            heartbeat(fixture, "directory-worker", generation),
-        )
-        .await;
-        let _ = resume.send(());
-        assert!(responded, "heartbeat waited for first-input dispatch");
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn sqlite_observed_rebind_replies_while_another_node_dispatches() {
-    Fixture::sqlite(exercise_rebind_reply).await;
-}
-
-#[tokio::test]
-#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_observed_rebind_replies_while_another_node_dispatches() {
-    let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    Fixture::with_database(database.url())
-        .await
-        .run(exercise_rebind_reply)
-        .await;
-}
-
-async fn exercise_rebind_reply(fixture: &mut Fixture) {
-    const ORIGINAL: &str = r#"["adapter","claude","original"]"#;
-    const REBOUND: &str = r#"["adapter","claude","cleared"]"#;
-    const CLEARED: &str = r#"["adapter","claude","cleared-again"]"#;
-    seed_control(fixture).await;
-    let connections = &fixture.transport.connections;
-    let _control = connections.subscribe(CONTROL, "control").unwrap();
-    let (_, dispatch) = connections.direct_gate(CONTROL).unwrap();
-    let _held = dispatch.try_lock().unwrap();
-    let storage = &fixture.transport.storage;
-    fixture.seed_at_session(PANE, "operator", ORIGINAL).await;
-    storage
-        .remember_direct_window(PRIMARY, PANE, ORIGINAL, WINDOW)
-        .await
-        .unwrap();
-    let generation = GENERATIONS[0];
-    let _stream = connect_primary(fixture, generation);
-    let verified = |session| {
-        let mut observation = pane(Some(session));
-        let session = observation.session.as_option_mut().unwrap();
-        session.window_rebind_verified = true;
-        observation
-    };
-    let update =
-        |session| report_observations_request::Report::PaneUpdated(Box::new(verified(session)));
-    project(fixture, generation, vec![verified(ORIGINAL)]);
-    let observation = rebind_reply(
-        fixture,
-        report(fixture, generation, 2, update(REBOUND)),
-        REBOUND,
-    )
-    .await;
-    // Simulate an observation whose caller left before the seat write.
-    connections
-        .report_observations(
-            PRIMARY,
-            ReportObservationsRequest {
-                connection_generation: generation.into(),
-                sequence: 3,
-                report: Some(update(CLEARED)),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let heartbeat = rebind_reply(
-        fixture,
-        heartbeat(fixture, "directory-worker", generation),
-        CLEARED,
-    )
-    .await;
-    assert_eq!(
-        (observation, heartbeat),
-        (Some(true), Some(true)),
-        "committed rebinds must answer without the other Node's dispatch gate"
-    );
-}
-
-async fn rebind_reply(
-    fixture: &Fixture,
-    request: impl Future<Output = bool>,
-    expected: &str,
-) -> Option<bool> {
-    let budget = Duration::from_secs(3);
-    let (reply, committed) = tokio::join!(
-        tokio::time::timeout(budget, request),
-        tokio::time::timeout(budget, async {
-            let run = RunId(PANE.into());
-            let member = MemberId("leader".into());
-            let authority = azami_storage::RebindAuthority::Owner("operator");
-            loop {
-                let (run, _) = fixture
-                    .transport
-                    .storage
-                    .read_rebind_placement(&run, &authority, &member)
+            let request = async {
+                if update_window {
+                    report(
+                        fixture,
+                        generation,
+                        2,
+                        report_observations_request::Report::PaneUpdated(Box::new(pane(Some(
+                            SESSION,
+                        )))),
+                    )
                     .await
-                    .unwrap();
-                if run.seat_binding(&member).unwrap().session_id == expected {
-                    break;
+                } else {
+                    heartbeat(fixture, "directory-worker", generation).await
                 }
-                tokio::task::yield_now().await;
-            }
-        })
-    );
-    assert!(
-        committed.is_ok(),
-        "the rebind to {expected} must commit while the other Node holds its gate"
-    );
-    reply.ok()
+            };
+            let (responded, resume) = hold_dispatch(fixture, HEARTBEAT_BUDGET, request).await;
+            let _ = resume.send(());
+            assert!(
+                responded,
+                "observation or heartbeat waited for dispatch (window update: {update_window})"
+            );
+        }
+    })
+    .await;
 }
 
 fn connect_primary(fixture: &Fixture, generation: &str) -> ServiceStream<Delivery> {

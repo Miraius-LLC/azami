@@ -6,6 +6,7 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
+use azami_storage::ObservedWindowRebind;
 use azami_storage::messages::{
     AGENT_UNAVAILABLE_RETRY_MS, DirectMessage, DirectWindowKind, MessageError,
 };
@@ -309,15 +310,15 @@ impl WorkerTransport {
         node: &str,
         generation: &str,
         credential: (&str, &[u8; 32]),
-    ) -> HashSet<String> {
+    ) -> (HashSet<String>, ObservedWindowRebind) {
         let Some(windows) = self.connections.direct_windows(node) else {
-            return HashSet::new();
+            return (HashSet::new(), ObservedWindowRebind::default());
         };
         if !windows
             .values()
             .any(|window| window.window_id.is_some() && window.session.is_some())
         {
-            return HashSet::new();
+            return (HashSet::new(), ObservedWindowRebind::default());
         }
         // A stable observation can outlive a failed write. Retry only when
         // the current placement still differs from the observed window.
@@ -332,11 +333,12 @@ impl WorkerTransport {
                     code = error.code(),
                     "Could not read pending window sessions"
                 );
-                return HashSet::new();
+                return (HashSet::new(), ObservedWindowRebind::default());
             }
         };
         let mut rebound = std::collections::HashSet::new();
         let mut redispatch = HashSet::new();
+        let mut rebinds = ObservedWindowRebind::default();
         for (pane, window) in &windows {
             let ((true, Some(old)), Some(session)) = (&window.follow, &window.session) else {
                 continue;
@@ -345,8 +347,10 @@ impl WorkerTransport {
                 pane == &old.pane_id && window == &old.window_id && session == &old.session_id
             }) && rebound.insert(pane.clone())
             {
-                self.rebind_observed_window(node, generation, pane, session, credential)
-                    .await;
+                rebinds.extend(
+                    self.rebind_observed_window(node, generation, pane, session, credential)
+                        .await,
+                );
                 redispatch.insert(pane.clone());
             }
         }
@@ -373,12 +377,14 @@ impl WorkerTransport {
                 self.complete_observed_window(node, generation, &pane, window, credential)
                     .await;
             } else if rebound.insert(pane.clone()) {
-                self.rebind_observed_window(node, generation, &pane, session, credential)
-                    .await;
+                rebinds.extend(
+                    self.rebind_observed_window(node, generation, &pane, session, credential)
+                        .await,
+                );
             }
             redispatch.insert(pane);
         }
-        redispatch
+        (redispatch, rebinds)
     }
 
     pub(super) async fn complete_observed_window(
@@ -398,23 +404,20 @@ impl WorkerTransport {
             session_id: String::new(),
             window_id: Some(window_id.clone()),
         };
-        // Record the verified window before callers rely on the observed seat.
-        if self
-            .connections
-            .window_session_is_current(&binding, generation, session)
-            && let Err(error) = self
-                .storage
-                .remember_direct_window(node, pane, session, window_id)
-                .await
-        {
-            tracing::debug!(%error, "Could not bind the direct delivery window");
-        }
-        let confirm = async {
+        let confirm = || async {
             let guard = self.connections.create_observations.read().await;
             self.connections
                 .window_session_is_current(&binding, generation, session)
                 .then_some(guard)
         };
+        // Close can use the recorded window immediately after the observation reply.
+        if let Err(error) = self
+            .storage
+            .remember_verified_direct_window(node, pane, session, window_id, confirm())
+            .await
+        {
+            tracing::debug!(%error, "Could not bind the direct delivery window");
+        }
         let reserve = |destination: &azami_formation::SeatBinding| {
             let offer = self
                 .connections
@@ -424,7 +427,7 @@ impl WorkerTransport {
         };
         let offers = match self
             .storage
-            .attach_window_session(&binding, session, credential, confirm, reserve)
+            .attach_window_session(&binding, session, credential, confirm(), reserve)
             .await
         {
             Ok(offers) => offers,
@@ -470,7 +473,7 @@ impl WorkerTransport {
     ) {
         let dispatcher = self.direct_dispatcher();
         tokio::spawn(async move {
-            dispatcher.push_to(&recipient, admission).await;
+            dispatcher.push_to(&recipient, admission, None).await;
         });
     }
 
@@ -483,7 +486,9 @@ impl WorkerTransport {
         recipient: &MessageEndpoint,
         admission: Option<crate::AdmittedRequest>,
     ) -> Option<String> {
-        self.direct_dispatcher().push_to(recipient, admission).await
+        self.direct_dispatcher()
+            .push_to(recipient, admission, None)
+            .await
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
@@ -507,6 +512,7 @@ impl WorkerTransport {
         generation: &str,
         recover_node: bool,
         panes: &HashSet<String>,
+        rebinds: ObservedWindowRebind,
     ) {
         let pane = match (recover_node, panes.len()) {
             (false, 0) => return,
@@ -524,6 +530,7 @@ impl WorkerTransport {
             tokio::time::Instant::now(),
             |state| {
                 state.request_dispatch(pane);
+                state.observed_rebind.extend(rebinds);
                 state.wake_window_notices |= dispatcher.window_notice_renderer.is_some();
             },
         );
@@ -600,6 +607,7 @@ pub(super) struct DirectRetry {
     wake_window_notices: bool,
     window_notices: bool,
     seating_change: Option<i64>,
+    observed_rebind: ObservedWindowRebind,
     admission: Option<crate::AdmittedRequest>,
     due: Option<tokio::time::Instant>,
     changed: Arc<tokio::sync::Notify>,
@@ -629,11 +637,16 @@ impl DirectDispatcher {
         &'a self,
         recipient: &'a MessageEndpoint,
         admission: Option<crate::AdmittedRequest>,
+        source_node: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
         Box::pin(async move {
             match self.recipient_seat(recipient).await {
                 Ok(Some((node, pane))) => {
-                    self.push_node(&node, Some(&pane), admission).await;
+                    if source_node.is_some_and(|source| source != node) {
+                        self.queue_notice(&node, &pane, admission);
+                    } else {
+                        self.push_node(&node, Some(&pane), admission).await;
+                    }
                     Some(node)
                 }
                 Ok(None) => None,
@@ -644,6 +657,30 @@ impl DirectDispatcher {
                 }
             }
         })
+    }
+
+    fn queue_notice(&self, node: &str, pane: &str, admission: Option<crate::AdmittedRequest>) {
+        let Some((generation, dispatch)) = self.connections.direct_gate(node) else {
+            return;
+        };
+        let Some(retry) =
+            self.connections
+                .direct_retry_for_dispatch(node, &generation, Some(&dispatch))
+        else {
+            return;
+        };
+        self.request_retry(
+            node,
+            &generation,
+            &retry,
+            tokio::time::Instant::now(),
+            |state| {
+                if state.admission.is_none() {
+                    state.admission = admission;
+                }
+                state.request_dispatch(Some(pane));
+            },
+        );
     }
 
     async fn recipient_seat(
@@ -910,14 +947,65 @@ impl DirectDispatcher {
                 state.seating_change = None;
             }
         }
-        let dispatched = self
-            .push_waiting_deliveries(node, pane, generation, guard, admission)
-            .await;
+        let mut rebind = std::mem::take(
+            &mut retry
+                .lock()
+                .expect("direct subscription retry")
+                .observed_rebind,
+        );
+        if !rebind.retired_placements.is_empty() {
+            self.connections.withdraw_retired_direct_placements(
+                node,
+                generation,
+                &dispatch,
+                &rebind.retired_placements,
+            );
+        }
+
+        // A committed rebind retires placements on this Node. Offer its notices
+        // locally before redispatch, and wake remote recipients on their own Node.
+        for team in rebind.moved_teams {
+            match self.storage.pending_moved_message_senders(&team).await {
+                Ok(recipients) => rebind.notices.extend(recipients),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not read committed delivery notices for changed seats")
+                }
+            }
+        }
+        let mut notice_panes = HashSet::new();
+        for recipient in rebind.notices {
+            match self.recipient_seat(&recipient).await {
+                Ok(Some((target, pane))) if target == node => {
+                    notice_panes.insert(pane);
+                }
+                Ok(Some((target, pane))) => self.queue_notice(&target, &pane, admission.cloned()),
+                Ok(None) => {}
+                Err(_) => self.retry_recipient(&recipient, admission.cloned()),
+            }
+        }
+        let mut failed = false;
+        let mut held_until = None;
+        let mut notices = Vec::new();
+        for scope in notice_panes.iter().map(|pane| Some(pane.as_str())).chain(
+            std::iter::once(pane)
+                .filter(|pane| pane.is_none_or(|pane| !notice_panes.contains(pane))),
+        ) {
+            let (pass_failed, pass_held_until, generated) =
+                self.push_waiting_deliveries(node, scope, generation).await;
+            failed |= pass_failed;
+            held_until = held_until.into_iter().chain(pass_held_until).min();
+            notices.extend(generated);
+        }
+        drop(guard);
+        for recipient in notices {
+            self.push_to(&recipient, admission.cloned(), Some(node))
+                .await;
+        }
         if seating_change.is_some() {
             self.try_window_notices(node, generation, &retry, None)
                 .await;
         }
-        dispatched
+        (failed, held_until)
     }
 
     fn wake_window_notices(
@@ -1025,14 +1113,14 @@ impl DirectDispatcher {
         match result {
             Ok(recipients) => {
                 for recipient in recipients {
-                    self.push_to(&recipient, None).await;
+                    self.push_to(&recipient, None, Some(node)).await;
                 }
                 false
             }
             Err(MessageError::DeliveryCommitUnknown(recipients)) => {
                 tracing::warn!("Could not confirm the pending window loss notice commit");
                 for recipient in recipients {
-                    self.push_to(&recipient, None).await;
+                    self.push_to(&recipient, None, Some(node)).await;
                 }
                 true
             }
@@ -1048,12 +1136,10 @@ impl DirectDispatcher {
         node: &str,
         pane: Option<&str>,
         generation: &str,
-        guard: tokio::sync::MutexGuard<'_, ()>,
-        admission: Option<&crate::AdmittedRequest>,
-    ) -> (bool, Option<tokio::time::Instant>) {
+    ) -> (bool, Option<tokio::time::Instant>, Vec<MessageEndpoint>) {
         let Some(windows) = self.connections.direct_windows(node) else {
             // The first current observation after reconnect will wake dispatch.
-            return (false, None);
+            return (false, None, Vec::new());
         };
         let windows_by_id = index_windows(&windows);
         let mut failed = false;
@@ -1090,7 +1176,7 @@ impl DirectDispatcher {
             Ok(messages) => messages,
             Err(error) => {
                 tracing::debug!(%error, "Could not read waiting direct deliveries");
-                return (true, None);
+                return (true, None, Vec::new());
             }
         };
         #[cfg(test)]
@@ -1139,11 +1225,11 @@ impl DirectDispatcher {
             waiting.as_of_ms,
         );
         if waiting.ready.is_empty() {
-            return (failed, None);
+            return (failed, None, Vec::new());
         }
         // An attachment can commit while reading the waiting rows.
         let Some(windows) = self.connections.direct_windows(node) else {
-            return (failed, None);
+            return (failed, None, Vec::new());
         };
         let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
@@ -1388,11 +1474,7 @@ impl DirectDispatcher {
                 }
             }
         }
-        drop(guard);
-        for recipient in notices {
-            self.push_to(&recipient, admission.cloned()).await;
-        }
-        (failed, held_until)
+        (failed, held_until, notices)
     }
 
     async fn offer_first_input(

@@ -1494,6 +1494,28 @@ impl Storage {
         session: &str,
         window: &str,
     ) -> Result<(), MessageError> {
+        self.remember_verified_direct_window(
+            node,
+            pane,
+            session,
+            window,
+            std::future::ready(Some(())),
+        )
+        .await
+    }
+
+    /// Only mark an unmarked seat while the caller's window proof still holds.
+    ///
+    /// # Errors
+    /// Returns a storage error if the seat cannot be read or marked.
+    pub async fn remember_verified_direct_window<G: Send>(
+        &self,
+        node: &str,
+        pane: &str,
+        session: &str,
+        window: &str,
+        confirm: impl Future<Output = Option<G>> + Send,
+    ) -> Result<(), MessageError> {
         const UNMARKED: &str =
             "node_id = $1 AND pane_id = $2 AND session_id = $3 AND window_id IS NULL";
         let mut read = self.begin_ledger_read().await?;
@@ -1511,6 +1533,9 @@ impl Storage {
             return Ok(());
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
+        let Some(_guard) = confirm.await else {
+            return finish(tx, Ok(()), true).await;
+        };
         let result = execute!(&mut tx, |conn| {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE azami_delivery_seats SET window_id = $4 WHERE {UNMARKED}"

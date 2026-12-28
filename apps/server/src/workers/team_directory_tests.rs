@@ -74,10 +74,14 @@ impl Fixture {
             .before_waiting_direct_read
             .lock()
             .unwrap() = Some(reached);
-        tokio::join!(observation, async {
-            waiting.await.unwrap().send(()).unwrap();
-            let _completed = dispatch.lock().await;
-        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(observation, async {
+                waiting.await.unwrap().send(()).unwrap();
+                let _completed = dispatch.lock().await;
+            });
+        })
+        .await
+        .expect("the observation and its dispatch must finish");
     }
 
     async fn stop_http(server: &mut Option<tokio::task::JoinHandle<()>>) {
