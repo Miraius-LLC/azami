@@ -196,7 +196,7 @@ async fn resume(
             .at()
             .min(tokio::time::Instant::now() + std::time::Duration::from_secs(20));
         for id in lost_ids.drain(..) {
-            let text = format!("Delivery {id}: start could not be confirmed");
+            let text = format!("(Delivery {id})");
             lead.await_input_before(|| lead.check_input_count(&text), &text, notice_deadline)
                 .await?;
         }

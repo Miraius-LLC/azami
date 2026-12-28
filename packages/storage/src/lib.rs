@@ -218,6 +218,13 @@ impl Storage {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn lose_prepared_commit_ack_for_fixture(&self) -> bool {
+        self.lose_prepared_commit_ack
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Pause the next owned Result after the database completes its commit.
     #[cfg(feature = "test-fixtures")]
     #[doc(hidden)]

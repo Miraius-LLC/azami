@@ -459,7 +459,7 @@ async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTran
     let mut input_expiries = workers::InputExpirySweep::default();
     let mut socket_checks = tokio::time::interval(Duration::from_secs(5));
     socket_checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut socket_cursor = String::new();
+    let mut socket_cursor = Default::default();
     loop {
         tokio::select! {
             _ = interval.tick() => {}

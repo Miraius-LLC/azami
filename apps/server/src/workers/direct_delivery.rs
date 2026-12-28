@@ -31,25 +31,20 @@ pub(super) enum DirectOfferOutcome {
 impl WorkerTransport {
     pub(crate) async fn sweep_socket_starts(
         &self,
-        after: &mut String,
+        after: &mut (String, String, String),
     ) -> Result<(), azami_storage::messages::MessageError> {
         let rows = self.storage.socket_start_page(after).await?;
         let last_page = rows.len() < 64;
-        for (id, proof, route, team, member) in rows {
-            *after = id;
-            if route.is_none() {
-                self.wake_direct(MessageEndpoint {
-                    team: RunId(team),
-                    member: MemberId(member),
-                });
-            } else if let Some((node, process)) = proof.split_once('/')
+        for (team, member, id, proof) in rows {
+            *after = (team, member, id);
+            if let Some((node, process)) = proof.split_once('/')
                 && let Some((generation, _)) = self.connections.direct_gate(node)
             {
                 self.connections.send_direct_check(
                     node,
                     &generation,
                     Delivery {
-                        delivery_id: after
+                        delivery_id: after.2
                             [azami_storage::messages::SOCKET_START_NOTICE_PREFIX.len()..]
                             .into(),
                         action: DeliveryAction::Reconcile.into(),
@@ -60,7 +55,7 @@ impl WorkerTransport {
             }
         }
         if last_page {
-            after.clear();
+            *after = Default::default();
         }
         Ok(())
     }
@@ -1298,7 +1293,10 @@ impl DirectDispatcher {
                     DirectWindowKind::Adapter
                 };
                 let owned = observation.owned_message_revision.as_ref();
-                if owned.is_some() && !message.delivery_id.starts_with("delivery:message:") {
+                if owned.is_some()
+                    && !message.delivery_id.starts_with("delivery:message:")
+                    && message.socket_start_notice.is_none()
+                {
                     continue;
                 }
                 let expiry = message
@@ -1427,12 +1425,8 @@ impl DirectDispatcher {
                         .is_some_and(|report| report.unscoped_session.as_deref() == Some(session));
                 message.pane_id.clone_from(pane);
                 let action = if retransmission
-                    && (task_body.is_some()
-                        || message
-                            .delivery_id
-                            .starts_with(azami_storage::messages::SOCKET_START_NOTICE_PREFIX))
+                    && (task_body.is_some() || message.socket_start_notice.is_some())
                 {
-                    // Older Workers already treat a Reconcile offer as read-only.
                     DeliveryAction::Reconcile
                 } else {
                     DeliveryAction::DirectHandOff
@@ -1457,14 +1451,22 @@ impl DirectDispatcher {
                         .and_then(|render| render(language, team, task, member, report.kind))
                         .unwrap_or_else(|| default_report_header(team, task, member, report.kind));
                     message.body = format!("{header}\n\n{}", message.body);
-                } else if let Some(notice) = &message.notice
-                    && let Some(render) = self.notice_renderer
-                    && let Some(body) = render(
-                        notice.language.as_deref().unwrap_or("en"),
-                        crate::FormationNoticeCopy::NonDelivery(notice),
-                    )
-                {
-                    message.body = body;
+                } else if let Some(render) = self.notice_renderer {
+                    let copy = if let Some((language, _, _)) = &message.socket_start_notice {
+                        Some((language, crate::FormationNoticeCopy::SocketStart(&message)))
+                    } else {
+                        message.notice.as_ref().map(|notice| {
+                            (
+                                &notice.language,
+                                crate::FormationNoticeCopy::NonDelivery(notice),
+                            )
+                        })
+                    };
+                    if let Some((language, copy)) = copy
+                        && let Some(body) = render(language.as_deref().unwrap_or("en"), copy)
+                    {
+                        message.body = body;
+                    }
                 }
                 // For a Claude offer, Report, or notice, the claim matched
                 // this session against the committed placement.
@@ -1719,15 +1721,28 @@ impl DirectDeliveryService for WorkerTransport {
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
         if request.socket_process_ended
-            && let Some(process) = request.socket_process.as_deref()
+            && let Some(process) = request.socket_process.clone()
         {
             self.connections
                 .confirm_delivery_generation(&node, &request.connection_generation)
                 .map_err(|error| delivery_receipt_error(DeliveryReceiptError::Ledger(error)))?;
-            self.storage
-                .confirm_socket_exit(&request.delivery_id, &node, process, (origin, &digest))
-                .await
-                .map_err(team_messages::message_error)?;
+            let dispatcher = self.direct_dispatcher();
+            let origin = origin.to_owned();
+            crate::run_delivery_write(async move {
+                let dispatch = |recipient| dispatcher.retry_recipient(&recipient, None);
+                dispatcher
+                    .storage
+                    .confirm_socket_exit(
+                        &request.delivery_id,
+                        &node,
+                        &process,
+                        (&origin, &digest),
+                        dispatch,
+                    )
+                    .await
+                    .map_err(team_messages::message_error)
+            })
+            .await?;
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
         }
         use azami_storage::messages::DirectMessageOutcome;
@@ -1834,7 +1849,9 @@ impl DirectDeliveryService for WorkerTransport {
         let codex_waiting = state == Some(State::HeldBeforeInput);
         let outcome = match request.outcome.as_known() {
             Some(DirectDeliveryOutcome::OwnedMessageReceived)
-                if message
+                if (message
+                    || delivery
+                        .starts_with(azami_storage::messages::SOCKET_START_NOTICE_PREFIX))
                     && request.reason.is_empty()
                     && reported_route == Some(DirectDeliveryRoute::SessionSocket)
                     && request.direct_offer_reference.is_some() =>

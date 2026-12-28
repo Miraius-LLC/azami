@@ -2115,7 +2115,7 @@ impl WorkerService for WorkerTransport {
         self.connections.require_receipt_connection(
             &node,
             generation,
-            !matches!(evidence, DeliveryReceiptEvidence::PaneHandoff),
+            receipt.stage.as_known() != Some(ReceiptStage::Received),
         )?;
         let source_at = receipt
             .source_at

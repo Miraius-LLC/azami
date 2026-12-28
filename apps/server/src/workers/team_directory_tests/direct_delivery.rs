@@ -1303,28 +1303,31 @@ async fn waiting_message_wakes_when_the_seated_owned_conversation_returns(url: &
         assert!(offered.owned_binding_revision.is_some());
         assert!(!offered.retransmission);
         assert_eq!(offered.message.body.as_bytes(), body);
-        fixture
-            .rpc(
-                "DirectDeliveryService/ReportDirectDeliveryOutcome",
-                "directory-worker",
-            )
-            .body(
-                encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                    delivery_id: delivery.clone(),
-                    connection_generation: generation.into(),
-                    window_id: offered.window_id,
-                    direct_offer_reference: offered.direct_offer_reference,
-                    outcome: DirectDeliveryOutcome::OwnedMessageReceived.into(),
-                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
+        let acknowledge = async |offer: azami_protocol::azami::v1::Delivery| {
+            fixture
+                .rpc(
+                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "directory-worker",
+                )
+                .body(
+                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        delivery_id: offer.delivery_id,
+                        connection_generation: generation.into(),
+                        window_id: offer.window_id,
+                        direct_offer_reference: offer.direct_offer_reference,
+                        outcome: DirectDeliveryOutcome::OwnedMessageReceived.into(),
+                        route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        acknowledge(offered).await;
         let MessageOutcome::Recorded(recorded) = storage
             .lookup_message(scope, &prepared.command_id)
             .await
@@ -1339,6 +1342,75 @@ async fn waiting_message_wakes_when_the_seated_owned_conversation_returns(url: &
         report(4, vec![sender(), owned()]).await;
         transport.push_direct_to(&prepared.recipient).await;
         assert!(deliveries.next().now_or_never().is_none());
+
+        let reverse_binding = SeatBinding {
+            window_id: None,
+            ..recipient.clone()
+        };
+        let reverse_scope = MessageScope {
+            team: &prepared.recipient.team,
+            member: &prepared.recipient.member,
+            binding: &reverse_binding,
+            ..scope
+        };
+        let reverse = storage
+            .prepare_message(
+                reverse_scope,
+                MessageRoute::TeamCoordinator(team.clone()),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let reverse = storage
+            .submit_direct_message(reverse_scope, &reverse.command_id, body, || Ok(()), &|_| {
+                false
+            })
+            .await
+            .unwrap();
+        let reverse = format!("delivery:{}", reverse.receipt.id);
+        transport
+            .push_direct_to(&azami_formation::message::MessageEndpoint { team, member })
+            .await;
+        let offer = next_for(&mut deliveries, &reverse).await;
+        let process = format!("42:1:{}", "a".repeat(64));
+        assert!(
+            storage
+                .record_direct_message_outcome(
+                    &reverse,
+                    "node",
+                    ("sender-window", None),
+                    (&fixture.origin, &credential),
+                    azami_storage::messages::DirectMessageOutcome::SocketHandoff(&process),
+                )
+                .await
+                .unwrap()
+                .0
+        );
+        assert_eq!(offer.pane_id, "a");
+        storage
+            .confirm_socket_exit(
+                &reverse,
+                "node",
+                &process,
+                (&fixture.origin, &credential),
+                |_| {},
+            )
+            .await
+            .unwrap();
+        transport.push_direct_to(&prepared.recipient).await;
+        let notice = next_for(&mut deliveries, &format!("start-unconfirmed:{reverse}")).await;
+        assert!(notice.owned_binding_revision.is_some());
+        assert!(notice.message.body.contains(&reverse));
+        acknowledge(notice).await;
+        assert!(
+            storage
+                .waiting_direct_messages("node", Some(target))
+                .await
+                .unwrap()
+                .iter()
+                .all(|row| row.delivery_id.strip_prefix("start-unconfirmed:")
+                    != Some(reverse.as_str()))
+        );
     };
     Fixture::with_database(url).await.run(check).await;
 }
@@ -5964,23 +6036,34 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         ).await.unwrap().0);
         let notices = async || {
             storage.waiting_direct_messages("node", Some(&author.pane_id)).await.unwrap()
-                .into_iter().filter(|row| row.body.contains("start could not be confirmed")).count()
+                .into_iter().filter(|row| row.delivery_id.strip_prefix("start-unconfirmed:") == Some(delivery.as_str())).count()
         };
         assert_eq!(notices().await, 0);
-        storage.confirm_socket_exit(&delivery, "node", &process.replace("41:", "42:"), credential).await.unwrap();
+        storage.confirm_socket_exit(&delivery, "node", &process.replace("41:", "42:"), credential, |_| panic!("wrong original process")).await.unwrap();
         assert_eq!(notices().await, 0);
         let started = async || storage.record_direct_start(&digest("start-fixture"), "node", "lead", credential, |_| None).await.unwrap();
         if start_first {
             started().await;
         } else {
             storage.lose_next_prepared_commit_acknowledgement();
-            assert_eq!(storage.confirm_socket_exit(&delivery, "node", &process, credential).await,
+            let mut wake = None;
+            assert_eq!(storage.confirm_socket_exit(&delivery, "node", &process, credential, |recipient| wake = Some(recipient)).await,
                 Err(azami_storage::messages::MessageError::CommitUnknown));
+            assert_eq!(wake.unwrap().member, member);
         }
-        storage.confirm_socket_exit(&delivery, "node", &process, credential).await.unwrap();
+        storage.confirm_socket_exit(&delivery, "node", &process, credential, |_| panic!("already resolved")).await.unwrap();
         assert_eq!(notices().await, usize::from(!start_first));
-        let rediscovered = storage.socket_start_page("").await.unwrap();
-        assert_eq!(rediscovered.len(), usize::from(!start_first));
+        assert!(storage.socket_start_page(&Default::default()).await.unwrap().is_empty());
+        if !start_first {
+            storage.lose_next_prepared_commit_acknowledgement();
+            let notice = format!("start-unconfirmed:{delivery}");
+            let claim = storage.claim_direct_offer_with_body(
+                &notice, "node", (Some("author"), "author-window", "author"),
+                (&member, DirectWindowKind::Adapter), "abcdef12",
+            ).await.unwrap().unwrap();
+            assert!(!claim.1, "a recovered claim still owes its first offer");
+            assert!(!storage.lose_prepared_commit_ack_for_fixture(), "socket notice claim must run the commit recovery");
+        }
         started().await;
         assert_eq!(notices().await, 0);
         return;

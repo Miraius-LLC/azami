@@ -251,17 +251,16 @@ impl RunLifecycle {
                 Some(proof),
             ),
         };
-        let settings = (
-            source_at,
-            None,
-            require_input_admission,
-            false,
-            socket_process,
-        );
         self.write_delivery_command(
             (node_id, credential),
             command,
-            settings,
+            (
+                source_at,
+                None,
+                require_input_admission,
+                false,
+                socket_process,
+            ),
             check_route,
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {

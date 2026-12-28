@@ -230,6 +230,11 @@ pub(super) async fn submit(
         .await
         {
             sleep(super::READER_GATE_MAX_DELAY).await;
+            if let Some(receipt) = &tracking.receipt
+                && receipt.found().await != Some(false)
+            {
+                return Ok(AttemptOutcome::Complete);
+            }
             worker
                 .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
                     delivery_id: offer.delivery_id,
@@ -965,7 +970,7 @@ pub(super) struct DirectTracking {
     codex_unconfirmed: bool,
     end_report: Option<Arc<Mutex<ReportDirectDeliveryOutcomeRequest>>>,
     #[cfg(unix)]
-    receipt: Option<ReceiptProbe>,
+    pub(super) receipt: Option<ReceiptProbe>,
 }
 
 impl DirectWindows {
@@ -1505,6 +1510,38 @@ mod tests {
             Some(false)
         );
         assert_eq!(super::socket_process_ended("not a process"), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_receipt_postpones_the_exit_report() {
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![(
+                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            &[
+                crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+                &[azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY],
+            ]
+            .concat(),
+        )
+        .await;
+        let offer = Delivery {
+            delivery_id: "delivery:original".into(),
+            socket_process: Some(format!("{}:1:{}", std::process::id(), "a".repeat(64))),
+            ..Default::default()
+        };
+        let tracking = DirectTracking {
+            receipt: Some(ReceiptProbe::new(|| async { Some(true) })),
+            ..Default::default()
+        };
+        submit(&worker, None, offer, false, tracking).await.unwrap();
+        tokio::task::yield_now().await;
+        assert!(!server.is_finished());
+        server.abort();
     }
 
     use tokio::sync::{Notify, mpsc};

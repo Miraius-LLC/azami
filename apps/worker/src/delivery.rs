@@ -11510,6 +11510,20 @@ pub mod hook_receipts {
             Some(directory)
         }
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        pub(crate) fn has_pending_in(directory: &Path) -> io::Result<bool> {
+            for entry in fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|suffix| {
+                    suffix == RECEIPT_EXTENSION || suffix == LATE_RECEIPT_EXTENSION
+                }) && Self::read_record(&path, local_uid()).is_ok()
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+
         /// Read only the saved start Receipt for this direct offer reference.
         pub(crate) fn read_direct_replay(
             directory: &Path,

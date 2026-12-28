@@ -51,6 +51,30 @@ pub fn coordinator(
 pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
     match copy {
         FormationNoticeCopy::NonDelivery(notice) => delivery_notice(tag, notice),
+        FormationNoticeCopy::SocketStart(message) => {
+            use azami_formation::ShortReference;
+            let (_, id, task) = message.socket_start_notice.as_ref()?;
+            let delivery = message
+                .delivery_id
+                .strip_prefix(azami_storage::messages::SOCKET_START_NOTICE_PREFIX)?;
+            let (key, reference) = if *task {
+                (
+                    "formation-task-start-unconfirmed",
+                    ShortReference::from_task_id(id),
+                )
+            } else {
+                (
+                    "formation-message-start-unconfirmed",
+                    ShortReference::from_message_id(delivery.strip_prefix("delivery:")?),
+                )
+            };
+            let short = reference.map_or_else(|| id.clone(), |reference| reference.to_string());
+            render(
+                catalog(tag)?,
+                key,
+                &[("id", &short), ("delivery", delivery)],
+            )
+        }
         FormationNoticeCopy::Coordinator {
             team,
             coordinator: lead,

@@ -2,7 +2,6 @@
 use super::*;
 
 pub const PREFIX: &str = "start-unconfirmed:";
-type SocketStartRow = (String, String, Option<String>, String, String);
 
 pub fn valid_socket_process(process: &str) -> bool {
     !process.is_empty() && process.len() <= 96 && !process.contains('/')
@@ -34,37 +33,30 @@ pub(in crate::ledger) async fn remember(
 }
 
 impl Storage {
-    /// Pages original processes and committed notices awaiting their first offer.
+    /// Pages handoffs whose original process still needs to be checked.
     ///
     /// # Errors
     /// Returns a read failure.
     pub async fn socket_start_page(
         &self,
-        after: &str,
-    ) -> Result<Vec<SocketStartRow>, MessageError> {
+        after: &(String, String, String),
+    ) -> Result<Vec<(String, String, String, String)>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
-        let cutoff = read
-            .database_time_ms()
-            .await?
-            .saturating_sub(crate::ledger::report_content::REPORT_RETENTION_MS);
-        // Alphabetical bounds work under both SQLite and PostgreSQL collations.
-        const PAGE: &str =
-            "SELECT delivery_id, reason, offer_route, team_id, member_id
+        const PAGE: &str = "SELECT team_id, member_id, delivery_id, reason
              FROM azami_direct_deliveries
-             WHERE delivery_id > $1 AND delivery_id < 'start-unconfirmee'
-               AND delivery_id >= 'start-unconfirmed' AND delivery_id LIKE 'start-unconfirmed:%'
-               AND state = 'waiting'
-               AND (offer_route = 'socket_start_pending' OR (offer_route IS NULL AND outcome_ms > $2))
-             ORDER BY delivery_id LIMIT 64";
+             WHERE state = 'waiting' AND (team_id, member_id, delivery_id) > ($1, $2, $3)
+               AND delivery_id LIKE 'start-unconfirmed:%' AND offer_route = 'socket_start_pending'
+             ORDER BY team_id, member_id, delivery_id LIMIT 64";
         let rows = query!(&mut read, |conn| sqlx::query_as(PAGE)
-            .bind(after)
-            .bind(cutoff)
+            .bind(&after.0)
+            .bind(&after.1)
+            .bind(&after.2)
             .fetch_all(conn));
         read.finish(Ok(())).await?;
         rows
     }
 
-    /// Records an exit after the Worker has verified it and allowed Hook forwarding.
+    /// Records a verified process exit and wakes the notice recipient.
     ///
     /// # Errors
     /// Returns an authentication or write failure.
@@ -74,34 +66,43 @@ impl Storage {
         node: &str,
         process: &str,
         (origin, digest): (&str, &[u8; 32]),
+        dispatch: impl FnOnce(MessageEndpoint) + Send,
     ) -> Result<(), MessageError> {
+        let mut recipient = None;
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker_on_connection(tx.connection(), node, origin, digest)
                 .await?;
             let now = database_time_ms(&mut tx).await?;
-            let changed = execute!(&mut tx, |conn| sqlx::query(
+            recipient = query!(&mut tx, |conn| sqlx::query_as::<_, (String, String)>(
                 "UPDATE azami_direct_deliveries SET outcome_ms = $3, offer_route = NULL
-                 WHERE delivery_id = $1 AND reason = $2 AND offer_route = 'socket_start_pending'"
+                 WHERE delivery_id = $1 AND reason = $2 AND offer_route = 'socket_start_pending' AND state = 'waiting'
+                 RETURNING team_id, member_id"
             )
             .bind(format!("{PREFIX}{delivery}"))
             .bind(format!("{node}/{process}"))
             .bind(now)
-            .execute(conn))?;
-            Ok(changed != 0)
+            .fetch_optional(conn))?;
+            Ok(())
         }
         .await;
-        let changed = finish(tx, result, true).await?;
-        #[cfg(feature = "test-fixtures")]
-        if changed
-            && self
-                .lose_prepared_commit_ack
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
-            return Err(MessageError::CommitUnknown);
+        let committed = finish(tx, result, true).await;
+        if let Some((team, member)) = recipient {
+            // The dispatcher checks committed state, including after an unknown commit.
+            dispatch(MessageEndpoint {
+                team: RunId(team),
+                member: MemberId(member),
+            });
+            #[cfg(feature = "test-fixtures")]
+            if committed.is_ok()
+                && self
+                    .lose_prepared_commit_ack
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                return Err(MessageError::CommitUnknown);
+            }
         }
-        let _ = changed;
-        Ok(())
+        committed
     }
 }
 

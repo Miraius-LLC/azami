@@ -24,11 +24,14 @@ scanner, or an elapsed-time fallback for an unobservable process.
 - Give a matching start Receipt the existing short Hook forwarding retry
   budget after verified exit. Use five seconds, the existing maximum Worker
   Hook forwarding retry delay. A valid Receipt may still arrive after that
-  interval. Register a hidden notice candidate with the handoff under the
-  same Ledger writer. After the grace period, make it deliverable only if
-  a start Receipt has not suppressed it. Reuse its stable ID after a lost
+  interval. If the Worker still holds unforwarded Receipts after the grace
+  period, defer the exit report until they drain. Register a hidden candidate
+  with the handoff under the same Ledger writer. After the grace period, make
+  it deliverable only if a start Receipt has not suppressed it. Reuse its stable ID after a lost
   commit acknowledgement. Acknowledge a valid late Receipt and withdraw
-  the notice if it can still be stopped.
+  the notice if it can still be stopped. Wake the recipient through normal
+  delivery when the exit is recorded. Normal dispatch after reconnect also
+  picks up a committed notice.
 - Use the existing Ledger and notice tables. Preserve historical handoff
   semantics and accept the established routing behavior for other providers
   and owned launches.
@@ -36,5 +39,7 @@ scanner, or an elapsed-time fallback for an unobservable process.
 ## Risks / Trade-offs
 
 A handoff can remain unconfirmed indefinitely when there is no way to verify
-that the process ended. The notice describes missing start evidence and tells
-the sender how to check the original conversation before resending.
+that the process ended. If the Worker dies after the socket write and before
+the handoff is recorded, the Ledger has no process evidence to check when
+the receiving process also dies. The notice describes missing start evidence
+and tells the sender how to check the original conversation before resending.

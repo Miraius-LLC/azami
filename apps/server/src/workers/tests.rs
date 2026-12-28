@@ -3636,22 +3636,40 @@ async fn task_handoff_survives_expiry_without_becoming_a_start_receipt() {
 
 #[tokio::test]
 async fn sqlite_socket_handoff_start_unconfirmed() {
-    for start_first in [false, true] {
-        sqlite_expiry(ExpiryProbe::SocketHandoff(start_first)).await;
+    for case in [SocketNotice::Late, SocketNotice::Early] {
+        sqlite_expiry(ExpiryProbe::SocketHandoff(case)).await;
     }
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_socket_handoff_start_unconfirmed() {
-    for start_first in [false, true] {
+    for case in [SocketNotice::Late, SocketNotice::Early] {
         let database = azami_storage::PostgresDatabase::create().await.unwrap();
         delivery_worker_rpc(
-            DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::SocketHandoff(start_first)),
+            DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::SocketHandoff(case)),
             database.url(),
         )
         .await;
     }
+}
+
+#[tokio::test]
+async fn socket_notice_claim_does_not_follow_the_coordinator() {
+    sqlite_expiry(ExpiryProbe::SocketHandoff(SocketNotice::Claimed)).await;
+}
+
+#[tokio::test]
+async fn cancelled_task_suppresses_a_ready_socket_notice_at_claim() {
+    sqlite_expiry(ExpiryProbe::SocketHandoff(SocketNotice::Cancelled)).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SocketNotice {
+    Late,
+    Early,
+    Claimed,
+    Cancelled,
 }
 
 async fn sqlite_expiry(probe: ExpiryProbe) {
@@ -3671,7 +3689,7 @@ enum ExpiryProbe {
     Result,
     ClosedWindow,
     Handoff,
-    SocketHandoff(bool),
+    SocketHandoff(SocketNotice),
 }
 
 enum DeliveryWorkerRpcCase {
@@ -4044,6 +4062,42 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap()
             .unwrap();
+        let notice_id = format!("start-unconfirmed:{}", automatic.0);
+        if probe == ExpiryProbe::SocketHandoff(SocketNotice::Claimed) {
+            storage
+                .confirm_socket_exit(
+                    &automatic.0,
+                    &node,
+                    &socket_process,
+                    (&origin, &digest(credential)),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+            storage
+                .remember_direct_window(
+                    &node,
+                    &sender_seat.pane_id,
+                    &sender_seat.session_id,
+                    "sender-window",
+                )
+                .await
+                .unwrap();
+            assert!(
+                storage
+                    .claim_direct_offer(
+                        &notice_id,
+                        &node,
+                        "sender-window",
+                        &sender_seat.session_id,
+                        &sender,
+                        "abcdef12"
+                    )
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
         // Leave the assignment with its assignee and swap the coordinator Role
         // after the original sender issued it and input was admitted.
         let swap = [
@@ -4184,14 +4238,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 azami_formation::DeliveryReceiptStage::Received
             );
             assert!(!settled.delivery_is_pending(&automatic));
-            if let ExpiryProbe::SocketHandoff(start_first) = probe {
+            if let ExpiryProbe::SocketHandoff(case) = probe {
+                let start_first = case == SocketNotice::Early;
                 let count = async || {
                     reopened
                         .waiting_direct_messages(&node, Some(&successor_seat.pane_id))
                         .await
                         .unwrap()
                         .iter()
-                        .filter(|row| row.body.contains("start could not be confirmed"))
+                        .filter(|row| row.delivery_id == notice_id)
                         .count()
                 };
                 reopened
@@ -4214,18 +4269,66 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                             &node,
                             &socket_process,
                             (&origin, &digest(credential)),
+                            |_| {},
                         )
                         .await
                         .unwrap();
                 }
+                if case == SocketNotice::Claimed {
+                    assert_eq!(count().await, 0);
+                    return;
+                }
                 assert_eq!(count().await, usize::from(!start_first));
+                if case == SocketNotice::Cancelled {
+                    restarted
+                        .lifecycle
+                        .cancel_task(
+                            &RunCommand {
+                                run: &run,
+                                command_id: "cancel-notice",
+                                occurred_at: task_time,
+                            },
+                            &RunPrincipal::Member {
+                                placement_event: None,
+                                run: run.clone(),
+                                member: successor.clone(),
+                                role: role.clone(),
+                                binding: successor_seat.clone(),
+                            },
+                            task.clone(),
+                            "Cancelled before the notice".into(),
+                        )
+                        .await
+                        .unwrap();
+                    assert!(
+                        reopened
+                            .claim_direct_offer(
+                                &notice_id,
+                                &node,
+                                "successor-window",
+                                &successor_seat.session_id,
+                                &successor,
+                                "abcdef12"
+                            )
+                            .await
+                            .unwrap()
+                            .is_none()
+                    );
+                    return;
+                }
                 if !start_first {
                     receipt(&automatic, "socket-start-late", [9; 32]).await;
                     assert_eq!(count().await, 0);
                 }
             } else {
                 // A receipt from a Worker that does not send the new field keeps its existing behavior.
-                assert!(reopened.socket_start_page("").await.unwrap().is_empty());
+                assert!(
+                    reopened
+                        .socket_start_page(&Default::default())
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
             }
             return;
         }

@@ -1206,16 +1206,23 @@ impl Run {
     /// Whether the assignment that owns this Delivery has a recorded Report.
     #[must_use]
     pub fn delivery_has_current_assignment_report(&self, delivery: &DeliveryId) -> bool {
-        self.deliveries.get(delivery).is_some_and(|delivery| {
-            delivery
-                .task
-                .as_ref()
-                .and_then(|task| self.task(task))
-                .is_some_and(|task| {
-                    task.generation == delivery.task_generation
-                        && task.reports.len() > task.current_report_start
-                })
-        })
+        self.current_delivery_task(delivery)
+            .is_some_and(|task| task.reports.len() > task.current_report_start)
+    }
+
+    /// Whether the original Task assignment still owns this Delivery and is open.
+    #[must_use]
+    pub fn delivery_has_open_assignment(&self, delivery: &DeliveryId) -> bool {
+        !self.ended
+            && self
+                .current_delivery_task(delivery)
+                .is_some_and(|task| !task.is_closed())
+    }
+
+    fn current_delivery_task(&self, id: &DeliveryId) -> Option<&TaskState> {
+        let delivery = self.deliveries.get(id)?;
+        self.task(delivery.task.as_ref()?)
+            .filter(|task| task.generation == delivery.task_generation)
     }
 
     /// Returns the original Task and destination of a registered Delivery.

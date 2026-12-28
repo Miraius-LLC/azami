@@ -862,7 +862,35 @@ async fn serve_connection(
     let direct_input = reports
         .as_deref()
         .and_then(ObservationReports::direct_input);
-    let submit_direct = |offer: Delivery, retrying, tracking| {
+    let submit_direct = |offer: Delivery, retrying, tracking: direct::DirectTracking| {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let mut tracking = tracking;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if offer.socket_process.is_some() {
+            let pending = Arc::clone(&receipt_slot.pending);
+            let worker_pending = Arc::clone(worker_receipt);
+            let directory = replay_directory.map(std::path::Path::to_owned);
+            tracking.receipt = Some(direct::ReceiptProbe::new(move || {
+                let queued = !pending.lock().expect("hook Receipt queue").is_empty()
+                    || worker_pending
+                        .0
+                        .lock()
+                        .expect("Worker Receipt slot")
+                        .is_some();
+                let directory = directory.clone();
+                async move {
+                    if !queued && let Some(directory) = directory {
+                        return tokio::task::spawn_blocking(move || {
+                            ReceiptStore::has_pending_in(&directory)
+                        })
+                        .await
+                        .ok()?
+                        .ok();
+                    }
+                    Some(queued)
+                }
+            }));
+        }
         let input = direct_input.clone();
         let worker = worker.clone();
         async move {
@@ -1219,7 +1247,7 @@ impl ReceiptIntake {
 
 #[derive(Default)]
 struct HookReceiptQueue {
-    pending: Mutex<VecDeque<PendingHookReceipt>>,
+    pending: Arc<Mutex<VecDeque<PendingHookReceipt>>>,
     #[cfg(unix)]
     store: Mutex<Option<ReceiptStore>>,
     ready: Notify,

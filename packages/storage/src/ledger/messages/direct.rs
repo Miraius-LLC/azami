@@ -67,6 +67,7 @@ pub struct DirectMessage {
     pub body: String,
     pub report: Option<DirectReport>,
     pub notice: Option<DirectDeliveryNotice>,
+    pub socket_start_notice: Option<(Option<String>, String, bool)>,
     pub require_loaded_codex: bool,
     pub waiting_for_codex_load: bool,
     pub agent_unavailable_ms: Option<i64>,
@@ -175,6 +176,10 @@ pub enum DirectDeliveryDecodeError {
 impl WaitingRow {
     fn into_message(mut self) -> Result<DirectMessage, MalformedDirectDelivery> {
         let notice = self.delivery_notice();
+        let socket_start_notice = self.delivery_id.starts_with(socket_start::PREFIX).then(|| {
+            let task = self.report_event.is_some();
+            (self.communication_language(), self.command_id.clone(), task)
+        });
         let (body, report) = match self.read_content() {
             Ok(content) => content,
             Err(error) => {
@@ -213,6 +218,7 @@ impl WaitingRow {
             body,
             report,
             notice,
+            socket_start_notice,
             require_loaded_codex: self.require_loaded_codex,
             waiting_for_codex_load: self.waiting_for_codex_load,
             agent_unavailable_ms: self.agent_unavailable_ms,
@@ -333,23 +339,8 @@ impl WaitingRow {
                     }),
                 ))
             }
-            "non_delivery"
-                if let Some(delivery) = self.delivery_id.strip_prefix(socket_start::PREFIX) =>
-            {
-                let body = if self
-                    .communication_language()
-                    .as_deref()
-                    .is_some_and(|lang| lang.starts_with("ja"))
-                {
-                    format!(
-                        "配送 {delivery} の開始を確認できません。受け付けたプロセスが終了しました。送り直す前に元の会話を再開し、本文が入っているか確認してください。"
-                    )
-                } else {
-                    format!(
-                        "Delivery {delivery}: start could not be confirmed. The receiving process exited. Resume the original conversation and check for the input before resending."
-                    )
-                };
-                Ok((body, None))
+            "non_delivery" if self.delivery_id.starts_with(socket_start::PREFIX) => {
+                Ok((format!("Start unconfirmed ({})", self.delivery_id), None))
             }
             "non_delivery" => Ok((self.notice_body.take().ok_or(MissingBody)?, None)),
             _ => {
@@ -637,7 +628,9 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
             .await
             .map_err(|_| LedgerError::Write)?;
     }
-    const MOVABLE: &str = "d.team_id = $1 AND d.state = 'waiting' AND (
+    const MOVABLE: &str = "d.team_id = $1 AND d.state = 'waiting'
+        AND (d.delivery_id NOT LIKE 'start-unconfirmed:%'
+             OR d.offer_route IS NULL OR d.offer_route = 'socket_start_pending') AND (
         (e.occurred_at > $2 AND (
             (d.kind = 'report' AND d.started_ms IS NULL
                 AND (d.input_unknown = 2 OR (d.input_unknown = 0 AND d.offer_route IS NULL))
@@ -1183,12 +1176,17 @@ impl Storage {
         (member, window_kind): (&MemberId, DirectWindowKind),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
+        let socket_notice = delivery.strip_prefix(socket_start::PREFIX);
+        let socket_task =
+            socket_notice.filter(|original| !original.starts_with("delivery:message:"));
         // Replay against one committed reader snapshot before taking the writer.
-        let task_notice = if let Some(task) = delivery.strip_prefix(TASK_FAILURE_PREFIX) {
+        let task_notice = if let Some(key) =
+            delivery.strip_prefix(TASK_FAILURE_PREFIX).or(socket_task)
+        {
             let mut read = self.begin_ledger_read().await?;
             let notice = query!(&mut read, |conn| {
                 sqlx::query_as::<_, (String, String)>(
-                    "SELECT team_id, notice_body FROM azami_direct_deliveries
+                    "SELECT team_id, COALESCE(notice_body, '') FROM azami_direct_deliveries
                      WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $2",
                 )
                 .bind(delivery)
@@ -1211,8 +1209,12 @@ impl Storage {
             if run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
                 return Ok(None);
             }
-            let task = azami_formation::TaskId(task.into());
-            let body = run.task(&task).filter(|task| !task.is_closed()).and_then(|state| {
+            let task = azami_formation::TaskId(key.into());
+            let body = if let Some(original) = socket_task {
+                run.delivery_has_open_assignment(&DeliveryId(original.into()))
+                    .then(String::new)
+            } else {
+                run.task(&task).filter(|task| !task.is_closed()).and_then(|state| {
                 if !blocked_offer.is_empty()
                     && let Some(unconfirmed) =
                         run.window_rebind_input_unconfirmed(&DeliveryId(blocked_offer))
@@ -1228,7 +1230,8 @@ impl Storage {
                 }
                 run.task_delivery_failure_reason(&task)
                     .map(|reason| task_failure_body(&team, state.task(), reason))
-            });
+                })
+            };
             Some((team, sequence, body))
         } else {
             None
@@ -1273,6 +1276,10 @@ impl Storage {
                     return Err(MessageError::OutcomeUnavailable);
                 }
                 let Some(body) = body else {
+                    if let Some(original) = socket_notice {
+                        socket_start::suppress(&mut tx, original).await?;
+                        return Ok(None);
+                    }
                     execute!(&mut tx, |conn| {
                         sqlx::query(
                             "DELETE FROM azami_direct_deliveries
@@ -1283,7 +1290,7 @@ impl Storage {
                     })?;
                     return Ok(None);
                 };
-                Some(body)
+                socket_notice.is_none().then_some(body)
             } else {
                 None
             };
@@ -1312,6 +1319,7 @@ impl Storage {
                              WHEN input_unknown = 2 THEN 0
                              ELSE input_unknown END
                      WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $8
+                       AND (delivery_id NOT LIKE 'start-unconfirmed:%' OR outcome_ms > $13)
                        AND (kind <> 'non_delivery' OR NOT EXISTS (
                            SELECT 1 FROM azami_direct_deliveries original
                            WHERE original.delivery_id = substr($1, $12) AND original.kind = 'message'
@@ -1327,8 +1335,9 @@ impl Storage {
                              AND s.session_id <> ''
                              AND (NOT $14 OR s.session_id <> s.window_id)
                              AND s.session_id = $9))
-                       AND ((kind NOT IN ('message', 'report') AND NOT $10) OR offer_route IS DISTINCT FROM 'direct'
-                         OR input_unknown = 2
+                       AND ((kind NOT IN ('message', 'report') AND NOT $10
+                             AND delivery_id NOT LIKE 'start-unconfirmed:%') OR offer_route IS DISTINCT FROM 'direct'
+                         OR (input_unknown = 2 AND delivery_id NOT LIKE 'start-unconfirmed:%')
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
                              WHERE r.delivery_id = azami_direct_deliveries.delivery_id AND r.direct_node = $2
                                AND r.direct_window = $3 AND r.direct_session = $9
@@ -1405,7 +1414,7 @@ impl Storage {
             let reference = register_direct_reference(
                 &mut tx, (delivery, delivery), (node, window, session), Some(preferred_reference)
             ).await?;
-            inserted_task_notice = is_task_notice;
+            inserted_task_notice = is_task_notice || socket_notice.is_some();
             Ok(Some((reference, false, task_body, placement)))
         }
         .await;
@@ -1439,7 +1448,8 @@ impl Storage {
                          JOIN azami_delivery_references r USING (delivery_id)
                          JOIN azami_delivery_seats s USING (team_id, member_id)
                          WHERE d.delivery_id = $1 AND d.state = 'waiting'
-                           AND d.offer_route = 'direct' AND d.outcome_ms IS NULL
+                           AND d.offer_route = 'direct'
+                           AND (d.outcome_ms IS NULL OR d.delivery_id LIKE 'start-unconfirmed:%')
                            AND d.input_unknown = 0 AND r.direct_reference = $2
                            AND r.direct_node = $3 AND r.direct_window = $4 AND r.direct_session = $5
                            AND s.node_id = $3 AND s.window_id = $4 AND s.session_id = $5
@@ -1961,7 +1971,8 @@ impl Storage {
                      UPDATE azami_direct_deliveries AS d SET state = $2,
                           offer_route = CASE WHEN EXISTS (SELECT 1 FROM retired)
                                                  THEN 'retired' ELSE offer_route END,
-                         outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
+                         outcome_ms = CASE WHEN $10 OR d.delivery_id LIKE 'start-unconfirmed:%'
+                               THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
                          reason = CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%' OR (($7 OR $19) AND d.reason = $20) THEN d.reason
@@ -2181,11 +2192,10 @@ async fn suppress_unoffered_notice(
     tx: &mut LedgerWriteTx,
     notice: &str,
 ) -> Result<(), MessageError> {
-    // Preserve the delivery evidence. The marker also excludes the notice
-    // from the existing route filters after a Server replacement.
     execute!(tx, |conn| {
         sqlx::query(
-            "UPDATE azami_direct_deliveries SET offer_route = 'suppressed'
+            "UPDATE azami_direct_deliveries SET offer_route = 'suppressed',
+               state = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN 'handed_off' ELSE state END
              WHERE delivery_id = $1 AND kind = 'non_delivery' AND state = 'waiting'
                AND (offer_route IS NULL OR (delivery_id LIKE 'start-unconfirmed:%'
                  AND offer_route IN ('socket_start_pending', 'direct')))",
@@ -2376,6 +2386,16 @@ pub(super) async fn notice_expired_messages(
             });
         }
     }
+    execute!(tx, |conn| sqlx::query(
+        "UPDATE azami_direct_deliveries SET state = 'handed_off', offer_route = 'suppressed'
+         WHERE delivery_id IN (
+             SELECT delivery_id FROM azami_direct_deliveries WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%'
+               AND (offer_route = 'suppressed' OR outcome_ms <= $1)
+             ORDER BY team_id, member_id, delivery_id LIMIT $2)"
+    )
+    .bind(now.saturating_sub(crate::ledger::report_content::REPORT_RETENTION_MS))
+    .bind(limit)
+    .execute(conn))?;
     Ok(())
 }
 
@@ -2663,7 +2683,8 @@ fn waiting_statement(postgres: bool) -> String {
     };
     format!(
                 "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, s.placement_event_id, d.kind,
-                        COALESCE(m.command_id, '') AS command_id,
+                        COALESCE(m.command_id, CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%'
+                             THEN e.assignment_id END, '') AS command_id,
                         COALESCE(m.source_team, e.run_id, '') AS source_team,
                         COALESCE(m.source_member, e.actor_member_id, '') AS source_member,
                         COALESCE(m.announcement, 0) AS announcement, b.body, d.notice_body,

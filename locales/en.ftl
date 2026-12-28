@@ -1240,6 +1240,8 @@ formation-notice-window-unavailable = Window name unavailable
 formation-notice-guide = Coordinator guide: azami skills read coordinator
 formation-notice-assign = Assign work: azami task create --team { $team } { $member } --summary "Review the changes" --acceptance "Summarize findings in a Result"
 formation-notice-role-changed = Your role changed to { $role } in Team { $team }. Use azami skills read { $guide }.
+formation-message-start-unconfirmed = Message { $id }: The conversation accepted this Message, but its process exited before Azami could confirm it started reading. Check azami message list and look for the original Message in the recipient’s conversation before resending. (Delivery { $delivery })
+formation-task-start-unconfirmed = Task { $id }: The conversation accepted this Task, but its process exited before Azami could confirm it started reading. Check azami task list and look for the original Task in the assignee’s conversation before sending it again. (Delivery { $delivery })
 formation-notice-closure = Team { $team } has closed. Your seat was removed, and this conversation stays open. No reply needed.
 
 cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.
