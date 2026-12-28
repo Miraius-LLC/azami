@@ -3625,7 +3625,7 @@ async fn a_current_result_ends_the_assignee_task_waiting_display() {
 }
 
 #[tokio::test]
-async fn a_closed_task_window_still_gets_one_sender_notice_after_input_expiry() {
+async fn a_closed_task_window_still_records_unknown_input_without_a_notice() {
     sqlite_expiry(ExpiryProbe::ClosedWindow).await;
 }
 
@@ -4168,6 +4168,10 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap();
         assert!(messages.malformed.is_empty());
+        assert!(
+            messages.ready.is_empty(),
+            "automatic Task input expiry must not queue a delivery"
+        );
         if probe == ExpiryProbe::Result {
             let assignee = RunPrincipal::Member {
                 placement_event: None,
@@ -4229,8 +4233,6 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             );
             return;
         }
-        assert_eq!(messages.ready.len(), 1);
-        assert_eq!(messages.ready[0].recipient.member, sender);
         if probe == ExpiryProbe::Replay {
             // Looking up present work does not prove that its original body entered the conversation.
             let assignee = RunPrincipal::Member {
@@ -4253,19 +4255,6 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     && summary.reason_code == "input_outcome_unknown"
             }));
         }
-        let body = &messages.ready[0].body;
-        for phrase in [
-            "delivery could not be confirmed",
-            "busy agent",
-            "reading is confirmed",
-            "No need to resend",
-            "エージェントが作業中なら",
-            "読み始めたと確認できれば",
-            "再送は不要",
-        ] {
-            assert!(body.contains(phrase), "{body}");
-        }
-
         receipt(&automatic, "receipt-late", [9; 32]).await;
         sweep.sweep(&restarted, due).await;
         let events = reopened.read_run_events(&run).await.unwrap();
