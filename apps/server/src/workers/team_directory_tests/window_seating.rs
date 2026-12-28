@@ -826,6 +826,153 @@ async fn sqlite_window_seating_rejects_a_reused_pane() {
 }
 
 #[tokio::test]
+async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_ended() {
+    use azami_protocol::azami::v1::RebindMember;
+
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let _subscription = connections.subscribe("node", "generation").unwrap();
+        let run = RunId("run:held-source".into());
+        let coordinator = "lead";
+        let caller = "lead-session";
+        let source = "source";
+        let target = "destination";
+        let member = "reader";
+        let original = r#"["herdr:claude","claude","original"]"#;
+        let later = r#"["herdr:claude","claude","later"]"#;
+        let replacement = r#"["herdr:claude","claude","replacement"]"#;
+        let seat = |role: &str, member: &str, pane: &str, session: &str| SeatingChange::Add {
+            role: RoleId(role.into()),
+            member: MemberId(member.into()),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: pane.into(),
+                session_id: session.into(),
+                window_id: None,
+            },
+        };
+        transport
+            .lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "start",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version=1\nid='held-source'\ncoordinator='lead'\n\
+                             [[roles]]\nid='lead'\n[[roles]]\nid='reader'\n",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "test".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![
+                        seat("lead", coordinator, coordinator, caller),
+                        seat("reader", member, source, original),
+                    ],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+        let pane = |id: &str, session: &str, continuity_only| ObservedPane {
+            pane_id: id.into(),
+            window_id: Some(format!("{id}-window")),
+            session: ObservedSession {
+                session_id: session.into(),
+                continuity_only,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let observe = |sequence, session, continuity_only| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![
+                                    pane(coordinator, caller, false),
+                                    pane(source, session, continuity_only),
+                                    pane(target, replacement, false),
+                                ],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        let rebind = async |command: &str| {
+            write_for_window(
+                fixture,
+                &run,
+                (coordinator, caller),
+                Intent::MemberRebind { member, target },
+                Some(member),
+                command,
+                RebindMember {
+                    team_id: run.0.clone(),
+                    member_id: member.into(),
+                    target: target.into(),
+                    command_id: command.into(),
+                    ..Default::default()
+                }
+                .into(),
+            )
+            .await
+        };
+        observe(1, original, false);
+        observe(2, later, false);
+        // The original conversation can reopen while Herdr cannot read this window.
+        observe(3, later, true);
+        let refused = rebind("while-held").await;
+        let status = refused.status();
+        let reason = refused.text().await.unwrap();
+        assert!(
+            status.is_client_error(),
+            "rebind returned {status}: {reason}"
+        );
+        assert!(reason.contains("target_session_ineligible"), "{reason}");
+        let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert_eq!(placements[member].1, source);
+
+        observe(4, later, false);
+        rebind("after-fresh-observation")
+            .await
+            .error_for_status()
+            .unwrap();
+        let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert_eq!(placements[member].1, target);
+        assert_eq!(placements[member].2.as_deref(), Some("destination-window"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -4923,6 +5070,9 @@ async fn exercise(url: &str, arrival: Arrival) {
                 }
             }
             if arrival == Arrival::HeldFirstInput {
+                // Measure dispatches whose starting projection already has the held window.
+                let (_, gate) = connections.direct_gate("node").unwrap();
+                let _completed = gate.lock().await;
                 let mut held = pane("reader", "w-reader", Some("held-codex"));
                 held.window_seatable = false;
                 held.session = ObservedSession {

@@ -2055,11 +2055,11 @@ impl WorkerConnections {
             let old_is_gone = match projection.pane(&old.pane_id) {
                 PaneView::Unavailable => projection.is_current(),
                 PaneView::Current(pane) => {
-                    let native = pane
-                        .observation
-                        .session
-                        .as_ref()
-                        .map(|session| session.session_id.as_str());
+                    let native = pane.observation.session.as_ref();
+                    if native.is_some_and(|session| session.continuity_only) {
+                        return None;
+                    }
+                    let native = native.map(|session| session.session_id.as_str());
                     let owned = pane
                         .observation
                         .owned_codex()
