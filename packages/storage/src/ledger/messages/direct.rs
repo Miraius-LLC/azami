@@ -635,8 +635,7 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
             (d.kind = 'report' AND d.started_ms IS NULL
                 AND (d.input_unknown = 2 OR (d.input_unknown = 0 AND d.offer_route IS NULL))
                 AND EXISTS (SELECT 1 FROM azami_report_content r WHERE r.event_sequence = e.sequence))
-            OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
-                AND (d.offer_route IS DISTINCT FROM 'direct' OR d.input_unknown = 2))))
+            OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued')))
         OR (d.kind = 'message' AND d.started_ms IS NULL
             AND (d.input_unknown = 2 OR
                 (d.input_unknown = 0 AND d.offer_route IS NULL AND d.outcome_ms IS NULL))
@@ -1173,7 +1172,7 @@ impl Storage {
         &self,
         delivery: &str,
         node: &str,
-        (_pane, window, session): (Option<&str>, &str, &str),
+        (pane, window, session): (Option<&str>, &str, &str),
         (member, window_kind): (&MemberId, DirectWindowKind),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
@@ -1300,7 +1299,7 @@ impl Storage {
                 let Some(target) = closing_notice_target(&mut tx.0, delivery).await? else {
                     return Ok(None);
                 };
-                if (target.node_id.as_str(), target.window_id.as_deref(), target.session_id.as_str()) != (node, Some(window), session) {
+                if (target.node_id.as_str(), Some(target.pane_id.as_str()), target.window_id.as_deref(), target.session_id.as_str()) != (node, pane, Some(window), session) {
                     return Ok(None);
                 }
                 Some(target.placement_event_id)
@@ -1308,8 +1307,8 @@ impl Storage {
                 None
             };
             let is_task_notice = task_body.is_some();
-            let retry = direct_retry_eligible("azami_direct_deliveries", "$2", "$3", "$9");
-            let sql = format!(
+            let placement = query!(&mut tx, |conn| {
+                sqlx::query_scalar::<_, String>(
                     "UPDATE azami_direct_deliveries
                      SET offer_route = 'direct', outcome_ms = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN outcome_ms END,
                          reason = CASE WHEN input_unknown = 2 AND reason IS DISTINCT FROM $11
@@ -1337,7 +1336,13 @@ impl Storage {
                              AND s.session_id <> ''
                              AND (NOT $14 OR s.session_id <> s.window_id)
                              AND s.session_id = $9))
-                       AND {retry}
+                       AND ((kind NOT IN ('message', 'report') AND NOT $10
+                             AND delivery_id NOT LIKE 'start-unconfirmed:%') OR offer_route IS DISTINCT FROM 'direct'
+                         OR (input_unknown = 2 AND delivery_id NOT LIKE 'start-unconfirmed:%')
+                         OR EXISTS (SELECT 1 FROM azami_delivery_references r
+                             WHERE r.delivery_id = azami_direct_deliveries.delivery_id AND r.direct_node = $2
+                               AND r.direct_window = $3 AND r.direct_session = $9
+                               AND r.direct_reference IS NOT NULL))
                        AND (EXISTS (SELECT 1 FROM azami_messages m
                            WHERE m.sequence = azami_direct_deliveries.message_sequence AND m.expires_ms > $4)
                          OR (kind = 'non_delivery' AND delivery_id LIKE 'start-unconfirmed:%' AND outcome_ms > $13)
@@ -1354,7 +1359,7 @@ impl Storage {
                            WHERE m.sequence = azami_direct_deliveries.message_sequence AND m.expires_ms > $7
                              AND original.kind = 'message'
                              AND (original.reason = $11
-                                  OR (original.reason = $10 AND azami_direct_deliveries.offer_route IS NULL)
+                                  OR (original.reason = $16 AND azami_direct_deliveries.offer_route IS NULL)
                                   OR (original.offer_route IS DISTINCT FROM 'legacy'
                                       AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                                           WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
@@ -1365,16 +1370,15 @@ impl Storage {
                      RETURNING COALESCE(CAST($15 AS TEXT), (SELECT s.placement_event_id FROM azami_delivery_seats s
                          WHERE s.team_id = azami_direct_deliveries.team_id
                            AND s.member_id = azami_direct_deliveries.member_id))",
-            );
-            let placement = query!(&mut tx, |conn| {
-                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql.as_str()))
+                )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).bind(super::super::input_expiry::REASON).bind(CODEX_THREAD_MISSING)
+                .bind(session).bind(is_task_notice).bind(CODEX_THREAD_MISSING)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
                 .bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
                 .bind(window_kind == DirectWindowKind::NativeTerminal)
                 .bind(closing_placement.as_deref())
+                .bind(super::super::input_expiry::REASON)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -2662,19 +2666,7 @@ pub(in crate::ledger) async fn register_non_delivery(
     }))
 }
 
-// A committed claim may already have sent input, so require its original conversation.
-fn direct_retry_eligible(delivery: &str, node: &str, window: &str, session: &str) -> String {
-    format!(
-        "({delivery}.offer_route IS DISTINCT FROM 'direct'
-          OR ({delivery}.input_unknown = 2 AND {delivery}.delivery_id NOT LIKE 'start-unconfirmed:%')
-          OR EXISTS (SELECT 1 FROM azami_delivery_references r WHERE r.delivery_id = {delivery}.delivery_id
-                     AND r.direct_node = {node} AND r.direct_window = {window}
-                     AND r.direct_session = {session} AND r.direct_reference IS NOT NULL LIMIT 1 OFFSET 0))"
-    )
-}
-
 fn waiting_statement(postgres: bool) -> String {
-    let retry = direct_retry_eligible("d", "s.node_id", "s.window_id", "s.session_id");
     // Look up only the original of a selected notice. Keep PostgreSQL
     // from turning the optional lookup into a scan of all delivery rows.
     let original = if postgres {
@@ -2788,7 +2780,12 @@ fn waiting_statement(postgres: bool) -> String {
                      OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
                          AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
-                   AND {retry}
+                   -- A claimed start notice can be reconciled only at its original binding.
+                   AND (d.delivery_id NOT LIKE 'start-unconfirmed:%' OR d.offer_route IS DISTINCT FROM 'direct'
+                       OR EXISTS (SELECT 1 FROM azami_delivery_references r
+                           WHERE r.delivery_id = d.delivery_id AND r.direct_node = s.node_id
+                             AND r.direct_window = s.window_id AND r.direct_session = s.session_id
+                             AND r.direct_reference IS NOT NULL))
                    AND (d.kind <> 'message' OR NOT EXISTS (
                        SELECT 1 FROM azami_message_notices n
                        WHERE n.command_id = m.command_id AND n.state = 'admitted'

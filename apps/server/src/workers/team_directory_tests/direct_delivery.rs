@@ -116,7 +116,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         transport.connections.subscribe("node", generation).unwrap()
     };
     let mut deliveries = connect(&generation);
-    observe_closure_window(fixture, &team, &generation, None).await;
+    observe_closure_window(fixture, &team, &generation).await;
     if matches!(handoff, ClosureHandoff::Reconnect) {
         transport
             .connections
@@ -233,7 +233,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     let generation = if matches!(handoff, ClosureHandoff::Reconnect) {
         let replacement = format!("{generation}-reconnected");
         deliveries = connect(&replacement);
-        observe_closure_window(fixture, &run.0, &replacement, Some("renamed-closure-pane")).await;
+        observe_closure_window(fixture, &run.0, &replacement).await;
         replacement
     } else {
         generation
@@ -259,14 +259,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         };
         assert_eq!(offer.message.body, "Team closed");
         assert_eq!(offer.run_id, run.0);
-        assert_eq!(
-            offer.pane_id,
-            if matches!(handoff, ClosureHandoff::Reconnect) {
-                "renamed-closure-pane"
-            } else {
-                run.0.as_str()
-            }
-        );
+        assert_eq!(offer.pane_id, run.0);
         assert_eq!(offer.expected_session_id, run.0);
         assert_eq!(offer.window_id.as_deref(), Some("closure-window"));
         let offer = match handoff {
@@ -572,12 +565,7 @@ async fn recover_held_closure(
     recovered
 }
 
-async fn observe_closure_window(
-    fixture: &Fixture,
-    team: &str,
-    generation: &str,
-    pane: Option<&str>,
-) {
+async fn observe_closure_window(fixture: &Fixture, team: &str, generation: &str) {
     fixture
         .rpc("WorkerService/ReportObservations", "directory-worker")
         .body(
@@ -587,7 +575,7 @@ async fn observe_closure_window(
                 report: Some(report_observations_request::Report::Snapshot(Box::new(
                     ObservationSnapshot {
                         panes: vec![ObservedPane {
-                            pane_id: pane.unwrap_or(team).to_owned(),
+                            pane_id: team.to_owned(),
                             window_id: Some("closure-window".into()),
                             session: ObservedSession {
                                 session_id: team.to_owned(),
@@ -6674,7 +6662,7 @@ async fn verify_committed_closure_replies(url: &str) {
                 "node", "gate-generation", WorkerResources::default(),
                 vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
             );
-            observe_closure_window(fixture, "lead", "gate-generation", None).await;
+            observe_closure_window(fixture, "lead", "gate-generation").await;
             assert!(start.projection.seat_binding(&MemberId("review".into())).unwrap().node_id != "unrelated-node");
             let change = SeatingChange::Vacate {
                 role: RoleId("review".into()),
@@ -7475,7 +7463,7 @@ async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String
             ],
         );
         let mut stream = transport.connections.subscribe("node", generation).unwrap();
-        observe_closure_window(fixture, &receiver.0, generation, None).await;
+        observe_closure_window(fixture, &receiver.0, generation).await;
 
         // Drive each dispatch explicitly. Refusals and the heartbeat still
         // use the normal state transitions, without racing the retry timer.

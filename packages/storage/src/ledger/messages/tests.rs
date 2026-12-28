@@ -1030,17 +1030,17 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
         .unwrap();
     assert_eq!(delivery.body, "Team closed");
     let delivery = &delivery.delivery_id;
-    for (wrong_node, wrong_window, wrong_session) in [
-        ("another-node", "lead-window", session.as_str()),
-        (node, "another-window", session.as_str()),
-        (node, "lead-window", "another-session"),
+    for (wrong_pane, wrong_window, wrong_session) in [
+        ("another-pane", "lead-window", session.as_str()),
+        (pane.as_str(), "another-window", session.as_str()),
+        (pane.as_str(), "lead-window", "another-session"),
     ] {
         assert!(
             storage
                 .claim_direct_offer_with_body(
                     delivery,
-                    wrong_node,
-                    (Some(pane), wrong_window, wrong_session),
+                    node,
+                    (Some(wrong_pane), wrong_window, wrong_session),
                     (lead_member, DirectWindowKind::Adapter),
                     "abcdef12"
                 )
@@ -1084,7 +1084,7 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
         .claim_direct_offer_with_body(
             delivery,
             node,
-            (Some("another-pane"), "lead-window", session),
+            (Some(pane), "lead-window", session),
             (lead_member, DirectWindowKind::Adapter),
             "different-reference",
         )
