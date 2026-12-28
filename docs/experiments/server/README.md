@@ -66,6 +66,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Latency | Measure Member Show through a managed Worker during delivery sweeps | On hold | The old build delayed four calls before Prepare by 8.43 to 8.80 seconds. The narrow Server removed that wait in the tested workload. No call reached the deadline. | [Record](../server/managed-member-show-dispatch-delay.md#managed-member-show) |
 | 2026-12-29 | Latency | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute within 0.344 seconds and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
 | 2026-12-24 | Latency | Survey PostgreSQL statements and Server and Worker lifecycle costs | On hold | Qualified SQL plans stayed below 2 ms p95. The consecutive reconnect result has a separate decision. | [Record](../server/server-storage-latency.md) |
 | 2026-12-21 | Wall | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
@@ -124,12 +125,14 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Latency | Set up the managed Member Show fixture | Unmeasurable | Initial attempts failed before a complete matched sample. Their exclusions and the repaired comparison are recorded. | [Record](../server/managed-member-show-dispatch-delay.md#setup-attempts) |
 | 2026-12-29 | Latency | Start the legacy notice fixture | Unmeasurable | Three setup attempts exited 101 before producing a complete comparable sample. The corrected attempts are recorded separately. | [Record](../server/worker-dispatch-admission.md#setup-attempts) |
 | 2026-12-12 | CPU | Initial six-second idle SQLite collection | Unmeasurable | An observation without a matched output marker could not enter the comparison. | [Record](../server/idle-delivery-recovery-cost.md#trial-initial-collection) |
 | 2026-12-12 | Latency | Initial macOS SQLite lost-reply collection | Unmeasurable | A successful CLI exit did not establish an observed timing boundary. | [Record](../server/report-recovery-deadline.md#trial-initial-lost-reply) |
 
 ## Revisit conditions
 
+- **Measure Member Show through a managed Worker during delivery sweeps** — Use the same CLI and managed Worker with a connected generation, recording local lookup failures and each Prepare request when the ten-second deadline is reached. ([Record](../server/managed-member-show-dispatch-delay.md#managed-member-show))
 - **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))
 - **Measure the heartbeat recovery cutoff and concurrent Message input** — Compare a bounded recovery proposal on the same outage fixture and verify that socket-only recovery still works after five minutes. ([Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff))
 - **Return only placements needing heartbeat recovery** — Repeat the matched recovery-decision measurement at an order of magnitude more seats or if measured heartbeat recovery exceeds 100 ms. ([Record](../server/heartbeat-recovery-rows.md))

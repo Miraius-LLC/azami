@@ -186,6 +186,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | server | Measure Member Show through a managed Worker during delivery sweeps | On hold | The old build delayed four calls before Prepare by 8.43 to 8.80 seconds. The narrow Server removed that wait in the tested workload. No call reached the deadline. | [Record](../server/managed-member-show-dispatch-delay.md#managed-member-show) |
 | 2026-12-29 | server | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute within 0.344 seconds and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
 | 2026-12-28 | cli | Measure Formation write refusals during a caller observation gap | On hold | Persistent Prepare 503s reproduced 10-second refusals without Execute; restoring the same observation let both writes commit. The original incident lacks matching phase evidence. | [Record](../cli/formation-write-refusal-deadline.md) |
 | 2026-12-28 | cli | Attribute the installed read tail after the twenty-third landing | On hold | The quiet paired sweep found six post-connect and five connector tails; no instrumented tail was dominated by local Worker lookup. An isolated held Receipt separately reproduced a blocked lookup. | [Record](../cli/read-tail-attribution.md#installed-read-tail-after-the-twenty-third-landing) |
@@ -403,6 +404,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | server | Set up the managed Member Show fixture | Unmeasurable | Initial attempts failed before a complete matched sample. Their exclusions and the repaired comparison are recorded. | [Record](../server/managed-member-show-dispatch-delay.md#setup-attempts) |
 | 2026-12-29 | server | Start the legacy notice fixture | Unmeasurable | Three setup attempts exited 101 before producing a complete comparable sample. The corrected attempts are recorded separately. | [Record](../server/worker-dispatch-admission.md#setup-attempts) |
 | 2026-12-27 | herdr | Selected-window measurement before fixture authentication was corrected | Unmeasurable | The fixture used an obsolete credential for the seating view and made no task-list calls. | [Record](../herdr/selected-window-read-budget.md#fixture-setup) |
 | 2026-12-12 | formation | PostgreSQL release survey seating trial without observations | Unmeasurable | The Worker connection event arrived before the fixture could resolve the seating labels, so the full trial did not complete. | [Record](../formation/release-latency-p2.md#trial-postgresql-seating) |
@@ -417,6 +419,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Measure Member Show through a managed Worker during delivery sweeps** — Use the same CLI and managed Worker with a connected generation, recording local lookup failures and each Prepare request when the ten-second deadline is reached. ([Record](../server/managed-member-show-dispatch-delay.md#managed-member-show))
 - **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))
 - **Measure Formation write refusals during a caller observation gap** — Match an operational refusal to its command, stage, and diagnostic before changing the wait. ([Record](../cli/formation-write-refusal-deadline.md))
 - **Attribute the installed read tail after the twenty-third landing** — Match connector and response timing under the earlier load before assigning a cause or estimating a production gain. ([Record](../cli/read-tail-attribution.md#installed-read-tail-after-the-twenty-third-landing))
