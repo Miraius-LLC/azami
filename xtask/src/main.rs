@@ -354,6 +354,16 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // The alias compatibility trial requires a previous Server executable and uses SQLite.
+    (
+        "azami::shared_entry_compat",
+        "claude_follow::previous_server_ignores_the_destination_alias",
+    ),
+    // The manual dispatch timing has a SQLite half beside its PostgreSQL case.
+    (
+        "azami-server",
+        "workers::team_directory_tests::direct_delivery::sqlite_message_dispatch_reply_samples",
+    ),
     // The reconnect trial needs native Codex and Herdr in the macOS sandbox, with either database.
     (
         "azami::owned_codex_terminal_round_trip",
