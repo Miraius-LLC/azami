@@ -500,10 +500,10 @@ impl WorkerTransport {
         recipient: MessageEndpoint,
         mut admission: Option<crate::AdmittedRequest>,
     ) -> impl Future<Output = Option<String>> + use<> {
-        drop(admission.as_mut().and_then(|request| request._slot.take()));
         let dispatcher = self.direct_dispatcher();
         let queued = tokio::spawn(async move {
             let seat = dispatcher.recipient_seat(&recipient).await;
+            drop(admission.as_mut().and_then(|request| request._slot.take()));
             if let Err(error) = seat {
                 tracing::debug!(%error, "Could not read the direct delivery seat");
                 dispatcher.retry_recipient(&recipient, admission);
@@ -631,6 +631,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) before_recipient_seat_read: Mutex<Option<WaitingDirectRead>>,
+    #[cfg(test)]
     pub(super) direct_read_done: AtomicBool,
     #[cfg(test)]
     pub(super) agent_retry_as_of_ms: Mutex<Option<i64>>,
@@ -744,6 +746,15 @@ impl DirectDispatcher {
         &self,
         recipient: &MessageEndpoint,
     ) -> Result<Option<(String, String)>, azami_storage::messages::MessageError> {
+        #[cfg(test)]
+        {
+            let pause = self.state.before_recipient_seat_read.lock().unwrap().take();
+            if let Some(pause) = pause {
+                let (resume, waiting) = tokio::sync::oneshot::channel();
+                pause.send(resume).unwrap();
+                waiting.await.unwrap();
+            }
+        }
         #[cfg(test)]
         if self.state.fail_seat.load(Ordering::Relaxed) {
             return Err(azami_storage::messages::MessageError::Storage);

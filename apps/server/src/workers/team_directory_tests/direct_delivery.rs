@@ -8429,3 +8429,194 @@ async fn blocked_message_dispatch_preserves_other_team_writes(fixture: &mut Fixt
         assert_eq!(next(&mut blocked_offers).await.delivery_id, id);
     }
 }
+
+#[tokio::test]
+async fn sqlite_message_holds_its_write_slot_only_until_the_seat_read_returns() {
+    Fixture::sqlite(message_holds_its_write_slot_only_until_the_seat_read_returns).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_message_holds_its_write_slot_only_until_the_seat_read_returns() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(message_holds_its_write_slot_only_until_the_seat_read_returns)
+        .await;
+}
+
+async fn message_holds_its_write_slot_only_until_the_seat_read_returns(fixture: &mut Fixture) {
+    let mut offers = message_reply_nodes(fixture, true).await;
+    let transport = &fixture.transport;
+    *transport.formation_preparations.lock().unwrap() =
+        crate::workers::formation_entry::FormationPreparations::new(1);
+    let (reached, seat_read) = tokio::sync::oneshot::channel();
+    *transport
+        .direct_dispatch
+        .before_recipient_seat_read
+        .lock()
+        .unwrap() = Some(reached);
+    let (first_id, first) =
+        prepare_message_write(fixture, "A Message with a blocked seat read").await;
+    let (response, resume_seat_read) = tokio::join!(first.send(), seat_read);
+    let first_receipt = recorded_message_reply(response.unwrap()).await;
+    assert_eq!(first_receipt.delivery_stage.as_deref(), Some("waiting"));
+
+    let (second_id, second) =
+        prepare_message_write(fixture, "A Message retrying after the seat read").await;
+    let refused = second.try_clone().unwrap().send().await.unwrap();
+    let blocked_status = refused.status();
+
+    let (reached, gate_wait) = tokio::sync::oneshot::channel();
+    *transport
+        .direct_dispatch
+        .before_waiting_direct_read
+        .lock()
+        .unwrap() = Some(reached);
+    resume_seat_read.unwrap().send(()).unwrap();
+    let release_gate = tokio::time::timeout(Duration::from_secs(3), gate_wait)
+        .await
+        .unwrap()
+        .unwrap();
+    let accepted = second.send().await.unwrap();
+    release_gate.send(()).unwrap();
+
+    assert_eq!(
+        blocked_status,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        "the blocked seat read must still own the only write slot",
+    );
+    assert_eq!(
+        recorded_message_reply(accepted)
+            .await
+            .delivery_stage
+            .as_deref(),
+        Some("waiting")
+    );
+    for id in [first_id, second_id] {
+        assert_eq!(
+            next(&mut offers).await.delivery_id,
+            format!("delivery:message:{id}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn sqlite_message_waking_a_finishing_runner_gets_a_second_read() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    Fixture::with_notice_renderer(database.url(), Some(|_, _, _, _, _| None))
+        .await
+        .run(message_waking_a_finishing_runner_gets_a_second_read)
+        .await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_message_waking_a_finishing_runner_gets_a_second_read() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_notice_renderer(database.url(), Some(|_, _, _, _, _| None))
+        .await
+        .run(message_waking_a_finishing_runner_gets_a_second_read)
+        .await;
+}
+
+async fn message_waking_a_finishing_runner_gets_a_second_read(fixture: &mut Fixture) {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let mut offers = message_reply_nodes(fixture, true).await;
+    let transport = &fixture.transport;
+    let dispatcher = &transport.direct_dispatch;
+    let pause_notice = || {
+        let (reached, addressing) = tokio::sync::oneshot::channel();
+        *dispatcher.before_pending_window_notice.lock().unwrap() = Some(reached);
+        addressing
+    };
+
+    // Fail the first notice attempt so the existing runner will address
+    // notices after its ordinary read. Use that existing pause to stop it
+    // before it decides whether another ordinary read is needed.
+    dispatcher.fail_pending_window_notice.store(true, Relaxed);
+    let initial_notice = pause_notice();
+    transport.push_direct_node("node", None).await;
+    let initial_notice = tokio::time::timeout(Duration::from_secs(3), initial_notice)
+        .await
+        .unwrap()
+        .unwrap();
+    let finishing = pause_notice();
+    let retry = transport
+        .connections
+        .direct_retry("node", "generation")
+        .unwrap();
+    dispatcher.direct_read_done.store(false, Relaxed);
+    tokio::time::pause();
+    initial_notice.resume.send(()).unwrap();
+    let (_, succeeded) = initial_notice.finished.await.unwrap();
+    assert!(!succeeded);
+    assert!(retry.lock().unwrap().running);
+    transport.queue_observed_direct_dispatch(
+        "node",
+        "generation",
+        true,
+        &std::collections::HashSet::new(),
+        Default::default(),
+    );
+    tokio::time::resume();
+    let finishing = tokio::time::timeout(Duration::from_secs(3), finishing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        dispatcher.direct_read_done.load(Relaxed),
+        "the runner must already have read its first batch"
+    );
+    dispatcher.fail_pending_window_notice.store(false, Relaxed);
+
+    let (id, request) =
+        prepare_message_write(fixture, "Message committed before the runner finishes").await;
+    let receipt = recorded_message_reply(request.send().await.unwrap()).await;
+    assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
+    assert_eq!(
+        transport
+            .storage
+            .waiting_direct_messages("node", Some(MESSAGE_REPLY_RECIPIENT))
+            .await
+            .unwrap()
+            .len(),
+        1,
+    );
+    let (reached, second_read) = tokio::sync::oneshot::channel();
+    *dispatcher.before_waiting_direct_read.lock().unwrap() = Some(reached);
+    finishing.resume.send(()).unwrap();
+    let resume = tokio::time::timeout(Duration::from_secs(3), second_read)
+        .await
+        .expect("a wake joined at the end of the pass must trigger another read")
+        .unwrap();
+    assert_eq!(
+        lookup_message_reply(fixture, &id)
+            .await
+            .delivery_stage
+            .as_deref(),
+        Some("waiting")
+    );
+    resume.send(()).unwrap();
+    let offer = next(&mut offers).await;
+    assert_eq!(offer.delivery_id, format!("delivery:message:{id}"));
+    assert_eq!(
+        lookup_message_reply(fixture, &id)
+            .await
+            .delivery_stage
+            .as_deref(),
+        Some("waiting")
+    );
+    confirm_message_handoff(fixture, offer).await;
+    assert_eq!(
+        lookup_message_reply(fixture, &id)
+            .await
+            .delivery_stage
+            .as_deref(),
+        Some("handed_off")
+    );
+}
