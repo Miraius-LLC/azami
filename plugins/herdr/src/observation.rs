@@ -399,11 +399,23 @@ async fn verify_window_rebinds(
     });
     // Explicit selections are already fenced by a lifecycle subscription.
     let single_selection = !read.recheck && current.len() == 1;
-    for (id, pane) in current.iter_mut() {
+    let rotate = read.recheck && codex_thread.is_some() && current.len() > 1;
+    if read.recheck && !rotate {
+        dedicated_codex.next_probe = None;
+    }
+    let mut panes: Vec<_> = current.iter_mut().collect();
+    if rotate && let Some(start) = dedicated_codex.next_probe.take() {
+        let index = panes.partition_point(|(id, _)| *id < &start);
+        if index < panes.len() {
+            panes.rotate_left(index);
+        }
+    }
+    for (id, pane) in panes {
+        let now = Instant::now();
         let limit = if single_selection {
             deadline
         } else {
-            deadline.min(Instant::now() + Duration::from_millis(150))
+            deadline.min(now + Duration::from_millis(150))
         };
         if !qualify_observed_dedicated_codex(
             read,
@@ -430,6 +442,9 @@ async fn verify_window_rebinds(
                 claude.evidence.remove(id);
                 continuity_only.remove(id);
             }
+        } else if rotate && now >= deadline && dedicated_codex.next_probe.is_none() {
+            // Resume at the first eligible probe skipped by the shared deadline.
+            dedicated_codex.next_probe = Some(id.clone());
         }
     }
     let mut seen = BTreeSet::new();
@@ -642,6 +657,7 @@ struct DedicatedCodexSession {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct DedicatedSessions {
+    next_probe: Option<String>,
     foregrounds: HashMap<String, ForegroundProbe>,
     history: HashMap<String, WindowFollow>,
     sessions: BTreeMap<String, DedicatedCodexSession>,
@@ -714,6 +730,7 @@ impl DedicatedSessions {
 #[cfg(test)]
 tokio::task_local! {
     static DEDICATED_TEST_DISCOVERY: std::cell::RefCell<VecDeque<Option<(azami_plugin::worker::NativeSocket, Option<ManagedForeground>)>>>;
+    static DEDICATED_TEST_WINDOW_DISCOVERY: std::cell::RefCell<BTreeMap<String, VecDeque<Option<(azami_plugin::worker::NativeSocket, Option<ManagedForeground>)>>>>;
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -751,8 +768,19 @@ async fn qualify_observed_dedicated_codex(
     };
     #[cfg(test)]
     let discover = || async {
-        if let Ok(endpoint) =
-            DEDICATED_TEST_DISCOVERY.try_with(|replies| replies.borrow_mut().pop_front().unwrap())
+        if let Ok(endpoint) = DEDICATED_TEST_WINDOW_DISCOVERY
+            .try_with(|replies| {
+                replies
+                    .borrow_mut()
+                    .get_mut(&pane.target.0)
+                    .unwrap()
+                    .pop_front()
+                    .unwrap()
+            })
+            .or_else(|_| {
+                DEDICATED_TEST_DISCOVERY
+                    .try_with(|replies| replies.borrow_mut().pop_front().unwrap())
+            })
         {
             return Ok(endpoint);
         }
@@ -3659,6 +3687,170 @@ mod tests {
             assert_eq!(observed.as_ref(), keep.then_some(&previous));
             assert_eq!(sessions.contains_key("pane"), keep);
             assert_eq!(continuity.contains("pane"), keep);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn dedicated_rotation_fixture(
+        windows: usize,
+        delay_ms: u64,
+        sweeps: usize,
+        remove_after_first: Option<&str>,
+    ) -> Vec<Vec<String>> {
+        struct LaunchDirectories(Vec<PathBuf>);
+        impl Drop for LaunchDirectories {
+            fn drop(&mut self) {
+                for path in &self.0 {
+                    let _ = std::fs::remove_dir(path);
+                }
+            }
+        }
+
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = Arc::new(fixture.path().join("herdr.sock"));
+        let listener = UnixListener::bind(&*socket).unwrap();
+        let namespace = window_namespace(&socket).unwrap();
+        let pid = std::process::id();
+        let (generation, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
+        let mut directories = LaunchDirectories(Vec::new());
+        let mut endpoints = BTreeMap::new();
+        let mut rows = Vec::new();
+        for index in 1..=windows {
+            let pane = format!("p{index:02}");
+            let path = codex_launch_directory(&window_identity(&namespace, &pane)).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            directories.0.push(path);
+            let delay = if delay_ms == 200 {
+                if index <= 14 { 210 } else { 15 }
+            } else {
+                3 * delay_ms
+            };
+            let endpoint = azami_plugin::worker::NativeSocket {
+                path: format!("{delay}/{pane}").into(),
+                process_id: pid,
+                process_generation: generation,
+                #[cfg(target_os = "macos")]
+                identity: NativeSessionIdentity {
+                    target: TargetId(pane.clone()),
+                    binding: session_binding("herdr:codex", "codex", &pane),
+                    id: pane.clone(),
+                    agent_label: "codex".into(),
+                },
+            };
+            endpoints.insert(
+                pane.clone(),
+                VecDeque::from([Some((endpoint.clone(), None)), Some((endpoint, None))]),
+            );
+            rows.push(json!({"pane_id": pane, "terminal_id": pane, "agent": "codex"}));
+        }
+        let rows = Arc::new(std::sync::Mutex::new(rows));
+        let observed_rows = Arc::clone(&rows);
+        let host = tokio::spawn(async move {
+            let _subscription = accept_subscription(&listener).await;
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "session.snapshot");
+                let rows = observed_rows.lock().unwrap().clone();
+                reply_snapshot(&mut wire, &request, rows).await;
+            }
+        });
+        let mut updates =
+            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
+                .await
+                .unwrap();
+        updates.codex_thread = Some(|endpoint, _| {
+            Box::pin(async move {
+                let delay = endpoint
+                    .path
+                    .parent()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                Some(endpoint.path.file_name().unwrap().to_str().unwrap().into())
+            })
+        });
+        let mut ready = Vec::new();
+        for sweep in 0..sweeps {
+            DEDICATED_TEST_WINDOW_DISCOVERY
+                .scope(
+                    std::cell::RefCell::new(endpoints.clone()),
+                    updates.refresh(),
+                )
+                .await
+                .unwrap();
+            while updates.refresh_has_pending_changes() {
+                updates.next().await.unwrap();
+            }
+            ready.push(
+                updates
+                    .current
+                    .iter()
+                    .filter_map(|(id, pane)| {
+                        let session = pane.session.as_ref()?;
+                        assert_eq!(session.id, session_binding("herdr:codex", "codex", id));
+                        (!updates.continuity_only(&pane.target)).then(|| id.clone())
+                    })
+                    .collect(),
+            );
+            if sweep == 0
+                && let Some(target) = remove_after_first
+            {
+                rows.lock().unwrap().retain(|row| row["pane_id"] != target);
+            }
+        }
+        host.abort();
+        ready
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_recovers_an_unstarted_window_next_sweep() {
+        let ready = dedicated_rotation_fixture(16, 200, 4, None).await;
+        assert!(ready[0].is_empty());
+        assert_eq!(ready[1], ["p15", "p16"]);
+        assert!(
+            ready[2].is_empty(),
+            "the ready windows should now be continuity only"
+        );
+        assert_eq!(ready[3], ["p15", "p16"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_resumes_after_a_removed_cursor_window() {
+        let ready = dedicated_rotation_fixture(16, 200, 2, Some("p15")).await;
+        assert!(ready[0].is_empty());
+        assert_eq!(ready[1], ["p16"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn count_dedicated_refreshes_to_cover_windows() {
+        for windows in [16, 25] {
+            for delay in [45, 70, 200] {
+                let ready = dedicated_rotation_fixture(windows, delay, 6, None).await;
+                let mut seen = BTreeSet::new();
+                let cumulative: Vec<_> = ready
+                    .iter()
+                    .map(|windows| {
+                        seen.extend(windows);
+                        seen.len()
+                    })
+                    .collect();
+                println!("COVERAGE,{windows},{delay},{cumulative:?}");
+                let full = cumulative.iter().position(|&count| count == windows);
+                assert_eq!(full.map(|index| index + 1), (delay == 45).then_some(3));
+                if delay == 70 {
+                    assert!(seen.is_empty());
+                } else if delay == 200 {
+                    assert_eq!(cumulative[1], windows - 14);
+                    assert_eq!(seen.len(), windows - 14);
+                }
+            }
         }
     }
 

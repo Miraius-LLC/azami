@@ -691,7 +691,7 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
         connect(fixture, generation, &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY]).await;
         let transport = &fixture.transport;
         let connections = &transport.connections;
-        let observe = async |sequence, window: &str, session: Option<&str>| {
+        let observe = async |sequence, window: &str, session: Option<&str>, continuity_only| {
             fixture.rpc("WorkerService/ReportObservations", "directory-worker")
                 .body(encode_proto(&ReportObservationsRequest {
                     connection_generation: generation.into(),
@@ -703,6 +703,7 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                             session: session.map(|session| ObservedSession {
                                 session_id: session.into(),
                                 agent_runtime_id: Some("codex".into()),
+                                continuity_only,
                                 ..Default::default()
                             }).into(),
                             ..Default::default()
@@ -713,7 +714,7 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                 }).unwrap())
                 .send().await.unwrap().error_for_status().unwrap();
         };
-        observe(2, window, Some("a")).await;
+        observe(2, window, Some("a"), false).await;
         let summary = "A Task offered after the same conversation returns";
         let mut source = principal(&run);
         if let RunPrincipal::Member { binding, .. } = &mut source {
@@ -777,16 +778,16 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                 }
             }
         };
-        observe(3, window, None).await;
+        observe(3, window, None, false).await;
         assert!(scan(&mut stream).await.is_none());
         if restore_at_due {
             set_clock(4);
             connections.wake_delivery_recovery("node", Some(generation));
             assert!(scan(&mut stream).await.is_none(), "the timer fired without a verified destination");
         } else {
-            observe(4, "another-window", Some("a")).await;
+            observe(4, "another-window", Some("a"), false).await;
             assert!(scan(&mut stream).await.is_none(), "a different window accelerated recovery");
-            observe(5, window, Some("different-session")).await;
+            observe(5, window, Some("different-session"), false).await;
             assert!(scan(&mut stream).await.is_none(), "a different conversation accelerated recovery");
         }
         let replacement = matches!(restoration, Restoration::Replaced).then(|| {
@@ -796,10 +797,10 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
             (selected, resume)
         });
         let returned = std::time::Instant::now();
-        observe(if restore_at_due { 4 } else { 6 }, window, Some("a")).await;
+        observe(if restore_at_due { 4 } else { 6 }, window, Some("a"), false).await;
         if let Some((selected, resume)) = replacement {
             timeout(NORMAL_WAIT, selected.notified()).await.unwrap();
-            observe(7, "different-window-at-offer", Some("a")).await;
+            observe(7, "different-window-at-offer", Some("a"), false).await;
             resume.notify_one();
             let changed = read(&mut stream).await;
             assert_eq!(changed.action.as_known(), Some(DeliveryAction::CheckRecovery));
@@ -828,9 +829,9 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
         if matches!(restoration, Restoration::Flapping) {
             assert!(immediate_retry);
             report(&after, azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable).await.unwrap();
-            observe(7, window, None).await;
+            observe(7, window, None, false).await;
             assert!(scan(&mut stream).await.is_none());
-            observe(8, window, Some("a")).await;
+            observe(8, window, Some("a"), false).await;
             for _ in 0..2 {
                 connections.wake_delivery_recovery("node", Some(generation));
                 assert!(scan(&mut stream).await.is_none(), "the same Delivery advanced twice before its deadline");
@@ -852,6 +853,58 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                     if predecessor.0 == before.delivery_id)).count(),
             1,
         );
+        if matches!(restoration, Restoration::Early) {
+            use azami_protocol::azami::v1::{
+                BeginDeliveryInputRequest, BindDeliverySessionRequest, BindDeliverySessionResponse,
+                DeliveryReceipt, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+            };
+
+            let bind = fixture.rpc("WorkerService/BindDeliverySession", "directory-worker")
+                .body(encode_proto(&BindDeliverySessionRequest {
+                    command_id: "rotation-bind".into(),
+                    delivery_id: handoff.delivery_id.clone(),
+                    session_id: "a".into(),
+                    native_session_id: Some("a".into()),
+                    token_digest: vec![7; 32],
+                    connection_generation: generation.into(),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+            let bound: BindDeliverySessionResponse = decode_proto(&bind.bytes().await.unwrap()).unwrap();
+            fixture.rpc("WorkerService/BeginDeliveryInput", "directory-worker")
+                .body(encode_proto(&BeginDeliveryInputRequest {
+                    delivery_id: handoff.delivery_id.clone(),
+                    expected_session_id: "a".into(),
+                    connection_generation: generation.into(),
+                    bind_event_id: bound.event_id,
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+
+            // Losing readiness for the same window does not revoke an admitted input.
+            observe(9, window, Some("a"), true).await;
+            for _ in 0..2 {
+                fixture.rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+                    .body(encode_proto(&RecordDeliveryReceiptRequest {
+                        command_id: "rotation-handoff".into(),
+                        receipt: DeliveryReceipt {
+                            delivery_id: handoff.delivery_id.clone(),
+                            stage: ReceiptStage::Received.into(),
+                            source: ReceiptSource::Worker.into(),
+                            ..Default::default()
+                        }.into(),
+                        connection_generation: Some(generation.into()),
+                        ..Default::default()
+                    }).unwrap())
+                    .send().await.unwrap().error_for_status().unwrap();
+            }
+            let delivery = DeliveryId(handoff.delivery_id.clone());
+            let current = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert_eq!(current.delivery_receipts(&delivery).len(), 1);
+
+            observe(10, window, Some("a"), false).await;
+            assert!(scan(&mut stream).await.is_none(), "a completed input was offered again");
+        }
         eprintln!("job {:?}: {}ms wall after return, delayed by {}ms of recovery clock",
             handoff.delivery_id, returned.elapsed().as_millis(), if immediate_retry { 0 } else { 2000 });
         assert!(immediate_retry, "returning observation woke the stream, but the Task waited for the existing retry timer");
