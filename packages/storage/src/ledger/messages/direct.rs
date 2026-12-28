@@ -467,42 +467,6 @@ pub(in crate::ledger) async fn register_task_failure(
     }))
 }
 
-pub(in crate::ledger) async fn register_expired_task_input(
-    tx: &mut LedgerWriteTx,
-    run: &RunId,
-    task: &azami_formation::TaskId,
-    delivery: &DeliveryId,
-    settlement_sequence: i64,
-) -> Result<Option<MessageEndpoint>, LedgerError> {
-    let body = format!(
-        "Task {task}: delivery could not be confirmed. A busy agent may start reading later. The status updates when reading is confirmed. Check azami task list. No need to resend.\nTask {task} の入力は未確認です。エージェントが作業中なら、あとで読み始めることがあります。読み始めたと確認できれば表示が変わります。azami task list で確認できます。再送は不要です。",
-        task = task.0,
-    );
-    let sender = query!(tx, |conn| {
-        sqlx::query_scalar::<_, String>(
-            "INSERT INTO azami_direct_deliveries
-                (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
-             SELECT $1, 'non_delivery', e.run_id, e.actor_member_id, $5, $4
-             FROM azami_ledger_events e
-             WHERE e.run_id = $2 AND e.assignment_id = $3 AND e.event_type = 'assignment_issued'
-               AND e.actor_member_id IS NOT NULL
-             ORDER BY e.sequence LIMIT 1
-             ON CONFLICT (delivery_id) DO NOTHING RETURNING member_id",
-        )
-        .bind(format!("{NON_DELIVERY_PREFIX}{}", delivery.0))
-        .bind(&run.0)
-        .bind(&task.0)
-        .bind(body)
-        .bind(settlement_sequence)
-        .fetch_optional(conn)
-    })
-    .map_err(|_| LedgerError::Write)?;
-    Ok(sender.map(|member| MessageEndpoint {
-        team: run.clone(),
-        member: MemberId(member),
-    }))
-}
-
 pub(in crate::ledger) async fn record_expired_message_input(
     tx: &mut LedgerWriteTx,
     delivery: &DeliveryId,
@@ -2746,9 +2710,7 @@ fn waiting_statement(postgres: bool) -> String {
                                  WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
                      OR (d.kind = 'non_delivery' AND original.kind = 'report'
                          AND e.occurred_at > $5 - {retention_ms})
-                     OR (d.kind = 'non_delivery'
-                         AND (e.event_type = 'assignment_issued'
-                             OR (e.event_type = 'delivery_input_abandoned' AND e.schema_version = 2))
+                     OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
                          AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
                    AND (d.kind <> 'message' OR NOT EXISTS (
