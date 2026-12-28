@@ -2001,7 +2001,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         // A replacement Worker starts with no readiness for these held Messages.
         drop(worker);
         let mut worker = connect("codex-replacement");
-        observe("codex-replacement", 1, "run:b", "run:b", "recipient-window").await;
+        fixture
+            .observe_and_wait_for_direct_dispatch(observe(
+                "codex-replacement", 1, "run:b", "run:b", "recipient-window",
+            ))
+            .await;
         assert!(
             worker.next().now_or_never().is_none(),
             "no input offer before the loaded check"
@@ -2893,7 +2897,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         }
     }
     let mut first = connect("generation");
-    observe("generation", 1, "run:b", "run:b", "recipient-window").await;
+    fixture
+        .observe_and_wait_for_direct_dispatch(observe("generation", 1, "run:b", "run:b", "recipient-window"))
+        .await;
     if failures {
         use std::{collections::HashSet, sync::atomic::Ordering};
 

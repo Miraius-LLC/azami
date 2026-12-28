@@ -24,6 +24,7 @@
 - **Send a private Message to one Member or coordinator.** The former cross-Team broadcast is removed. Use `message list` to distinguish waiting, acceptance, confirmed input, and an unknown result. Azami can recover delivery to a verified conversation without asking the sender to submit the body again. Pending Messages follow a verified Member move when the original input is known not to have started.
 - **Keep receiving Tasks and Messages in Codex.** Using a helper agent or `/side` in a seated window keeps delivery working.
 - **Avoid premature unknown-delivery notices.** When Codex acknowledges a Message during a long turn, Azami gives it time to start before sending an unknown-delivery notice.
+- **Reconnect Workers while Messages are still waiting.** The Server confirms observations and renews the connection while pending deliveries drain in the background.
 - Reduce repeated database reads while checking for pending deliveries.
 - **Check an uncertain write before repeating it.** Follow the diagnostic. It can direct you to the original Command ID or, for creation and addition with explicit windows, to inspect the Team first.
 - **Move a Member by window name.** Use a unique name on the Member’s original Node or its full window ID. To check an uncertain move, use the original Command ID without the window name.

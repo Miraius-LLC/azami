@@ -1030,10 +1030,11 @@ impl WorkerService for WorkerTransport {
         // A ReportObservations RPC can be dropped after publishing the view
         // but before its seat writes finish. Check the current view even when
         // the next observation is identical.
-        self.retry_window_sessions(&node, &generation, (origin, &digest))
+        let changed_panes = self
+            .retry_window_sessions(&node, &generation, (origin, &digest))
             .await;
         self.maintain_direct_offers(&node, &generation).await;
-        if self.connections.supports_first_input(&node, &generation)
+        let recover_first_input = self.connections.supports_first_input(&node, &generation)
             && self
                 .connections
                 .direct_windows(&node)
@@ -1044,10 +1045,13 @@ impl WorkerService for WorkerTransport {
                             && window.target_kind
                                 == azami_protocol::azami::v1::ObservedTargetKind::Adapter
                     })
-                })
-        {
-            self.push_direct_node(&node, None).await;
-        }
+                });
+        self.queue_observed_direct_dispatch(
+            &node,
+            &generation,
+            recover_first_input,
+            &changed_panes,
+        );
         Response::ok(WorkerHeartbeatResponse::default())
     }
 
@@ -1391,6 +1395,7 @@ impl WorkerService for WorkerTransport {
             });
         if let Some(after) = &after {
             let mut lost_windows = HashSet::new();
+            let mut changed_panes = HashSet::new();
             for pane in after.keys().chain(
                 before
                     .iter()
@@ -1435,9 +1440,7 @@ impl WorkerService for WorkerTransport {
                 }
                 self.connections
                     .retry_direct_window(&node, &generation, pane);
-                if before.is_some() {
-                    self.push_direct_node(&node, Some(pane)).await;
-                }
+                changed_panes.insert(pane.clone());
             }
             // A removed window can also establish absence for a seat in an
             // unchanged pane. Do this on a layout change, without polling.
@@ -1453,8 +1456,10 @@ impl WorkerService for WorkerTransport {
                 && (previously_unidentified
                     || lost_windows.iter().any(|window| !current.contains(*window)))
             {
-                self.retry_window_sessions(&node, &generation, (origin, &digest))
-                    .await;
+                changed_panes.extend(
+                    self.retry_window_sessions(&node, &generation, (origin, &digest))
+                        .await,
+                );
             }
             // Removing a duplicate can restore a unique match at an unchanged pane.
             for window_id in lost_windows {
@@ -1476,13 +1481,16 @@ impl WorkerService for WorkerTransport {
                     .await;
                     self.connections
                         .retry_direct_window(&node, &generation, pane);
-                    self.push_direct_node(&node, Some(pane)).await;
+                    changed_panes.insert(pane.clone());
                 }
             }
-            if before.is_none() {
-                // The first current snapshot can also establish missing windows.
-                self.push_direct_node(&node, None).await;
-            }
+            // A fresh snapshot also recovers work whose previous wake was lost.
+            self.queue_observed_direct_dispatch(
+                &node,
+                &generation,
+                before.is_none(),
+                &changed_panes,
+            );
         }
         Response::ok(response)
     }

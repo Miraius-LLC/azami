@@ -177,11 +177,15 @@ impl WorkerTransport {
             }
         };
         for outcome in &result.moved {
-            self.withdraw_moved_direct_offers(outcome.projection.id())
-                .await;
+            for recipient in self
+                .withdraw_moved_direct_and_find_senders(outcome.projection.id())
+                .await
+            {
+                self.wake_direct(recipient);
+            }
         }
-        for recipient in &result.notices {
-            self.push_direct_to(recipient).await;
+        for recipient in result.notices {
+            self.wake_direct(recipient);
         }
     }
 

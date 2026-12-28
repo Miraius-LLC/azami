@@ -65,6 +65,21 @@ impl Fixture {
         }
     }
 
+    async fn observe_and_wait_for_direct_dispatch(&self, observation: impl Future<Output = ()>) {
+        let (_, dispatch) = self.transport.connections.direct_gate("node").unwrap();
+        let (reached, waiting) = tokio::sync::oneshot::channel();
+        *self
+            .transport
+            .direct_dispatch
+            .before_waiting_direct_read
+            .lock()
+            .unwrap() = Some(reached);
+        tokio::join!(observation, async {
+            waiting.await.unwrap().send(()).unwrap();
+            let _completed = dispatch.lock().await;
+        });
+    }
+
     async fn stop_http(server: &mut Option<tokio::task::JoinHandle<()>>) {
         let server = server.take().expect("fixture server is running");
         server.abort();

@@ -1906,14 +1906,30 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
             );
 
             let mut seen = std::collections::HashSet::new();
-            while let Some(Some(offer)) = offers.next().now_or_never() {
-                let offer = offer.unwrap();
+            let remember_offer = |seen: &mut std::collections::HashSet<String>, offer: Delivery| {
                 assert!(seen.insert(offer.delivery_id.clone()), "duplicate offer");
                 if offer.delivery_id == safe {
                     assert_eq!(offer.window_id.as_deref(), Some("new-window"));
                     assert!(!offer.retransmission);
                     assert_eq!(offer.message.body, "The Worker confirmed no input");
                 }
+            };
+            if !reconnect {
+                // The moved Member and the notice recipient have separate dispatch wakes.
+                let notices = [&crashed, &lost, &safe].map(|id| format!("non-delivery:{id}"));
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !seen.contains(&safe) || notices.iter().any(|id| !seen.contains(id)) {
+                        let offer = offers.next().await.unwrap().unwrap();
+                        remember_offer(&mut seen, offer);
+                    }
+                })
+                .await
+                .expect("the safe Message and all three delivery notices must be offered");
+                let (_, dispatch) = transport.connections.direct_gate("node").unwrap();
+                let _completed = dispatch.lock().await;
+            }
+            while let Some(Some(offer)) = offers.next().now_or_never() {
+                remember_offer(&mut seen, offer.unwrap());
             }
             let sent_stage = async |delivery: &str| {
                 storage
@@ -2015,7 +2031,10 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                     .unwrap();
                 assert_eq!(
                     withdrawal.action.as_known(),
-                    Some(DeliveryAction::WithdrawDirect)
+                    Some(DeliveryAction::WithdrawDirect),
+                    "unexpected offer {} for {}",
+                    withdrawal.delivery_id,
+                    withdrawal.pane_id
                 );
                 assert_eq!(withdrawal.delivery_id, notice);
                 return;
