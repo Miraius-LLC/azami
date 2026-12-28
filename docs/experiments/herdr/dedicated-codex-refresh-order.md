@@ -4,7 +4,7 @@ topic = "herdr"
 trial_kind = "latency"
 title = "Rotate dedicated Codex observation after the shared deadline"
 status = "Adopted"
-reason = "A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells, with one temporary readiness loss in the longer mixed sweep."
+reason = "A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells. In the 2 s mixed trial, readiness returned after one missed sweep."
 revisit_when = "Repeat the matched sweep if the per-window or shared observation deadlines change."
 +++
 
@@ -137,7 +137,8 @@ both sweeps and no longer reserves a start after its first sweep.
 
 The cumulative counts in all six matrix cells matched `50dc53339`. The
 separate 16-sweep mixed check tracked readiness on each sweep for the
-two fast windows behind fourteen slow ones.
+two fast windows behind fourteen slow ones, with the full 2,000 ms
+available at the start of each dedicated sweep.
 
 | Sweep | Fast windows ready at `50dc53339` | Fast windows ready with one retry | Saved start for the next sweep with one retry |
 |---:|---|---|---|
@@ -161,8 +162,13 @@ two fast windows behind fourteen slow ones.
 On sweep 14, the fast windows finished within their available time. The
 first slow window was at the end of that sweep and was cut off. It started
 sweep 15, and the shared budget expired before either fast window. Both
-returned on sweep 16. The mixed check now asserts that each fast window
-qualifies on sweep 2 and never misses two consecutive sweeps thereafter.
+returned on sweep 16. In this 2,000 ms fixture, each fast window qualifies
+on sweep 2 and misses at most one consecutive sweep thereafter.
+
+Review identified a counterexample to that readiness bound. With the same
+fourteen 210 ms probes and two 15 ms probes and only 1,000 ms left at the
+start of every dedicated sweep, the fast windows can miss two consecutive
+sweeps. Each of those sweeps runs out of time before it reaches them.
 
 ## Decision
 
@@ -175,8 +181,18 @@ the end. The rules for applying evidence and validating duplicate and
 moved conversations stay as before. The number of RPCs per probe stays
 the same. The number reached per sweep depends on order and reply times.
 
-Accept the single-sweep readiness loss in the mixed check. The earlier
-rule could keep fast windows continuously ready by saving a probe that
+For a fixed set of eligible windows, the rotation gives each window a
+turn when the shared budget permits probe attempts. Qualification also
+requires enough time to finish the conversation check on that turn.
+For example, suppose windows A, B, and C each need 60 ms, and each sweep
+has 100 ms available except when B starts, when only 20 ms remain.
+Starting at A lets A finish and leaves 40 ms for B, so B is cut off and
+starts the next sweep. B is cut off again after 20 ms, so C starts the
+next sweep. C finishes and leaves 40 ms for A. The sequence then returns
+to A. B gets a turn in each cycle and never qualifies in this example.
+
+Accept the single-sweep readiness loss in the 2,000 ms mixed check. The
+earlier rule could keep fast windows continuously ready by saving a probe that
 had already completed. The same rule could keep the first window fixed
 and indefinitely exclude the later window under a repeated short budget.
 The observed trade-off is one missed sweep for the two fast windows

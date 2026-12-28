@@ -3846,6 +3846,8 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_refresh_recovers_an_unstarted_window_next_sweep() {
+        // The readiness bound below applies to this fixture with the full 2 s
+        // available at the start of each dedicated sweep.
         let delays = [210; 14].into_iter().chain([15; 2]);
         let sweeps = dedicated_rotation_fixture(delays, 16, None, None).await;
         for (index, sweep) in sweeps.iter().enumerate() {
