@@ -2662,16 +2662,11 @@ pub(in crate::ledger) async fn register_non_delivery(
     }))
 }
 
-// General failure notices do not persist a before-input refusal.
-// Fence retries only for deliveries with a recorded distinction.
+// A committed claim may already have sent input, so require its original conversation.
 fn direct_retry_eligible(delivery: &str, node: &str, window: &str, session: &str) -> String {
-    let socket_notice = socket_start::PREFIX;
     format!(
         "({delivery}.offer_route IS DISTINCT FROM 'direct'
-          OR ({delivery}.kind = 'non_delivery'
-              AND {delivery}.delivery_id NOT LIKE '{TASK_FAILURE_PREFIX}%'
-              AND {delivery}.delivery_id NOT LIKE '{socket_notice}%')
-          OR ({delivery}.input_unknown = 2 AND {delivery}.delivery_id NOT LIKE '{socket_notice}%')
+          OR ({delivery}.input_unknown = 2 AND {delivery}.delivery_id NOT LIKE 'start-unconfirmed:%')
           OR EXISTS (SELECT 1 FROM azami_delivery_references r WHERE r.delivery_id = {delivery}.delivery_id
                      AND r.direct_node = {node} AND r.direct_window = {window}
                      AND r.direct_session = {session} AND r.direct_reference IS NOT NULL LIMIT 1 OFFSET 0))"
