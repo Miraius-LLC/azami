@@ -7,6 +7,11 @@ on:
         description: Full committed candidate SHA to verify before tagging
         required: true
         type: string
+      package_version:
+        description: Stable or numbered RC version to package on Windows (leave blank for checks only)
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -61,6 +66,12 @@ jobs:
           AZAMI_TEST_POSTGRES_DISPOSABLE: "1"
           AZAMI_TEST_POSTGRES_ADMIN_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test
         run: mise exec -- cargo xtask check --postgres
+      - name: Verify Windows candidate notices
+        if: >-
+          github.repository == 'Miraius-LLC/azami' &&
+          github.ref_type == 'branch' &&
+          inputs.package_version != ''
+        run: mise run third-party-notices -- --check
 
   native:
     name: ${{ matrix.name }}
@@ -101,3 +112,55 @@ jobs:
         run: npm install --global "@fission-ai/openspec@$(cat .config/openspec-version)"
       - name: Run native workspace checks
         run: mise exec -- cargo xtask check
+
+  windows-candidate:
+    name: Windows candidate ZIP
+    needs: [linux, native]
+    if: >-
+      github.repository == 'Miraius-LLC/azami' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref_type == 'branch' &&
+      inputs.package_version != ''
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    env:
+      PACKAGE_VERSION: ${{ inputs.package_version }}
+      AZAMI_EXE: target/windows-candidate/x86_64-pc-windows-msvc/dist/azami.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: sh .config/release/check-revision.sh
+        shell: bash
+      - name: Validate candidate version
+        run: cargo run --locked --package xtask -- require-release-version "v$env:PACKAGE_VERSION" $env:EXPECTED_COMMIT
+      - name: Build the Windows executable
+        env:
+          RUSTFLAGS: -Ctarget-feature=+crt-static
+        run: cargo build --locked --package azami --profile dist --target x86_64-pc-windows-msvc --target-dir target/windows-candidate
+      - name: Verify unsigned Authenticode status
+        run: |
+          $signature = Get-AuthenticodeSignature -LiteralPath $env:AZAMI_EXE
+          if ($signature.Status -ne 'NotSigned') {
+            throw "Expected an unsigned Azami executable, got $($signature.Status)."
+          }
+      - name: Package the candidate
+        run: cargo run --locked --package xtask -- package-windows-candidate $env:AZAMI_EXE target/windows-package
+      - name: Attest the final Windows ZIP
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: target/windows-package/azami-x86_64-pc-windows-msvc.zip
+      - name: Retain the Windows candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            target/windows-package/azami-x86_64-pc-windows-msvc.zip
+            target/windows-package/azami-x86_64-pc-windows-msvc.zip.sha256
+            target/windows-package/windows-candidate.json

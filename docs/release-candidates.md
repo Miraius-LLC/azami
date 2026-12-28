@@ -47,6 +47,23 @@ explicit path instead of `release <version>` (which can create a tag too early).
 
    A failed, skipped, or missing platform blocks tagging. After a failure,
    start a new complete dispatch or rerun all jobs for the same commit.
+   For Windows package qualification, also set `package_version` to the
+   committed stable or numbered RC version, without a leading `v`. The
+   Windows candidate job runs on a branch in the source repository after
+   all three platform checks succeed. Leave the input blank for a
+   checks-only dispatch. Require the package job to succeed in the same
+   attempt when qualifying a Windows package.
+
+   Download `windows-candidate-<run_id>-<run_attempt>` from that run. It
+   contains `azami-x86_64-pc-windows-msvc.zip`, its `.sha256` sidecar, and
+   `windows-candidate.json` with `run_id`, `run_attempt`, `commit`,
+   `version`, `sha256`, `authenticode`, and `authenticode_decision`. The ZIP
+   contains `azami.exe`, `LICENSE`, and `THIRD-PARTY-NOTICES.txt` at its root.
+   The v0.0.3 decision is to distribute the executable unsigned (2026-12-28).
+   The candidate workflow checks that status before packaging. Verify the
+   retained ZIP's checksum and attestation against the candidate source SHA
+   before using it for local-manifest install and upgrade. The tag workflow
+   still needs the step that verifies and attaches that retained ZIP.
 5. Only after successful exact-SHA evidence and explicit publication approval,
    create the annotated `v0.0.3-rc.1` tag on `release_commit` and push that tag.
    Inspect Release results, both platform archives/checksums/attestations, GitHub

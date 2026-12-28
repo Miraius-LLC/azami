@@ -371,6 +371,21 @@ fn evidence_requires_all_three_successful_jobs_from_one_attempt_and_commit() {
     let mut duplicate = jobs.clone();
     duplicate.push(jobs[0].clone());
     check(false, &duplicate, &run);
+
+    let mut with_package = jobs;
+    with_package.push(json!({
+        "name": "Windows candidate ZIP", "run_id": 1234, "run_attempt": 2,
+        "head_sha": COMMIT, "conclusion": "skipped", "status": "completed"
+    }));
+    check(true, &with_package, &run);
+    with_package[3]["conclusion"] = json!("success");
+    check(true, &with_package, &run);
+    with_package[3]["run_attempt"] = json!(1);
+    check(false, &with_package, &run);
+    with_package[3]["run_attempt"] = json!(2);
+    with_package[3]["conclusion"] = json!("failure");
+    check(false, &with_package, &run);
+
     status(
         fixture.run("check-evidence.sh", &[COMMIT, &shell_path(&evidence)], &[]),
         false,
@@ -397,6 +412,44 @@ fn checkout_revision_mismatch_is_rejected() {
                 ],
             ),
             head == expected && expected == checkout,
+        );
+    }
+}
+
+#[test]
+fn windows_notice_exception_requires_the_reviewed_crate_and_version() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("licenses.json");
+    let entry = |name, version, source: Value| {
+        json!({
+            "id": "MIT",
+            "source_path": source,
+            "used_by": [{"crate": {"name": name, "version": version}}]
+        })
+    };
+    let reviewed = entry("windows-permissions", "0.2.4", Value::Null);
+    let attributed = entry("another-crate", "1.0.0", json!("LICENSE"));
+    for (licenses, success) in [
+        (vec![reviewed.clone(), attributed.clone()], true),
+        (
+            vec![entry("windows-permissions", "0.2.5", json!("LICENSE"))],
+            false,
+        ),
+        (
+            vec![reviewed, entry("another-crate", "1.0.0", Value::Null)],
+            false,
+        ),
+        (vec![attributed], false),
+    ] {
+        write_json(&input, json!({"licenses": licenses}));
+        status(
+            Command::new("jq")
+                .current_dir(root())
+                .args(["-e", "-f", ".config/third-party-notices/check-mit.jq"])
+                .arg(&input)
+                .output()
+                .unwrap(),
+            success,
         );
     }
 }

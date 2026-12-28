@@ -1,5 +1,5 @@
 accepted = ["Apache-2.0", "MIT", "BSD-3-Clause", "Unicode-3.0", "Zlib"]
-targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 private = { ignore = true }
@@ -15,6 +15,13 @@ accepted = ["ISC"]
 
 [webpki-roots]
 accepted = ["CDLA-Permissive-2.0"]
+
+# Match the Windows named-pipe dependencies allowed by cargo-deny.
+[doctest-file]
+accepted = ["0BSD"]
+
+[recvmsg]
+accepted = ["0BSD"]
 
 # Retain the upstream MIT attributions when the crate omits the file or
 # cargo-about cannot classify the bundled, concatenated MIT texts.

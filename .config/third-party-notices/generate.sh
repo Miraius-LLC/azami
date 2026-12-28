@@ -20,15 +20,14 @@ if ! jq -e '.licenses | length > 0' "$scratch/licenses.json" >/dev/null; then
     printf 'No dependency license texts were collected.\n' >&2
     exit 1
 fi
-if jq -e 'any(.licenses[]; .id == "MIT" and .source_path == null)' \
-    "$scratch/licenses.json" >/dev/null; then
-    printf 'Resolve the MIT entries without upstream attribution in .config/cargo-about.toml.\n' >&2
+if ! jq -e -f .config/third-party-notices/check-mit.jq "$scratch/licenses.json" >/dev/null; then
+    printf 'Review MIT entries without upstream attribution and the windows-permissions 0.2.4 exception.\n' >&2
     exit 1
 fi
 
 # Cargo's per-target graph includes the Apple Keychain dependencies that
 # cargo-about 0.9.3 omits. Require a packaged license for any missing entry.
-for platform in x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+for platform in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
     cargo tree --locked --package azami --target "$platform" --edges normal \
         --prefix none --format '{p}' | awk '{ print $1 " " $2 }'
 done > "$scratch/graph"
@@ -90,17 +89,30 @@ dbus_attributions() {
 {
     printf '%s\n\n' 'Third-party notices for Azami'
     printf '%s\n' \
-        'This file covers the dependencies of the Azami binary for Linux x86-64' \
-        'and macOS arm64. Each license is followed by its text and grouped by' \
-        'the dependency versions to which it applies. Upstream NOTICE and' \
+        'This file covers the dependencies of the Azami binary for Linux x86-64,' \
+        'macOS arm64, and Windows x64 (MSVC). Licenses are grouped by' \
+        'the dependency versions to which they apply. Upstream NOTICE and' \
         'copyright files are reproduced in the last section.' ''
 
     jq -r '
         .licenses | sort_by(.id, .text)[] |
+        select(.id != "MIT" or .source_path != null) |
         "\(.name) (\(.id))",
         ("Applies to: " + ([.used_by[].crate | "\(.name) \(.version)"] | unique | join(", "))),
         "", .text, ""
     ' "$scratch/all.json"
+
+    printf '%s\n' \
+        'MIT License (MIT)' \
+        'Applies to: windows-permissions 0.2.4' '' \
+        'The published Cargo.toml declares license = "MIT".' \
+        'Published authors field: authors = ["Daniel Dulaney <dan@dulaney.xyz>"]' \
+        'Upstream repository: https://github.com/danieldulaney/windows-permissions-rs' \
+        'Upstream commit: 8740e4efbd88dd01046ad9c169894f3a52eb6e2c' \
+        'Checked 2026-12-28: the published crate and that upstream revision' \
+        'contain no LICENSE file. The standard MIT permission text follows.' ''
+    awk '/^Permission is hereby granted/ { text = 1 } text { print }' LICENSE
+    printf '\n'
 
     printf '%s\n' 'Upstream notices, copyright files, and bundled component licenses' ''
     jq -r '
