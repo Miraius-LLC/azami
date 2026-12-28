@@ -17,7 +17,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-29 | Latency | Rotate dedicated Codex observation after the shared deadline | Adopted | Both 45 ms cohorts reached full coverage in three virtual refreshes. Fast windows behind fourteen slow peers qualified on the second refresh. | [Record](../herdr/dedicated-codex-refresh-order.md) |
+| 2026-12-29 | Latency | Rotate dedicated Codex observation after the shared deadline | Adopted | Resuming at the first budget-limited probe reached full coverage in two virtual refreshes for both 45 ms cohorts and recovered a repeatedly truncated final window. | [Record](../herdr/dedicated-codex-refresh-order.md) |
 | 2026-12-27 | Latency | Observe visible idle before the first Codex input | Adopted | The idle control became visibly idle, while none of twelve startup trials reported visible idle before or during a confirmation. | [Record](../herdr/codex-first-input-readiness.md) |
 | 2026-12-27 | Latency | Use the lookup budget for one selected window | Adopted | Verified delayed Claude and Codex lookups while preserving rejection of a replaced conversation. | [Record](../herdr/selected-window-read-budget.md#lookup-budget) |
 | 2026-12-27 | Latency | Reuse qualified Claude evidence in a selected window lookup | Adopted | Removed one redundant Herdr foreground read per verified Claude lookup while preserving the live conversation and event checks. | [Record](../herdr/selected-window-read-cost.md) |

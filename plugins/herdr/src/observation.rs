@@ -417,6 +417,7 @@ async fn verify_window_rebinds(
         } else {
             deadline.min(now + Duration::from_millis(150))
         };
+        let clipped = limit < now + Duration::from_millis(150);
         if !qualify_observed_dedicated_codex(
             read,
             pane,
@@ -442,8 +443,8 @@ async fn verify_window_rebinds(
                 claude.evidence.remove(id);
                 continuity_only.remove(id);
             }
-        } else if rotate && now >= deadline && dedicated_codex.next_probe.is_none() {
-            // Resume at the first eligible probe skipped by the shared deadline.
+        } else if rotate && clipped && dedicated_codex.next_probe.is_none() {
+            // Resume at the first eligible probe shortened by the shared deadline.
             dedicated_codex.next_probe = Some(id.clone());
         }
     }
@@ -3691,12 +3692,17 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct RotationSweep {
+        ready: Vec<String>,
+        next_probe: Option<String>,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn dedicated_rotation_fixture(
-        windows: usize,
-        delay_ms: u64,
+        delays_ms: impl IntoIterator<Item = u64>,
         sweeps: usize,
         remove_after_first: Option<&str>,
-    ) -> Vec<Vec<String>> {
+    ) -> Vec<RotationSweep> {
         struct LaunchDirectories(Vec<PathBuf>);
         impl Drop for LaunchDirectories {
             fn drop(&mut self) {
@@ -3715,16 +3721,11 @@ mod tests {
         let mut directories = LaunchDirectories(Vec::new());
         let mut endpoints = BTreeMap::new();
         let mut rows = Vec::new();
-        for index in 1..=windows {
-            let pane = format!("p{index:02}");
+        for (index, delay) in delays_ms.into_iter().enumerate() {
+            let pane = format!("p{:02}", index + 1);
             let path = codex_launch_directory(&window_identity(&namespace, &pane)).unwrap();
             std::fs::create_dir(&path).unwrap();
             directories.0.push(path);
-            let delay = if delay_ms == 200 {
-                if index <= 14 { 210 } else { 15 }
-            } else {
-                3 * delay_ms
-            };
             let endpoint = azami_plugin::worker::NativeSocket {
                 path: format!("{delay}/{pane}").into(),
                 process_id: pid,
@@ -3773,7 +3774,7 @@ mod tests {
                 Some(endpoint.path.file_name().unwrap().to_str().unwrap().into())
             })
         });
-        let mut ready = Vec::new();
+        let mut observations = Vec::new();
         for sweep in 0..sweeps {
             DEDICATED_TEST_WINDOW_DISCOVERY
                 .scope(
@@ -3785,8 +3786,8 @@ mod tests {
             while updates.refresh_has_pending_changes() {
                 updates.next().await.unwrap();
             }
-            ready.push(
-                updates
+            observations.push(RotationSweep {
+                ready: updates
                     .current
                     .iter()
                     .filter_map(|(id, pane)| {
@@ -3795,7 +3796,8 @@ mod tests {
                         (!updates.continuity_only(&pane.target)).then(|| id.clone())
                     })
                     .collect(),
-            );
+                next_probe: updates.dedicated_codex.next_probe.clone(),
+            });
             if sweep == 0
                 && let Some(target) = remove_after_first
             {
@@ -3803,28 +3805,63 @@ mod tests {
             }
         }
         host.abort();
-        ready
+        observations
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_refresh_recovers_an_unstarted_window_next_sweep() {
-        let ready = dedicated_rotation_fixture(16, 200, 4, None).await;
-        assert!(ready[0].is_empty());
-        assert_eq!(ready[1], ["p15", "p16"]);
-        assert!(
-            ready[2].is_empty(),
-            "the ready windows should now be continuity only"
-        );
-        assert_eq!(ready[3], ["p15", "p16"]);
+        let delays = [210; 14].into_iter().chain([15; 2]);
+        let sweeps = dedicated_rotation_fixture(delays, 16, None).await;
+        assert!(sweeps[0].ready.is_empty());
+        for sweep in &sweeps[1..] {
+            assert_eq!(sweep.ready, ["p15", "p16"]);
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_refresh_resumes_after_a_removed_cursor_window() {
-        let ready = dedicated_rotation_fixture(16, 200, 2, Some("p15")).await;
-        assert!(ready[0].is_empty());
-        assert_eq!(ready[1], ["p16"]);
+        let delays = [210; 14].into_iter().chain([15; 2]);
+        let sweeps = dedicated_rotation_fixture(delays, 2, Some("p14")).await;
+        assert!(sweeps[0].ready.is_empty());
+        assert_eq!(sweeps[1].ready, ["p15", "p16"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_retries_a_tail_probe_with_a_partial_budget() {
+        let delays = [210; 13].into_iter().chain([135]);
+        let sweeps = dedicated_rotation_fixture(delays, 4, None).await;
+        assert!(sweeps[0].ready.is_empty());
+        println!(
+            "PARTIAL,{:?}",
+            sweeps.iter().map(|sweep| &sweep.ready).collect::<Vec<_>>()
+        );
+        assert_eq!(sweeps[1].ready, ["p14"]);
+        assert_eq!(sweeps[0].next_probe.as_deref(), Some("p14"));
+        assert!(sweeps[2..].iter().all(|sweep| sweep.ready == ["p14"]));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_revisits_a_ready_tail_probe_with_a_partial_budget() {
+        let delays = [210; 13].into_iter().chain([15]);
+        let sweeps = dedicated_rotation_fixture(delays, 2, None).await;
+        assert_eq!(sweeps[0].ready, ["p14"]);
+        assert_eq!(sweeps[0].next_probe.as_deref(), Some("p14"));
+        assert_eq!(sweeps[1].ready, ["p14"]);
+        assert!(sweeps[1].next_probe.is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_leaves_no_cursor_when_every_probe_gets_its_budget() {
+        let sweeps = dedicated_rotation_fixture([135; 14], 2, None).await;
+        for sweep in sweeps {
+            assert_eq!(sweep.ready.len(), 14);
+            assert!(sweep.next_probe.is_none());
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3832,18 +3869,23 @@ mod tests {
     async fn count_dedicated_refreshes_to_cover_windows() {
         for windows in [16, 25] {
             for delay in [45, 70, 200] {
-                let ready = dedicated_rotation_fixture(windows, delay, 6, None).await;
+                let delays = (0..windows).map(|index| match delay {
+                    200 if index < 14 => 210,
+                    200 => 15,
+                    _ => 3 * delay,
+                });
+                let sweeps = dedicated_rotation_fixture(delays, 6, None).await;
                 let mut seen = BTreeSet::new();
-                let cumulative: Vec<_> = ready
+                let cumulative: Vec<_> = sweeps
                     .iter()
-                    .map(|windows| {
-                        seen.extend(windows);
+                    .map(|sweep| {
+                        seen.extend(&sweep.ready);
                         seen.len()
                     })
                     .collect();
                 println!("COVERAGE,{windows},{delay},{cumulative:?}");
                 let full = cumulative.iter().position(|&count| count == windows);
-                assert_eq!(full.map(|index| index + 1), (delay == 45).then_some(3));
+                assert_eq!(full.map(|index| index + 1), (delay == 45).then_some(2));
                 if delay == 70 {
                     assert!(seen.is_empty());
                 } else if delay == 200 {

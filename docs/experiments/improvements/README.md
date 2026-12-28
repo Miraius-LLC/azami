@@ -18,7 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-29 | herdr | Rotate dedicated Codex observation after the shared deadline | Adopted | Both 45 ms cohorts reached full coverage in three virtual refreshes. Fast windows behind fourteen slow peers qualified on the second refresh. | [Record](../herdr/dedicated-codex-refresh-order.md) |
+| 2026-12-29 | herdr | Rotate dedicated Codex observation after the shared deadline | Adopted | Resuming at the first budget-limited probe reached full coverage in two virtual refreshes for both 45 ms cohorts and recovered a repeatedly truncated final window. | [Record](../herdr/dedicated-codex-refresh-order.md) |
 | 2026-12-28 | check | Catch Windows Rust regressions during Unix workspace checks | Adopted | Caught the Windows-only type error from macOS and passed the MSVC check from Linux. | [Record](../check/windows-cross-clippy.md) |
 | 2026-12-28 | cli | Screen everyday CLI commands before release | Adopted | All 34 successful forms were below the 100 ms p95 threshold on the fixed release screen. | [Record](../cli/startup/everyday-release-latency.md) |
 | 2026-12-28 | cli | Screen everyday CLI latency with a PostgreSQL Server on another host | Adopted | All 35 command forms passed the warm latency gate, including Node status and ten forms checked across hosts with PostgreSQL 19. | [Record](../cli/startup/everyday-remote-latency.md) |

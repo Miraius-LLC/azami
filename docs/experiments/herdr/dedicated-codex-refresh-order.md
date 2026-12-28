@@ -4,7 +4,7 @@ topic = "herdr"
 trial_kind = "latency"
 title = "Rotate dedicated Codex observation after the shared deadline"
 status = "Adopted"
-reason = "Both 45 ms cohorts reached full coverage in three virtual refreshes. Fast windows behind fourteen slow peers qualified on the second refresh."
+reason = "Resuming at the first budget-limited probe reached full coverage in two virtual refreshes for both 45 ms cohorts and recovered a repeatedly truncated final window."
 revisit_when = "Repeat the matched sweep if the per-window or shared observation deadlines change."
 +++
 
@@ -78,18 +78,51 @@ start path accepts evidence for the original authenticated Node and
 offered session independently of a fresh window observation.
 
 The [coverage output](fixtures/dedicated-codex-refresh-order/coverage.csv)
-contains the six cumulative counts for each revision and fixture. SHA-256
-`63e7a6f95bca03fa80e2c33fd49f6f22318c0e23f92db2149d0d08e6b26af5ba`.
+contains the six cumulative counts for each revision and fixture, including
+the partial-budget follow-up. SHA-256
+`3bc323110ee73f5e4e7d24f54ef6f5fe0d9fb01ea00d4a7b4b2d3b6923e0619e`.
 The source fixture is retained in the Herdr observation tests. Its
 directory and scripted host are dropped at the end of every scenario.
 
+### Partial-budget follow-up (2026-12-29)
+
+Compare `ec49fe1dd`, which resumes at wholly unstarted probes, against
+resuming at the first probe with less than 150 ms available. Reuse the six
+fixture cells and cumulative metric above. Also test fourteen windows with
+thirteen probes that exhaust 150 ms followed by a probe that needs 135 ms.
+The tail starts in the roughly 50 ms left before the shared deadline.
+Require that it qualify on the second refresh and that no matrix cell lose
+cumulative coverage. Use the same isolated setup and paused clock with the
+default unoptimized test profile for this follow-up.
+
+`dedicated_refresh_retries_a_tail_probe_with_a_partial_budget` failed
+on `ec49fe1dd`. The tail was ready in zero of four refreshes. With the
+change it was ready on the second, third and fourth refreshes.
+
+| Virtual replies | Windows | Cumulative coverage on each of six refreshes at `ec49fe1dd` | Cumulative coverage on each of six refreshes with the change |
+|---|---:|---|---|
+| 45 ms | 16 | 14, 15, 16, 16, 16, 16 | 14, 16, 16, 16, 16, 16 |
+| 45 ms | 25 | 14, 24, 25, 25, 25, 25 | 14, 25, 25, 25, 25, 25 |
+| 70 ms | 16 | 0, 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0, 0 |
+| 70 ms | 25 | 0, 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0, 0 |
+| Fourteen slow reads | 16 | 0, 2, 2, 2, 2, 2 | 0, 2, 2, 2, 2, 2 |
+| Fourteen slow reads | 25 | 0, 11, 11, 11, 11, 11 | 0, 11, 11, 11, 11, 11 |
+
+In the successful-tail control, a 15 ms probe qualified even with a
+shortened budget. It stayed ready when revisited at the start of the next
+refresh. All probes then had their full budget and the resume position
+cleared. Fourteen 135 ms probes also all qualified with no saved position
+in either of two refreshes. These are observation and scheduling checks
+with simulated provider delays.
+
 ## Decision
 
-Adopt a resume position for the background multi-window sweep. A window
-gets the same eligibility checks and per-probe budget. The next sweep
-begins with the first eligible window left unstarted at the shared
-deadline. If that ID was removed, the next surviving ID is used, wrapping
-at the end. Ready evidence, continuity-only behavior and the rules for
+Adopt a resume position for the background multi-window sweep. The next
+sweep begins with the first eligible window whose 150 ms budget was
+shortened by the shared deadline, even if the probe qualified or never
+started. If every eligible window had its full budget, start at the first
+ID as usual. If the saved ID was removed, use the next surviving ID,
+wrapping at the end. Ready evidence, continuity-only behavior and the rules for
 duplicate and moved conversations stay as before. The fix reallocates
 the same budget between windows. The number of RPCs within a probe remains
 the same, while total probes reached in a particular sweep can vary with
