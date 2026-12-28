@@ -1,5 +1,62 @@
 use super::*;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn worker_run_routes_only_herdr_observation_warnings() {
+    const LOG: &str = "AZAMI_TEST_HERDR_WARNING_LOG";
+    const WARNING: &str = "Herdr observation snapshot timed out; continuity lost";
+    if std::env::var_os(LOG).is_some() {
+        let mut output = WorkerOutput::default();
+        #[cfg(windows)]
+        {
+            output.service_log =
+                Some(std::fs::File::create(std::env::var_os(LOG).unwrap()).unwrap());
+        }
+        let notices = crate::worker_notices::WorkerNotices::new(true, Language::English);
+        output
+            .run(&notices, async {
+                let caller = thread::current().id();
+                tokio::spawn(async move {
+                    assert_ne!(thread::current().id(), caller);
+                    tracing::warn!(target: "azami_plugin_herdr::observation", "{WARNING}");
+                    tracing::warn!(target: "azami_plugin_herdr::observation_other", "other target");
+                    tracing::error!(target: "azami_server", "other crate");
+                    tracing::info!(target: "azami_plugin_herdr::observation", "below warning");
+                })
+                .await
+                .unwrap();
+            })
+            .await;
+        assert_eq!(output.finish(Ok(()), false, Language::English), 0);
+        assert!(output.writer_finished);
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let log = temp.path().join("stderr.log");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "worker_output::tests::worker_run_routes_only_herdr_observation_warnings",
+            "--nocapture",
+        ])
+        .env(LOG, &log)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    #[cfg(windows)]
+    let stderr = std::fs::read_to_string(log).unwrap();
+    #[cfg(not(windows))]
+    let stderr = String::from_utf8(child.stderr).unwrap();
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "{stderr:?}");
+    assert!(lines[0].ends_with(WARNING), "{stderr:?}");
+    assert!(lines[0].as_bytes()[0].is_ascii_digit(), "{stderr:?}");
+}
+
 fn record(priority: Priority, bytes: Vec<u8>) -> Record {
     Record { priority, bytes }
 }

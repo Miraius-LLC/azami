@@ -11,6 +11,7 @@ use std::{
 
 use azami_cli::{Failure, Language, SuccessReport, write_json};
 use azami_worker::diagnostics::Priority;
+use tracing_subscriber::{Layer as _, layer::SubscriberExt as _};
 
 pub(crate) const EXIT_BUDGET: Duration = Duration::from_millis(500);
 const MAX_RECORDS: usize = 128;
@@ -129,14 +130,39 @@ struct Writer {
     done: mpsc::Receiver<()>,
 }
 
+struct WarningWriter<F>(Arc<F>);
+
+impl<F: Fn(Priority, String)> io::Write for WarningWriter<F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let line = String::from_utf8_lossy(bytes);
+        (self.0)(Priority::Cause, line.trim_end_matches('\n').into());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl WorkerOutput {
     pub(crate) async fn run<T>(
         &mut self,
         notices: &crate::worker_notices::WorkerNotices,
         work: impl Future<Output = T>,
     ) -> T {
+        let sink = Arc::new(self.start());
+        let warnings = Arc::clone(&sink);
+        let layer = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(move || WarningWriter(Arc::clone(&warnings)))
+            .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+                meta.target() == "azami_plugin_herdr::observation"
+                    && *meta.level() <= tracing::Level::WARN
+            }));
+        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer));
+        let emit = move |priority, line| sink(priority, line);
         let (result, deadline) = notices
-            .run_until_complete(azami_worker::diagnostics::with_sink(self.start(), work))
+            .run_until_complete(azami_worker::diagnostics::with_sink(emit, work))
             .await;
         self.deadline = Some(deadline);
         result
