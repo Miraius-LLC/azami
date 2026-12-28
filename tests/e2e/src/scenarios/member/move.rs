@@ -72,26 +72,38 @@ async fn await_parked_refusal(
     member: &str,
     message: &str,
 ) -> Result<()> {
-    tokio::time::timeout_at(world.deadline.at(), async {
+    let deadline = world.deadline.at();
+    let mut last = serde_json::Value::Null;
+    let result: std::result::Result<Result<()>, _> = tokio::time::timeout_at(deadline, async {
         loop {
-            let row = message_receipt(sender, team, member, message).await?;
-            if row["delivery_stage"] == "waiting"
+            last = message_receipt(sender, team, member, message).await?;
+            if last["delivery_stage"] == "waiting"
                 && matches!(
-                    row["reason"].as_str(),
+                    last["reason"].as_str(),
                     Some(
                         "The recipient's Codex conversation could not be verified."
                             | "The Worker could not identify the agent in the recipient's window."
                     )
                 )
             {
-                println!("EVIDENCE old offer ended before input: {row}");
+                println!("EVIDENCE old offer ended before input: {last}");
                 return Ok(());
             }
             tokio::task::yield_now().await;
         }
     })
-    .await
-    .map_err(|_| std::io::Error::other(format!("no before-input refusal for {message}")))?
+    .await;
+    // The CLI read shares this deadline and can report expiry first.
+    let error = match result {
+        Err(error) => error.to_string(),
+        Ok(Err(error)) if tokio::time::Instant::now() >= deadline => error.to_string(),
+        Ok(result) => return result,
+    };
+    Err(std::io::Error::other(format!(
+        "no before-input refusal for {message}: {error}; last delivery_stage={}, reason={}",
+        last["delivery_stage"], last["reason"],
+    ))
+    .into())
 }
 
 #[derive(Clone, Copy, Debug)]
