@@ -6469,6 +6469,150 @@ async fn idle_message_notice_replays(url: &str) {
 }
 
 #[tokio::test]
+async fn sqlite_window_loss_notices_read_only_the_warm_team_suffix() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    window_loss_notices_read_only_the_warm_team_suffix(fixture.url()).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_window_loss_notices_read_only_the_warm_team_suffix() {
+    let fixture = crate::PostgresDatabase::create().await.unwrap();
+    window_loss_notices_read_only_the_warm_team_suffix(fixture.url()).await;
+}
+
+async fn window_loss_notices_read_only_the_warm_team_suffix(url: &str) {
+    use crate::ledger::{delivery_scan_tests::append_events, member_discovery_tests::counted_rows};
+    use azami_formation::{Task, TaskId};
+
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "window-loss-history-node";
+    worker(&storage, node, 18).await;
+    let roles = [
+        "lead", "worker", "worker-b", "worker-c", "worker-d", "worker-e",
+    ];
+    let [lead, assignees @ ..] = seed_team_with_roles(
+        &storage,
+        "run:window-loss-history",
+        "operator",
+        None,
+        roles.map(|role| (role, node, 18)),
+    )
+    .await;
+    let window = |seat: &Seat| format!("window-{}", seat.placement.seat.member.0);
+    for seat in std::iter::once(&lead).chain(&assignees) {
+        storage
+            .remember_direct_window(
+                node,
+                &seat.binding.pane_id,
+                &seat.binding.session_id,
+                &window(seat),
+            )
+            .await
+            .unwrap();
+    }
+    let run = lead.team();
+    append_events(
+        &storage,
+        &run.0,
+        &lead.binding,
+        assignees.iter().map(|seat| {
+            let member = seat.placement.seat.member.clone();
+            let id = format!("task:{}", member.0);
+            (
+                id.clone(),
+                RunTransition::IssueTask {
+                    by: lead.placement.seat.member.clone(),
+                    task: Task {
+                        id: TaskId(id),
+                        member,
+                        summary: "Keep open work".into(),
+                        touching: vec![],
+                        acceptance: vec![],
+                    },
+                },
+            )
+        }),
+    )
+    .await;
+    writer_trial::fill_history(&storage, &run, 30_000, "window-loss-filler-").await;
+    assert_eq!(
+        storage
+            .with_run_history(&run, |_, events| events.iter().count())
+            .await
+            .unwrap(),
+        Some(30_000)
+    );
+
+    let render: WindowTaskNoticeRenderer = |_, _, member, count, tasks| {
+        assert_eq!(count, 1);
+        Some(format!("{} {}", member.0, tasks[0].0))
+    };
+    let lead_member = &lead.placement.seat.member;
+    let (_, record_reads, record_rows) = counted_rows(async {
+        for assignee in &assignees {
+            assert_eq!(
+                storage
+                    .record_window_task_notices(
+                        node,
+                        &window(assignee),
+                        std::future::ready(Some(())),
+                        render
+                    )
+                    .await
+                    .unwrap(),
+                [MessageEndpoint {
+                    team: run.clone(),
+                    member: lead_member.clone()
+                }]
+            );
+        }
+    })
+    .await;
+    let lead_window = window(&lead);
+    let waiting = storage
+        .waiting_direct_messages_for_window(node, Some(&lead.binding.pane_id), Some(&lead_window))
+        .await
+        .unwrap();
+    assert!(waiting.malformed.is_empty());
+    assert_eq!(waiting.ready.len(), assignees.len());
+    let (_, offer_reads, offer_rows) = counted_rows(async {
+        for (index, (notice, assignee)) in waiting.ready.iter().zip(&assignees).enumerate() {
+            assert_eq!(&notice.recipient.member, lead_member);
+            let member = &assignee.placement.seat.member.0;
+            assert_eq!(notice.body, format!("{member} task:{member}"));
+            let expires = notice.expires_ms.expect("window notice expiry");
+            assert!(expires > waiting.as_of_ms && expires <= waiting.as_of_ms + BODY_MS);
+            assert!(
+                storage
+                    .claim_direct_offer(
+                        &notice.delivery_id,
+                        node,
+                        &lead_window,
+                        &lead.binding.session_id,
+                        lead_member,
+                        &format!("{index:08x}")
+                    )
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    })
+    .await;
+    assert!(
+        record_rows <= assignees.len() && offer_rows <= assignees.len(),
+        "warm window loss read {record_rows} event rows across {record_reads} record queries and {offer_rows} rows across {offer_reads} offer queries"
+    );
+    eprintln!(
+        "warm window loss: record {record_rows} rows in {record_reads} queries, offer {offer_rows} rows in {offer_reads} queries"
+    );
+}
+
+#[tokio::test]
 async fn sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("ledger.sqlite");

@@ -1250,7 +1250,8 @@ impl Storage {
                     .fetch_optional(conn)
                 })?;
                 let Some(team) = team else { return Ok(None) };
-                let Some((run, _)) = load_team(&mut tx.0, &RunId(team)).await? else {
+                let history = tx.0.current_writer_history(&RunId(team)).await?;
+                let Some(run) = history.run.as_deref() else {
                     return Ok(None);
                 };
                 if run.is_ended() || run.occupant(&run.start_facts().definition.coordinator) != Some(member) {

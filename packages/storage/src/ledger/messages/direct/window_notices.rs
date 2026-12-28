@@ -140,7 +140,8 @@ impl Storage {
             for (team, member, placement) in seats {
                 let team = RunId(team);
                 let member = MemberId(member);
-                let Some((run, _)) = load_team(&mut tx.0, &team).await? else {
+                let history = tx.0.current_writer_history(&team).await?;
+                let Some(run) = history.run.as_deref() else {
                     continue;
                 };
                 let tasks = run.open_tasks_for(&member);
@@ -194,9 +195,9 @@ impl Storage {
                     )
                     .map_err(|_| MessageError::InvalidRecord)?,
                 };
-                if let Some(coordinator) = seated_coordinator(&run) {
+                if let Some(coordinator) = seated_coordinator(run) {
                     if let Some(recipient) =
-                        address(&mut tx, &run, coordinator, &notice, now, render).await?
+                        address(&mut tx, run, coordinator, &notice, now, render).await?
                     {
                         recipients.push(recipient);
                     }
