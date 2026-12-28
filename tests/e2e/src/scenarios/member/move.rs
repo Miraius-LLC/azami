@@ -83,6 +83,7 @@ async fn await_parked_refusal(
                     Some(
                         "The recipient's Codex conversation could not be verified."
                             | "The Worker could not identify the agent in the recipient's window."
+                            | "The recipient's seated window is no longer available."
                     )
                 )
             {
