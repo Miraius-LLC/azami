@@ -1,10 +1,13 @@
 ## Direct delivery
 
 - [x] Verify that a Claude Code conversation reopened in another Herdr window receives its waiting Message or Report once, using the original seat and delivery identity. Track the seat fix in [cross-window seat recovery](../rebind-member-session/tasks.md).
-- [x] Verify that a pending queue acceptance report leaves the next delivery free to proceed without repeating input, and that the current assignee's Result clears the waiting display without creating a Receipt.
+- [ ] Verify that a pending queue acceptance report leaves the next delivery free to proceed without repeating input, and that the current assignee's Result clears the waiting display without creating a Receipt.
 - [x] Notify the sender when handoff fails. Withdraw a failure notice that has yet to reach the sender when a late Receipt confirms the original delivery.
 
 A lost queue acknowledgement can trigger an unconfirmed-input notice before the recipient starts reading, because an idle conversation can still be accepting the original input.
+
+The [acceptance inventory](../../../docs/reviews/v0-0-3-acceptance-evidence.md#remaining-rows-for-v003)
+records the fixture evidence and the remaining installed-build check.
 
 ## Delivery route consolidation (next release)
 

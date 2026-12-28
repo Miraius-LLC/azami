@@ -10,7 +10,7 @@ and publication requirements still apply to the release candidate.
 | `add-team-messages` | `message_write_explains_a_command_id_conflicting_with_send_input` and `message_lookup_distinguishes_missing_submission_and_discarded_replies` assert body-free rejection, including captured Server logs. The two-node delivery check and `expired_queue_acceptance_has_the_same_label_in_lookup_and_list` cover lookup of the original Command ID without a second input, and agreement of status evidence. | 2 |
 | `converge-local-installations` | The isolated Linux installation rehearsal verified byte-for-byte hook settings preservation on a preflight refusal. `a_conflict_on_codex_keeps_its_settings_and_reports_the_claude_update` verifies that the partial update reports the successful and refused providers separately. `receipt_host_keeps_one_receipt_and_one_input_after_lost_reply_and_child_replacement`, `late_reconnect_write_reply_does_not_answer_the_same_command_lookup` and `mixed_claude_host_confirms_only_the_closed_windows` check durable intake and reject stale or mismatched confirmation. `retirement_pause_at_begin_input_recovers_on_the_same_worker` and its PostgreSQL counterpart, `retirement_pause_is_scoped_to_transition_and_generation` and `worker_retirement_rejects_unfenced_reservations_even_after_event_activation` cover the current retirement gate and recovery. | 3 |
 | `define-central-server-deployment` | The disposable backup and restore rehearsal verifies matching build and Ledger recovery. `fresh_sqlite_expiry_rolls_back_before_the_first_schema_write`, `fresh_sqlite_expiry_rolls_back_after_the_first_schema_write`, `postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout` and `postgres_ledger_missing_database_is_redacted` cover initialization failures and redaction. | 1 |
-| `deliver-directly` | The real-agent seat recovery check reopened the same Claude conversation in another Herdr window and observed the original pending Message enter once before manual input. `a_pending_queue_acceptance_report_does_not_block_the_same_window` asserts that a lost response does not hold the next input or submit either body again. `a_current_result_ends_the_assignee_task_waiting_display` checks that the Result ends waiting without manufacturing a Receipt. Installed delivery acceptance remains open. | 2 |
+| `deliver-directly` | The real-agent seat recovery check reopened the same Claude conversation in another Herdr window and observed the original pending Message enter once before manual input. | 1 |
 | `deliver-task-cancellation` | The [ordinary-terminal fixture](../experiments/worker/cancellation-notice-pty.md) preregisters route selection and the body and outcome checks. The installed cancellation walkthrough remains open. | 1 |
 | `isolate-terminal-host-boundary` | `native_seats_complete_task_and_recover_message_reply_without_terminal_plugin` verifies the standalone Unix workflow. `sqlite_owned_seating_orders_withdrawal_and_commit` verifies atomic withdrawal and seating. Installed host-neutral qualification remains open. | 1 |
 | `notify-member-turn-ended` | `sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices` and its PostgreSQL counterpart verify addressing after coordinator placement, preserving the known reason, and moving only notices proven not to have entered input. | 1 |
@@ -29,23 +29,22 @@ to qualify the installed candidate.
 
 ## Remaining rows for v0.0.3
 
-The 105 rows use the original inventory's task line numbers. The 24
-previously accepted rows already include C03. The 25th build supplies
-evidence for 11 more rows. The
+The 105 rows use the original inventory's task line numbers. C03 is
+included in the closed count. The
 [installed Linux and Server rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal)
-supplies evidence for five on the rehearsal build and three more in the
-Linux follow-up, including the HTTP and TLS replacement matrix. The
-candidate container readiness probe closes one more row. The
-[release criteria](../roadmap/v0-0-3.md#completion-criteria) still apply to
-the exact release build.
+and its follow-up provide partial evidence for the open rows below. The
+candidate container readiness probe has its own closed row. The
+[release criteria](../roadmap/v0-0-3.md#completion-criteria) apply to the
+exact release build.
 
 | Disposition | Rows |
 | --- | ---: |
-| Closed | 44 |
-| Close with the 25th candidate checks | 0 |
+| Closed | 38 |
+| Wait for candidate checks | 5 |
 | Close with the Windows overnight checks alone | 0 |
-| Wait for the isolated Mac installed run | 14 |
-| Wait for the standard-user Windows GUI run | 13 |
+| Wait for the isolated Mac installed run | 15 |
+| Wait for the standard-user Windows GUI run | 12 |
+| Wait for Linux and standard-user Windows GUI runs | 1 |
 | Close at publication | 3 |
 | Next release | 31 |
 | **Total** | **105** |
@@ -59,9 +58,9 @@ runs still have login, provider, and
 deployment conditions beyond those trials. The overnight Windows
 verification qualifies the candidate. Standard-user GUI rows still
 require an interactive login, installation evidence, or both.
-Cross-platform rows are counted once. Linux completed its part of
-enrollment and daily-operation checks. The remaining pre-publication
-rows are the Mac and Windows GUI installed runs.
+Cross-platform rows are counted once. The Linux rehearsal covered
+enrollment and cleanup. Candidate deployment, replacement, Linux refusal,
+and installed Mac and Windows GUI checks remain before publication.
 
 | Original task row | Disposition | Evidence or remaining check |
 | --- | --- | --- |
@@ -72,7 +71,7 @@ rows are the Mac and Windows GUI installed runs.
 | `add-team-messages:8` | Closed | Previously accepted in the evidence table above. |
 | `add-team-messages:6` | Closed | The Ledger tests retain rejection of a retired preparation across restart, without another body or delivery. |
 | `autostart-services:5` | Mac installed run | Reboot a clean Mac installation and verify the new Worker PID and the same Node. |
-| `autostart-services:9` | Closed | Linux rehearsal: two ordinary users kept their Nodes across relogin, received a late Task once, and completed cleanup. |
+| `autostart-services:9` | Candidate checks | The [Linux rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) recorded relogin on the same Nodes, late Task delivery once with a start Receipt, uninstall, and cleanup. Service restart and journal-failure handling remain open under [Linux service acceptance](../../openspec/changes/autostart-services/tasks.md#2-linux-worker). |
 | `autostart-services:13` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `autostart-services:17` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `converge-local-installations:12` | Closed | Previously accepted in the evidence table above. |
@@ -86,13 +85,13 @@ rows are the Mac and Windows GUI installed runs.
 | `converge-local-installations:32` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `converge-local-installations:18` | Mac installed run | Qualify the installed Unix provider round trips and share the Linux and Windows manual workflow evidence. |
 | `define-central-server-deployment:6` | Closed | Previously accepted in the evidence table above. |
-| `define-central-server-deployment:5` | Closed | Linux rehearsal: effective ports, shutdown, request recovery, and zero Ready results with an unavailable Ledger. |
+| `define-central-server-deployment:5` | Candidate checks | The [earlier Linux rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) covered effective ports, shutdown, request recovery, and zero Ready results with an unavailable Ledger. Repeat the deployment checks with the release image and the directly installed non-root service. |
 | `define-central-server-deployment:10` | Closed | Linux rehearsal: digest-pinned image, non-root service, read-only mounts, authenticated HTTP/2, and isolated health. |
-| `define-central-server-deployment:16` | Closed | Linux rehearsal: original Messages, Tasks, and Results reconciled on both deployments. Cover the exact release build in the release criteria. |
+| `define-central-server-deployment:16` | Candidate checks | The [earlier Linux rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) reconciled original Messages, Tasks, and Results on both deployments. Verify replacement reads and writes on both documented deployments with the release build. |
 | `define-central-server-deployment:15` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `define-central-server-deployment:11` | Publication | Check that the public image tag resolves to the approved digest and can be pulled anonymously. |
 | `deliver-directly:3` | Closed | Previously accepted in the evidence table above. |
-| `deliver-directly:4` | Closed | Previously accepted in the evidence table above. |
+| `deliver-directly:4` | Mac installed run | The fixtures `a_pending_queue_acceptance_report_does_not_block_the_same_window` and `a_current_result_ends_the_assignee_task_waiting_display` cover continued delivery without repeated input and clearing the waiting display without a new Receipt. The [installed delivery check](../roadmap/v0-0-3.md#remaining-release-work) remains open. |
 | `deliver-directly:13` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `deliver-task-cancellation:3` | Closed | Previously accepted in the evidence table above. |
 | `deliver-task-cancellation:7` | Closed | The 25th build adds evidence for one cancellation and notice commit, rollback, and competing writes. |
@@ -140,12 +139,12 @@ rows are the Mac and Windows GUI installed runs.
 | `recover-commands-during-server-replacement:9` | Closed | Previously accepted in the evidence table above. |
 | `recover-commands-during-server-replacement:10` | Closed | Previously accepted in the evidence table above. |
 | `recover-commands-during-server-replacement:28` | Closed | Previously accepted in the evidence table above. |
-| `recover-commands-during-server-replacement:12` | Closed | [Linux follow-up](../experiments/server/operational-replacement-acceptance.md#linux-follow-up): live loopback HTTP Server and Worker child-only swaps passed 2/2, complementing separate-Node TLS on PostgreSQL 19/SCRAM. Each preserved the original Report and Receipt without failed commands, duplicate or missing effects, or manual recovery. |
+| `recover-commands-during-server-replacement:12` | Candidate checks | The [Linux follow-up](../experiments/server/operational-replacement-acceptance.md#linux-follow-up) records one loopback HTTP Server swap and one HTTP Worker child swap, plus earlier separate-Node TLS evidence. Earlier passing subsets include three [old-to-new HTTP swaps](../experiments/server/develop-server-swap-stage-one.md#revised-candidate-results) and one HTTP and three HTTPS [same-build swaps](../experiments/server/develop-server-swap-stage-one.md#ordered-drain-results). The full [Stage 1 matrix](../../openspec/changes/recover-commands-during-server-replacement/design.md#stage-1-acceptance) remains open, including five same-build and five approved old-to-new Server swaps per transport and the separate negative cases. |
 | `recover-commands-during-server-replacement:24` | Windows GUI run | Keep the Windows Member, Status, Report and original subscription across replacement. Share both Ledger restores and verify old-authority refusal. |
 | `recover-commands-during-server-replacement:17` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `recover-commands-during-server-replacement:18` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `recover-commands-during-server-replacement:19` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
-| `recover-commands-during-server-replacement:11` | Closed | In the Linux follow-up, the hook acknowledged locally during both the Worker child swap and full Server outage. Both cases retained one original Ledger Receipt, with zero old-generation and one new-generation permit. |
+| `recover-commands-during-server-replacement:11` | Candidate checks | The [isolated rehearsal](../experiments/server/operational-replacement-acceptance.md#december-28-acceptance-check) recorded durable local hook acceptance and one matching Receipt at each interruption boundary. The [Linux follow-up](../experiments/server/operational-replacement-acceptance.md#linux-follow-up) also recorded zero new permits from the old generation. Confirm that the new generation grants exactly one permit after snapshot and seat re-verification. |
 | `recover-commands-during-server-replacement:20` | Closed | The Linux follow-up restored the SQLite copy using SQLite CLI 3.38.0. Three original Command IDs and one start Receipt matched with zero repeat input, complementing the same-build PostgreSQL restore. |
 | `seated-run-commands:5` | Closed | Previously accepted in the evidence table above. |
 | `seated-run-commands:20` | Closed | Previously accepted in the evidence table above. |
@@ -167,6 +166,6 @@ rows are the Mac and Windows GUI installed runs.
 | `use-enrolled-nodes-for-daily-operations:8` | Closed | Previously accepted in the evidence table above. |
 | `use-enrolled-nodes-for-daily-operations:14` | Closed | Previously accepted in the evidence table above. |
 | `use-enrolled-nodes-for-daily-operations:16` | Closed | Previously accepted in the evidence table above. |
-| `use-enrolled-nodes-for-daily-operations:6` | Windows GUI run | Linux enrollment, cleanup, and other-user and revoked-credential refusals passed with zero denied writes or input. Complete the Windows same-logon control. |
+| `use-enrolled-nodes-for-daily-operations:6` | Linux and Windows GUI runs | The [Linux rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) covered enrollment and cleanup. Verify the Linux other-user and revoked-credential refusals with zero denied writes or input, and complete the Windows same-logon control. |
 | `use-enrolled-nodes-for-daily-operations:15` | Closed | Linux rehearsal: all services stopped before backup. The matching build restored original PostgreSQL IDs, Report, and Receipt without rewriting. |
 | `use-enrolled-nodes-for-daily-operations:10` | Windows GUI run | Create a Team from an eligible unlabeled Herdr window and check refusal for foreign, occupied, and Member-only cases. |
