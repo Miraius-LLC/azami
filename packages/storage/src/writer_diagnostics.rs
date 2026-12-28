@@ -62,6 +62,8 @@ impl WriterDiagnostics {
         }
         #[cfg(test)]
         let _ = TEST_WRITER_ACQUIRING.try_with(|acquiring| acquiring.notify_one());
+        #[cfg(test)]
+        let _ = TEST_WRITER_COUNT.try_with(|count| count.set(count.get() + 1));
         match operation.await {
             Ok(acquired) => {
                 let granted_at = Instant::now();
@@ -80,6 +82,7 @@ impl WriterDiagnostics {
 
 #[cfg(test)]
 tokio::task_local! {
+    pub(crate) static TEST_WRITER_COUNT: std::cell::Cell<usize>;
     pub(crate) static TEST_WRITER_HOLD: std::cell::Cell<Duration>;
     pub(crate) static TEST_WRITER_ACQUIRING: std::sync::Arc<tokio::sync::Notify>;
 }
