@@ -1933,7 +1933,17 @@ impl DirectDeliveryService for WorkerTransport {
             && matches!(outcome, DirectMessageOutcome::HandedOff)
             && request.direct_offer_reference.is_some();
         let outcome = if original_handoff {
-            DirectMessageOutcome::HandedOffWithOfferReference
+            request
+                .socket_process
+                .as_deref()
+                .filter(|process| {
+                    reported_route == Some(DirectDeliveryRoute::SessionSocket)
+                        && azami_storage::messages::valid_socket_process(process)
+                })
+                .map_or(
+                    DirectMessageOutcome::HandedOffWithOfferReference,
+                    DirectMessageOutcome::SocketHandoff,
+                )
         } else {
             outcome
         };

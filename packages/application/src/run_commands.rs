@@ -49,8 +49,9 @@ pub struct DeliveryCommand<'a> {
 }
 
 /// Proof of a completed pane handoff or a matching agent hook.
-pub enum DeliveryReceiptEvidence {
+pub enum DeliveryReceiptEvidence<'a> {
     PaneHandoff,
+    SocketHandoff(&'a str),
     AgentHook(DeliveryHookEvidence),
     LateAgentHook(DeliveryHookEvidence),
     OwnedProvider(azami_formation::OwnedDeliveryEvidence),
@@ -162,7 +163,7 @@ impl RunLifecycle {
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (None, generation, false, register_reference),
+            (None, generation, false, register_reference, None),
             None,
             confirm_connection,
             |_| RunTransition::BindDeliverySession {
@@ -182,7 +183,7 @@ impl RunLifecycle {
         node_id: &str,
         command: &DeliveryCommand<'_>,
         source_at: Option<i64>,
-        evidence: DeliveryReceiptEvidence,
+        evidence: DeliveryReceiptEvidence<'_>,
     ) -> Result<String, DeliveryReceiptError> {
         self.record_delivery_receipt_checked(node_id, command, source_at, evidence, || Ok(()))
             .await
@@ -197,7 +198,7 @@ impl RunLifecycle {
         node_id: &str,
         command: &DeliveryCommand<'_>,
         source_at: Option<i64>,
-        evidence: DeliveryReceiptEvidence,
+        evidence: DeliveryReceiptEvidence<'_>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         self.record_delivery_receipt_with_credential(
@@ -220,13 +221,17 @@ impl RunLifecycle {
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
         source_at: Option<i64>,
-        evidence: DeliveryReceiptEvidence,
+        evidence: DeliveryReceiptEvidence<'_>,
         check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<String, DeliveryReceiptError> {
         let require_input_admission = matches!(evidence, DeliveryReceiptEvidence::LateAgentHook(_));
+        let socket_process = match &evidence {
+            DeliveryReceiptEvidence::SocketHandoff(process) => Some(*process),
+            _ => None,
+        };
         let (stage, source, hook_evidence, owned_evidence) = match evidence {
-            DeliveryReceiptEvidence::PaneHandoff => (
+            DeliveryReceiptEvidence::PaneHandoff | DeliveryReceiptEvidence::SocketHandoff(_) => (
                 DeliveryReceiptStage::Received,
                 DeliveryReceiptSource::Worker,
                 None,
@@ -246,10 +251,17 @@ impl RunLifecycle {
                 Some(proof),
             ),
         };
+        let settings = (
+            source_at,
+            None,
+            require_input_admission,
+            false,
+            socket_process,
+        );
         self.write_delivery_command(
             (node_id, credential),
             command,
-            (source_at, None, require_input_admission, false),
+            settings,
             check_route,
             confirm_connection,
             |event_id| RunTransition::RecordDeliveryReceipt {
@@ -349,11 +361,12 @@ impl RunLifecycle {
         &self,
         (node_id, credential): DeliveryWorker<'_>,
         command: &DeliveryCommand<'_>,
-        (source_at, generation, require_input_admission, register_reference): (
+        (source_at, generation, require_input_admission, register_reference, socket_process): (
             Option<i64>,
             Option<&str>,
             bool,
             bool,
+            Option<&str>,
         ),
         check_route: Option<azami_storage::DeliveryRouteCheck<'_>>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
@@ -387,7 +400,7 @@ impl RunLifecycle {
                 generation,
                 credential,
                 require_input_admission,
-                (register_reference, check_route),
+                (register_reference, check_route, socket_process),
                 confirm_connection,
             )
             .await?;

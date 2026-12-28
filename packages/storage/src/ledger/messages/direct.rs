@@ -1,4 +1,5 @@
 //! Waiting deliveries joined to their recipient's current pane.
+pub(in crate::ledger) mod socket_start;
 use super::*;
 use crate::ledger::{POSTGRES_DATABASE_TIME, SQLITE_DATABASE_TIME};
 use azami_formation::{DeliveryDeferralReason, DeliveryId, SeatingActor};
@@ -650,7 +651,10 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     .map_err(|_| LedgerError::Write)?;
     let deliveries = format!(
         "UPDATE azami_direct_deliveries
-         SET member_id = $4, offer_route = NULL, reason = NULL, outcome_ms = NULL,
+         SET member_id = $4,
+             offer_route = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN offer_route END,
+             reason = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN reason END,
+             outcome_ms = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN outcome_ms END,
              input_unknown = 0
          WHERE delivery_id IN ({ids})"
     );
@@ -715,6 +719,7 @@ pub enum DirectMessageOutcome<'a> {
     HandedOff,
     /// A positive outcome with the exact reference of the authenticated live offer.
     HandedOffWithOfferReference,
+    SocketHandoff(&'a str),
     OwnedMessageReceived,
     CodexQueued,
     CodexAwaitingPickup,
@@ -1075,8 +1080,9 @@ impl Storage {
                          outcome_ms = COALESCE(outcome_ms, $2), reason = NULL, input_unknown = 0
                      WHERE delivery_id = $1 AND offer_route = 'direct'
                        AND CASE WHEN $8 THEN $6
-                                WHEN d.kind = 'message' AND d.state = 'waiting'
-                                      AND d.input_unknown <> 2
+                                WHEN d.kind = 'message' AND ((d.state = 'waiting' AND d.input_unknown <> 2)
+                                    OR EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                                        WHERE n.delivery_id = 'start-unconfirmed:' || d.delivery_id))
                                 THEN $6
                                 ELSE EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
@@ -1100,6 +1106,9 @@ impl Storage {
             })?;
             if found == Some(Some(true)) {
                 suppress_unoffered_notice(&mut tx, &notice).await?;
+            }
+            if found.is_some() {
+                socket_start::suppress(&mut tx, &delivery).await?;
             }
             Ok(found.is_some())
         }
@@ -1863,6 +1872,7 @@ impl Storage {
             }
             DirectMessageOutcome::HandedOff
             | DirectMessageOutcome::HandedOffWithOfferReference
+            | DirectMessageOutcome::SocketHandoff(_)
             | DirectMessageOutcome::OwnedMessageReceived => (None, None, false),
             DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
                 (None, Some(CODEX_QUEUED), false)
@@ -1935,7 +1945,7 @@ impl Storage {
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
-                         reason = CASE WHEN ($7 OR $19) AND d.reason = $20 THEN d.reason
+                         reason = CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%' OR (($7 OR $19) AND d.reason = $20) THEN d.reason
                                   WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
@@ -1994,7 +2004,7 @@ impl Storage {
                 ))
                 .bind(matches!(
                     outcome,
-                    DirectMessageOutcome::HandedOffWithOfferReference
+                    DirectMessageOutcome::HandedOffWithOfferReference | DirectMessageOutcome::SocketHandoff(_)
                 ))
                 .bind(closing)
                 .bind(CODEX_RECONCILING)
@@ -2027,6 +2037,9 @@ impl Storage {
             }
             if unoffered_notice == Some(true) {
                 suppress_unoffered_notice(&mut tx, &notice).await?;
+            }
+            if let DirectMessageOutcome::SocketHandoff(process) = outcome {
+                socket_start::remember(&mut tx, delivery, node, process, None).await?;
             }
             Ok((true, None, unoffered_notice == Some(false)))
         }
@@ -2154,8 +2167,9 @@ async fn suppress_unoffered_notice(
     execute!(tx, |conn| {
         sqlx::query(
             "UPDATE azami_direct_deliveries SET offer_route = 'suppressed'
-             WHERE delivery_id = $1 AND kind = 'non_delivery'
-               AND state = 'waiting' AND offer_route IS NULL",
+             WHERE delivery_id = $1 AND kind = 'non_delivery' AND state = 'waiting'
+               AND (offer_route IS NULL OR (delivery_id LIKE 'start-unconfirmed:%'
+                 AND offer_route IN ('socket_start_pending', 'direct')))",
         )
         .bind(notice)
         .execute(conn)

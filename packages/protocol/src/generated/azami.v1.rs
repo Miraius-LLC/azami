@@ -2833,6 +2833,12 @@ pub struct ReportDirectDeliveryOutcomeRequest {
     ///
     /// Field 9: `reconciliation_pending`
     pub reconciliation_pending: ::core::option::Option<bool>,
+    /// Original verified socket process, or the process confirmed ended by a probe.
+    ///
+    /// Field 10: `socket_process`
+    pub socket_process: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 11: `socket_process_ended`
+    pub socket_process_ended: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -2848,6 +2854,8 @@ impl ::core::fmt::Debug for ReportDirectDeliveryOutcomeRequest {
             .field("codex_check", &self.codex_check)
             .field("direct_offer_reference", &self.direct_offer_reference)
             .field("reconciliation_pending", &self.reconciliation_pending)
+            .field("socket_process", &self.socket_process)
+            .field("socket_process_ended", &self.socket_process_ended)
             .finish()
     }
 }
@@ -2884,6 +2892,16 @@ impl ReportDirectDeliveryOutcomeRequest {
     ///Sets [`Self::reconciliation_pending`] to `Some(value)`, consuming and returning `self`.
     pub fn with_reconciliation_pending(mut self, value: bool) -> Self {
         self.reconciliation_pending = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::socket_process`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_socket_process(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.socket_process = Some(value.into());
         self
     }
 }
@@ -2948,6 +2966,12 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         if self.reconciliation_pending.is_some() {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if let Some(ref v) = self.socket_process {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if self.socket_process_ended {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -2995,6 +3019,12 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         }
         if let Some(v) = self.reconciliation_pending {
             ::buffa::types::put_bool_field(9u32, v, buf);
+        }
+        if let Some(ref v) = self.socket_process {
+            ::buffa::types::put_string_field(10u32, v, buf);
+        }
+        if self.socket_process_ended {
+            ::buffa::types::put_bool_field(11u32, self.socket_process_ended, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -3092,6 +3122,25 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
                     ::buffa::types::decode_bool(buf)?,
                 );
             }
+            10u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .socket_process
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            11u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.socket_process_ended = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -3109,6 +3158,8 @@ impl ::buffa::Message for ReportDirectDeliveryOutcomeRequest {
         self.codex_check = ::buffa::MessageField::none();
         self.direct_offer_reference = ::core::option::Option::None;
         self.reconciliation_pending = ::core::option::Option::None;
+        self.socket_process = ::core::option::Option::None;
+        self.socket_process_ended = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -13010,6 +13061,10 @@ pub struct Delivery {
     ///
     /// Field 20: `body_expires_at_unix_ms`
     pub body_expires_at_unix_ms: ::core::option::Option<i64>,
+    /// A body-free probe of the process that accepted the original Delivery.
+    ///
+    /// Field 21: `socket_process`
+    pub socket_process: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -13035,6 +13090,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("direct_offer_reference", &self.direct_offer_reference)
             .field("owned_message_placement", &self.owned_message_placement)
             .field("body_expires_at_unix_ms", &self.body_expires_at_unix_ms)
+            .field("socket_process", &self.socket_process)
             .finish()
     }
 }
@@ -13091,6 +13147,16 @@ impl Delivery {
     ///Sets [`Self::body_expires_at_unix_ms`] to `Some(value)`, consuming and returning `self`.
     pub fn with_body_expires_at_unix_ms(mut self, value: i64) -> Self {
         self.body_expires_at_unix_ms = Some(value);
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::socket_process`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_socket_process(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.socket_process = Some(value.into());
         self
     }
 }
@@ -13194,6 +13260,9 @@ impl ::buffa::Message for Delivery {
         if let Some(v) = self.body_expires_at_unix_ms {
             size += 2u64 + ::buffa::types::int64_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.socket_process {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -13271,6 +13340,9 @@ impl ::buffa::Message for Delivery {
         }
         if let Some(v) = self.body_expires_at_unix_ms {
             ::buffa::types::put_int64_field(20u32, v, buf);
+        }
+        if let Some(ref v) = self.socket_process {
+            ::buffa::types::put_string_field(21u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -13448,6 +13520,18 @@ impl ::buffa::Message for Delivery {
                     ::buffa::types::decode_int64(buf)?,
                 );
             }
+            21u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .socket_process
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -13475,6 +13559,7 @@ impl ::buffa::Message for Delivery {
         self.direct_offer_reference = ::core::option::Option::None;
         self.owned_message_placement = ::core::option::Option::None;
         self.body_expires_at_unix_ms = ::core::option::Option::None;
+        self.socket_process = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -14751,6 +14836,10 @@ pub struct RecordDeliveryReceiptRequest {
         OwnedDeliveryEvidence,
         ::buffa::Inline<OwnedDeliveryEvidence>,
     >,
+    /// Present only for a verified native socket handoff.
+    ///
+    /// Field 7: `socket_process`
+    pub socket_process: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -14763,6 +14852,7 @@ impl ::core::fmt::Debug for RecordDeliveryReceiptRequest {
             .field("hook_evidence", &self.hook_evidence)
             .field("require_input_admission", &self.require_input_admission)
             .field("owned_evidence", &self.owned_evidence)
+            .field("socket_process", &self.socket_process)
             .finish()
     }
 }
@@ -14782,6 +14872,16 @@ impl RecordDeliveryReceiptRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.connection_generation = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::socket_process`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_socket_process(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.socket_process = Some(value.into());
         self
     }
 }
@@ -14838,6 +14938,9 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if let Some(ref v) = self.socket_process {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -14880,6 +14983,9 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
                 buf,
             );
             self.owned_evidence.write_to(__cache, buf);
+        }
+        if let Some(ref v) = self.socket_process {
+            ::buffa::types::put_string_field(7u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -14953,6 +15059,18 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
                     ctx,
                 )?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .socket_process
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -14967,6 +15085,7 @@ impl ::buffa::Message for RecordDeliveryReceiptRequest {
         self.hook_evidence = ::buffa::MessageField::none();
         self.require_input_admission = false;
         self.owned_evidence = ::buffa::MessageField::none();
+        self.socket_process = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -36647,6 +36766,12 @@ pub mod __buffa {
             ///
             /// Field 9: `reconciliation_pending`
             pub reconciliation_pending: ::core::option::Option<bool>,
+            /// Original verified socket process, or the process confirmed ended by a probe.
+            ///
+            /// Field 10: `socket_process`
+            pub socket_process: ::core::option::Option<&'a str>,
+            /// Field 11: `socket_process_ended`
+            pub socket_process_ended: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a>
@@ -36777,6 +36902,24 @@ pub mod __buffa {
                             ::buffa::types::decode_bool(&mut cur)?,
                         );
                     }
+                    10u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.socket_process = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
+                    11u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.socket_process_ended = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -36825,6 +36968,8 @@ pub mod __buffa {
                         .direct_offer_reference
                         .map(|s| s.to_string()),
                     reconciliation_pending: self.reconciliation_pending,
+                    socket_process: self.socket_process.map(|s| s.to_string()),
+                    socket_process_ended: self.socket_process_ended,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -36886,6 +37031,12 @@ pub mod __buffa {
                 if self.reconciliation_pending.is_some() {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if let Some(ref v) = self.socket_process {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if self.socket_process_ended {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -36938,6 +37089,16 @@ pub mod __buffa {
                 }
                 if let Some(v) = self.reconciliation_pending {
                     ::buffa::types::put_bool_field(9u32, v, buf);
+                }
+                if let Some(ref v) = self.socket_process {
+                    ::buffa::types::put_string_field(10u32, v, buf);
+                }
+                if self.socket_process_ended {
+                    ::buffa::types::put_bool_field(
+                        11u32,
+                        self.socket_process_ended,
+                        buf,
+                    );
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -37103,6 +37264,18 @@ pub mod __buffa {
             #[must_use]
             pub fn reconciliation_pending(&self) -> ::core::option::Option<bool> {
                 self.0.reborrow().reconciliation_pending
+            }
+            /// Original verified socket process, or the process confirmed ended by a probe.
+            ///
+            /// Field 10: `socket_process`
+            #[must_use]
+            pub fn socket_process(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().socket_process
+            }
+            /// Field 11: `socket_process_ended`
+            #[must_use]
+            pub fn socket_process_ended(&self) -> bool {
+                self.0.reborrow().socket_process_ended
             }
         }
         impl ::core::convert::From<
@@ -56218,6 +56391,10 @@ pub mod __buffa {
             ///
             /// Field 20: `body_expires_at_unix_ms`
             pub body_expires_at_unix_ms: ::core::option::Option<i64>,
+            /// A body-free probe of the process that accepted the original Delivery.
+            ///
+            /// Field 21: `socket_process`
+            pub socket_process: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -56421,6 +56598,15 @@ pub mod __buffa {
                             ::buffa::types::decode_int64(&mut cur)?,
                         );
                     }
+                    21u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.socket_process = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -56477,6 +56663,7 @@ pub mod __buffa {
                         .owned_message_placement
                         .map(|s| s.to_string()),
                     body_expires_at_unix_ms: self.body_expires_at_unix_ms,
+                    socket_process: self.socket_process.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -56588,6 +56775,9 @@ pub mod __buffa {
                 if let Some(v) = self.body_expires_at_unix_ms {
                     size += 2u64 + ::buffa::types::int64_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.socket_process {
+                    size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -56674,6 +56864,9 @@ pub mod __buffa {
                 }
                 if let Some(v) = self.body_expires_at_unix_ms {
                     ::buffa::types::put_int64_field(20u32, v, buf);
+                }
+                if let Some(ref v) = self.socket_process {
+                    ::buffa::types::put_string_field(21u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -56902,6 +57095,13 @@ pub mod __buffa {
             #[must_use]
             pub fn body_expires_at_unix_ms(&self) -> ::core::option::Option<i64> {
                 self.0.reborrow().body_expires_at_unix_ms
+            }
+            /// A body-free probe of the process that accepted the original Delivery.
+            ///
+            /// Field 21: `socket_process`
+            #[must_use]
+            pub fn socket_process(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().socket_process
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>
@@ -59231,6 +59431,10 @@ pub mod __buffa {
             pub owned_evidence: ::buffa::MessageFieldView<
                 super::super::__buffa::view::OwnedDeliveryEvidenceView<'a>,
             >,
+            /// Present only for a verified native socket handoff.
+            ///
+            /// Field 7: `socket_process`
+            pub socket_process: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for RecordDeliveryReceiptRequestView<'a> {
@@ -59369,6 +59573,15 @@ pub mod __buffa {
                             }
                         }
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.socket_process = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -59430,6 +59643,7 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    socket_process: self.socket_process.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -59480,6 +59694,9 @@ pub mod __buffa {
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                             + inner_size as u64;
                 }
+                if let Some(ref v) = self.socket_process {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -59527,6 +59744,9 @@ pub mod __buffa {
                         buf,
                     );
                     self.owned_evidence.write_to(__cache, buf);
+                }
+                if let Some(ref v) = self.socket_process {
+                    ::buffa::types::put_string_field(7u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -59682,6 +59902,13 @@ pub mod __buffa {
                 super::super::__buffa::view::OwnedDeliveryEvidenceView<'_>,
             > {
                 &self.0.reborrow().owned_evidence
+            }
+            /// Present only for a verified native socket handoff.
+            ///
+            /// Field 7: `socket_process`
+            #[must_use]
+            pub fn socket_process(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().socket_process
             }
         }
         impl ::core::convert::From<

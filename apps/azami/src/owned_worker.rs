@@ -358,6 +358,7 @@ impl OwnedTaskRelay {
                     let _ = reply.send(match outcome {
                         OwnedDeliveryOutcome::MessageReceived => {
                             SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                                socket_process: None,
                                 receipt_id: None,
                                 observed_at: None,
                             })

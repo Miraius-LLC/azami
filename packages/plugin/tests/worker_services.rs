@@ -89,6 +89,7 @@ impl WorkerHost for TestHost {
         assert_eq!(expected_window_id, "window");
         Box::pin(async {
             SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                socket_process: None,
                 receipt_id: None,
                 observed_at: None,
             })

@@ -302,6 +302,7 @@ pub async fn current_unix_pane(socket: PathBuf) -> Option<(PathBuf, TargetId)> {
 
 fn handed_off() -> SubmissionOutcome {
     SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+        socket_process: None,
         receipt_id: None,
         observed_at: None,
     })

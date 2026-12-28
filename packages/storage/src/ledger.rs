@@ -814,7 +814,7 @@ impl Storage {
             generation,
             credential,
             require_input_admission,
-            (false, None),
+            (false, None, None),
             confirm_connection,
         )
         .await
@@ -830,7 +830,11 @@ impl Storage {
         generation: Option<&str>,
         credential: Option<WorkerCredential<'_>>,
         require_input_admission: bool,
-        (register_reference, check_route): (bool, Option<DeliveryRouteCheck<'_>>),
+        (register_reference, check_route, socket_process): (
+            bool,
+            Option<DeliveryRouteCheck<'_>>,
+            Option<&str>,
+        ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
         if !matches!(
@@ -848,6 +852,7 @@ impl Storage {
                 require_input_admission,
                 register_reference,
                 check_route,
+                socket_process,
             },
             confirm_connection,
         )
@@ -3549,6 +3554,7 @@ enum CommandWrite<'a> {
         require_input_admission: bool,
         register_reference: bool,
         check_route: Option<DeliveryRouteCheck<'a>>,
+        socket_process: Option<&'a str>,
     },
     Seating(SeatingPreconditions<'a>),
     BoundMember {
@@ -4434,9 +4440,13 @@ async fn append_in_transaction(
 
     let reserve_delivery = write.take_delivery_reservation();
     let mut projected_entries = Cow::Borrowed(entries);
-    let check_delivery_route = match &write {
-        CommandWrite::WorkerEvidence { check_route, .. } => *check_route,
-        _ => None,
+    let (check_delivery_route, socket_process) = match &write {
+        CommandWrite::WorkerEvidence {
+            check_route,
+            socket_process,
+            ..
+        } => (*check_route, *socket_process),
+        _ => (None, None),
     };
     let mut seating_windows = HashMap::new();
     let mut projection = match (entries, bind_projection) {
@@ -4475,6 +4485,27 @@ async fn append_in_transaction(
                     DeliveryRoute::Native,
                     check_delivery_route,
                 )?;
+                if let Some(process) = socket_process
+                    && let Some((task, _)) = projection.delivery_binding(delivery)
+                    && let Some(coordinator) =
+                        projection.occupant(&projection.start_facts().definition.coordinator)
+                    && projection.delivery_receipts(delivery).len() == 1
+                {
+                    messages::direct::socket_start::remember(
+                        transaction,
+                        &delivery.0,
+                        &destination.node_id,
+                        process,
+                        Some((&run.0, &task.0, &coordinator.0)),
+                    )
+                    .await
+                    .map_err(|_| LedgerError::Write)?;
+                }
+            }
+            if receipt.stage == azami_formation::DeliveryReceiptStage::TurnStarted {
+                messages::direct::socket_start::suppress(transaction, &delivery.0)
+                    .await
+                    .map_err(|_| LedgerError::Write)?;
             }
         }
     }

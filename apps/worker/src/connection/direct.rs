@@ -482,6 +482,7 @@ async fn report_attempt(
             .into(),
         direct_offer_reference: offer.direct_offer_reference,
         reconciliation_pending,
+        socket_process: tracking.socket_process.get().cloned(),
         ..Default::default()
     };
     if disposition.ends_attempt()
@@ -667,7 +668,7 @@ async fn submit_body(
         } else {
             CodexReconciliation::None
         };
-        crate::delivery::native_input::try_direct_input(
+        let input = crate::delivery::native_input::try_direct_input(
             host,
             agents,
             offer,
@@ -699,7 +700,13 @@ async fn submit_body(
                 || check_saved_receipt(tracking.receipt.as_ref(), deadline),
             ),
         )
-        .await
+        .await;
+        if let DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(evidence)) = &input
+            && let Some(process) = &evidence.socket_process
+        {
+            let _ = tracking.socket_process.set(process.clone());
+        }
+        input
     };
     submit_current(native, async {
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
@@ -908,6 +915,7 @@ impl DirectWindow {
 
 #[derive(Default)]
 pub(super) struct DirectTracking {
+    socket_process: std::sync::OnceLock<String>,
     #[cfg(unix)]
     queue_reported: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(unix)]
@@ -1418,6 +1426,7 @@ impl DirectDeliveries {
             attempt.offer.clone(),
             attempt.retry_delay.is_some(),
             DirectTracking {
+                socket_process: Default::default(),
                 #[cfg(unix)]
                 queue_reported: attempt.queue_reported.clone(),
                 #[cfg(unix)]
@@ -2007,6 +2016,7 @@ mod tests {
                         "first line\nsecond line\n\n[azami-delivery:v3 1234abcd]"
                     );
                     SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                        socket_process: None,
                         receipt_id: None,
                         observed_at: None,
                     })
@@ -2525,6 +2535,7 @@ mod tests {
                 .unwrap();
                 let native = failure.unwrap_or(SubmissionOutcome::ConfirmedHandoff(
                     azami_plugin::HandoffEvidence {
+                        socket_process: None,
                         receipt_id: None,
                         observed_at: None,
                     },
@@ -3878,6 +3889,7 @@ mod tests {
                             .unwrap();
                         Ok(SubmissionOutcome::ConfirmedHandoff(
                             azami_plugin::HandoffEvidence {
+                                socket_process: None,
                                 receipt_id: None,
                                 observed_at: None,
                             },

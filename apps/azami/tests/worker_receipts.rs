@@ -2637,6 +2637,7 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
             self.inputs.fetch_add(1, Ordering::SeqCst);
             Box::pin(std::future::ready(SubmissionOutcome::ConfirmedHandoff(
                 azami_plugin::worker::HandoffEvidence {
+                    socket_process: None,
                     receipt_id: None,
                     observed_at: None,
                 },

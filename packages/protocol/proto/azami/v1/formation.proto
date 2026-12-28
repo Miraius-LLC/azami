@@ -113,6 +113,9 @@ message ReportDirectDeliveryOutcomeRequest {
   // False ends the original offer. True keeps a Codex INPUT_UNKNOWN offer
   // available for history checks on this subscription. Older Workers omit it.
   optional bool reconciliation_pending = 9;
+  // Original verified socket process, or the process confirmed ended by a probe.
+  optional string socket_process = 10;
+  bool socket_process_ended = 11;
 }
 
 message CodexDeliveryCheck {
@@ -803,6 +806,8 @@ message Delivery {
   optional string owned_message_placement = 19;
   // The stored Message body deadline, checked again before first input.
   optional int64 body_expires_at_unix_ms = 20;
+  // A body-free probe of the process that accepted the original Delivery.
+  optional string socket_process = 21;
 }
 
 // Historical offers default to work. Unknown purposes never authorize input.
@@ -941,6 +946,8 @@ message RecordDeliveryReceiptRequest {
   // Accept new evidence only against an unresolved input admission.
   bool require_input_admission = 5;
   OwnedDeliveryEvidence owned_evidence = 6;
+  // Present only for a verified native socket handoff.
+  optional string socket_process = 7;
 }
 
 // Correlation from the owned provider connection. The provider thread stays local.

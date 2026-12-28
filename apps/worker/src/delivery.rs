@@ -109,6 +109,7 @@ pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
 
 pub(crate) fn is_task_failure_notice(offer: &Delivery) -> bool {
     offer.delivery_id.starts_with("non-delivery:task-notice:")
+        || offer.delivery_id.starts_with("start-unconfirmed:")
 }
 
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
@@ -641,7 +642,9 @@ impl DeliveryDisposition {
         else {
             return Ok(None);
         };
-        pane_receipt(command_id, delivery_id, evidence.observed_at).map(Some)
+        let mut request = pane_receipt(command_id, delivery_id, evidence.observed_at)?;
+        request.socket_process.clone_from(&evidence.socket_process);
+        Ok(Some(request))
     }
 
     /// Persist definitive non-submission and associate the original admission when present.
@@ -1359,13 +1362,13 @@ pub mod native_input {
             .as_deref()
             .filter(|id| valid_window_id(id))
             .ok_or(DirectWindowError::MissingOfferIdentity)?;
-        let task_notice_recheck = is_task_failure_notice(offer)
+        let notice_recheck = is_task_failure_notice(offer)
             && (offer.action.as_known() == Some(azami_client::DeliveryAction::Reconcile)
                 || reconciliation != CodexReconciliation::None);
-        if task_notice_recheck {
+        if notice_recheck {
             check_receipt().await?;
         }
-        let codex_unconfirmed = codex_unconfirmed || task_notice_recheck;
+        let codex_unconfirmed = codex_unconfirmed || notice_recheck;
         let verify_window = || verify_direct_window(host, target, expected_window, deadline);
         let unobserved = || {
             if codex_unconfirmed {
@@ -1434,7 +1437,7 @@ pub mod native_input {
         };
         match route {
             NativeRoute::SessionQueue => {
-                let reconcile = reconciliation != CodexReconciliation::None || task_notice_recheck;
+                let reconcile = reconciliation != CodexReconciliation::None || notice_recheck;
                 let same_thread = offer.expected_session_id == identity.id
                     || offer.expected_session_id == identity.binding.0;
                 if reconcile && (!same_thread || offer.short_reference.is_empty()) {
@@ -1660,9 +1663,23 @@ pub mod native_input {
 
     fn confirmed_handoff() -> SubmissionOutcome {
         SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+            socket_process: None,
             receipt_id: None,
             observed_at: None,
         })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn with_socket_process(
+        mut outcome: SubmissionOutcome,
+        socket: &NativeSocket,
+    ) -> SubmissionOutcome {
+        if let SubmissionOutcome::ConfirmedHandoff(evidence) = &mut outcome {
+            let process = (socket.process_id, socket.process_generation);
+            evidence.socket_process = crate::host::foreground_launch(process)
+                .map(|launch| format!("{}:{}:{launch}", process.0, process.1));
+        }
+        outcome
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1785,7 +1802,7 @@ pub mod native_input {
         }
         Ok(
             match until(deadline, stream.write_all(payload.as_bytes())).await {
-                Some(Ok(())) => confirmed_handoff(),
+                Some(Ok(())) => with_socket_process(confirmed_handoff(), &socket),
                 _ => SubmissionOutcome::Uncertain,
             },
         )
@@ -3208,6 +3225,11 @@ pub mod native_input {
                         .await
                     }
                     _ => SubmissionOutcome::Unavailable,
+                };
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let outcome = match &self.endpoint {
+                    Endpoint::Claude(socket) => with_socket_process(outcome, socket),
+                    _ => outcome,
                 };
                 if outcome
                     == SubmissionOutcome::DefinitiveNonSubmission(
@@ -10220,6 +10242,7 @@ pub(super) mod tests {
     #[test]
     fn confirmed_receipt_uses_the_delivery_from_the_consumed_permit() {
         let evidence = HandoffEvidence {
+            socket_process: None,
             receipt_id: None,
             observed_at: None,
         };
@@ -10251,6 +10274,7 @@ pub(super) mod tests {
     fn one_route_attempt_classifies_confirmed_and_definitive_outcomes() {
         let route = NativeRoute::SessionQueue;
         let evidence = HandoffEvidence {
+            socket_process: None,
             receipt_id: None,
             observed_at: None,
         };
@@ -10301,6 +10325,7 @@ pub(super) mod tests {
         let confirmed = classify(
             route,
             SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                socket_process: None,
                 receipt_id: None,
                 observed_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(12)),
             }),

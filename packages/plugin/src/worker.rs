@@ -984,6 +984,8 @@ pub enum SubmissionOutcome {
 /// Host confirmation details available to the provider.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HandoffEvidence {
+    /// Verified receiver of the native socket write, when available.
+    pub socket_process: Option<String>,
     pub receipt_id: Option<String>,
     pub observed_at: Option<SystemTime>,
 }

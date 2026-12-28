@@ -2067,9 +2067,14 @@ impl WorkerService for WorkerTransport {
             request.hook_evidence.into_option(),
             request.owned_evidence.into_option(),
         ) {
-            (Some(ReceiptStage::Received), Some(ReceiptSource::Worker), None, None) => {
-                DeliveryReceiptEvidence::PaneHandoff
-            }
+            (Some(ReceiptStage::Received), Some(ReceiptSource::Worker), None, None) => request
+                .socket_process
+                .as_deref()
+                .filter(|process| azami_storage::messages::valid_socket_process(process))
+                .map_or(
+                    DeliveryReceiptEvidence::PaneHandoff,
+                    DeliveryReceiptEvidence::SocketHandoff,
+                ),
             (Some(ReceiptStage::TurnStarted), Some(ReceiptSource::AgentHook), Some(hook), None) => {
                 let evidence = hook_evidence(hook.session_id, &hook.token_digest)?;
                 if request.require_input_admission {

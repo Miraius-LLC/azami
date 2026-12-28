@@ -28,6 +28,9 @@ use crate::MigrationFailure;
 // Member or Operator attribution. v2 has no human actor and links to
 // the admission it settles. Older readers block activation and cannot
 // reopen the ledger once v2 is active.
+// Socket start observations use existing direct notice rows with a distinct
+// pending route. Old handoffs and Events retain their meaning. No schema
+// migration or backfill is required.
 // Keep PostgreSQL's pre-cutover fresh-plan bound for admission of the baseline.
 pub(super) const POSTGRES_BASELINE_BOUND: Duration = Duration::from_millis(7_675);
 
