@@ -2447,7 +2447,7 @@ pub(in crate::ledger) async fn record_moved_message_notices(
     member: Option<&MemberId>,
     window: Option<&str>,
 ) -> Result<(), LedgerError> {
-    record_moved_message_outcomes(tx, team, member, window, false).await?;
+    record_moved_message_outcomes(tx, team, member, window, false, false).await?;
     Ok(())
 }
 
@@ -2457,15 +2457,16 @@ pub(in crate::ledger) async fn record_restored_window_notices(
     member: &MemberId,
     window: &str,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
-    record_moved_message_outcomes(tx, team, Some(member), Some(window), true).await
+    record_moved_message_outcomes(tx, team, Some(member), Some(window), true, false).await
 }
 
-async fn record_moved_message_outcomes(
+pub(in crate::ledger) async fn record_moved_message_outcomes(
     tx: &mut LedgerWriteTx,
     team: &RunId,
     member: Option<&MemberId>,
     window: Option<&str>,
     only_uncertain: bool,
+    reopened: bool,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
     let now = database_time_ms(tx).await?;
     // Clear the old destination's waiting reason after an explicit verified move.
@@ -2518,6 +2519,7 @@ async fn record_moved_message_outcomes(
                    SELECT 1 FROM azami_delivery_seats s
                    JOIN azami_delivery_references r ON r.direct_node = s.node_id
                         AND r.direct_window = COALESCE(s.window_id, $6) AND r.delivery_id = d.delivery_id
+                        AND (NOT $10 OR d.started_ms IS NOT NULL OR d.input_unknown = 2 OR r.direct_session = s.session_id)
                    WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                )
              RETURNING CASE WHEN reason IS NULL OR (CAST($5 AS TEXT) IS NULL AND EXISTS (
@@ -2533,6 +2535,7 @@ async fn record_moved_message_outcomes(
         .bind(CODEX_THREAD_MISSING)
         .bind(only_uncertain)
         .bind(format!("{CLOSING_NOTICE_COMMAND_PREFIX}%"))
+        .bind(reopened)
         .fetch_all(conn)
     }).map_err(|_| LedgerError::Write)?;
     let mut senders = Vec::new();

@@ -1,6 +1,186 @@
 use super::*;
 use azami_protocol::azami::v1::DeliveryAction;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SameWindowChange {
+    Resume,
+    Clear,
+    Herdr,
+    Codex,
+}
+
+const SAME_WINDOW_CHANGES: [SameWindowChange; 4] = [
+    SameWindowChange::Resume,
+    SameWindowChange::Clear,
+    SameWindowChange::Herdr,
+    SameWindowChange::Codex,
+];
+
+#[tokio::test]
+async fn sqlite_same_window_rebind_notifies_only_an_unconfirmed_resume() {
+    for change in SAME_WINDOW_CHANGES {
+        Fixture::sqlite(async |fixture| exercise_same_window_claim(fixture, change).await).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_same_window_rebind_notifies_only_an_unconfirmed_resume() {
+    for change in SAME_WINDOW_CHANGES {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(async |fixture| exercise_same_window_claim(fixture, change).await)
+            .await;
+    }
+}
+
+async fn exercise_same_window_claim(fixture: &mut Fixture, change: SameWindowChange) {
+    use azami_protocol::azami::v1::ContinuationBinding;
+    use azami_storage::messages::DirectMessageOutcome;
+
+    let (old, current, kind) = match change {
+        SameWindowChange::Resume => (
+            "claude:tty:42:123:conversation",
+            "claude:tty:43:124:conversation",
+            ObservedTargetKind::NativeTerminal,
+        ),
+        SameWindowChange::Clear => (
+            "claude:tty:42:123:conversation",
+            "claude:tty:42:123:cleared",
+            ObservedTargetKind::NativeTerminal,
+        ),
+        SameWindowChange::Herdr => (
+            r#"["adapter","claude","conversation"]"#,
+            r#"["adapter","claude","conversation"]"#,
+            ObservedTargetKind::Adapter,
+        ),
+        SameWindowChange::Codex => (
+            r#"["adapter","codex","thread"]"#,
+            r#"["adapter","codex","new-thread"]"#,
+            ObservedTargetKind::Adapter,
+        ),
+    };
+    let observed = |session| ObservedPane {
+        target_kind: kind.into(),
+        ..pane(session)
+    };
+    seed_control(fixture).await;
+    fixture.seed_at_session(PANE, "operator", old).await;
+    fixture
+        .seed_team("sender", "operator", "sender", CONTROL, None, None)
+        .await;
+    let storage = &fixture.transport.storage;
+    storage
+        .remember_direct_window(PRIMARY, PANE, old, WINDOW)
+        .await
+        .unwrap();
+    let generation = GENERATIONS[0];
+    let _stream = connect_primary(fixture, generation);
+    // Only the rebind transaction should decide the claim's outcome in this test.
+    let (_, dispatch) = fixture.transport.connections.direct_gate(PRIMARY).unwrap();
+    let _held = dispatch.try_lock().unwrap();
+    project(fixture, generation, vec![observed(Some(old))]);
+    let delivery = record_message(fixture, "Input may already have started").await;
+    let team = RunId(PANE.into());
+    let member = MemberId("leader".into());
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, placement) = storage
+        .read_rebind_placement(&team, &authority, &member)
+        .await
+        .unwrap();
+    assert!(
+        storage
+            .claim_direct_offer(&delivery, PRIMARY, WINDOW, old, &member, "original-claim")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    if change == SameWindowChange::Codex {
+        assert!(
+            storage
+                .record_direct_message_outcome(
+                    &delivery,
+                    PRIMARY,
+                    (WINDOW, Some(&placement)),
+                    (&fixture.origin, &digest("directory-worker")),
+                    DirectMessageOutcome::CodexQueued,
+                )
+                .await
+                .unwrap()
+                .0
+        );
+    }
+    let mut next = observed(Some(current));
+    let session = next.session.as_option_mut().unwrap();
+    session.window_rebind_verified = true;
+    if change == SameWindowChange::Resume {
+        session.ended_predecessor = Some(ContinuationBinding {
+            pane_id: PANE.into(),
+            window_id: WINDOW.into(),
+            session_id: old.into(),
+            ..Default::default()
+        })
+        .into();
+    }
+    assert!(
+        report(
+            fixture,
+            generation,
+            2,
+            report_observations_request::Report::PaneUpdated(Box::new(observed(None))),
+        )
+        .await
+    );
+    for sequence in 3..=4 {
+        assert!(
+            report(
+                fixture,
+                generation,
+                sequence,
+                report_observations_request::Report::PaneUpdated(Box::new(next.clone())),
+            )
+            .await
+        );
+    }
+    let (run, current_placement) = storage
+        .read_rebind_placement(&team, &authority, &member)
+        .await
+        .unwrap();
+    assert_eq!(run.seat_binding(&member).unwrap().session_id, current);
+    assert_eq!(
+        placement == current_placement,
+        change == SameWindowChange::Herdr
+    );
+
+    let notices = storage
+        .waiting_direct_messages(CONTROL, Some("sender"))
+        .await
+        .unwrap();
+    let notice_id = format!("non-delivery:{delivery}");
+    let matching: Vec<_> = notices
+        .iter()
+        .filter(|entry| entry.delivery_id == notice_id)
+        .collect();
+    assert_eq!(
+        matching.len(),
+        usize::from(change == SameWindowChange::Resume),
+        "{change:?}"
+    );
+    if change == SameWindowChange::Resume {
+        let notice = matching[0].notice.as_ref().unwrap();
+        assert!(notice.input_unknown && !notice.delivered && !notice.report);
+        assert!(
+            storage
+                .claim_direct_offer(&delivery, PRIMARY, WINDOW, current, &member, "new-claim")
+                .await
+                .unwrap()
+                .is_none(),
+            "the reopened conversation must not get the old body"
+        );
+    }
+}
+
 #[tokio::test]
 async fn sqlite_observed_rebind_replies_while_another_node_dispatches() {
     Fixture::sqlite(async |fixture| exercise_rebind_reply(fixture, false).await).await;

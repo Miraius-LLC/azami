@@ -356,11 +356,15 @@ impl Storage {
                     (delivery, true, window),
                 )
                 .await?;
-                messages::direct::record_moved_message_notices(
+                let reopened = matches!(source, ObservedRebindSource::Ended(old)
+                    if old.window_id.as_deref() == window);
+                messages::direct::record_moved_message_outcomes(
                     &mut tx,
                     &team,
                     Some(&member),
                     window,
+                    false,
+                    reopened,
                 )
                 .await?;
                 if has_work {
