@@ -1,0 +1,21 @@
+diff --git a/packages/storage/src/ledger.rs b/packages/storage/src/ledger.rs
+index 50fc57869..b08438193 100644
+--- a/packages/storage/src/ledger.rs
++++ b/packages/storage/src/ledger.rs
+@@ -5943,4 +5943,6 @@ async fn scan_delivery_history(
+         .and_then(|rows| {
+             let events: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
++            #[cfg(test)]
++            let _probe = delivery_scan_tests::terminal_page_trial::cold_replay_probe();
+             Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)
+         });
+@@ -6025,4 +6027,9 @@ async fn fetch_history_rows(
+         LedgerConnection::Postgres(connection) => fetch!(connection),
+     }
++    .map(|rows: Vec<EventRow>| {
++        #[cfg(test)]
++        delivery_scan_tests::terminal_page_trial::record_history_fetch(sql == READ_RANGE, rows.len());
++        rows
++    })
+     .map_err(|_| LedgerError::Read)
+ }

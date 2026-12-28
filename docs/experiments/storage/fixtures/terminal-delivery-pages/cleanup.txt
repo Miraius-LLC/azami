@@ -1,0 +1,3 @@
+Disposable PostgreSQL fixture databases remaining before shutdown = 0
+Container absent, TCP listener unavailable, dedicated VM stopped
+SQLite fixture processes exited and fixture files closed. The interrupted fixture files were removed.

@@ -1,0 +1,8 @@
+Host = Apple M1 Max, macOS 27.3
+PostgreSQL = 19.0 with SCRAM-SHA-256, 2-vCPU ARM64 Linux VM
+SQLite = 3.54.1 bundled
+Binary SHA-256
+5051204a369078f79da24beadda26a7d5ec98a3b3dffb322e3f92536e0116358  baseline-shared-bin
+9aae2b596b3b74c176ffd3218db9b55619c9a06bd159c0427bb4c3c09f88546f  shared-shared-bin
+05b543a5c9d9a6e501e5948299a62c1c35a9080ed72c015f8890e84300471cd4  fixed-shared-bin
+rustc 1.101.0 (4fe83d837 2026-12-22)

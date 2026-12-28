@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Diagnosis | Measure shared history in delivery sweeps and foreground reads | Adopted | Ungated shared histories shortened the four-Node cold sweeps and reduced peak RSS. Warm PostgreSQL Task list median rose about 2 ms on both routes while p95 fell. | [Record](../storage/delivery-shared-history-cost.md) |
 | 2026-12-27 | Latency | Check seat presence for a missing Team without replay | Adopted | The current-seat lookup returns the same presence result without decoding Events. With 37,700 extra Events it cuts the SQLite median from about 314 ms to 0.22 ms and the PostgreSQL median from 191–194 ms to 1.02 ms. | [Record](../storage/missing-team-seat-presence.md) |
 | 2026-12-27 | Diagnosis | Bound short Message prefix lookup on PostgreSQL | Adopted | PostgreSQL 19 used the existing command index with at most two prefix candidates. Both reads returned the same expired metadata in one lookup statement. | [Record](../storage/short-message-prefix-lookup.md) |
 | 2026-12-25 | Diagnosis | Bound held Team closure notice checks by delivery ID | Adopted | The existing delivery-ID indexes bounded notice lookups by the current Worker offer list on both backends and preserved the ordered eligible deliveries. | [Record](../storage/held-closure-notice-lookups.md) |
@@ -72,6 +73,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Diagnosis | Measure terminal delivery page filtering on a long active Team | Declined | PostgreSQL median latency rose up to 3.00 times on pages with unresolved work, and a malformed Event could affect healthy Teams sharing a candidate page. | [Record](../storage/delivery-terminal-page-cost.md) |
 | 2026-12-22 | Diagnosis | Fresh-only SQLite WAL | Declined | A current-schema rollback-journal Ledger was accepted and retained DELETE mode, leaving writer COMMIT exposed to SQLITE_BUSY. | [Record](../storage/historical-ledger-read-and-writer-trials.md#fresh-only-sqlite-wal) |
 | 2026-12-21 | Latency | Explicit recipient on a cold history | Declined | The historical borrowed-projection candidate was rejected for explicit recipients because a cache miss could add a second complete history read. | [Record](../storage/historical-ledger-read-and-writer-trials.md#explicit-recipient-on-a-cold-history) |
 | 2026-12-16 | Latency | Compare PostgreSQL 19 TOAST codecs on ordered Ledger reads | Declined | The bundled LZ4 default cut warm synthetic history execution from 28.745 to 17.547 ms. Keep the upstream default without adding a codec override or rewriting stored Events. | [Record](../storage/postgresql-19-fit.md#ordered-history) |
@@ -108,6 +110,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Diagnosis | Stop the delivery page trial with duplicate executable digests | Stopped | The shared Cargo target supplied the baseline executable to both arms. | [Record](../storage/delivery-terminal-page-cost.md#stopped-attempt) |
 | 2026-12-21 | Latency | Member listing with a changing observation timestamp | Stopped | The byte comparison included the receipt time of the refreshed observation. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
 | 2026-12-21 | Latency | Member listing with a short fixture Worker lease | Stopped | The Worker lease expired before the baseline sampling finished. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
 | 2026-12-20 | Wall | Check for ended Teams for every candidate Event | Stopped | The SQLite warm-up stalled on the row-correlated ended-Team lookup. | [Record](../storage/active-team-directory.md#stopped-attempts) |
@@ -125,6 +128,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Measure terminal delivery page filtering on a long active Team** — Repeat the same 30,000-Event pages and both 2,501-registration sweeps. Keep unresolved-page medians within the larger of 5 percent and the p95 A/A paired difference, and verify that each unreadable Team leaves healthy candidates and cursor progression intact. ([Record](../storage/delivery-terminal-page-cost.md))
+- **Stop the delivery page trial with duplicate executable digests** — Rebuild each pinned revision in a dedicated target and rerun the same 32-registration page pairs after executable digests differ and the candidate terminal-page regression passes. ([Record](../storage/delivery-terminal-page-cost.md#stopped-attempt))
 - **Writer tail under pressure** — Capture connection or callback wakeups and synchronized file I/O on the same naturally slow sample before changing the writer. ([Record](../storage/historical-ledger-read-and-writer-trials.md#writer-tail-under-pressure))
 - **Fresh-only SQLite WAL** — Revisit only if admission changes so that no accepted SQLite Ledger can retain rollback mode. Test fresh startup, explicit migrate, and a current-schema reopen. ([Record](../storage/historical-ledger-read-and-writer-trials.md#fresh-only-sqlite-wal))
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))

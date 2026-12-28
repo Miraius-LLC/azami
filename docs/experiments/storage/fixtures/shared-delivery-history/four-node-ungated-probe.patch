@@ -1,0 +1,25 @@
+diff --git a/packages/storage/src/ledger.rs b/packages/storage/src/ledger.rs
+index e8d7109e8..17d983771 100644
+--- a/packages/storage/src/ledger.rs
++++ b/packages/storage/src/ledger.rs
+@@ -6013,4 +6013,9 @@ async fn fetch_history_rows(
+         LedgerConnection::Postgres(connection) => fetch!(connection),
+     }
++    .map(|rows: Vec<EventRow>| {
++        #[cfg(test)]
++        delivery_scan_tests::terminal_page_trial::record_history_fetch(sql == READ_RANGE, rows.len());
++        rows
++    })
+     .map_err(|_| LedgerError::Read)
+ }
+diff --git a/packages/storage/src/ledger/writer_history.rs b/packages/storage/src/ledger/writer_history.rs
+index c461717db..14761f1d6 100644
+--- a/packages/storage/src/ledger/writer_history.rs
++++ b/packages/storage/src/ledger/writer_history.rs
+@@ -393,4 +393,6 @@ fn replay_snapshot_rows(
+             .map_err(|_| LedgerError::InvalidEvent)?;
+     } else {
++        #[cfg(test)]
++        let _probe = delivery_scan_tests::terminal_page_trial::cold_replay_probe();
+         history.run = Some(Arc::new(
+             Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?,

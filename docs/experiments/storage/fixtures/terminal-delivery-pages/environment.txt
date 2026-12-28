@@ -1,0 +1,25 @@
+Host CPU = Apple M1 Max, 8 performance and 2 efficiency cores
+Host OS = macOS 27.3 (26C62)
+PostgreSQL = 19.0 Debian, ARM64 Linux, 2 vCPUs, 4 GiB RAM
+PostgreSQL image = sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8
+PostgreSQL settings = SCRAM-SHA-256, 128 MiB shared buffers, JIT off, autovacuum off, 100 Hz CPU ticks
+SQLite = 3.54.1 bundled
+SHA-256 for unreleased binaries, source and uncompressed journals
+rustc 1.101.0 (4fe83d837 2026-12-22)
+b8852db17aeca52071fbe61ca00884dc64c4f2c6ee20d48d390db77ed3e12def  baseline-bin
+264d60b49e31c65d803065f6fabe8fe8eeff2430aba8bc54aecd9fd6b07825f3  candidate-bin
+bcc1ba79a949e0032e9c15ed5990a670d11d06d6db3603acebd05327a6e0a12c  baseline-sweep-bin
+0f40952ad91b5ee7e5da94a92acf8f2c32d9f043f6bb5b28698f3b75b99701a6  candidate-sweep-bin
+defb1683d34da2abc41e3918af6b3bd7e4f2fff3498ace9749f0e7e630a57994  page-run-trial.rs
+ae327ebe8244e773933ae9f53d14c9ad63622c977c99c71499d18337c69a46c5  sqlite.log
+b3c56102bbc459d4ea5eb5f9ec6b233104630a1325b773dc17f9e1294c7f3572  postgres.log
+fee52e9c9e2b5f4175a501313878963b0db3543170df58016622d9c7addb2446  sqlite-sweep.log
+f45847514df5ac7734b7d6cd9f975934cee4d018b5adf4ee06e861f780927e17  postgres-sweep.log
+c614bee7bde67ad3f833ed601fc454ca98bd9fd583a2b1c484a74c2c521dd2b6  stopped-identical-binaries.log
+stopped-identical-binaries-load = 12:47  up 23:15, 2 users, load averages: 6.88 9.69 8.52
+load-sqlite-start = 12:50  up 23:18, 2 users, load averages: 8.81 9.67 8.76
+load-sqlite-end = 12:53  up 23:21, 2 users, load averages: 7.21 8.26 8.31
+load-postgres-start = 12:53  up 23:21, 2 users, load averages: 7.21 8.26 8.31
+load-postgres-end = 12:56  up 23:24, 2 users, load averages: 6.31 7.50 7.97
+load-sweeps-start = 13:01  up 23:29, 2 users, load averages: 25.92 12.88 9.89
+load-sweeps-end = 13:02  up 23:30, 2 users, load averages: 38.68 20.36 13.02

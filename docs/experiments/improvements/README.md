@@ -21,6 +21,7 @@ for the source format.
 | 2026-12-28 | check | Catch Windows Rust regressions during Unix workspace checks | Adopted | Caught the Windows-only type error from macOS and passed the MSVC check from Linux. | [Record](../check/windows-cross-clippy.md) |
 | 2026-12-28 | cli | Screen everyday CLI commands before release | Adopted | All 34 successful forms were below the 100 ms p95 threshold on the fixed release screen. | [Record](../cli/startup/everyday-release-latency.md) |
 | 2026-12-28 | cli | Screen everyday CLI latency with a PostgreSQL Server on another host | Adopted | All 35 command forms passed the warm latency gate, including Node status and ten forms checked across hosts with PostgreSQL 19. | [Record](../cli/startup/everyday-remote-latency.md) |
+| 2026-12-28 | storage | Measure shared history in delivery sweeps and foreground reads | Adopted | Ungated shared histories shortened the four-Node cold sweeps and reduced peak RSS. Warm PostgreSQL Task list median rose about 2 ms on both routes while p95 fell. | [Record](../storage/delivery-shared-history-cost.md) |
 | 2026-12-28 | worker | Share a fresh PID enumeration within each Worker observation sweep | Adopted | In the 13-pane fixture, the candidate cut full PID enumerations from 13 to 1 per complete sweep in each Worker process and showed no slower pane appearance or removal. | [Record](../worker/managed-worker-sweep-pid-enumeration.md) |
 | 2026-12-27 | cli | Project waiting Message counts into Formation Prepare | Adopted | The two-Message follow-up met the paired latency limit for all three commands and kept the existing RPC exchange. | [Record](../cli/member/waiting-inbox-hint.md#results) |
 | 2026-12-27 | cli | Attribute the time in one member show invocation | Adopted | Normal invocations skip localized help construction and retain the same help and failure output. | [Record](../cli/member-show-phases.md) |
@@ -147,6 +148,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | storage | Measure terminal delivery page filtering on a long active Team | Declined | PostgreSQL median latency rose up to 3.00 times on pages with unresolved work, and a malformed Event could affect healthy Teams sharing a candidate page. | [Record](../storage/delivery-terminal-page-cost.md) |
 | 2026-12-27 | cli | Keep eager clap command construction | Declined | The debug build's whole parsing interval was 0.559 ms median and 0.604 ms p95. The release construction interval was not measured. | [Record](../decisions/clap-command-construction.md) |
 | 2026-12-27 | herdr | Return an observation error on the short pane deadline | Declined | All six delayed calls still failed, with exit 8 instead of exit 15. | [Record](../herdr/selected-window-read-budget.md#timeout-error) |
 | 2026-12-27 | server | Measure the heartbeat recovery cutoff and concurrent Message input | Declined | The cutoff stopped writes, but prevented recovery when only the recipient socket returned after five minutes. | [Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff) |
@@ -349,6 +351,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | storage | Stop the delivery page trial with duplicate executable digests | Stopped | The shared Cargo target supplied the baseline executable to both arms. | [Record](../storage/delivery-terminal-page-cost.md#stopped-attempt) |
 | 2026-12-27 | cli | Qualify the everyday read diagnosis fixture | Stopped | Early runs lacked a verified Team-list caller or a valid connection-control sample, or failed before starting PostgreSQL-backed reads. | [Record](../cli/read-tail-attribution.md#earlier-fixture-attempts) |
 | 2026-12-25 | distribution | First native Rust compiler image build attempt | Stopped | APT rejected the misspelled Debian cross-compiler package name. | [Record](../distribution/server-image-cross-compilation.md#first-attempt) |
 | 2026-12-24 | check | Schedule independent E2E scenes concurrently | Stopped | The shared host was released after one cold run whose product revision predates the ordinary-terminal fix. | [Record](../check/e2e-scene-parallelism.md#results) |
@@ -410,6 +413,8 @@ for the source format.
 
 - **Measure Formation write refusals during a caller observation gap** — Match an operational refusal to its command, stage, and diagnostic before changing the wait. ([Record](../cli/formation-write-refusal-deadline.md))
 - **Attribute the installed read tail after the twenty-third landing** — Match connector and response timing under the earlier load before assigning a cause or estimating a production gain. ([Record](../cli/read-tail-attribution.md#installed-read-tail-after-the-twenty-third-landing))
+- **Measure terminal delivery page filtering on a long active Team** — Repeat the same 30,000-Event pages and both 2,501-registration sweeps. Keep unresolved-page medians within the larger of 5 percent and the p95 A/A paired difference, and verify that each unreadable Team leaves healthy candidates and cursor progression intact. ([Record](../storage/delivery-terminal-page-cost.md))
+- **Stop the delivery page trial with duplicate executable digests** — Rebuild each pinned revision in a dedicated target and rerun the same 32-registration page pairs after executable digests differ and the candidate terminal-page regression passes. ([Record](../storage/delivery-terminal-page-cost.md#stopped-attempt))
 - **Observe Task cancellation in ordinary agent terminals** — Repeat the same task cancel and one next assignment in a verified native dialog if the notice still reads abandoned after the response, either input is missing or duplicated, or another conversation receives an input. ([Record](../worker/cancellation-notice-pty.md))
 - **Profile idle managed Worker CPU after sweep-local PID enumeration** — Repeat the 45-second, 13-pane profile if a count-only change preserving fresh proof reads can credibly remove at least 10% of whole-Worker CPU. ([Record](../worker/idle-worker-cpu-profile.md))
 - **Attribute intermittent everyday read latency** — At 100 ms p95, capture matching per-request waits and replay rows, then require a 20 ms p95 shift beyond A/A. ([Record](../cli/read-tail-attribution.md#isolated-contrasts))

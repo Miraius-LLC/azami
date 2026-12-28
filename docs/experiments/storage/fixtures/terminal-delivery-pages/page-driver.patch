@@ -1,0 +1,17 @@
+--- trial.rs
++++ trial.rs
+@@ -679 +679 @@
+-        for (index, (team, size)) in teams.into_iter().zip([16_691, 13_493]).enumerate() {
++        for (team, size) in teams.into_iter().zip([16_691, 13_493]) {
+@@ -682 +681,0 @@
+-            let first_filler = ORDINARY + index * EVENTS;
+@@ -687 +686 @@
+-                (first_filler..first_filler + size - prefix).map(issue),
++                (ORDINARY..ORDINARY + size - prefix).map(issue),
+@@ -763,6 +761,0 @@
+-    }
+-
+-    #[tokio::test]
+-    #[ignore = "manual terminal page full-sweep experiment"]
+-    async fn measure_sweeps() {
+-        let backend = variable("TRIAL_BACKEND");

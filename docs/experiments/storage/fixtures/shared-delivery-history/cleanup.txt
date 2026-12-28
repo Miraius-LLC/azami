@@ -1,0 +1,4 @@
+PostgreSQL fixture databases before shutdown = 0
+The disposable container was removed and its TCP listener was unavailable.
+The dedicated VM reported stopped. The benchmark and relay processes exited.
+SQLite fixtures closed on each completed run.

@@ -1,0 +1,313 @@
+--- four_node_cold.rs
++++ four_node_cold.rs
+@@ -62 +62 @@
+-    for team in [TEAM, PEER] {
++    for (group, team) in [TEAM, PEER].into_iter().enumerate() {
+@@ -90,55 +90,23 @@
+-        let actor = SeatingActor::Operator {
+-            operator_id: "operator".into(),
+-        };
+-        let mut tx = storage.begin_ledger_write().await.unwrap();
+-        for (event_id, transition) in planned {
+-            append(
+-                tx.connection(),
+-                &NewLedgerEvent {
+-                    command_id: Some(format!("{team}-start-command")),
+-                    node_id: None,
+-                    event_id,
+-                    occurred_at: 1,
+-                    source_at: None,
+-                    actor: LedgerActor::default(),
+-                    causation_id: None,
+-                    event: RunEvent {
+-                        run: RunId(team.into()),
+-                        transition,
+-                    },
+-                },
+-                Some(&actor),
+-                None,
+-                None,
+-            )
+-            .await
+-            .unwrap();
+-        }
+-        tx.finish(Ok(())).await.unwrap();
+-    }
+-    // Both Teams appear in each Node's first 32-registration page.
+-    for range in [0..32, 32..NORMAL] {
+-        for (group, team) in [TEAM, PEER].into_iter().enumerate() {
+-            for node in 0..NODES {
+-                let seat = cold_binding(node);
+-                let member = cold_member(node);
+-                let mut page = Vec::new();
+-                for i in range
+-                    .clone()
+-                    .filter(|i| i % NODES == node && (i / NODES) % 2 == group)
+-                {
+-                    page.extend([
+-                        event(
+-                            i,
+-                            "issue",
+-                            RunTransition::IssueTask {
+-                                by: MemberId("member".into()),
+-                                task: Task {
+-                                    id: task(i),
+-                                    member: member.clone(),
+-                                    summary: "Run a synthetic check and record its result".into(),
+-                                    touching: vec![],
+-                                    acceptance: vec![
+-                                        "Record the outcome of the synthetic check".into(),
+-                                    ],
+-                                },
++        append_events(&storage, team, &cold_binding(0), planned).await;
++        for node in 0..NODES {
++            let seat = cold_binding(node);
++            let member = cold_member(node);
++            let mut page = Vec::new();
++            for i in (node..NORMAL)
++                .step_by(NODES)
++                .filter(|i| (i / NODES) % 2 == group)
++            {
++                page.extend([
++                    event(
++                        i,
++                        "issue",
++                        RunTransition::IssueTask {
++                            by: MemberId("member".into()),
++                            task: Task {
++                                id: task(i),
++                                member: member.clone(),
++                                summary: "Run a synthetic check and record its result".into(),
++                                touching: vec![],
++                                acceptance: vec![
++                                    "Record the outcome of the synthetic check".into(),
++                                ],
+@@ -146,61 +114,60 @@
+-                        ),
+-                        (
+-                            delivery(i).0,
+-                            RunTransition::RegisterDelivery {
+-                                delivery: delivery(i),
+-                                task: task(i),
+-                                destination: seat.clone(),
+-                            },
+-                        ),
+-                        event(
+-                            i,
+-                            "defer",
+-                            RunTransition::DeferDelivery {
+-                                delivery: delivery(i),
+-                                generation: None,
+-                                reason: DeliveryDeferralReason::WorkerUnavailable,
+-                            },
+-                        ),
+-                    ]);
+-                    if i < SUCCESSORS {
+-                        page.push(event(
+-                            i,
+-                            "ready",
+-                            RunTransition::RecordDeliveryRecovery {
+-                                delivery: delivery(i),
+-                                outcome: DeliveryRecoveryOutcome::Ready,
+-                            },
+-                        ));
+-                        let next = DeliveryId(format!("delivery:successor:{i}"));
+-                        page.push((
+-                            next.0.clone(),
+-                            RunTransition::RegisterDeliverySuccessor {
+-                                delivery: next,
+-                                predecessor: delivery(i),
+-                            },
+-                        ));
+-                    }
+-                    page.extend([
+-                        event(
+-                            i,
+-                            "report",
+-                            RunTransition::RecordReport {
+-                                task: task(i),
+-                                report: Report {
+-                                    id: ReportId(format!("report:{i}")),
+-                                    kind: ReportKind::Result,
+-                                    by: member.clone(),
+-                                },
+-                            },
+-                        ),
+-                        event(
+-                            i,
+-                            "close",
+-                            RunTransition::CloseTask {
+-                                by: MemberId("member".into()),
+-                                task: task(i),
+-                            },
+-                        ),
+-                    ]);
+-                }
+-                append_events(&storage, team, &seat, page).await;
++                        },
++                    ),
++                    (
++                        delivery(i).0,
++                        RunTransition::RegisterDelivery {
++                            delivery: delivery(i),
++                            task: task(i),
++                            destination: seat.clone(),
++                        },
++                    ),
++                    event(
++                        i,
++                        "defer",
++                        RunTransition::DeferDelivery {
++                            delivery: delivery(i),
++                            generation: None,
++                            reason: DeliveryDeferralReason::WorkerUnavailable,
++                        },
++                    ),
++                ]);
++                if i < SUCCESSORS {
++                    page.push(event(
++                        i,
++                        "ready",
++                        RunTransition::RecordDeliveryRecovery {
++                            delivery: delivery(i),
++                            outcome: DeliveryRecoveryOutcome::Ready,
++                        },
++                    ));
++                    let next = DeliveryId(format!("delivery:successor:{i}"));
++                    page.push((
++                        next.0.clone(),
++                        RunTransition::RegisterDeliverySuccessor {
++                            delivery: next,
++                            predecessor: delivery(i),
++                        },
++                    ));
++                }
++                page.extend([
++                    event(
++                        i,
++                        "report",
++                        RunTransition::RecordReport {
++                            task: task(i),
++                            report: Report {
++                                id: ReportId(format!("report:{i}")),
++                                kind: ReportKind::Result,
++                                by: member.clone(),
++                            },
++                        },
++                    ),
++                    event(
++                        i,
++                        "close",
++                        RunTransition::CloseTask {
++                            by: MemberId("member".into()),
++                            task: task(i),
++                        },
++                    ),
++                ]);
+@@ -207,0 +175 @@
++            append_events(&storage, team, &seat, page).await;
+@@ -209,2 +176,0 @@
+-    }
+-    for (group, team) in [TEAM, PEER].into_iter().enumerate() {
+@@ -232,28 +197,0 @@
+-    let mut tx = storage.begin_ledger_write().await.unwrap();
+-    const PROBE_TABLE: &str = "CREATE TABLE azami_benchmark_pool_probe (marker BIGINT NOT NULL)";
+-    match tx.connection() {
+-        LedgerConnection::Sqlite(connection) => {
+-            sqlx::query(PROBE_TABLE).execute(connection).await.unwrap();
+-        }
+-        LedgerConnection::Postgres(connection) => {
+-            sqlx::query(PROBE_TABLE).execute(connection).await.unwrap();
+-        }
+-    }
+-    const FIRST_PAGE_TEAMS: &str = "SELECT COUNT(DISTINCT run_id) FROM (SELECT run_id FROM azami_ledger_events WHERE node_id = $1 AND event_type IN ('delivery_registered', 'delivery_successor_registered') ORDER BY sequence LIMIT 32) AS first_page";
+-    for node in 0..NODES {
+-        let binding = cold_binding(node);
+-        let teams: i64 = match tx.connection() {
+-            LedgerConnection::Sqlite(connection) => sqlx::query_scalar(FIRST_PAGE_TEAMS)
+-                .bind(&binding.node_id)
+-                .fetch_one(connection)
+-                .await
+-                .unwrap(),
+-            LedgerConnection::Postgres(connection) => sqlx::query_scalar(FIRST_PAGE_TEAMS)
+-                .bind(&binding.node_id)
+-                .fetch_one(connection)
+-                .await
+-                .unwrap(),
+-        };
+-        assert_eq!(teams, 2);
+-    }
+-    tx.finish(Ok(())).await.unwrap();
+@@ -294,37 +231,0 @@
+-async fn probe_acquisitions(
+-    storage: &Storage,
+-    gate: &tokio::sync::Barrier,
+-    finished: &AtomicBool,
+-    write: bool,
+-) -> Vec<(u64, bool)> {
+-    const READ: &str = "SELECT sequence FROM azami_ledger_events WHERE run_id = 'fixture-team' ORDER BY sequence LIMIT 1";
+-    const WRITE: &str = "INSERT INTO azami_benchmark_pool_probe (marker) VALUES (1)";
+-    let query = if write { WRITE } else { READ };
+-    let mut samples = Vec::new();
+-    let mut tick = tokio::time::interval(Duration::from_millis(10));
+-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+-    gate.wait().await;
+-    while !finished.load(Ordering::Acquire) {
+-        tick.tick().await;
+-        if finished.load(Ordering::Acquire) {
+-            break;
+-        }
+-        macro_rules! run_query {
+-            ($pool:expr) => {{
+-                let full =
+-                    $pool.size() >= $pool.options().get_max_connections() && $pool.num_idle() == 0;
+-                let started = Instant::now();
+-                let mut connection = $pool.acquire().await.unwrap();
+-                let wait = started.elapsed().as_nanos() as u64;
+-                sqlx::query(query).execute(&mut *connection).await.unwrap();
+-                (wait, full)
+-            }};
+-        }
+-        samples.push(match &storage.pool {
+-            crate::Pool::Postgres(pool) => run_query!(pool),
+-            crate::Pool::Sqlite(pool) => run_query!(pool),
+-        });
+-    }
+-    samples
+-}
+-
+@@ -336,7 +236,0 @@
+-    let pool_max = match &storage.pool {
+-        crate::Pool::Postgres(pool) => {
+-            assert_eq!(pool.options().get_max_connections(), 10);
+-            pool.options().get_max_connections()
+-        }
+-        crate::Pool::Sqlite(pool) => pool.options().get_max_connections(),
+-    };
+@@ -345 +239 @@
+-    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(NODES + 2));
++    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(NODES));
+@@ -347,7 +240,0 @@
+-    let finished = std::sync::Arc::new(AtomicBool::new(false));
+-    let probes = [false, true].map(|write| {
+-        let storage = storage.clone();
+-        let gate = gate.clone();
+-        let finished = finished.clone();
+-        tokio::spawn(async move { probe_acquisitions(&storage, &gate, &finished, write).await })
+-    });
+@@ -369,5 +255,0 @@
+-    finished.store(true, Ordering::Release);
+-    let [reads, writes] = probes;
+-    let reads = reads.await.unwrap();
+-    let writes = writes.await.unwrap();
+-    assert!(!reads.is_empty() && !writes.is_empty());
+@@ -382,3 +263,0 @@
+-        "pool_max": pool_max,
+-        "read_pool": reads,
+-        "write_pool": writes,
+@@ -395 +274 @@
+-    let candidate = variable("TRIAL_COLD_CANDIDATE");
++    let current = std::env::current_exe().unwrap();
+@@ -406 +285 @@
+-            Path::new(&candidate)
++            &current

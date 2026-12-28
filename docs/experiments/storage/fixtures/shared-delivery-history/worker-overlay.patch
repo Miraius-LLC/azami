@@ -1,0 +1,149 @@
+--- terminal_page_trial.rs
++++ terminal_page_trial.rs
+@@ -1 +1 @@
+-mod terminal_page_trial {
++pub(in crate::ledger) mod terminal_page_trial {
+@@ -336,0 +337 @@
++            "suffix" => query.bind(TEAM).bind(after).bind(i64::MIN),
+@@ -385,0 +387,12 @@
++            match *operation {
++                "sweep" => {
++                    write_reply(&measure_sweep(&storage).await);
++                    continue;
++                }
++                "foreground" => {
++                    write_reply(&measure_foreground(&storage, &url).await);
++                    continue;
++                }
++                "cold" => storage.writer_histories.forget_fixture_prefixes(),
++                _ => {}
++            }
+@@ -392,0 +406 @@
++                    "suffix" => READ_VISIBLE_SUFFIX.into(),
+@@ -424,47 +438,58 @@
+-            let mut skipped = HashSet::new();
+-            let started = Instant::now();
+-            let (elapsed, cursor, restores, rows, len, output) = if *scan == "deferred" {
+-                let (result, restores, rows) = super::super::member_discovery_tests::counted_rows(
+-                    storage.deferred_delivery_candidates(
+-                        "fixture-node",
+-                        GENERATION,
+-                        None,
+-                        after,
+-                        &mut skipped,
+-                    ),
+-                )
+-                .await;
+-                let elapsed = started.elapsed();
+-                let (cursor, candidates) = result.unwrap();
+-                (
+-                    elapsed,
+-                    cursor,
+-                    restores,
+-                    rows,
+-                    candidates.len(),
+-                    format!("{candidates:?}"),
+-                )
+-            } else {
+-                assert_eq!(*scan, "cancellation");
+-                let (result, restores, rows) = super::super::member_discovery_tests::counted_rows(
+-                    storage.cancellation_offer_candidates(
+-                        "fixture-node",
+-                        GENERATION,
+-                        after,
+-                        &mut skipped,
+-                    ),
+-                )
+-                .await;
+-                let elapsed = started.elapsed();
+-                let (cursor, candidates) = result.unwrap();
+-                (
+-                    elapsed,
+-                    cursor,
+-                    restores,
+-                    rows,
+-                    candidates.len(),
+-                    format!("{candidates:?}"),
+-                )
+-            };
+-            assert!(skipped.is_empty());
+-            write_reply(&serde_json::json!({
++            write_reply(&sample_page(&storage, scan, after).await);
++        }
++    }
++
++    async fn sample_page(storage: &Storage, scan: &str, after: i64) -> Value {
++        let mut skipped = HashSet::new();
++        let started = Instant::now();
++        let ((elapsed, cursor, restores, rows, len, output), full, returned) =
++            counted_fetches(async {
++                if scan == "deferred" {
++                    let (result, restores, rows) =
++                        super::super::member_discovery_tests::counted_rows(
++                            storage.deferred_delivery_candidates(
++                                "fixture-node",
++                                GENERATION,
++                                None,
++                                after,
++                                &mut skipped,
++                            ),
++                        )
++                        .await;
++                    let elapsed = started.elapsed();
++                    let (cursor, candidates) = result.unwrap();
++                    (
++                        elapsed,
++                        cursor,
++                        restores,
++                        rows,
++                        candidates.len(),
++                        format!("{candidates:?}"),
++                    )
++                } else {
++                    assert_eq!(scan, "cancellation");
++                    let (result, restores, rows) =
++                        super::super::member_discovery_tests::counted_rows(
++                            storage.cancellation_offer_candidates(
++                                "fixture-node",
++                                GENERATION,
++                                after,
++                                &mut skipped,
++                            ),
++                        )
++                        .await;
++                    let elapsed = started.elapsed();
++                    let (cursor, candidates) = result.unwrap();
++                    (
++                        elapsed,
++                        cursor,
++                        restores,
++                        rows,
++                        candidates.len(),
++                        format!("{candidates:?}"),
++                    )
++                }
++            })
++            .await;
++        assert!(skipped.is_empty());
++        serde_json::json!({
+@@ -473,2 +498,2 @@
+-            }));
+-        }
++                "full": full, "returned": returned,
++        })
+@@ -610 +635 @@
+-    async fn sweep_case(url: &str, backend: &str, layout: &str) {
++    async fn seed_sweep(url: &str, backend: &str, layout: &str) -> Storage {
+@@ -632 +657 @@
+-                let slot = if layout == "spread" {
++                let slot = if layout != "clustered" {
+@@ -706,0 +732,6 @@
++        storage
++    }
++
++    async fn sweep_case(url: &str, backend: &str, layout: &str) {
++        const TOTAL: usize = 2_501;
++        let _storage = seed_sweep(url, backend, layout).await;
+@@ -780,0 +812,2 @@
++
++    include!("shared_trial.rs");
