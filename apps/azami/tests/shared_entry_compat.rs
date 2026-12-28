@@ -8874,6 +8874,67 @@ async fn task_wait_preserves_deadline_exceeded_returned_by_a_preparation_rpc() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn explicit_task_wait_timeout_keeps_task_list_options() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+
+    let output = fixture
+        .member_command(binary, PANE)
+        .args([
+            "--lang",
+            "en",
+            "task",
+            "wait",
+            "task:matrix-task",
+            "--timeout",
+            "1",
+        ])
+        .output()
+        .await
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(7), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.trim() == "azami task list"
+                || line.trim().ends_with(": azami task list")),
+        "{stderr}"
+    );
+
+    let (status, report) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "task",
+                "wait",
+                "task:matrix-task",
+                "--team",
+                TEAM,
+                "--timeout",
+                "1",
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(7), "{report}");
+    assert_eq!(report["code"], "task_wait_timeout", "{report}");
+    assert_eq!(
+        report["next_commands"][1],
+        format!("azami --json task list --team='{TEAM}'"),
+        "{report}"
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn open_task_wait_timeout_before_first_snapshot_keeps_scope_unknown() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
