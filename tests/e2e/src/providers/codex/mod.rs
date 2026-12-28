@@ -62,7 +62,9 @@ pub(super) const PROVIDER: Provider = Provider {
         Box::pin(async move {
             let turn = InputGate::new(world, name, reply)?;
             let mut environment = turn.environment(prefix)?;
-            environment.push(("AZAMI_E2E_ACTIVE_TURN", "1"));
+            if matches!(reply, QueueReply::Send | QueueReply::Drop) {
+                environment.push(("AZAMI_E2E_ACTIVE_TURN", "1"));
+            }
             let member = match launcher {
                 Some(launcher) => {
                     let launch = |command| launcher(command);
@@ -77,6 +79,7 @@ pub(super) const PROVIDER: Provider = Provider {
     }),
     held_input_launch: None,
     receipt_gate: None,
+    held_message_stage: "awaiting_confirmation",
     input_body: |input| input,
 };
 
@@ -231,9 +234,6 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let held = Arc::new(Mutex::new(Some(Vec::new())));
     let transcript = variable("AZAMI_E2E_TRANSCRIPT")?;
     let release = UnixListener::bind(transcript.with_file_name("turn.sock"))?;
-    let turn_control = busy
-        .then(|| UnixListener::bind(transcript.with_file_name("turn-control.sock")))
-        .transpose()?;
     if busy {
         let mut turns = turns.lock().await;
         begin_turn(&mut turns);
@@ -248,43 +248,56 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 let (stream, _) = result?;
                 clients.spawn(respond(stream, session.clone(), inventory.clone(), turns.clone(), held.clone(), drop_queue_reply.clone(), first_input.clone()));
             },
-            result = async { turn_control.as_ref().ok_or_else(invalid)?.accept().await }, if turn_control.is_some() => {
-                let (mut reply, _) = result?;
+            gate = release.accept() => {
+                let (mut reply, _) = gate?;
                 let mut request = String::new();
                 BufReader::new(&mut reply).read_line(&mut request).await?;
-                let mut turns = turns.lock().await;
-                let state = match (request.as_str(), active_turn_index(&turns)) {
-                    ("finish\n", Some(index)) => {
-                        turns[index]["status"] = json!("completed");
-                        "finished"
+                if request == "begin\n" {
+                    let mut turns = turns.lock().await;
+                    if active_turn_index(&turns).is_some() {
+                        return Err(invalid());
                     }
-                    ("begin\n", None) => {
-                        begin_turn(&mut turns);
-                        "begun"
-                    }
-                    _ => return Err(io::Error::other("Unexpected fixture turn state")),
-                };
-                drop(turns);
-                write_turn_signal(reply, state, &[]).await?;
-            },
-            gate = release.accept() => {
-                let (reply, _) = gate?;
+                    begin_turn(&mut turns);
+                    drop(turns);
+                    *held.lock().await = Some(Vec::new());
+                    write_turn_signal(reply, "begun", &[]).await?;
+                    continue;
+                }
+                if request != "release\n" {
+                    return Err(invalid());
+                }
                 let queue = held.lock().await.take().ok_or_else(invalid)?;
                 if queue.is_empty() {
                     return Err(io::Error::other("No accepted Message held behind this turn"));
-                }
-                {
-                    let mut turns = turns.lock().await;
-                    if let Some(index) = active_turn_index(&turns) {
-                        turns[index]["status"] = json!("completed");
-                    }
                 }
                 let session = session.clone();
                 let turns = turns.clone();
                 let first_input = first_input.clone();
                 // Receipt validation can connect back to the same app-server.
                 clients.spawn(async move {
-                    for params in &queue {
+                    let (steered, queued): (Vec<_>, Vec<_>) = queue.iter()
+                        .partition(|input| !held_steer && input.get("expectedTurnId").is_some());
+                    for params in steered {
+                        let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                        {
+                            let mut turns = turns.lock().await;
+                            let index = active_turn_index(&turns)
+                                .filter(|&index| turns[index]["id"] == params["expectedTurnId"])
+                                .ok_or_else(invalid)?;
+                            turns[index]["items"].as_array_mut().ok_or_else(invalid)?.push(json!({
+                                "type":"userMessage", "clientId":params["clientUserMessageId"], "content":params["input"],
+                            }));
+                        }
+                        record_input(body).await?;
+                        submit_receipt(&session, body, &first_input).await?;
+                    }
+                    {
+                        let mut turns = turns.lock().await;
+                        if let Some(index) = active_turn_index(&turns) {
+                            turns[index]["status"] = json!("completed");
+                        }
+                    }
+                    for params in queued {
                         let thread = params["threadId"].as_str().unwrap_or(&session);
                         if held_steer {
                             let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
@@ -407,7 +420,7 @@ async fn respond(
         let hidden_pickup = env::var("AZAMI_E2E_HIDDEN_PICKUP").ok();
         let hiding_input = hidden_pickup.is_some()
             && matches!(method, "thread/read" | "thread/turns/list" | "thread/queue/list")
-            && held.lock().await.as_ref().is_some_and(|queue| !queue.is_empty());
+            && held.lock().await.as_ref().is_some_and(|queue| queue.iter().any(|input| input.get("expectedTurnId").is_none()));
         let mut record_after_reply = None;
         let result = match method {
             "initialized" => continue,
@@ -432,10 +445,9 @@ async fn respond(
                 // compacted summary is readable. Let the lost-reply case be
                 // observed active until the harness ends the compaction.
                 let observed_idle = hiding_input
-                    && (hidden_pickup.as_deref() == Some("accepted")
-                        || variable("AZAMI_E2E_TRANSCRIPT")?
+                    && variable("AZAMI_E2E_TRANSCRIPT")?
                             .with_file_name("compaction-finished")
-                            .try_exists()?);
+                            .try_exists()?;
                 let status = if busy && !observed_idle { "active" } else { "idle" };
                 json!({"thread":{"id":params["threadId"],"status":{"type":status},"turns": &*turns}})
             }
@@ -463,7 +475,8 @@ async fn respond(
             }
             "thread/queue/list" if hiding_input => json!({"data":[]}),
             "thread/queue/list" => {
-                json!({"data": held.lock().await.as_deref().unwrap_or_default()})
+                json!({"data": held.lock().await.as_deref().unwrap_or_default().iter()
+                    .filter(|input| input.get("expectedTurnId").is_none()).collect::<Vec<_>>()})
             }
             // A queued item has not entered the conversation while this turn is held.
             "thread/queue/add" => {
@@ -514,23 +527,9 @@ async fn respond(
             "turn/steer" if active_turn.as_ref() == Some(&params["expectedTurnId"]) => {
                 let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
                 if !discards_input(body) {
-                    let thread = params["threadId"].as_str().unwrap_or(&session);
-                    run_first_input_hook(&first_input, thread).await?;
-                    {
-                        let mut turns = turns.lock().await;
-                        let index = active_turn_index(&turns)
-                            .filter(|&index| turns[index]["id"] == params["expectedTurnId"])
-                            .ok_or_else(invalid)?;
-                        turns[index]["items"]
-                            .as_array_mut()
-                            .ok_or_else(invalid)?
-                            .push(json!({
-                                "type": "userMessage",
-                                "clientId": params["clientUserMessageId"],
-                                "content": params["input"],
-                            }));
-                    }
-                    record_input(body).await?;
+                    held.lock().await.as_mut().ok_or_else(invalid)?.push(params.clone());
+                    let signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
+                    write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
                 }
                 json!({"turnId": active_turn})
             }

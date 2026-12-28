@@ -33,6 +33,25 @@ pub(super) async fn started(sender: &mut Member, team: &str, ids: &[&str]) -> Re
     wait_for_message_receipts(sender, team, ids, &mut deadline, true, |_| Ok(())).await
 }
 
+pub(super) async fn held(
+    sender: &mut Member,
+    recipient: &Member,
+    team: &str,
+    id: &str,
+    body: &str,
+) -> Result<()> {
+    // Claude's socket handoff precedes reading, while Codex must confirm that a steer was applied.
+    let expected = crate::providers::held_message_stage(recipient)?;
+    let row = sent_message(sender, team, id).await?;
+    if row["delivery_stage"] != expected || sender.check_input_count(body)? {
+        return Err(io::Error::other(format!(
+            "Expected held Message {id} to show {expected} without a notice: {row}"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 pub(super) async fn awaiting_pickup(sender: &mut Member, team: &str, id: &str) -> Result<()> {
     let output = sent(sender, team, true).await?;
     let row = only_message(rows(&output, "/messages")?, id)?;

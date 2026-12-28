@@ -436,12 +436,11 @@ pub(super) async fn held_turn(
         team: source.team,
         sender: source.member,
         recipient: recipient_id,
-        body: "Held turn: deliver this D2 Message after compaction.",
+        body: "D2: deliver this Message after the active turn resumes.",
     };
     let message = send(sender, &envelope, Destination::Coordinator).await?;
     turn.wait_for_queue().await?;
     let after_reconciliation = Instant::now() + RECONCILIATION_OBSERVATION;
-    list::awaiting_pickup(sender, source.team, &message.id).await?;
 
     received_once(
         sender,
@@ -455,8 +454,7 @@ pub(super) async fn held_turn(
     .await?;
     // The earlier regression marked the accepted input unknown around three seconds later.
     sleep_until(after_reconciliation).await;
-    list::waiting(sender, &envelope, &message.id).await?;
-    println!("The queued Message still shows as waiting after the reconciliation interval");
+    list::held(sender, recipient, source.team, &message.id, envelope.body).await?;
     window_has_no_input(recipient, envelope.body)?;
     turn.release().await?;
 
@@ -481,15 +479,23 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     let [lead_provider, receiving_provider] = available.as_slice() else {
         return Err(std::io::Error::other("Runner did not assign the Message seats").into());
     };
-    let (mut lead, turn) = lead_provider
-        .start_with_hidden_pickup(world, "lead", "Held turn:", false)
-        .await?;
+    let (mut lead, turn) = lead_provider.start_with_turn_control(world, "lead").await?;
     let mut reviewer = receiving_provider.start(world, "reviewer").await?;
-    let mut author = super::start_author_with_held_receipts(receiving_provider, world).await?;
+    let receipt_provider = if receiving_provider.defers_receipts() {
+        receiving_provider
+    } else {
+        lead_provider
+    };
+    let mut author = super::start_author_with_held_receipts(receipt_provider, world).await?;
     let lost_reply_body = "Deliver this Message after the queue reply is lost.";
-    let (mut spare, lost_reply) = lead_provider
-        .start_with_hidden_pickup(world, "spare", lost_reply_body, true)
-        .await?;
+    let (mut spare, lost_reply) = if lead_provider.holds_turn() {
+        let (member, gate) = lead_provider
+            .start_with_lost_pickup(world, "spare", lost_reply_body)
+            .await?;
+        (member, Some(gate))
+    } else {
+        (lead_provider.start(world, "spare").await?, None)
+    };
     let super::Seating {
         team,
         lead_id,
@@ -514,6 +520,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
         lost,
     ] = EVENTS;
     println!("EVENT BEGIN {active}");
+    turn.begin_held_turn().await?;
     let lookup = Envelope {
         team: &team,
         sender: &reviewer_id,
@@ -522,10 +529,14 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     };
     let recorded = send(&mut reviewer, &lookup, Destination::Coordinator).await?;
     look_up_recorded(&mut reviewer, &lookup, &recorded).await?;
+    turn.wait_for_queue().await?;
+    sleep_until(Instant::now() + RECONCILIATION_OBSERVATION).await;
+    window_has_no_input(&lead, lookup.body)?;
+    list::held(&mut reviewer, &lead, &team, &recorded.id, lookup.body).await?;
+    turn.release().await?;
+    list::started(&mut reviewer, &team, &[&recorded.id]).await?;
     check_delivery(&lead, lookup.body, &[&reviewer, &author, &spare]).await?;
-    turn.finish_active_turn().await?;
-    list::delivered_batch(&mut reviewer, &team, &[&recorded.id]).await?;
-    input_once(lookup.body, &lead, &[&reviewer, &author, &spare])?;
+    assert!(!reviewer.check_input_count(lookup.body)?);
     super::check_team(
         &lead_seat,
         &mut lead,
@@ -593,7 +604,6 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     println!("EVENT PASS {held}");
 
     println!("EVENT BEGIN {distinct}");
-    lost_reply.finish_active_turn().await?;
     let second_lead = &mut spare;
     let second = starts_team(second_lead, "second-team").await?;
     let second_lead_id = super::current_seat(second_lead, &second).await?;
@@ -645,6 +655,9 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     .await?;
     println!("EVENT PASS {distinct}");
 
+    let Some(lost_reply) = lost_reply else {
+        return Ok(());
+    };
     println!("EVENT BEGIN {lost}");
     lost_reply.begin_held_turn().await?;
     let message = send(

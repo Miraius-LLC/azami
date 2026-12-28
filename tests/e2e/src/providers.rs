@@ -57,15 +57,14 @@ type HeldLaunch = for<'a> fn(
 #[derive(Clone, Copy)]
 enum QueueReply {
     Send,
+    Controlled,
     Drop,
-    Hidden,
     HiddenDrop,
 }
 
 pub trait HeldTurn {
     fn wait_for_queue(&self) -> ActionResult<'_, String>;
     fn finish_without_pickup(&self) -> io::Result<()>;
-    fn finish_active_turn(&self) -> ActionResult<'_>;
     fn begin_held_turn(&self) -> ActionResult<'_>;
     fn release(&self) -> ActionResult<'_, Vec<String>>;
 }
@@ -98,6 +97,7 @@ pub struct Provider {
     held_launch: Option<HeldLaunch>,
     held_input_launch: Option<HeldLaunch>,
     receipt_gate: Option<ReceiptGate>,
+    held_message_stage: &'static str,
     input_body: fn(&str) -> &str,
 }
 
@@ -159,19 +159,26 @@ impl Provider {
             .await
     }
 
-    pub(crate) async fn start_with_hidden_pickup(
+    pub(crate) async fn start_with_turn_control(
+        &self,
+        world: &World,
+        name: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_input_launch
+            .or(self.held_launch)
+            .ok_or_else(|| io::Error::other("provider cannot control a turn"))?;
+        launch(world, name, "", QueueReply::Controlled, None).await
+    }
+
+    pub(crate) async fn start_with_lost_pickup(
         &self,
         world: &World,
         name: &str,
         prefix: &str,
-        lose_reply: bool,
     ) -> Result<(Member, Box<dyn HeldTurn>)> {
-        let reply = if lose_reply {
-            QueueReply::HiddenDrop
-        } else {
-            QueueReply::Hidden
-        };
-        self.start_held_turn(world, name, prefix, reply, None).await
+        self.start_held_turn(world, name, prefix, QueueReply::HiddenDrop, None)
+            .await
     }
 
     /// Start the existing substitute turn gate in a host-owned terminal.
@@ -440,6 +447,9 @@ pub fn list() {
         if provider.holds_turn() {
             flags.push("hold-turn");
         }
+        if provider.held_input_launch.is_some() {
+            flags.push("hold-input");
+        }
         if provider.defers_receipts() {
             flags.push("defer-receipt");
         }
@@ -522,6 +532,14 @@ pub(crate) fn input_body<'a>(member: &Member, input: &'a str) -> &'a str {
         .map_or(input, |provider| (provider.input_body)(input))
 }
 
+pub(crate) fn held_message_stage(member: &Member) -> Result<&'static str> {
+    PROVIDERS
+        .iter()
+        .find(|provider| Some(provider.id) == member.provider())
+        .map(|provider| provider.held_message_stage)
+        .ok_or_else(|| io::Error::other("missing provider for held Message").into())
+}
+
 pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result<()> {
     let gate = PROVIDERS
         .iter()
@@ -557,7 +575,7 @@ pub(crate) fn stage_real(world: &World) -> Result<()> {
 impl QueueReply {
     fn signal(self) -> &'static str {
         match self {
-            Self::Send | Self::Hidden => "queued",
+            Self::Send | Self::Controlled => "queued",
             Self::Drop | Self::HiddenDrop => "queued-reply-dropped",
         }
     }
@@ -593,7 +611,7 @@ impl InputGate {
             environment.push(("AZAMI_E2E_DROP_QUEUE_REPLY", "1"));
         }
         match self.reply {
-            QueueReply::Hidden => environment.push(("AZAMI_E2E_HIDDEN_PICKUP", "accepted")),
+            QueueReply::Controlled => environment.push(("AZAMI_E2E_CONTROL_TURN", "1")),
             QueueReply::HiddenDrop => environment.push(("AZAMI_E2E_HIDDEN_PICKUP", "reply-lost")),
             _ => {}
         }
@@ -615,18 +633,9 @@ impl InputGate {
         Ok(input)
     }
 
-    async fn release_turn(&self) -> Result<Vec<String>> {
-        timeout_at(self.deadline, async {
-            let socket = UnixStream::connect(&self.release_path).await?;
-            read_turn_signal(socket, "released").await
-        })
-        .await?
-        .map_err(Into::into)
-    }
-
     async fn control_turn(&self, command: &[u8], expected: &str) -> Result<Vec<String>> {
         timeout_at(self.deadline, async {
-            let mut socket = UnixStream::connect(self.release_path.with_file_name("turn-control.sock")).await?;
+            let mut socket = UnixStream::connect(&self.release_path).await?;
             socket.write_all(command).await?;
             read_turn_signal(socket, expected).await
         })
@@ -644,24 +653,12 @@ impl HeldTurn for InputGate {
         std::fs::write(self.release_path.with_file_name("compaction-finished"), [])
     }
 
-    fn finish_active_turn(&self) -> ActionResult<'_> {
-        Box::pin(async {
-            self.control_turn(b"finish\n", "finished")
-                .await
-                .map(drop)
-        })
-    }
-
     fn begin_held_turn(&self) -> ActionResult<'_> {
-        Box::pin(async {
-            self.control_turn(b"begin\n", "begun")
-                .await
-                .map(drop)
-        })
+        Box::pin(async { self.control_turn(b"begin\n", "begun").await.map(drop) })
     }
 
     fn release(&self) -> ActionResult<'_, Vec<String>> {
-        Box::pin(self.release_turn())
+        Box::pin(self.control_turn(b"release\n", "released"))
     }
 }
 
@@ -684,8 +681,9 @@ async fn read_turn_signal(socket: UnixStream, expected: &str) -> io::Result<Vec<
 }
 
 fn holds_input(body: &str) -> bool {
-    env::var("AZAMI_E2E_HOLD_TURN_INPUT")
-        .is_ok_and(|prefix| body.lines().any(|line| line.starts_with(&prefix)))
+    env::var("AZAMI_E2E_HOLD_TURN_INPUT").is_ok_and(|prefix| {
+        !prefix.is_empty() && body.lines().any(|line| line.starts_with(&prefix))
+    })
 }
 
 impl Provider {

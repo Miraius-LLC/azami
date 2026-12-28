@@ -929,8 +929,12 @@ fn prepare<'a>(
             let group = group.expect("an available team was selected");
             let [lead, member] = group;
             let controlled = plan.mode == "substitute"
-                && member.0.supports("defer-receipt")
-                && (name != "message/write" || lead.0.supports("hold-turn"));
+                && if name == "message/write" {
+                    (lead.0.supports("hold-turn") || lead.0.supports("hold-input"))
+                        && (member.0.supports("defer-receipt") || lead.0.supports("defer-receipt"))
+                } else {
+                    member.0.supports("defer-receipt")
+                };
             let unavailable = match event_mode {
                 EventMode::Controlled if !controlled => {
                     Some("the assigned roles lack the required turn or Receipt controls")
@@ -944,6 +948,17 @@ fn prepare<'a>(
                 }
             }
             let events: &[String] = if unavailable.is_none() { events } else { &[] };
+            let events = match events.split_last() {
+                Some((event, common))
+                    if event == "held-turn-lost-reply" && !lead.0.supports("hold-turn") =>
+                {
+                    println!(
+                        "EVENT {context} | {event} | SKIP requires the Codex queue reply control"
+                    );
+                    common
+                }
+                _ => events,
+            };
             planned.push(Scheduled {
                 suite,
                 name,

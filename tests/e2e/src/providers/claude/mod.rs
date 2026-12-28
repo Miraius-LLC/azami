@@ -54,6 +54,7 @@ pub(super) const PROVIDER: Provider = Provider {
         environment: defer_receipts,
         release: |member, marker| Box::pin(release_receipt(member, marker)),
     }),
+    held_message_stage: "handed_off",
     input_body,
 };
 
@@ -130,12 +131,26 @@ async fn receive(listener: &UnixListener, current: watch::Receiver<String>) -> i
     let release = env::var_os("AZAMI_E2E_HOLD_TURN_INPUT")
         .map(|_| UnixListener::bind(variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("turn.sock")))
         .transpose()?;
-    let mut held = release.as_ref().map(|_| Vec::<(String, String)>::new());
+    let controlled = env::var_os("AZAMI_E2E_CONTROL_TURN").is_some();
+    let mut held = release
+        .as_ref()
+        .filter(|_| !controlled)
+        .map(|_| Vec::<(String, String)>::new());
     loop {
         let (socket, _) = tokio::select! {
             result = listener.accept() => result?,
-            result = async { release.as_ref().ok_or_else(invalid)?.accept().await }, if held.is_some() => {
-                let (signal, _) = result?;
+            result = async { release.as_ref().ok_or_else(invalid)?.accept().await }, if release.is_some() => {
+                let (mut signal, _) = result?;
+                let mut request = String::new();
+                BufReader::new(&mut signal).read_line(&mut request).await?;
+                if request == "begin\n" && controlled && held.is_none() {
+                    held = Some(Vec::new());
+                    write_turn_signal(signal, "begun", &[]).await?;
+                    continue;
+                }
+                if request != "release\n" {
+                    return Err(invalid());
+                }
                 let queue = held.take().ok_or_else(invalid)?;
                 if queue.is_empty() {
                     return Err(io::Error::other("No input is held"));
@@ -167,7 +182,7 @@ async fn receive(listener: &UnixListener, current: watch::Receiver<String>) -> i
             continue;
         }
         if let Some(queue) = held.as_mut()
-            && holds_input(body)
+            && (controlled || holds_input(body))
         {
             queue.push((session, body.to_owned()));
             let signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
