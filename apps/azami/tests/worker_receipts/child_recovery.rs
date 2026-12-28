@@ -4,6 +4,7 @@ use super::{
 };
 use azami_cli::{Language, service_message};
 use azami_worker::hook_receipts::{Listener, ReceiptStore};
+use managed_worker::tests::{RECOVERY_CHECKPOINT, RecoveryCheckpoint};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use std::{
     fs,
@@ -30,6 +31,12 @@ struct Host {
 
 impl Host {
     async fn start() -> Self {
+        Self::start_with_checkpoint(None).await
+    }
+
+    async fn start_with_checkpoint(
+        checkpoint: Option<(RecoveryCheckpoint, oneshot::Sender<oneshot::Sender<()>>)>,
+    ) -> Self {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let root = fs::canonicalize(directory.path()).unwrap();
         let home = root.join("home");
@@ -85,10 +92,25 @@ impl Host {
             let receipt = receipt.clone();
             let origin = format!("{origin}/");
             async move {
-                managed_worker::run_host(plan, &receipt, listener, store, &origin, None, async {
-                    let _ = shutdown.await;
-                })
-                .await
+                let host = managed_worker::run_host(
+                    plan,
+                    &receipt,
+                    listener,
+                    store,
+                    &origin,
+                    None,
+                    async {
+                        let _ = shutdown.await;
+                    },
+                );
+                match checkpoint {
+                    Some((point, reached)) => {
+                        RECOVERY_CHECKPOINT
+                            .scope((point, std::cell::Cell::new(Some(reached))), host)
+                            .await
+                    }
+                    None => host.await,
+                }
             }
         });
         Self {
@@ -181,9 +203,54 @@ async fn admitted_generation(socket: &Path) -> Vec<u8> {
     .expect("the Worker did not make the admitted generation available to the delivery relay")
 }
 
+// The control listener handles one connection at a time. Its status reply on
+// the next connection confirms the Install was queued while recovery paused.
+async fn request_install_at_checkpoint(
+    host: &Host,
+    reached: oneshot::Receiver<oneshot::Sender<()>>,
+    fingerprint: &str,
+) {
+    timeout(Duration::from_secs(10), async {
+        let resume = reached
+            .await
+            .expect("host did not reach the recovery checkpoint");
+        let pid = std::process::id();
+        let mut installer = UnixStream::connect(managed_worker::installer_socket(&host.receipt))
+            .await
+            .unwrap();
+        let request = serde_json::to_vec(&serde_json::json!({
+            "version": 1, "host_pid": pid, "target": fingerprint
+        }))
+        .unwrap();
+        installer
+            .write_u32(request.len().try_into().unwrap())
+            .await
+            .unwrap();
+        installer.write_all(&request).await.unwrap();
+        assert!(managed_worker::status(&host.receipt, pid).await.is_some());
+        resume.send(()).expect("host left the recovery checkpoint");
+        let mut reply = vec![0; installer.read_u32().await.unwrap().try_into().unwrap()];
+        installer.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, br#""child_unavailable""#);
+    })
+    .await
+    .expect("the queued installer request did not finish");
+}
+
 #[tokio::test]
-async fn unexpected_delivery_child_exit_recovers_admission_once() {
-    let host = Host::start().await;
+async fn refused_install_during_image_verification_keeps_recovery_pending() {
+    verify_recovery_with_install_at(RecoveryCheckpoint::ImageVerified).await;
+}
+
+#[tokio::test]
+async fn installer_waiting_at_second_exit_preserves_restart_guidance() {
+    verify_recovery_with_install_at(RecoveryCheckpoint::SecondExitReaped).await;
+}
+
+async fn verify_recovery_with_install_at(point: RecoveryCheckpoint) {
+    let (reached, checkpoint) = oneshot::channel();
+    let mut checkpoint = Some(checkpoint);
+    let host = Host::start_with_checkpoint(Some((point, reached))).await;
     let before = host
         .wait_status("initial delivery admission did not open", |status| {
             status.delivery_ready
@@ -195,6 +262,10 @@ async fn unexpected_delivery_child_exit_recovers_admission_once() {
     let initial = process(&before);
     kill_process(initial, Signal::KILL).unwrap();
     wait_reaped(initial).await;
+    let fingerprint = before.running_fingerprint.as_deref().unwrap();
+    if point == RecoveryCheckpoint::ImageVerified {
+        request_install_at_checkpoint(&host, checkpoint.take().unwrap(), fingerprint).await;
+    }
 
     let after = host
         .wait_status(
@@ -213,6 +284,9 @@ async fn unexpected_delivery_child_exit_recovers_admission_once() {
     let replacement = process(&after);
     kill_process(replacement, Signal::KILL).unwrap();
     wait_reaped(replacement).await;
+    if point == RecoveryCheckpoint::SecondExitReaped {
+        request_install_at_checkpoint(&host, checkpoint.take().unwrap(), fingerprint).await;
+    }
     let stopped = host
         .wait_status(
             "the second child exit did not leave delivery stopped",

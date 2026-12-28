@@ -7,6 +7,32 @@ use azami_plugin::{
 use azami_worker::hook_receipts::try_forward_until;
 use std::os::unix::process::CommandExt as _;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecoveryCheckpoint {
+    ImageVerified,
+    SecondExitReaped,
+}
+
+type ResumeRecovery = oneshot::Sender<()>;
+tokio::task_local! {
+    pub(crate) static RECOVERY_CHECKPOINT: (
+        RecoveryCheckpoint,
+        std::cell::Cell<Option<oneshot::Sender<ResumeRecovery>>>,
+    );
+}
+
+pub(super) async fn pause_recovery_at(point: RecoveryCheckpoint) {
+    let Ok(Some(reached)) = RECOVERY_CHECKPOINT
+        .try_with(|(target, signal)| (*target == point).then(|| signal.take()).flatten())
+    else {
+        return;
+    };
+    let (resume, paused) = oneshot::channel();
+    if reached.send(resume).is_ok() {
+        let _ = paused.await;
+    }
+}
+
 const ORIGIN: &str = "http://127.0.0.1:1234";
 const RECEIPT_SENDER_PATH: &str = "AZAMI_TEST_RECEIPT_SENDER_PATH";
 

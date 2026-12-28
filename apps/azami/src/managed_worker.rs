@@ -1436,6 +1436,8 @@ async fn recover_exited_child(
         () = stopping(&context.stop) => return Ok(None),
         image = pin_image(plan, fingerprint) => image?,
     };
+    #[cfg(test)]
+    tests::pause_recovery_at(tests::RecoveryCheckpoint::ImageVerified).await;
     // An installer request queued during image verification takes precedence.
     if *context.stop.borrow() || !requests.is_empty() {
         return Ok(None);
@@ -2249,6 +2251,10 @@ async fn serve_host(
                             if let Some(exit) = current.process.try_wait()? && current.committing.is_none() {
                                 let previous = child.take().ok_or(Error::Protocol)?;
                                 activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delivery = None;
+                                #[cfg(test)]
+                                if child_recovery_attempted {
+                                    tests::pause_recovery_at(tests::RecoveryCheckpoint::SecondExitReaped).await;
+                                }
                                 if recovery.is_some() || *activation.stop.borrow() || !requests.is_empty() {
                                     continue;
                                 }
