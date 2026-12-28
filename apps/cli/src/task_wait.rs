@@ -999,6 +999,7 @@ mod tests {
         assert_eq!(report.exit_code, 7);
         assert!(report.retry_safe);
         assert!(report.next_cursor.is_some());
+        assert!(report.next_commands.contains(&"azami task list"));
         let failure = waiting.failure(Failure::MemberConnection(
             azami_client::ClientError::MemberCredentialRejected,
         ));

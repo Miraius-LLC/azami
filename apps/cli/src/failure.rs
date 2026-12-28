@@ -820,6 +820,9 @@ impl Failure {
                     open: Some((_, list)),
                     ..
                 } => vec![next_command, list],
+                Self::TaskWaitTimeout { open: None, .. } => {
+                    vec![next_command, "azami task list"]
+                }
                 Self::ManagedCodexProfile => Vec::new(),
                 Self::Message(_) | Self::Skills(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerSavedCredentialRejected => {

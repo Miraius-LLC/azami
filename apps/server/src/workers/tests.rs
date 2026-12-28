@@ -4163,6 +4163,16 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(!settled.delivery_is_pending(&automatic));
         assert!(!settled.task(&task).unwrap().is_closed());
         assert!(!settled.is_ended());
+        assert_eq!(
+            azami_storage::test_fixtures::fixture_direct_message_notice_count(
+                &reopened,
+                &automatic.0,
+            )
+            .await
+            .unwrap(),
+            0,
+            "automatic Task input expiry must not register a notice row"
+        );
         let messages = reopened
             .waiting_direct_messages_for_window(&node, None, None)
             .await

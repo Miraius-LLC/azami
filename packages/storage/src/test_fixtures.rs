@@ -1250,7 +1250,7 @@ pub async fn fixture_direct_message_receipt_count(
     tx.finish(count.map_err(|_| LedgerError::Read)).await
 }
 
-/// Count the undelivered notice rows associated with a fixture Message.
+/// Count the undelivered notice rows associated with a fixture Delivery.
 pub async fn fixture_direct_message_notice_count(
     storage: &Storage,
     delivery_id: &str,
