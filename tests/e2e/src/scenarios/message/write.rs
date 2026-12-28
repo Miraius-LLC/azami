@@ -523,6 +523,9 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     let recorded = send(&mut reviewer, &lookup, Destination::Coordinator).await?;
     look_up_recorded(&mut reviewer, &lookup, &recorded).await?;
     check_delivery(&lead, lookup.body, &[&reviewer, &author, &spare]).await?;
+    turn.finish_active_turn().await?;
+    list::delivered_batch(&mut reviewer, &team, &[&recorded.id]).await?;
+    input_once(lookup.body, &lead, &[&reviewer, &author, &spare])?;
     super::check_team(
         &lead_seat,
         &mut lead,
@@ -568,6 +571,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     println!("EVENT PASS {receipts}");
 
     println!("EVENT BEGIN {held}");
+    turn.begin_held_turn().await?;
     held_turn(
         turn.as_ref(),
         &mut reviewer,
@@ -589,6 +593,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     println!("EVENT PASS {held}");
 
     println!("EVENT BEGIN {distinct}");
+    lost_reply.finish_active_turn().await?;
     let second_lead = &mut spare;
     let second = starts_team(second_lead, "second-team").await?;
     let second_lead_id = super::current_seat(second_lead, &second).await?;
@@ -641,6 +646,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     println!("EVENT PASS {distinct}");
 
     println!("EVENT BEGIN {lost}");
+    lost_reply.begin_held_turn().await?;
     let message = send(
         &mut reviewer,
         &Envelope {

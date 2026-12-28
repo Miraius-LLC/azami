@@ -65,6 +65,8 @@ enum QueueReply {
 pub trait HeldTurn {
     fn wait_for_queue(&self) -> ActionResult<'_, String>;
     fn finish_without_pickup(&self) -> io::Result<()>;
+    fn finish_active_turn(&self) -> ActionResult<'_>;
+    fn begin_held_turn(&self) -> ActionResult<'_>;
     fn release(&self) -> ActionResult<'_, Vec<String>>;
 }
 
@@ -621,6 +623,16 @@ impl InputGate {
         .await?
         .map_err(Into::into)
     }
+
+    async fn control_turn(&self, command: &[u8], expected: &str) -> Result<Vec<String>> {
+        timeout_at(self.deadline, async {
+            let mut socket = UnixStream::connect(self.release_path.with_file_name("turn-control.sock")).await?;
+            socket.write_all(command).await?;
+            read_turn_signal(socket, expected).await
+        })
+        .await?
+        .map_err(Into::into)
+    }
 }
 
 impl HeldTurn for InputGate {
@@ -630,6 +642,22 @@ impl HeldTurn for InputGate {
 
     fn finish_without_pickup(&self) -> io::Result<()> {
         std::fs::write(self.release_path.with_file_name("compaction-finished"), [])
+    }
+
+    fn finish_active_turn(&self) -> ActionResult<'_> {
+        Box::pin(async {
+            self.control_turn(b"finish\n", "finished")
+                .await
+                .map(drop)
+        })
+    }
+
+    fn begin_held_turn(&self) -> ActionResult<'_> {
+        Box::pin(async {
+            self.control_turn(b"begin\n", "begun")
+                .await
+                .map(drop)
+        })
     }
 
     fn release(&self) -> ActionResult<'_, Vec<String>> {
