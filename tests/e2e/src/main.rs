@@ -235,6 +235,16 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         )
                         .await
                     };
+                    if let Ok(stderr) = std::fs::read(&worker_log) {
+                        for line in String::from_utf8_lossy(&stderr).lines() {
+                            if let Ok(record) = serde_json::from_str::<serde_json::Value>(line)
+                                && record["event"] == "build_identity"
+                                && record["role"] == "worker"
+                            {
+                                eprintln!("{line}");
+                            }
+                        }
+                    }
                     let cleanup = world.finish().await;
                     outcome.and(cleanup)?;
                     return Ok(ExitCode::SUCCESS);
