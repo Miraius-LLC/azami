@@ -81,6 +81,22 @@ pub fn check(tag: &str, object: &str, strict: bool) -> Result<(), String> {
             ));
         }
     }
+    // Only pre-push checks the tag object. Rehearsals accept a bare commit.
+    if !strict
+        && std::env::var_os("AZAMI_CHECK_RELEASE_ANNOTATION").is_some()
+        && !git(&[
+            "ls-tree",
+            commit,
+            "--",
+            "xtask/release/windows-verify-step.yml",
+        ])?
+        .is_empty()
+    {
+        let guidance = "Expected an annotated release tag. See docs/release-candidates.md#prepare-before-tagging.";
+        let annotated = git(&["cat-file", "tag", object]).map_err(|_| guidance.to_owned())?;
+        let (_, message) = annotated.split_once("\n\n").ok_or(guidance)?;
+        crate::windows_release::check_annotation(message).map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 

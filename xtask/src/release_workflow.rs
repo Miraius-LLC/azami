@@ -35,24 +35,13 @@ fn guarded(source: &str) -> Result<String, Error> {
     if plan.matches(check_anchor).count() != 1 || source.contains(CHECK) {
         return Err(Error::Template);
     }
-    let source = source
+    let mut source = source
         .replacen(anchor, &format!("{GUARD}{anchor}"), 1)
         .replacen(
             check_anchor,
             &format!("{CHECK}{WINDOWS_VERIFY}{check_anchor}"),
             1,
         );
-    let (before_publisher, publisher_tail) = source
-        .split_once("      - name: Create GitHub Release\n")
-        .ok_or(Error::Template)?;
-    let (publisher, after_publisher) = publisher_tail
-        .split_once("  custom-homebrew-bump:")
-        .ok_or(Error::Template)?;
-    if publisher.matches("gh release create ").count() != 1 || publisher.contains("\n      - ") {
-        return Err(Error::Template);
-    }
-    let mut source =
-        format!("{before_publisher}{CANDIDATE}\n  custom-homebrew-bump:{after_publisher}");
     for (old, new) in [
         (
             "      publishing: ${{ !github.event.pull_request }}\n    env:\n",
@@ -73,6 +62,14 @@ fn guarded(source: &str) -> Result<String, Error> {
         (
             "          dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json",
             "          bash .config/release/check-plan.sh target/distrib/plan-dist-manifest.json \"$GITHUB_REF_NAME\"\n          if [[ \"$GITHUB_REF_NAME\" == *-rc.* ]]; then\n            dist plan ${{ needs.plan.outputs.tag-flag }} --output-format=json > dist-manifest.json\n          else\n            dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json\n          fi\n          bash .config/release/check-plan.sh dist-manifest.json \"$GITHUB_REF_NAME\"",
+        ),
+        (
+            "      - name: Create GitHub Release\n",
+            "      - name: Create GitHub Release\n        if: ${{ !contains(github.ref_name, '-rc.') }}\n",
+        ),
+        (
+            "  custom-homebrew-bump:",
+            &format!("{CANDIDATE}\n  custom-homebrew-bump:"),
         ),
         // GitHub accepts both forms; the pinned actionlint recognizes only ./.
         (
@@ -230,7 +227,6 @@ mod tests {
       - id: host
           dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json
       - name: Create GitHub Release
-        run: gh release create example
   custom-homebrew-bump:
     uses: $/.github/workflows/homebrew-bump.yml
 "#;

@@ -61,6 +61,23 @@ mod unix {
         git(root, &["rev-parse", "HEAD"])
     }
 
+    fn annotated_object(root: &Path, commit: &str, message: &str) -> String {
+        // Write only an object in the disposable checkout, without installing a tag ref.
+        let mut child = isolated_command("git")
+            .current_dir(root)
+            .args(["hash-object", "-t", "tag", "-w", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(),
+            "object {commit}\ntype commit\ntag v0.0.3\ntagger Fixture <fixture@example.invalid> 1 +0000\n\n{message}"
+        ).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().into()
+    }
+
     fn pre_push(root: &Path, refs: &str) -> (Output, String) {
         let trace = root.join("trace");
         fs::write(&trace, "").unwrap();
@@ -161,6 +178,37 @@ mod unix {
         let (branch_only, trace) = pre_push(root, &branch);
         assert!(branch_only.status.success(), "{branch_only:?}");
         assert_eq!(trace, "shared\n");
+
+        fs::create_dir_all(root.join("xtask/release")).unwrap();
+        let gate = "xtask/release/windows-verify-step.yml";
+        fs::write(root.join(gate), "Windows gate fixture\n").unwrap();
+        git(root, &["add", gate]);
+        let release = snapshot(root, "0.0.3", "0.0.3");
+        let message = format!(
+            "Windows-Candidate-Run: 1234\nWindows-Candidate-Attempt: 2\nWindows-Candidate-SHA256: {}",
+            "a".repeat(64)
+        );
+        for (object, expected) in [
+            (release.clone(), Some("Expected an annotated release tag")),
+            (
+                annotated_object(root, &release, "Release notes"),
+                Some("Missing tag annotation field Windows-Candidate-Run"),
+            ),
+            (annotated_object(root, &release, &message), None),
+        ] {
+            let refs = format!("refs/tags/v0.0.3 {object} refs/tags/v0.0.3 {zero}\n");
+            let (result, trace) = pre_push(root, &refs);
+            assert_eq!(trace, "version\n");
+            if let Some(expected) = expected {
+                assert!(!result.status.success(), "{result:?}");
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains(expected),
+                    "{result:?}"
+                );
+            } else {
+                assert!(result.status.success(), "{result:?}");
+            }
+        }
     }
 
     #[test]
@@ -244,12 +292,7 @@ mod unix {
         assert!(preflight.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh"));
         let position = workflow.find(&guard).unwrap();
         assert!(position < workflow.find("host --steps=create").unwrap());
-        assert!(
-            position
-                < workflow
-                    .find("run: bash .config/release/publish-candidate.sh")
-                    .unwrap()
-        );
+        assert!(position < workflow.find("gh release create").unwrap());
         assert!(guard.contains("if: github.event_name == 'push'"));
         assert!(guard.contains("require-release-version"));
         let manifest: toml::Value =

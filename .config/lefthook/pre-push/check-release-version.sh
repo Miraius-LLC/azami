@@ -18,7 +18,7 @@ while read -r _local_ref object remote_ref _remote_object; do
 
     case "$remote_ref" in
         refs/tags/v*)
-            mise exec -- cargo run --quiet --locked --package xtask -- \
+            AZAMI_CHECK_RELEASE_ANNOTATION=1 mise exec -- cargo run --quiet --locked --package xtask -- \
                 check-release-version "${remote_ref#refs/tags/}" "$object" </dev/null
             ;;
         refs/heads/*) branch_update=true ;;

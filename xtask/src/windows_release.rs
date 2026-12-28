@@ -19,6 +19,14 @@ const JOBS: [&str; 4] = [
 pub enum Error {
     #[error("Windows release verification failed: {0}")]
     Mismatch(&'static str),
+    #[error(
+        "{problem} tag annotation field {key}. Expected `{key}: {form}`. See docs/release-candidates.md#prepare-before-tagging."
+    )]
+    Annotation {
+        problem: &'static str,
+        key: &'static str,
+        form: &'static str,
+    },
     #[error("GitHub CLI operation failed: {0}")]
     GitHub(String),
     #[error("Could not access Windows release files: {0}")]
@@ -35,13 +43,17 @@ struct Candidate<'a> {
 
 impl<'a> Candidate<'a> {
     fn from_annotation(annotation: &'a str) -> Result<Self, Error> {
-        let run = annotation_value(annotation, "Windows-Candidate-Run")?;
-        let attempt = annotation_value(annotation, "Windows-Candidate-Attempt")?;
-        let sha256 = annotation_value(annotation, "Windows-Candidate-SHA256")?;
-        require(lower_hex(sha256, 64), "invalid approved ZIP digest")?;
+        let run = annotation_id(annotation, "Windows-Candidate-Run")?;
+        let attempt = annotation_id(annotation, "Windows-Candidate-Attempt")?;
+        let sha256 = annotation_value(
+            annotation,
+            "Windows-Candidate-SHA256",
+            "<64 lowercase hexadecimal digits>",
+            |value| lower_hex(value, 64).then_some(value),
+        )?;
         Ok(Self {
-            run: positive_id(run, "invalid approved run ID")?,
-            attempt: positive_id(attempt, "invalid approved run attempt")?,
+            run,
+            attempt,
             sha256,
         })
     }
@@ -170,11 +182,7 @@ fn prepare(
         annotation["object"]["type"] == "commit" && annotation["object"]["sha"] == commit,
         "annotated tag commit",
     )?;
-    let candidate = Candidate::from_annotation(
-        annotation["message"]
-            .as_str()
-            .ok_or(Error::Mismatch("tag annotation is missing"))?,
-    )?;
+    let candidate = Candidate::from_annotation(annotation["message"].as_str().unwrap_or_default())?;
     let attempt_api = format!(
         "repos/{REPO}/actions/runs/{}/attempts/{}",
         candidate.run, candidate.attempt
@@ -251,25 +259,42 @@ fn prepare(
     Ok(())
 }
 
-fn annotation_value<'a>(annotation: &'a str, key: &str) -> Result<&'a str, Error> {
-    let mut values = annotation.lines().filter_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        (name == key).then(|| value.trim())
-    });
-    let value = values
-        .next()
-        .ok_or(Error::Mismatch("missing Windows candidate tag field"))?;
-    require(
-        values.next().is_none(),
-        "duplicate Windows candidate tag field",
-    )?;
-    Ok(value)
+pub(crate) fn check_annotation(annotation: &str) -> Result<(), Error> {
+    Candidate::from_annotation(annotation).map(|_| ())
 }
 
-fn positive_id(value: &str, field: &'static str) -> Result<NonZeroU64, Error> {
-    let id: NonZeroU64 = value.parse().map_err(|_| Error::Mismatch(field))?;
-    require(id.to_string() == value, field)?;
-    Ok(id)
+fn annotation_value<'a, T>(
+    annotation: &'a str,
+    key: &'static str,
+    form: &'static str,
+    parse: impl FnOnce(&'a str) -> Option<T>,
+) -> Result<T, Error> {
+    let error = |problem| Error::Annotation { problem, key, form };
+    let mut lines = annotation.lines().filter(|line| {
+        line.trim_start()
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ' ', '\t']))
+    });
+    let line = lines.next().ok_or_else(|| error("Missing"))?;
+    if lines.next().is_some() {
+        return Err(error("Duplicate"));
+    }
+    line.strip_prefix(key)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|value| parse(value.trim()))
+        .ok_or_else(|| error("Invalid"))
+}
+
+fn annotation_id(annotation: &str, key: &'static str) -> Result<NonZeroU64, Error> {
+    annotation_value(
+        annotation,
+        key,
+        "<positive decimal integer without leading zeros>",
+        |value| {
+            let id: NonZeroU64 = value.parse().ok()?;
+            (id.to_string() == value).then_some(id)
+        },
+    )
 }
 
 fn lower_hex(value: &str, length: usize) -> bool {

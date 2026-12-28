@@ -206,42 +206,24 @@ fn fake_gh(args: &[&str], state: &mut Value) -> (bool, String) {
             }
         }
         ["release", "create", tag, rest @ ..] => {
-            let prerelease = *tag == TAG;
-            assert!(rest.contains(&"--verify-tag"));
-            assert_eq!(rest.contains(&"--prerelease"), prerelease);
-            assert_eq!(rest.contains(&"--latest=false"), prerelease);
-            let files = &rest[rest.iter().position(|arg| *arg == "--notes-file").unwrap() + 2..];
-            assert_eq!(files.is_empty(), prerelease);
-            let assets: Vec<_> = files.iter().map(|file| asset(file)).collect();
-            state["release"] = json!({
-                "tag_name": tag, "prerelease": prerelease, "draft": false, "assets": assets
-            });
+            for flag in ["--prerelease", "--latest=false", "--verify-tag"] {
+                assert!(rest.contains(&flag));
+            }
+            state["release"] =
+                json!({"tag_name": tag, "prerelease": true, "draft": false, "assets": []});
             return (state["lost_create"].take() != true, String::new());
         }
         ["release", "upload", _, file] => {
-            state["release"]["assets"]
-                .as_array_mut()
-                .unwrap()
-                .push(asset(file));
+            let file = Path::new(file);
+            let digest = format!("sha256:{}", digest(&fs::read(file).unwrap()));
+            state["release"]["assets"].as_array_mut().unwrap().push(json!({
+                "name": file.file_name().unwrap().to_str().unwrap(), "state": "uploaded", "digest": digest,
+            }));
             return (state["lost_upload"].take() != true, String::new());
-        }
-        ["release", "edit", STABLE, "--verify-tag", "--draft=false"] => {
-            assert_eq!(state["release"]["draft"], true);
-            state["release"]["draft"] = json!(false);
-            String::new()
         }
         _ => panic!("unexpected release arguments: {args:?}"),
     };
     (true, rendered)
-}
-
-fn asset(file: &str) -> Value {
-    let file = Path::new(file);
-    json!({
-        "name": file.file_name().unwrap().to_str().unwrap(),
-        "state": "uploaded",
-        "digest": format!("sha256:{}", digest(&fs::read(file).unwrap())),
-    })
 }
 
 fn status(output: Output, success: bool) {
@@ -292,54 +274,18 @@ fn conflicting_bytes_and_unknown_state_stop() {
 }
 
 #[test]
-fn stable_retry_reuses_identical_assets_and_rejects_a_conflicting_windows_zip() {
-    let fixture = Candidate::new();
-    fixture.manifest(STABLE, false);
-    let windows_zip = "azami-x86_64-pc-windows-msvc.zip";
-    fs::write(
-        fixture.path().join("artifacts").join(windows_zip),
-        b"Windows ZIP",
-    )
-    .unwrap();
-    status(fixture.publish(STABLE), true);
-    assert_eq!(fixture.writes().len(), 1);
-
-    let mut state = fixture.state();
-    state["calls"] = json!([]);
-    fixture.set_state(state.clone());
-    status(fixture.publish(STABLE), true);
-    assert!(fixture.writes().is_empty());
-
-    let assets = state["release"]["assets"].as_array_mut().unwrap();
-    assets.retain(|asset| asset["name"] != windows_zip);
-    state["release"]["draft"] = json!(true);
-    fixture.set_state(state);
-    status(fixture.publish(STABLE), true);
-    let writes = fixture.writes();
-    assert_eq!(writes.len(), 2);
-    assert_eq!(writes[0][1], "upload");
-    assert!(writes[0][3].as_str().unwrap().ends_with(windows_zip));
-    assert_eq!(writes[1][1], "edit");
-
-    let mut state = fixture.state();
-    state["calls"] = json!([]);
-    let windows = state["release"]["assets"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|asset| asset["name"] == windows_zip)
-        .unwrap();
-    windows["digest"] = json!(format!("sha256:{OTHER}"));
-    fixture.set_state(state);
-    status(fixture.publish(STABLE), false);
-    assert!(fixture.writes().is_empty());
-}
-
-#[test]
 fn bad_classification_and_tag_revision_stop() {
     let fixture = Candidate::new();
     status(fixture.publish("v0.0.3-dev"), false);
     assert!(fixture.writes().is_empty());
+    fixture.manifest(STABLE, false);
+    fixture.set_state(json!({
+        "commit": COMMIT,
+        "release": {"tag_name": STABLE, "draft": true, "prerelease": false, "assets": []}
+    }));
+    status(fixture.publish(STABLE), false);
+    assert!(fixture.writes().is_empty());
+    fixture.manifest(TAG, true);
     fixture.set_state(json!({"commit": OTHER}));
     status(fixture.publish(TAG), false);
     assert!(fixture.writes().is_empty());

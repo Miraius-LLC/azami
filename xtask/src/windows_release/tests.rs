@@ -185,10 +185,56 @@ fn rejects_lightweight_tags_other_commits_and_ambiguous_approval() {
         "{}\nWindows-Candidate-Attempt: 3",
         fixture.tag["message"].as_str().unwrap()
     ));
-    fixture.rejected("duplicate Windows candidate tag field");
+    fixture.rejected("Duplicate tag annotation field Windows-Candidate-Attempt");
     let mut fixture = Fixture::new();
     fixture.tag["message"] = json!("Windows-Candidate-Run: 1234");
-    fixture.rejected("missing Windows candidate tag field");
+    fixture.rejected("Missing tag annotation field Windows-Candidate-Attempt");
+}
+
+#[test]
+fn each_annotation_field_reports_missing_duplicate_and_invalid_lines() {
+    let fixture = Fixture::new();
+    let message = fixture.tag["message"].as_str().unwrap();
+    for (key, form, invalid) in [
+        (
+            "Windows-Candidate-Run",
+            "<positive decimal integer without leading zeros>",
+            "0",
+        ),
+        (
+            "Windows-Candidate-Attempt",
+            "<positive decimal integer without leading zeros>",
+            "01",
+        ),
+        (
+            "Windows-Candidate-SHA256",
+            "<64 lowercase hexadecimal digits>",
+            "NOT-A-DIGEST",
+        ),
+    ] {
+        let line = message.lines().find(|line| line.starts_with(key)).unwrap();
+        let without = message.replace(line, "");
+        for (kind, annotation) in [
+            ("Missing", without.clone()),
+            ("Duplicate", format!("{message}\n{line}")),
+            ("Invalid", format!("{without}\n{key}: {invalid}")),
+            ("Invalid", format!("{without}\n{key} {invalid}")),
+        ] {
+            let error = check_annotation(&annotation).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{kind} tag annotation field {key}")),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("Expected `{key}: {form}`")),
+                "{error}"
+            );
+            assert!(
+                error.contains("docs/release-candidates.md#prepare-before-tagging"),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[test]

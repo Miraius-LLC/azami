@@ -75,7 +75,9 @@ explicit path instead of `release <version>` (which can create a tag too early).
    Windows-Candidate-SHA256: <64 lowercase hex digits>
    ```
 
-   Review the annotation before pushing the tag. The Release workflow uses
+   The pre-push check validates the annotation on release commits that
+   include the Windows publication gate. Review the approved values before
+   pushing the tag. The Release workflow uses
    that exact run and attempt to get the Windows ZIP. It checks the annotated
    commit, all four successful jobs in the same attempt, recorded version
    and hashes, and the invocation in the verified provenance before creating
@@ -118,19 +120,19 @@ Do not use `/latest/` URLs or assume an RC image exists.
 
 Preserve the original workflow artifacts, checksums and candidate commit. After
 separate authorization, rerun failed Release jobs using those retained artifacts.
-The publisher resolves the public tag commit, verifies the release's stable
-or RC classification, and compares every already-present asset's API SHA-256
-digest before uploading only missing files. It never uses `--clobber`.
+The RC publisher resolves the public tag commit, verifies prerelease/non-draft
+metadata, and compares every already-present asset's API SHA-256 digest before
+uploading only missing files. It never uses `--clobber`. On a lost response,
+a later approved retry can complete missing uploads or return a verified no-op.
 Missing digest evidence, API failures, changed metadata or changed bytes stop
 publication. Use a new release version for changed content.
 
-A lost create/upload response stops the run. A later approved retry reads release
-state and can complete missing steps or return a verified no-op. A stable draft
-left by a failed upload is published only after every expected asset is verified.
-If retained artifacts expired, compare any rebuilt archives with the published
-bytes before resuming. Uncertain or incomplete channels must remain marked
-partial in the record. Failure to
-check stable latest after uploading also means partial, not a successful release.
+For stable releases, the Release workflow sends all assets to
+`gh release create` after verification. An existing release or draft stops
+creation and requires maintainer review. Do not move a published tag or
+delete and recreate its release. If retained artifacts expired, compare any
+rebuilt archives with the published bytes before deciding how to proceed.
+Record an incomplete or uncertain publication as partial.
 
 ## Promote and recover
 
