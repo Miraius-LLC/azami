@@ -860,11 +860,10 @@ async fn admission_reports_origin_rejection_without_sending_open() {
         child.admission.snapshot().state,
         AdmissionState::OriginMismatch
     );
-    assert!(
-        timeout(Duration::from_millis(20), peer.read_u32())
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        recv::<ToChild>(&mut peer).await.unwrap(),
+        ToChild::DeclineOpen { generation } if generation == "new"
+    ));
 }
 
 #[test]
@@ -1812,10 +1811,43 @@ async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
         child.admission.snapshot().state,
         AdmissionState::RetirementUnsupported
     );
-    assert!(
-        timeout(Duration::from_millis(20), recv::<ToChild>(&mut peer))
-            .await
-            .is_err()
+    assert!(matches!(
+        recv::<ToChild>(&mut peer).await.unwrap(),
+        ToChild::DeclineOpen { generation } if generation == "new-generation"
+    ));
+}
+
+#[tokio::test]
+async fn open_interruption_for_another_generation_is_a_protocol_error() {
+    let fixture = Fixture::new();
+    let (mut child, mut peer) = fixture.child();
+    let activation = fixture.activation();
+    let message = FromChild::Ready {
+        adapter: None,
+        origin: fixture.origin.clone(),
+        node: "test-node".into(),
+        generation: "current".into(),
+        retirement_ready: false,
+    };
+    let (result, ()) = tokio::join!(child.ready(&activation, message, false), async {
+        assert!(matches!(
+            recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::Open { generation } if generation == "current"
+        ));
+        send(
+            &mut peer,
+            &FromChild::OpenInterrupted {
+                generation: "other".into(),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    assert!(matches!(result, Err(Error::Protocol)));
+    assert!(!child.opened && child.identity.is_none());
+    assert_eq!(
+        child.admission.snapshot().state,
+        AdmissionState::ConfirmationFailed
     );
 }
 #[tokio::test]
@@ -2317,5 +2349,212 @@ mod held_receipt_control {
             replied_while_held,
             "the child could not reply to the lookup while the Receipt response was held"
         );
+    }
+}
+
+mod admission_race {
+    use super::*;
+    use axum::{Router, body::Body, http::header, routing::post};
+    use azami_protocol::{
+        WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+        azami::v1::{
+            HandshakeResponse, PeerCompatibility, WorkerConnection, handshake_response::Outcome,
+        },
+    };
+
+    #[tokio::test]
+    async fn reconnects_when_admission_loses_the_open_receiver() {
+        exercise(Fault::BeforeOpen).await;
+    }
+
+    #[tokio::test]
+    async fn reconnects_when_admission_loses_the_open_confirmation() {
+        exercise(Fault::BeforeConfirmation).await;
+    }
+
+    #[tokio::test]
+    async fn child_rejects_open_for_another_generation() {
+        exercise(Fault::WrongGeneration).await;
+    }
+
+    #[derive(Clone, Copy)]
+    enum Fault {
+        BeforeOpen,
+        BeforeConfirmation,
+        WrongGeneration,
+    }
+
+    async fn exercise(fault: Fault) {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(timeout(Duration::from_secs(5), sequence(fault)))
+            .await
+            .expect("managed admission sequence did not finish");
+    }
+
+    async fn publish_ready(
+        client: &Client,
+        ready: &mpsc::Sender<GenerationReady>,
+    ) -> (String, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let worker = client.connect_worker(Default::default()).await.unwrap();
+        let generation = worker.generation().to_owned();
+        let (open, opening) = oneshot::channel();
+        let (opened, confirmation) = oneshot::channel();
+        ready
+            .send(GenerationReady {
+                worker,
+                open,
+                opened: confirmation,
+            })
+            .await
+            .ok()
+            .unwrap();
+        (generation, opening, opened)
+    }
+
+    async fn sequence(fault: Fault) {
+        let generation = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/azami.v1.HandshakeService/Handshake",
+            post(move || {
+                let next = generation.fetch_add(1, Ordering::Relaxed);
+                async move {
+                    let body = connectrpc::codec::encode_proto(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            version: 1,
+                            minimum_supported_version: 1,
+                            capabilities: [
+                                WORKER_CONNECTION_CAPABILITY,
+                                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                            ]
+                            .map(str::to_owned)
+                            .to_vec(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        worker: WorkerConnection {
+                            node_id: "test-node".into(),
+                            generation: format!("fixture-{next}"),
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                    axum::http::Response::builder()
+                        .header(header::CONTENT_TYPE, "application/proto")
+                        .body(Body::from(body))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::new(
+            &origin,
+            2_000,
+            azami_client::Credential::Worker("fixture-token".into()),
+        )
+        .unwrap();
+        let fixture = Fixture::for_origin(&origin);
+        let activation = fixture.activation();
+        let (mut host, stream) = fixture.child();
+        let (ready, readiness) = mpsc::channel(1);
+        let (retirements, _requests) = mpsc::channel(1);
+        let (active, activity) = watch::channel(None);
+        let mut bridge = tokio::task::spawn_local(async move {
+            child_bridge(
+                Link::new(stream),
+                readiness,
+                retirements,
+                origin,
+                None,
+                (
+                    false,
+                    AdapterSource {
+                        endpoint: None,
+                        observations: None,
+                    },
+                ),
+                (
+                    Arc::new(azami_worker::claude::ClaudeHost::new(None)),
+                    &active,
+                ),
+            )
+            .await
+        });
+
+        let mut queued = publish_ready(&client, &ready).await;
+        let after_open = match fault {
+            Fault::BeforeOpen => false,
+            Fault::BeforeConfirmation => true,
+            Fault::WrongGeneration => {
+                let (_, opening, _opened) = queued;
+                assert!(matches!(
+                    host.link.next(Duration::from_secs(2)).await.unwrap(),
+                    FromChild::Ready { .. }
+                ));
+                host.link
+                    .send(&ToChild::Open {
+                        generation: "other-generation".into(),
+                    })
+                    .await
+                    .unwrap();
+                assert!(matches!(bridge.await.unwrap(), Err(Error::Protocol)));
+                assert!(opening.await.is_err());
+                assert!(activity.borrow().is_none());
+                server.abort();
+                return;
+            }
+        };
+
+        // Lose two consecutive generations before allowing any input.
+        for fail_after_open in [after_open, !after_open] {
+            let (generation, opening, opened) = queued;
+            let message = host.link.next(Duration::from_secs(2)).await.unwrap();
+            assert!(
+                matches!(&message, FromChild::Ready { generation: value, .. } if value == &generation)
+            );
+
+            let result = if fail_after_open {
+                let (result, ()) = tokio::join!(host.ready(&activation, message, false), async {
+                    opening.await.unwrap();
+                    drop(opened);
+                });
+                queued = publish_ready(&client, &ready).await;
+                result
+            } else {
+                drop(opening);
+                drop(opened);
+                // The new Ready can already be queued when the old Open arrives.
+                queued = publish_ready(&client, &ready).await;
+                host.ready(&activation, message, false).await
+            };
+            if host.link.incoming.is_closed() {
+                let child_result = (&mut bridge).await.unwrap();
+                panic!(
+                    "delivery child exited after connection loss: parent={result:?}, child={child_result:?}"
+                );
+            }
+            assert_eq!(result.unwrap(), OpenOutcome::Interrupted);
+            assert!(!host.owns_generation(&generation));
+            assert!(host.identity.is_none());
+            assert!(activity.borrow().is_none());
+        }
+
+        let (generation, opening, opened) = queued;
+        let message = host.link.next(Duration::from_secs(2)).await.unwrap();
+        let (result, ()) = tokio::join!(host.ready(&activation, message, false), async {
+            opening.await.unwrap();
+            opened.send(()).unwrap();
+        });
+        assert_eq!(result.unwrap(), OpenOutcome::Opened);
+        assert!(host.owns_generation(&generation));
+        assert_eq!(activity.borrow().as_ref().unwrap().generation(), generation);
+        host.link.send(&ToChild::Stop).await.unwrap();
+        bridge.await.unwrap().unwrap();
+        server.abort();
     }
 }

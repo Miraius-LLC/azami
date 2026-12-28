@@ -61,8 +61,8 @@ const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
-// Version 10 adds forwarded target lookups to the managed link.
-const CHILD_VERSION: u32 = 10;
+// Version 11 lets either side decline an unopened generation.
+const CHILD_VERSION: u32 = 11;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -143,6 +143,9 @@ enum ToChild {
     Open {
         generation: String,
     },
+    DeclineOpen {
+        generation: String,
+    },
     Prepare {
         transition: String,
         generation: String,
@@ -191,6 +194,9 @@ enum FromChild {
         adapter: Option<AdapterReport>,
     },
     Opened {
+        generation: String,
+    },
+    OpenInterrupted {
         generation: String,
     },
     Prepared {
@@ -1036,13 +1042,19 @@ async fn spawn_child(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum OpenOutcome {
+    Opened,
+    Interrupted,
+}
+
 impl DeliveryChild {
     async fn ready(
         &mut self,
         context: &Activation<'_>,
         message: FromChild,
         replacing: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<OpenOutcome, Error> {
         if self.committing.is_some() || *context.stop.borrow() {
             return Err(Error::Refused);
         }
@@ -1057,16 +1069,18 @@ impl DeliveryChild {
         else {
             return Err(Error::Protocol);
         };
+        self.detach(receipts);
         if peer_origin != origin {
             self.admission.record(AdmissionState::OriginMismatch);
+            self.decline_open(generation).await;
             return Err(Error::ChildOriginMismatch);
         }
         if replacing && !retirement_ready {
             self.admission.record(AdmissionState::RetirementUnsupported);
+            self.decline_open(generation).await;
             return Err(Error::ReplacementUnsupported);
         }
         self.admission.record(AdmissionState::ChildReady);
-        self.detach(receipts);
         let identity = ReceiptChild {
             origin: origin.to_owned(),
             node,
@@ -1075,9 +1089,11 @@ impl DeliveryChild {
         };
         if let Err(error) = receipts.attach_with_pid(identity.clone(), self.process.id()) {
             self.admission.record(AdmissionState::ReceiptAccessFailed);
+            self.decline_open(generation).await;
             return Err(error.into());
         }
         self.identity = Some(identity);
+        self.admission.record(AdmissionState::AwaitingConfirmation);
         if let Err(error) = self
             .link
             .send(&ToChild::Open {
@@ -1085,16 +1101,19 @@ impl DeliveryChild {
             })
             .await
         {
+            self.detach(receipts);
             self.admission.record(AdmissionState::OpenNotSent);
             return Err(error);
         }
-        self.admission.record(AdmissionState::AwaitingConfirmation);
         let outcome = timeout(START_BUDGET, async {
             loop {
                 match self.link.incoming.recv().await {
                     Some(FromChild::Opened {
                         generation: verified,
-                    }) if verified == generation => break Ok(()),
+                    }) if verified == generation => break Ok(OpenOutcome::Opened),
+                    Some(FromChild::OpenInterrupted {
+                        generation: interrupted,
+                    }) if interrupted == generation => break Ok(OpenOutcome::Interrupted),
                     // A reply for the retired forwarding epoch can have been
                     // queued ahead of the open acknowledgement.
                     Some(FromChild::Receipt {
@@ -1106,12 +1125,19 @@ impl DeliveryChild {
         })
         .await;
         match outcome {
-            Ok(Ok(())) => {}
+            Ok(Ok(OpenOutcome::Opened)) => {}
+            Ok(Ok(OpenOutcome::Interrupted)) => {
+                self.detach(receipts);
+                self.admission.record(AdmissionState::ChildDisconnected);
+                return Ok(OpenOutcome::Interrupted);
+            }
             Ok(Err(error)) => {
+                self.detach(receipts);
                 self.admission.record(AdmissionState::ConfirmationFailed);
                 return Err(error);
             }
             Err(_) => {
+                self.detach(receipts);
                 self.admission.record(AdmissionState::ConfirmationTimedOut);
                 return Err(Error::Timeout);
             }
@@ -1126,7 +1152,11 @@ impl DeliveryChild {
             status.adapter = self.adapter.clone();
         }
         self.admission.record(AdmissionState::Open);
-        Ok(())
+        Ok(OpenOutcome::Opened)
+    }
+
+    async fn decline_open(&mut self, generation: String) {
+        let _ = self.link.send(&ToChild::DeclineOpen { generation }).await;
     }
 
     fn owns_generation(&self, generation: &str) -> bool {
@@ -1384,7 +1414,8 @@ async fn await_replacement_ready(
         },
     };
     match next.ready(context, message, true).await {
-        Ok(()) => Ok(InstallResult::Activated),
+        Ok(OpenOutcome::Opened) => Ok(InstallResult::Activated),
+        Ok(OpenOutcome::Interrupted) => Ok(InstallResult::ReplacementWaiting),
         Err(Error::ReplacementUnsupported) => Ok(InstallResult::ReplacementUnsupported),
         Err(error) => Err(error),
     }
@@ -2082,12 +2113,13 @@ async fn serve_host(
                         }
                         Some(message @ FromChild::Ready { .. }) if current.committing.is_none() && current.link.writer.is_some() => {
                             match current.ready(activation, message, recovery.is_some()).await {
-                                Ok(()) => {
+                                Ok(OpenOutcome::Opened) => {
                                     if let Some(pending) = recovery.take() {
                                         pending.save(activation.plan, "complete")?;
                                         activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recovery_pending = false;
                                     }
                                 }
+                                Ok(OpenOutcome::Interrupted) => {}
                                 Err(error) => emit(
                                     Priority::Important,
                                     format_args!("Managed Worker delivery admission could not open: {error}"),
@@ -2378,7 +2410,9 @@ async fn child_bridge(
                 Some(progress) => link.send(&FromChild::Admission { progress }).await?,
                 None => progress = None,
             },
-            next = ready.recv(), if receipt.is_none() => {
+            // Keep each Ready paired with its own response even if the next
+            // connection finishes its setup before the previous Open arrives.
+            next = ready.recv(), if receipt.is_none() && pending_open.is_none() => {
                 let Some(GenerationReady { worker: connection, open, opened }) = next else { return Ok(()); };
                 active.send_replace(None);
                 let generation = connection.generation().to_owned();
@@ -2562,13 +2596,23 @@ async fn child_bridge(
                 }
                 Some(ToChild::Open { generation }) => {
                     let Some((connection, open, opened)) = pending_open.take() else { return Err(Error::Protocol); };
-                    if connection.generation() != generation || open.send(()).is_err() {
+                    if connection.generation() != generation {
                         return Err(Error::Protocol);
                     }
-                    timeout(START_BUDGET, opened).await.map_err(|_| Error::Timeout)?.map_err(|_| Error::Protocol)?;
+                    if open.send(()).is_err()
+                        || !timeout(START_BUDGET, opened).await.is_ok_and(|result| result.is_ok())
+                    {
+                        link.send(&FromChild::OpenInterrupted { generation }).await?;
+                        continue;
+                    }
                     link.send(&FromChild::Opened { generation }).await?;
                     active.send_replace(Some(connection.clone()));
                     worker = Some(connection);
+                }
+                Some(ToChild::DeclineOpen { generation }) => {
+                    if !pending_open.take().is_some_and(|(connection, _, _)| connection.generation() == generation) {
+                        return Err(Error::Protocol);
+                    }
                 }
 
             }

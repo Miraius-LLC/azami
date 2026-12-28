@@ -31,6 +31,7 @@
 
 ### Setup and operations
 
+- **Keep delivery running through repeated connection loss.** A managed Worker retries if the connection drops while delivery is opening. Restart an already running managed Worker once after upgrading to this build.
 - On Linux and macOS, Azami creates missing enrollment and configuration directories with owner-only permissions and preserves existing directory permissions.
 - **Set up integrations and manage local services.** Choose a display language, machine name, and agent integrations. Review hook and skill changes while keeping unrelated files and user edits. Check the [running build](docs/operations/server.md#identify-a-running-server-or-worker) when replacing a service. The Windows Worker can start at sign-in without a console on Windows 11 24H2 and later.
 - **Keep the Herdr Picker across Homebrew upgrades.** Run `azami plugin install` to migrate a registration from a versioned keg. Pressing Enter during the first load explains that the Picker is still reading the list.
