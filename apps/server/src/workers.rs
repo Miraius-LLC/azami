@@ -2158,6 +2158,7 @@ impl WorkerService for WorkerTransport {
                 .await
             {
                 Ok(Some((delivery, true))) => {
+                    drop(_admission);
                     self.withdraw_confirmed_direct_offer(&delivery, true).await;
                     tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
                     return Response::ok(RecordDeliveryReceiptResponse {

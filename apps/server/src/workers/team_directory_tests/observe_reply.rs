@@ -15,6 +15,7 @@ use sha2::Sha256;
 use tokio::sync::oneshot;
 
 mod rebind;
+mod receipt;
 
 const PRIMARY: &str = "node";
 const CONTROL: &str = "control-node";
