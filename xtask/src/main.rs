@@ -374,6 +374,11 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::bin/azami",
         "worker_service::status_trial::paired_worker_status_on_an_isolated_launch_agent",
     ),
+    // The Linux socket alias test runs systemd-tmpfiles and does not use a database.
+    (
+        "azami::bin/azami",
+        "managed_codex::tests::tmpfiles_preserves_the_managed_codex_socket_alias",
+    ),
     // The first Task trial needs native Codex and Herdr in the macOS sandbox with SQLite.
     (
         "azami::owned_codex_terminal_round_trip",
