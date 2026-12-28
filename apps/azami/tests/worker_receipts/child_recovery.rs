@@ -2,11 +2,12 @@ use super::{
     CredentialScope, CredentialStore, CredentialTarget, OsKeyring, ServerListeners, managed_worker,
     receipt_database_url, receipt_server_binary, seed_receipt_worker, server_config, stop_server,
 };
+use azami_cli::{Language, service_message};
 use azami_worker::hook_receipts::{Listener, ReceiptStore};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use std::{
     fs,
-    os::unix::fs::{MetadataExt as _, PermissionsExt as _},
+    os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,6 +22,7 @@ use tokio::{
 struct Host {
     _root: tempfile::TempDir,
     receipt: PathBuf,
+    selected: PathBuf,
     stop: oneshot::Sender<()>,
     task: JoinHandle<Result<(), managed_worker::Error>>,
     server: JoinHandle<std::io::Result<()>>,
@@ -57,8 +59,10 @@ impl Host {
             .unwrap();
         azami_config::save_worker_origin(&config.join("azami/worker-origin"), &origin).unwrap();
 
+        let selected = root.join("azami");
+        symlink(receipt_server_binary(), &selected).unwrap();
         let plan = managed_worker::HostPlan {
-            executable: receipt_server_binary().to_owned(),
+            executable: selected.clone(),
             config: None,
             state,
             environment: [
@@ -90,6 +94,7 @@ impl Host {
         Self {
             _root: directory,
             receipt,
+            selected,
             stop,
             task,
             server,
@@ -208,17 +213,22 @@ async fn unexpected_delivery_child_exit_recovers_admission_once() {
     let replacement = process(&after);
     kill_process(replacement, Signal::KILL).unwrap();
     wait_reaped(replacement).await;
-    host.wait_status(
-        "the second child exit did not leave delivery stopped",
-        |status| {
-            !status.delivery_ready
-                && status.delivery_pid.is_none()
-                && status.admission.is_some_and(|admission| {
-                    admission.state.message() == "admission-child-recovery-exhausted"
-                })
-        },
-    )
-    .await;
+    let stopped = host
+        .wait_status(
+            "the second child exit did not leave delivery stopped",
+            |status| {
+                !status.delivery_ready
+                    && status.delivery_pid.is_none()
+                    && status.admission.is_some_and(|admission| {
+                        admission.state == managed_worker::AdmissionState::ChildRecoveryExhausted
+                    })
+            },
+        )
+        .await;
+    let message = stopped.admission.unwrap().state.message();
+    for language in [Language::English, Language::Japanese] {
+        assert!(service_message(language, message).contains("azami worker restart"));
+    }
     assert_eq!(host.inode(), inode);
     host.stop.send(()).unwrap();
     timeout(Duration::from_secs(12), host.task)
@@ -249,6 +259,7 @@ async fn stop_request_prevents_recovery_of_the_exiting_child() {
         stop,
         task,
         server,
+        ..
     } = host;
     stop.send(()).unwrap();
     timeout(Duration::from_secs(5), async {
@@ -277,4 +288,36 @@ async fn stop_request_prevents_recovery_of_the_exiting_child() {
     wait_reaped(child).await;
     assert!(!receipt.exists());
     stop_server(server).await;
+}
+
+#[tokio::test]
+async fn unexpected_exit_does_not_start_a_changed_executable() {
+    let host = Host::start().await;
+    let running = host
+        .wait_status("initial delivery admission did not open", |status| {
+            status.delivery_ready
+        })
+        .await;
+    let different_image = host.selected.with_file_name("different");
+    fs::write(&different_image, "a different selected executable").unwrap();
+    fs::rename(different_image, &host.selected).unwrap();
+
+    let child = process(&running);
+    kill_process(child, Signal::KILL).unwrap();
+    wait_reaped(child).await;
+    host.wait_status("a changed image did not leave delivery stopped", |status| {
+        !status.delivery_ready
+            && status.delivery_pid.is_none()
+            && status.admission.is_some_and(|admission| {
+                admission.state == managed_worker::AdmissionState::ChildRecoveryFailed
+            })
+    })
+    .await;
+    host.stop.send(()).unwrap();
+    timeout(Duration::from_secs(12), host.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    stop_server(host.server).await;
 }

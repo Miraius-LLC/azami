@@ -148,6 +148,12 @@ impl ReceiptHost {
         })
     }
 
+    /// The selected Node remains known after its delivery child detaches.
+    pub fn selected_node(&self) -> Option<String> {
+        let queue = self.queue.lock().expect("receipt host queue");
+        queue.store.scope().1.map(str::to_owned)
+    }
+
     /// Set the forwarding identity after the local control boundary verifies it.
     ///
     /// # Errors

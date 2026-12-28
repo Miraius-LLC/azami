@@ -838,6 +838,8 @@ cli-service-admission-confirmation-timeout = Worker が期限内に配送開始�
 cli-service-admission-confirmation-failed = Worker から配送開始の有効な確認を受け取れなかったため、配送を一時停止しています。下の Worker ログを確認してください。
 cli-service-admission-open = Worker は配送できる状態です。
 cli-service-admission-child-disconnected = サービスと Worker の配送プロセスとの接続が切れたため、配送を一時停止しています。下の Worker ログを確認してください。
+cli-service-admission-child-recovery-failed = Worker の配送プロセスを自動で立て直せなかったため、配送を停止しています。Worker ログを確認し、azami worker restart を実行してください。
+cli-service-admission-child-recovery-exhausted = Worker の配送プロセスが一度の自動復旧の後に再び終了したため、配送を停止しています。azami worker restart を実行してください。
 cli-service-admission-activation-pending = 新しい Worker への切り替えを確認するまで配送を一時停止しています。
 cli-service-admission-stopping = Worker サービスの停止処理中は配送を一時停止します。
 

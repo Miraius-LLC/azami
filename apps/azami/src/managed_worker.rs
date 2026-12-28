@@ -110,6 +110,10 @@ pub(crate) enum Error {
     },
     #[error("delivery child reported a different server origin")]
     ChildOriginMismatch,
+    #[error("delivery child reported a different Node")]
+    ChildNodeMismatch,
+    #[error("the host has no verified Node for delivery child recovery")]
+    RecoveryNodeUnknown,
     #[error("the retired Worker's replacement is waiting for readiness confirmation")]
     ReplacementWaiting,
     #[error("the retired Worker's replacement could not negotiate safe retirement support")]
@@ -312,6 +316,8 @@ pub(crate) enum AdmissionState {
     ConfirmationFailed,
     Open,
     ChildDisconnected,
+    ChildRecoveryFailed,
+    ChildRecoveryExhausted,
     ActivationPending,
     Stopping,
 }
@@ -336,6 +342,8 @@ impl AdmissionState {
             Self::ConfirmationFailed => "admission-confirmation-failed",
             Self::Open => "admission-open",
             Self::ChildDisconnected => "admission-child-disconnected",
+            Self::ChildRecoveryFailed => "admission-child-recovery-failed",
+            Self::ChildRecoveryExhausted => "admission-child-recovery-exhausted",
             Self::ActivationPending => "admission-activation-pending",
             Self::Stopping => "admission-stopping",
         }
@@ -857,6 +865,7 @@ struct DeliveryChild {
     _image: tempfile::TempDir,
     link: Link<FromChild>,
     identity: Option<ReceiptChild>,
+    recovery_node: Option<String>,
     adapter: Option<AdapterReport>,
     adapter_observation: AdapterObservation,
     build: String,
@@ -1033,6 +1042,7 @@ async fn spawn_child(
             Arc::clone(&adapter_observation),
         ),
         identity: None,
+        recovery_node: None,
         adapter: None,
         adapter_observation,
         build,
@@ -1079,9 +1089,21 @@ impl DeliveryChild {
         };
         self.detach(receipts);
         if peer_origin != origin {
-            self.admission.record(AdmissionState::OriginMismatch);
-            self.decline_open(generation).await;
+            if self.recovery_node.is_some() {
+                self.reject_open(receipts);
+            } else {
+                self.admission.record(AdmissionState::OriginMismatch);
+                self.decline_open(generation).await;
+            }
             return Err(Error::ChildOriginMismatch);
+        }
+        if self
+            .recovery_node
+            .as_ref()
+            .is_some_and(|expected| expected != &node)
+        {
+            self.reject_open(receipts);
+            return Err(Error::ChildNodeMismatch);
         }
         if replacing && !retirement_ready {
             self.admission.record(AdmissionState::RetirementUnsupported);
@@ -1397,6 +1419,35 @@ async fn replace_child(
     }
     context.complete_recovery(recovery)?;
     Ok(InstallResult::Activated)
+}
+
+async fn recover_exited_child(
+    fingerprint: &str,
+    context: &Activation<'_>,
+    requests: &mpsc::Receiver<(Install, UnixStream)>,
+) -> Result<Option<DeliveryChild>, Error> {
+    let node = context
+        .receipts
+        .selected_node()
+        .ok_or(Error::RecoveryNodeUnknown)?;
+    let plan = context.plan;
+    let image = tokio::select! {
+        biased;
+        () = stopping(&context.stop) => return Ok(None),
+        image = pin_image(plan, fingerprint) => image?,
+    };
+    // An installer request queued during image verification takes precedence.
+    if *context.stop.borrow() || !requests.is_empty() {
+        return Ok(None);
+    }
+    if image.selected_image.is_none() || image.selected_image != ImageStamp::read(&plan.executable)
+    {
+        return Err(Error::TargetChanged);
+    }
+    // The receive loop handles Ready and Open for this child just as it does at startup.
+    let mut next = spawn_child(plan, context.child_socket, fingerprint, image, false).await?;
+    next.recovery_node = Some(node);
+    Ok(Some(next))
 }
 
 async fn await_replacement_ready(
@@ -2113,6 +2164,7 @@ async fn serve_host(
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let mut recovery = None;
+    let mut child_recovery_attempted = false;
     let mut reconnect_attempt = 0_u64;
     if let Some(child) = child.as_ref() {
         activation
@@ -2194,10 +2246,35 @@ async fn serve_host(
                         Some(_) => {}
                         None => {
                             current.disconnect(activation.receipts);
-                            // No replacement authority follows an unexpected child exit.
-                            if current.process.try_wait()?.is_some() && current.committing.is_none() {
+                            if let Some(exit) = current.process.try_wait()? && current.committing.is_none() {
+                                let previous = child.take().ok_or(Error::Protocol)?;
                                 activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delivery = None;
-                                *child = None;
+                                if recovery.is_some() || *activation.stop.borrow() || !requests.is_empty() {
+                                    continue;
+                                }
+                                if child_recovery_attempted {
+                                    previous.admission.record(AdmissionState::ChildRecoveryExhausted);
+                                    emit(Priority::Important, format_args!(
+                                        "Managed Worker delivery child exited ({exit}); automatic recovery was already attempted. Run azami worker restart."
+                                    ));
+                                    continue;
+                                }
+                                child_recovery_attempted = true;
+                                emit(Priority::Important, format_args!(
+                                    "Managed Worker delivery child exited ({exit}); attempting recovery once."
+                                ));
+                                match recover_exited_child(&previous.fingerprint, activation, requests).await {
+                                    Ok(Some(next)) => {
+                                        activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).attach(child.insert(next));
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        previous.admission.record(AdmissionState::ChildRecoveryFailed);
+                                        emit(Priority::Important, format_args!(
+                                            "Managed Worker delivery child recovery failed: {error}. Run azami worker restart."
+                                        ));
+                                    }
+                                }
                             } else {
                                 tokio::time::sleep(Duration::from_millis(50)).await;
                             }

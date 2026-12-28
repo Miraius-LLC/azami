@@ -97,9 +97,17 @@ When the service supports switching the Worker without a full restart, it
 keeps the receipt socket open, pauses new deliveries, and lets the old
 Worker finish. The server must confirm that any pending sends can safely
 be offered again. The replacement forwards Receipts saved during the
-switch, which can finish even if the installer disconnects. An unexpected
-Worker exit does not start another copy. When available, status shows
-separate PIDs for the service supervisor and the Worker handling delivery.
+switch, which can finish even if the installer disconnects. When available,
+status shows separate PIDs for the service supervisor and the Worker handling
+delivery.
+
+On macOS and Linux, if the delivery child exits unexpectedly, the live
+supervisor waits for the operating system to confirm and reap it. The
+supervisor attempts recovery once with the same verified executable and Node,
+while keeping saved Receipts. A stop, restart, or replacement takes precedence.
+Recovery never repeats admitted or uncertain input. If recovery fails or the
+child exits again, check `azami node show` and the Worker logs, then run
+`azami worker restart`.
 
 An older single-process registration needs an explicit `azami worker restart`
 once the matching components are staged. This restart stops the receipt listener.

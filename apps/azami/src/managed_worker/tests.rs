@@ -1119,6 +1119,7 @@ impl Fixture {
                 link: host_child_link(local, admission.clone(), reconnects, adapter_observation),
                 instance: identity.instance.clone(),
                 identity: Some(identity),
+                recovery_node: None,
                 opened: true,
                 opening: false,
                 deferred_ready: None,
@@ -3027,6 +3028,30 @@ impl DeliveryChild {
         let reply = self.link.next(START_BUDGET).await?;
         self.finish_open(context, reply)
     }
+}
+
+#[tokio::test]
+async fn recovered_child_cannot_change_the_receipt_queue_node() {
+    let fixture = Fixture::new();
+    let (mut child, _peer) = fixture.child();
+    child.recovery_node = Some("test-node".into());
+    let ready = FromChild::Ready {
+        origin: fixture.origin.clone(),
+        node: "different-node".into(),
+        generation: "different-generation".into(),
+        retirement_ready: true,
+        adapter: None,
+    };
+    assert!(matches!(
+        child.begin_open(&fixture.activation(), ready, false).await,
+        Err(Error::ChildNodeMismatch)
+    ));
+    assert!(!child.opening);
+    assert!(child.identity.is_none());
+    assert_eq!(
+        fixture.receipts.selected_node().as_deref(),
+        Some("test-node")
+    );
 }
 
 fn late_open_ready(fixture: &Fixture) -> FromChild {

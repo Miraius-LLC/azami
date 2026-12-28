@@ -88,7 +88,11 @@ for migration and readiness checks.
   previous generation can no longer obtain input admission for the
   replaced offer. [Recovery](../../openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
   bounds the wait between offers. Uncertain input stays unconfirmed until
-  evidence or explicit Operator reconciliation resolves it.
+  evidence or explicit Operator reconciliation resolves it. A live managed
+  Worker host can recover its delivery child once after the OS confirms and
+  reaps the old process. The next child uses a verified executable and the
+  same Node, then opens a fresh connection generation. The child's exit
+  provides no non-submission evidence.
 - **Deferred Delivery recovery.** A deferred Delivery remains terminal. The
   server can register a linked successor for the same Task and original Message
   only after durable non-submission evidence and a fresh native readiness check.

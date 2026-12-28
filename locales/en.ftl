@@ -838,6 +838,8 @@ cli-service-admission-confirmation-timeout = The Worker did not confirm delivery
 cli-service-admission-confirmation-failed = The Worker returned an invalid confirmation of delivery readiness. Delivery remains paused. Check the Worker logs below.
 cli-service-admission-open = The Worker is ready to deliver messages.
 cli-service-admission-child-disconnected = Delivery is paused because the service lost its connection to the Worker process. Check the Worker logs below.
+cli-service-admission-child-recovery-failed = Delivery is stopped because automatic recovery of the Worker delivery process failed. Check the Worker logs and run azami worker restart.
+cli-service-admission-child-recovery-exhausted = Delivery is stopped because the Worker delivery process exited again after its one automatic recovery attempt. Run azami worker restart.
 cli-service-admission-activation-pending = Delivery is paused while the service verifies the switch to the replacement Worker.
 cli-service-admission-stopping = Delivery is paused while the Worker service stops.
 
