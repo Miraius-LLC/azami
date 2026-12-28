@@ -1999,18 +1999,26 @@ impl WorkerConnections {
             } else {
                 &ended.session_id == binding || from_native && same_claude(&ended.session_id)
             };
-            let unique = !view.panes().any(|candidate| {
-                let old = &candidate.observation;
-                let window = old.window_id.as_ref();
-                let unreadable_source = !old.can_seat_or_deliver()
-                    && (window == Some(&ended.window_id)
-                        || window.is_none() && old.pane_id == ended.pane_id);
-                candidate.observation.pane_id != destination.pane_id
-                    && candidate.observation.session.as_ref().is_some_and(|seen| {
-                        &seen.session_id == binding || same_claude(&seen.session_id)
-                    })
-                    || unreadable_source
-            });
+            let native_pair = alias.is_none()
+                && from_native
+                && to_native
+                && pane.observation.target_kind
+                    == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal;
+            let unique = (native_pair && &ended.session_id != binding)
+                || !view.panes().any(|candidate| {
+                    let old = &candidate.observation;
+                    let window = old.window_id.as_ref();
+                    let unreadable_source = !native_pair
+                        && !old.can_seat_or_deliver()
+                        && (window == Some(&ended.window_id)
+                            || window.is_none() && old.pane_id == ended.pane_id);
+                    candidate.observation.pane_id != destination.pane_id
+                        && candidate.observation.session.as_ref().is_some_and(|seen| {
+                            &seen.session_id == binding
+                                || !native_pair && same_claude(&seen.session_id)
+                        })
+                        || unreadable_source
+                });
             (session.window_rebind_verified
                 && ended.pane_id != destination.pane_id
                 && pane

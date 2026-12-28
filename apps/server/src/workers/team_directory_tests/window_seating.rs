@@ -354,6 +354,46 @@ fn second(verified: bool) -> ObservedPane {
 }
 
 #[tokio::test]
+async fn sqlite_native_follow_uses_worker_proof_while_the_old_window_is_unreadable() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        let mut unreadable = original();
+        unreadable.session = Default::default();
+        let destination = reopened(true, true);
+        test.view(2, vec![unreadable, destination.clone()]).await;
+        let before_update = test.placement().await;
+        let source = pane(FOLLOW_OLD, 49, "other-conversation", true, false);
+        test.view(3, vec![source, destination]).await;
+        let after_update = test.placement().await;
+        test.fixture
+            .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+            .body(
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: "first".into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let after_heartbeat = test.placement().await;
+
+        assert_eq!(
+            after_update.0, FOLLOW_NEW,
+            "placement after unreadable source: {}; after source update: {}; after heartbeat: {}",
+            before_update.0, after_update.0, after_heartbeat.0,
+        );
+        assert_ne!(after_update.1, test.original.1);
+        assert_eq!(before_update, after_update);
+        assert_eq!(after_heartbeat, after_update);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_window_follow_waits_when_the_old_source_may_be_alive() {
     follow_fixture(async |test| {
         test.view(1, vec![original(), reopened(true, false)]).await;
@@ -830,6 +870,9 @@ async fn exercise_observed_conversation(invalid_alias: InvalidAlias) {
                 .unwrap()
                 .ended_predecessor = Some(ended.clone()).into();
             conflicting.push(original[3].clone());
+            let native = conflicting[0].session.as_option_mut().unwrap();
+            native.window_rebind_verified = false;
+            native.ended_predecessor = Default::default();
             conflicting.push(observation(
                 "duplicate-plain".into(),
                 "claude:tty:70:300:plain-a",
