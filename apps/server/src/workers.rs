@@ -1041,7 +1041,7 @@ impl WorkerService for WorkerTransport {
                 .is_some_and(|windows| {
                     windows.values().any(|window| {
                         window.window_id.is_some()
-                            && window.session.is_none()
+                            && !window.has_session
                             && window.target_kind
                                 == azami_protocol::azami::v1::ObservedTargetKind::Adapter
                     })

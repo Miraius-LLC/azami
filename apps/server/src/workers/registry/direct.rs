@@ -88,6 +88,7 @@ pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) target_kind: azami_protocol::azami::v1::ObservedTargetKind,
     pub(in crate::workers) window_id: Option<String>,
     pub(in crate::workers) session: Option<String>,
+    pub(in crate::workers) has_session: bool,
     pub(in crate::workers) native_claude: bool,
     pub(in crate::workers) owned_message_revision: Option<String>,
     foreground_launch: Option<String>,
@@ -211,6 +212,8 @@ impl WorkerConnections {
                             target_kind: observation.target_kind,
                             window_id: observation.window_id.clone(),
                             session: session_id,
+                            has_session: observation.session.is_some()
+                                || observation.owned_launch.is_some(),
                             owned_message_revision,
                             native_claude: session.is_some_and(|session| {
                                 session.agent_runtime_id.as_deref() == Some("claude-code")

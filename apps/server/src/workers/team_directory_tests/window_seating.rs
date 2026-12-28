@@ -157,6 +157,15 @@ async fn postgres_withdrawn_unattached_window_does_not_receive_first_input() {
 }
 
 #[tokio::test]
+async fn sqlite_continuity_only_window_does_not_reserve_first_input() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(database.url(), Arrival::HeldFirstInput).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
 async fn sqlite_snapshot_timeout_withdraws_unattached_window_before_delivery() {
     let fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -545,7 +554,7 @@ async fn check_remote_coordinator_cannot_seat_snapshot_timeout_rows(provider: &s
             .unwrap()
             .unwrap();
         assert_eq!(offer.delivery_id, delivery_id);
-        assert_eq!(offer.expected_session_id, existing);
+        assert_eq!(offer.expected_session_id, existing.as_str());
         assert_eq!(offer.message.body, body);
         fixture
             .rpc(
@@ -4359,6 +4368,7 @@ enum Arrival {
     Immediate,
     WithdrawnFirstInput { message_first: bool },
     SnapshotTimeout,
+    HeldFirstInput,
     FirstInputDisconnected,
     FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
@@ -4391,6 +4401,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                         | Arrival::FirstInputReformed { .. }
                         | Arrival::WithdrawnFirstInput { .. }
                         | Arrival::SnapshotTimeout
+                        | Arrival::HeldFirstInput
                 ) {
                     capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
                 }
@@ -4911,6 +4922,18 @@ async fn exercise(url: &str, arrival: Arrival) {
                     stale_pass = Some(resume);
                 }
             }
+            if arrival == Arrival::HeldFirstInput {
+                let mut held = pane("reader", "w-reader", Some("held-codex"));
+                held.window_seatable = false;
+                held.session = ObservedSession {
+                    session_id: "held-codex".into(),
+                    continuity_only: true,
+                    agent_runtime_id: Some("codex".into()),
+                    ..Default::default()
+                }
+                .into();
+                observe(6, Observation::PaneUpdated(Box::new(held))).await;
+            }
             if arrival == Arrival::SnapshotTimeout {
                 observe(6, Observation::PaneRemovedId("reader".into())).await;
             }
@@ -4949,6 +4972,47 @@ async fn exercise(url: &str, arrival: Arrival) {
                 task.delivery_deferral_reason.as_known(),
                 Some(WireDeferralReason::AwaitingFirstTurn)
             );
+            if arrival == Arrival::HeldFirstInput {
+                use std::sync::atomic::Ordering;
+                let message = waiting_message(fixture, &run, &original_reader).await;
+                let dispatch = &fixture.transport.direct_dispatch;
+                for _ in 0..120 {
+                    fixture
+                        .transport
+                        .push_direct_node("node", Some("reader"))
+                        .await;
+                }
+                assert_eq!(
+                    dispatch.first_input_reservations.load(Ordering::Relaxed),
+                    0,
+                    "dispatch reserved FirstInput for a continuity-only window"
+                );
+                assert!(subscription.next().now_or_never().is_none());
+
+                let mut panes = fresh();
+                panes[1] = pane("reader", "w-reader", Some("held-codex"));
+                observe(7, snapshot(panes)).await;
+                let mut pending = std::collections::HashSet::from([
+                    "delivery:waiting-task".to_owned(),
+                    format!("delivery:{message}"),
+                ]);
+                while !pending.is_empty() {
+                    let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(offer.expected_session_id, "held-codex");
+                    assert_ne!(offer.action.as_known(), Some(DeliveryAction::FirstInput));
+                    assert!(pending.remove(&offer.delivery_id));
+                }
+                fixture
+                    .transport
+                    .push_direct_node("node", Some("reader"))
+                    .await;
+                assert!(subscription.next().now_or_never().is_none());
+                return;
+            }
             if matches!(arrival, Arrival::WithdrawnFirstInput { .. }) {
                 if let Some(resume) = stale_pass {
                     finish_stale_pass(resume, &mut subscription).await;

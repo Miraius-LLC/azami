@@ -629,6 +629,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) node_dispatches: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
+    pub(super) first_input_reservations: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) before_recipient_seat_read: Mutex<Option<WaitingDirectRead>>,
@@ -1246,7 +1248,7 @@ impl DirectDispatcher {
         if self.connections.supports_first_input(node, generation) {
             for (&window, candidate) in &windows_by_id {
                 if let Some((target, observation)) = *candidate
-                    && observation.session.is_none()
+                    && !observation.has_session
                     && observation.target_kind
                         == azami_protocol::azami::v1::ObservedTargetKind::Adapter
                     && pane.is_none_or(|pane| pane == target)
@@ -1559,6 +1561,10 @@ impl DirectDispatcher {
         let Some(first) = self.storage.claim_first_input(node, pane, window).await? else {
             return Ok(());
         };
+        #[cfg(test)]
+        self.state
+            .first_input_reservations
+            .fetch_add(1, Ordering::Relaxed);
         let operator_sender = first.source_team.is_empty() && first.task.is_none();
         let purpose = if first.task.is_some() {
             DeliveryPurpose::Work
