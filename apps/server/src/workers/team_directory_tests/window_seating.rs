@@ -802,6 +802,26 @@ async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
 }
 
 #[tokio::test]
+async fn sqlite_first_input_reservation_blocks_task_recovery() {
+    for settlement in FirstInputSettlement::CASES {
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        exercise(database.url(), Arrival::FirstInputRecovery(settlement)).await;
+        database.close().unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_first_input_reservation_blocks_task_recovery() {
+    for settlement in FirstInputSettlement::CASES {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        exercise(database.url(), Arrival::FirstInputRecovery(settlement)).await;
+    }
+}
+
+#[tokio::test]
 async fn sqlite_first_input_reformed_team_gets_new_work() {
     for confirmed in [true, false] {
         let fixture = azami_storage::test_fixtures::SqliteFixture::new()
@@ -4576,6 +4596,17 @@ enum FirstInputChange {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstInputSettlement {
+    Receipt,
+    Rejected,
+    MovedAfterLostRejection,
+}
+
+impl FirstInputSettlement {
+    const CASES: [Self; 3] = [Self::Receipt, Self::Rejected, Self::MovedAfterLostRejection];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Arrival {
     Immediate,
     WithdrawnFirstInput { message_first: bool },
@@ -4583,6 +4614,7 @@ enum Arrival {
     HeldFirstInput,
     AfterFirstInputClaim(bool, FirstInputChange),
     FirstInputDisconnected,
+    FirstInputRecovery(FirstInputSettlement),
     FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
     ReplacedBeforeCommit,
@@ -4611,6 +4643,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 if matches!(
                     arrival,
                     Arrival::FirstInputDisconnected
+                        | Arrival::FirstInputRecovery(_)
                         | Arrival::FirstInputReformed { .. }
                         | Arrival::WithdrawnFirstInput { .. }
                         | Arrival::SnapshotTimeout
@@ -4618,6 +4651,9 @@ async fn exercise(url: &str, arrival: Arrival) {
                         | Arrival::AfterFirstInputClaim(..)
                 ) {
                     capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
+                }
+                if matches!(arrival, Arrival::FirstInputRecovery(_)) {
+                    capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
                 }
                 connections.connect_generation(
                     "node",
@@ -5366,6 +5402,211 @@ async fn exercise(url: &str, arrival: Arrival) {
                 let (_, gate) = connections.direct_gate("node").unwrap();
                 let _finished = gate.lock().await;
                 assert!(subscription.next().now_or_never().is_none());
+                return;
+            }
+            if let Arrival::FirstInputRecovery(settlement) = arrival {
+                use azami_protocol::azami::v1::{
+                    DeliveryRecoveryOutcome, ReportDeliveryRecoveryRequest,
+                };
+
+                let first = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+                    .await
+                    .expect("the first Task offer")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(first.action.as_known(), Some(DeliveryAction::FirstInput));
+                assert_eq!(first.delivery_id, "delivery:waiting-task");
+                let session = "first-conversation";
+                observe(
+                    6,
+                    Observation::PaneUpdated(Box::new(pane("reader", "w-reader", Some(session)))),
+                )
+                .await;
+                let attached = read().await;
+                assert_eq!(
+                    attached.seat_binding(&original_reader).unwrap().session_id,
+                    session
+                );
+                let delivery = DeliveryId(first.delivery_id.clone());
+                assert!(attached.delivery_receipts(&delivery).is_empty());
+                assert!(subscription.next().now_or_never().is_none());
+
+                let mut recovery = connections.recover_deliveries(
+                    Arc::clone(store),
+                    Arc::clone(lifecycle),
+                    "node".into(),
+                    "fresh".into(),
+                    (fixture.origin.clone(), digest("directory-worker")),
+                    Duration::from_secs(5),
+                );
+                let next_offer = async |stream: &mut ServiceStream<Delivery>| {
+                    tokio::time::timeout(Duration::from_secs(5), stream.next())
+                        .await
+                        .expect("the Worker offer")
+                        .unwrap()
+                        .unwrap()
+                };
+                let ready = async |check: Delivery| {
+                    fixture
+                        .rpc("WorkerService/ReportDeliveryRecovery", "directory-worker")
+                        .body(
+                            encode_proto(&ReportDeliveryRecoveryRequest {
+                                delivery_id: check.delivery_id,
+                                connection_generation: "fresh".into(),
+                                check_id: check.recovery_check_id,
+                                outcome: DeliveryRecoveryOutcome::Ready.into(),
+                                ..Default::default()
+                            })
+                            .unwrap(),
+                        )
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                };
+                let check = next_offer(&mut recovery).await;
+                assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+                assert_eq!(check.delivery_id, first.delivery_id);
+                ready(check).await;
+                if let Ok(Some(offer)) =
+                    tokio::time::timeout(Duration::from_millis(100), recovery.next()).await
+                {
+                    let offer = offer.unwrap();
+                    assert_eq!(offer.action.as_known(), Some(DeliveryAction::HandOff));
+                    assert_eq!(offer.assignment_id, first.assignment_id);
+                    assert_ne!(offer.delivery_id, first.delivery_id);
+                    assert_eq!(
+                        read().await.delivery_successor(&delivery),
+                        Some(&DeliveryId(offer.delivery_id.clone())),
+                    );
+                    panic!(
+                        "recovery offered the reserved Task again as {}",
+                        offer.delivery_id
+                    );
+                }
+                let after_ready = read().await;
+                assert!(after_ready.delivery_successor(&delivery).is_none());
+                assert_eq!(after_ready.delivery_recovery_outcome(&delivery), None);
+                match settlement {
+                    FirstInputSettlement::Receipt => {
+                        let reference = digest(&first.short_reference);
+                        assert_eq!(
+                            store
+                                .record_direct_start(
+                                    &reference,
+                                    "node",
+                                    session,
+                                    (&fixture.origin, &digest("directory-worker")),
+                                    |_| Some(session.to_owned()),
+                                )
+                                .await
+                                .unwrap(),
+                            Some((first.delivery_id.clone(), true))
+                        );
+                        let started = read().await;
+                        let [receipt] = started.delivery_receipts(&delivery) else {
+                            panic!("the original Delivery must have one receipt");
+                        };
+                        assert_eq!(
+                            receipt.stage,
+                            azami_formation::DeliveryReceiptStage::TurnStarted
+                        );
+                        assert!(started.delivery_successor(&delivery).is_none());
+                    }
+                    FirstInputSettlement::Rejected => {
+                        use azami_protocol::azami::v1::{
+                            DirectDeliveryOutcome, DirectDeliveryRoute,
+                            ReportDirectDeliveryOutcomeRequest,
+                        };
+                        fixture
+                            .rpc(
+                                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                                "directory-worker",
+                            )
+                            .body(
+                                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                                    delivery_id: first.delivery_id.clone(),
+                                    connection_generation: "fresh".into(),
+                                    window_id: first.window_id.clone(),
+                                    direct_offer_reference: first.direct_offer_reference.clone(),
+                                    outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                                    route: DirectDeliveryRoute::FirstInput.into(),
+                                    ..Default::default()
+                                })
+                                .unwrap(),
+                            )
+                            .send()
+                            .await
+                            .unwrap()
+                            .error_for_status()
+                            .unwrap();
+                        let offer = next_offer(&mut subscription).await;
+                        assert_eq!(offer.action.as_known(), Some(DeliveryAction::HandOff));
+                        assert_eq!(offer.delivery_id, first.delivery_id);
+                        assert_eq!(offer.expected_session_id, session);
+                    }
+                    FirstInputSettlement::MovedAfterLostRejection => {
+                        use azami_protocol::azami::v1::RebindMember;
+                        observe(7, Observation::PaneRemovedId("reader".into())).await;
+                        let target = "replacement-reader";
+                        let replacement = "replacement-conversation";
+                        observe(
+                            8,
+                            Observation::PaneUpdated(Box::new(pane(
+                                target,
+                                "replacement-window",
+                                Some(replacement),
+                            ))),
+                        )
+                        .await;
+                        let command = "move-after-lost-first-input-rejection";
+                        write_for_window(
+                            fixture,
+                            &run,
+                            ("lead", "lead-session"),
+                            Intent::MemberRebind {
+                                member: &original_reader.0,
+                                target,
+                            },
+                            Some(&original_reader.0),
+                            command,
+                            RebindMember {
+                                team_id: run.0.clone(),
+                                member_id: original_reader.0.clone(),
+                                target: target.into(),
+                                command_id: command.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                        )
+                        .await
+                        .error_for_status()
+                        .unwrap();
+                        let withdrawn = next_offer(&mut subscription).await;
+                        assert_eq!(
+                            withdrawn.action.as_known(),
+                            Some(DeliveryAction::WithdrawDirect)
+                        );
+                        assert_eq!(withdrawn.delivery_id, first.delivery_id);
+                        let rebound = read().await.delivery_successor(&delivery).unwrap().clone();
+                        let check = next_offer(&mut recovery).await;
+                        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+                        assert_eq!(check.delivery_id, rebound.0);
+                        ready(check).await;
+                        let offer = next_offer(&mut recovery).await;
+                        assert_eq!(offer.action.as_known(), Some(DeliveryAction::HandOff));
+                        assert_eq!(offer.delivery_id, rebound.0);
+                        assert_eq!(offer.assignment_id, first.assignment_id);
+                        assert_eq!(offer.expected_session_id, replacement);
+                    }
+                }
+                assert!(subscription.next().now_or_never().is_none());
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), recovery.next())
+                        .await
+                        .is_err()
+                );
                 return;
             }
             if arrival == Arrival::FirstInputDisconnected {

@@ -378,6 +378,13 @@ impl Storage {
                 FENCED_OFFER_VERSION,
             )
             .await?;
+            // A first input may have reached the window before its receipt arrives.
+            if super::messages::direct::first_input::reserved(&mut tx, &candidate.delivery)
+                .await
+                .map_err(|_| LedgerError::Read)?
+            {
+                return Ok((None, None));
+            }
             let mut projection = load_reoffer_run(&mut tx, &candidate.run).await?;
             // A response retry must not redispatch a committed successor. The
             // existing fenced recovery path owns an offer lost after commit.
