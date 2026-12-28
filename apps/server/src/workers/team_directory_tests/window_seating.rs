@@ -738,6 +738,39 @@ async fn retained_claude_and_owned_codex_can_prepare_member_commands() {
 }
 
 #[tokio::test]
+async fn sqlite_first_input_rechecks_attachment_after_claim() {
+    for (message_first, change) in [
+        (false, FirstInputChange::Attached),
+        (true, FirstInputChange::Attached),
+        (false, FirstInputChange::Withdrawn),
+        (false, FirstInputChange::ContinuityOnly),
+    ] {
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        exercise(
+            database.url(),
+            Arrival::AfterFirstInputClaim(message_first, change),
+        )
+        .await;
+        database.close().unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_first_input_rechecks_attachment_after_claim() {
+    for message_first in [false, true] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        exercise(
+            database.url(),
+            Arrival::AfterFirstInputClaim(message_first, FirstInputChange::Attached),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
@@ -4511,11 +4544,19 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstInputChange {
+    Attached,
+    Withdrawn,
+    ContinuityOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Arrival {
     Immediate,
     WithdrawnFirstInput { message_first: bool },
     SnapshotTimeout,
     HeldFirstInput,
+    AfterFirstInputClaim(bool, FirstInputChange),
     FirstInputDisconnected,
     FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
@@ -4549,12 +4590,14 @@ async fn exercise(url: &str, arrival: Arrival) {
                         | Arrival::WithdrawnFirstInput { .. }
                         | Arrival::SnapshotTimeout
                         | Arrival::HeldFirstInput
+                        | Arrival::AfterFirstInputClaim(..)
                 ) {
                     capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
                 }
-                connections.connect(
+                connections.connect_generation(
                     "node",
                     generation,
+                    Some((fixture.origin.clone(), digest("directory-worker"))),
                     WorkerResources::default(),
                     capabilities.into_iter().map(str::to_owned).collect(),
                 );
@@ -5043,6 +5086,20 @@ async fn exercise(url: &str, arrival: Arrival) {
                 };
             let mut stale_pass = None;
             let mut early_message = None;
+            let mut first_input_claim = None;
+            if let Arrival::AfterFirstInputClaim(message_first, _) = arrival {
+                let (ready, claimed) = tokio::sync::oneshot::channel();
+                *fixture
+                    .transport
+                    .direct_dispatch
+                    .after_first_input_claim
+                    .lock()
+                    .unwrap() = Some(ready);
+                if message_first {
+                    early_message = Some(waiting_message(fixture, &run, &original_reader).await);
+                }
+                first_input_claim = Some(claimed);
+            }
             if let Arrival::WithdrawnFirstInput { message_first } = arrival {
                 let (reached, mut waiting) = tokio::sync::oneshot::channel();
                 *fixture
@@ -5161,6 +5218,78 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .push_direct_node("node", Some("reader"))
                     .await;
                 assert!(subscription.next().now_or_never().is_none());
+                return;
+            }
+            if let Arrival::AfterFirstInputClaim(message_first, change) = arrival {
+                let resume =
+                    tokio::time::timeout(Duration::from_secs(2), first_input_claim.unwrap())
+                        .await
+                        .expect("first input must be claimed")
+                        .unwrap();
+                let message = match early_message {
+                    Some(message) => message,
+                    None => waiting_message(fixture, &run, &original_reader).await,
+                };
+                let session = "attached-after-claim";
+                let report = if change == FirstInputChange::Withdrawn {
+                    Observation::PaneRemovedId("reader".into())
+                } else {
+                    let mut target = pane("reader", "w-reader", Some(session));
+                    target.session.as_option_mut().unwrap().continuity_only =
+                        change == FirstInputChange::ContinuityOnly;
+                    Observation::PaneUpdated(Box::new(target))
+                };
+                observe(6, report).await;
+                let projection = read().await;
+                let attached = change == FirstInputChange::Attached;
+                assert_eq!(
+                    projection
+                        .seat_binding(&original_reader)
+                        .unwrap()
+                        .session_id,
+                    if attached { session } else { "" },
+                );
+                if !message_first {
+                    assert!(
+                        subscription.next().now_or_never().is_none(),
+                        "the reservation must block the Task offer until release"
+                    );
+                }
+                resume.send(()).unwrap();
+                if attached {
+                    let mut pending = std::collections::HashSet::from([
+                        "delivery:waiting-task".to_owned(),
+                        format!("delivery:{message}"),
+                    ]);
+                    while !pending.is_empty() {
+                        let offer =
+                            tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                                .await
+                                .unwrap_or_else(|_| {
+                                    panic!("missing offers after claim release: {pending:?}")
+                                })
+                                .unwrap()
+                                .unwrap();
+                        assert_eq!(offer.expected_session_id, session);
+                        assert_ne!(offer.action.as_known(), Some(DeliveryAction::FirstInput));
+                        assert!(
+                            pending.remove(&offer.delivery_id),
+                            "unexpected or duplicate offer"
+                        );
+                    }
+                }
+                let (_, gate) = connections.direct_gate("node").unwrap();
+                let _finished = gate.lock().await;
+                assert!(subscription.next().now_or_never().is_none());
+                if !attached {
+                    assert!(
+                        read()
+                            .await
+                            .seat_binding(&original_reader)
+                            .unwrap()
+                            .awaiting_session()
+                    );
+                }
                 return;
             }
             if matches!(arrival, Arrival::WithdrawnFirstInput { .. }) {
@@ -5378,6 +5507,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 project(8, current);
                 fixture
                     .transport
+                    .direct_dispatcher()
                     .complete_observed_window(
                         "node",
                         "fresh",

@@ -756,6 +756,7 @@ fn direct_dispatch_uses_the_window_after_session_attachment() -> impl AsyncFnOnc
             observe(3, pane(RECIPIENT, WINDOW, Some("original-session")));
             let windows = connections.direct_windows(NODE).unwrap();
             transport
+                .direct_dispatcher()
                 .complete_observed_window(
                     NODE,
                     GENERATION,

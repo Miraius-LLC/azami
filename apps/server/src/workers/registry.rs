@@ -226,7 +226,7 @@ enum WorkerCapacity {
 struct Connection {
     disconnect_pending: bool,
     generation: String,
-    credential: Option<[u8; 32]>,
+    credential: Option<(String, [u8; 32])>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
@@ -519,7 +519,7 @@ impl WorkerConnections {
         &self,
         node_id: &str,
         generation: &str,
-        credential: Option<[u8; 32]>,
+        credential: Option<(String, [u8; 32])>,
         resources: WorkerResources,
         capabilities: Vec<String>,
     ) {
@@ -2463,7 +2463,7 @@ impl WorkerConnections {
         if nodes
             .get(node_id)
             .and_then(|node| node.connection.as_ref())
-            .and_then(|connection| connection.credential.as_ref())
+            .and_then(|connection| connection.credential.as_ref().map(|(_, digest)| digest))
             == Some(credential)
         {
             nodes.remove(node_id);

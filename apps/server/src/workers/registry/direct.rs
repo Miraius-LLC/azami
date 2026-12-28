@@ -247,26 +247,37 @@ impl WorkerConnections {
         })
     }
 
-    pub(in crate::workers) fn first_input_offer(
+    pub(in crate::workers) fn first_input_offer_pane(
         &self,
         node: &str,
         generation: &str,
         delivery: &str,
         window: &str,
         reference: Option<&str>,
-    ) -> bool {
-        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
-            connection
-                .direct
-                .as_ref()
-                .and_then(|direct| direct.offered.get(delivery))
-                .is_some_and(|offer| {
-                    offer.session.is_empty()
-                        && offer.window_id.as_deref() == Some(window)
-                        && reference.is_some()
-                        && offer.reference.as_deref() == reference
-                })
-        })
+    ) -> Option<String> {
+        let mut nodes = self.nodes();
+        let direct = current(&mut nodes, node, generation)
+            .ok()?
+            .direct
+            .as_ref()?;
+        let offer = direct.offered.get(delivery)?;
+        (offer.session.is_empty()
+            && offer.window_id.as_deref() == Some(window)
+            && reference.is_some()
+            && offer.reference.as_deref() == reference)
+            .then(|| offer.pane.clone())
+    }
+
+    pub(in crate::workers) fn connection_credential(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> Option<(String, [u8; 32])> {
+        let mut nodes = self.nodes();
+        current(&mut nodes, node, generation)
+            .ok()?
+            .credential
+            .clone()
     }
 
     pub(in crate::workers) fn forget_first_input(

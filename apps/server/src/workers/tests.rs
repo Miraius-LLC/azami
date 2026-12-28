@@ -7716,7 +7716,7 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     transport.connections.connect_generation(
         "second-node",
         "second-generation",
-        Some(digest("fixture-second-worker")),
+        Some((origin.clone(), digest("fixture-second-worker"))),
         WorkerResources::default(),
         Vec::new(),
     );

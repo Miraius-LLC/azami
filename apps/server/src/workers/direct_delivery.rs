@@ -401,7 +401,8 @@ impl WorkerTransport {
                 continue;
             }
             if saved_session.is_empty() {
-                self.complete_observed_window(node, generation, &pane, window, credential)
+                self.direct_dispatcher()
+                    .complete_observed_window(node, generation, &pane, window, credential)
                     .await;
             } else if rebound.insert(pane.clone()) {
                 rebinds.extend(
@@ -413,7 +414,9 @@ impl WorkerTransport {
         }
         (redispatch, rebinds)
     }
+}
 
+impl DirectDispatcher {
     pub(super) async fn complete_observed_window(
         &self,
         node: &str,
@@ -485,22 +488,18 @@ impl WorkerTransport {
                 .map_or_else(String::new, |reference| reference.to_string());
             self.connections
                 .dispatch_task_offer(&self.lifecycle, reservation, offer, |recipient| {
-                    self.wake_direct(recipient);
+                    drop(self.wake_admitted_direct(recipient, None));
                 })
                 .await;
         }
     }
 
-    pub(crate) fn wake_direct(&self, recipient: MessageEndpoint) {
-        drop(self.wake_admitted_direct(recipient, None));
-    }
-
-    pub(crate) fn wake_admitted_direct(
+    fn wake_admitted_direct(
         &self,
         recipient: MessageEndpoint,
         mut admission: Option<crate::AdmittedRequest>,
     ) -> impl Future<Output = Option<String>> + use<> {
-        let dispatcher = self.direct_dispatcher();
+        let dispatcher = self.clone();
         let queued = tokio::spawn(async move {
             let seat = dispatcher.recipient_seat(&recipient).await;
             drop(admission.as_mut().and_then(|request| request._slot.take()));
@@ -520,6 +519,21 @@ impl WorkerTransport {
             }
             Some(node)
         }
+    }
+}
+
+impl WorkerTransport {
+    pub(crate) fn wake_direct(&self, recipient: MessageEndpoint) {
+        drop(self.wake_admitted_direct(recipient, None));
+    }
+
+    pub(crate) fn wake_admitted_direct(
+        &self,
+        recipient: MessageEndpoint,
+        admission: Option<crate::AdmittedRequest>,
+    ) -> impl Future<Output = Option<String>> + use<> {
+        self.direct_dispatcher()
+            .wake_admitted_direct(recipient, admission)
     }
 
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
@@ -583,9 +597,10 @@ impl WorkerTransport {
         );
     }
 
-    fn direct_dispatcher(&self) -> DirectDispatcher {
+    pub(super) fn direct_dispatcher(&self) -> DirectDispatcher {
         DirectDispatcher {
             storage: Arc::clone(&self.storage),
+            lifecycle: Arc::clone(&self.lifecycle),
             connections: Arc::clone(&self.connections),
             report_header: self.report_header,
             notice_renderer: self.formation_notice_renderer,
@@ -598,8 +613,9 @@ impl WorkerTransport {
 }
 
 #[derive(Clone)]
-struct DirectDispatcher {
+pub(super) struct DirectDispatcher {
     storage: Arc<Storage>,
+    lifecycle: Arc<RunLifecycle>,
     connections: Arc<WorkerConnections>,
     report_header: Option<crate::ReportHeaderRenderer>,
     notice_renderer: Option<crate::FormationNoticeRenderer>,
@@ -632,6 +648,8 @@ pub(super) struct DirectDispatchState {
     pub(super) first_input_reservations: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
+    #[cfg(test)]
+    pub(super) after_first_input_claim: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) before_recipient_seat_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
@@ -1562,9 +1580,17 @@ impl DirectDispatcher {
             return Ok(());
         };
         #[cfg(test)]
-        self.state
-            .first_input_reservations
-            .fetch_add(1, Ordering::Relaxed);
+        {
+            self.state
+                .first_input_reservations
+                .fetch_add(1, Ordering::Relaxed);
+            let pause = self.state.after_first_input_claim.lock().unwrap().take();
+            if let Some(pause) = pause {
+                let (resume, waiting) = tokio::sync::oneshot::channel();
+                pause.send(resume).unwrap();
+                waiting.await.unwrap();
+            }
+        }
         let operator_sender = first.source_team.is_empty() && first.task.is_none();
         let purpose = if first.task.is_some() {
             DeliveryPurpose::Work
@@ -1601,9 +1627,34 @@ impl DirectDispatcher {
             .connections
             .send_direct(node, generation, first.placement, offer, expiry)
         {
-            self.storage
-                .release_first_input(&delivery, node, window)
+            self.release_first_input(node, generation, &delivery, pane, window)
                 .await?;
+        }
+        Ok(())
+    }
+
+    async fn release_first_input(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        pane: &str,
+        window: &str,
+    ) -> Result<(), MessageError> {
+        self.storage
+            .release_first_input(delivery, node, window)
+            .await?;
+        if let Some(observed) = self
+            .connections
+            .direct_windows(node)
+            .and_then(|mut windows| windows.remove(pane))
+            && observed.window_id.as_deref() == Some(window)
+            && observed.session.is_some()
+            && let Some((origin, digest)) = self.connections.connection_credential(node, generation)
+        {
+            self.complete_observed_window(node, generation, pane, &observed, (&origin, &digest))
+                .await;
+            self.retry_node(node, generation, None);
         }
         Ok(())
     }
@@ -1819,7 +1870,7 @@ impl DirectDeliveryService for WorkerTransport {
                 return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
             };
             let _dispatch = gate.lock().await;
-            if self.connections.first_input_offer(
+            if let Some(pane) = self.connections.first_input_offer_pane(
                 &node,
                 generation,
                 delivery,
@@ -1827,26 +1878,10 @@ impl DirectDeliveryService for WorkerTransport {
                 request.direct_offer_reference.as_deref(),
             ) {
                 if request.outcome.as_known() == Some(DirectDeliveryOutcome::NotHandedOff) {
-                    self.storage
-                        .release_first_input(delivery, &node, window)
+                    self.direct_dispatcher()
+                        .release_first_input(&node, generation, delivery, &pane, window)
                         .await
                         .map_err(team_messages::message_error)?;
-                    if let Some(windows) = self.connections.direct_windows(&node)
-                        && let Some((pane, observation)) = windows
-                            .iter()
-                            .find(|(_, item)| item.window_id.as_deref() == Some(window))
-                        && observation.session.is_some()
-                    {
-                        self.complete_observed_window(
-                            &node,
-                            generation,
-                            pane,
-                            observation,
-                            (origin, &digest),
-                        )
-                        .await;
-                        self.direct_dispatcher().retry_node(&node, generation, None);
-                    }
                 }
                 self.connections
                     .forget_first_input(&node, generation, delivery);

@@ -332,7 +332,7 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
         revoke_context.connections.connect_generation(
             node,
             generation,
-            Some(worker),
+            Some((node_origin.to_owned(), worker)),
             Default::default(),
             vec![],
         );
@@ -515,7 +515,7 @@ async fn check_replacement(lose_commit_ack: bool) {
         transport.connections.connect_generation(
             node,
             generation,
-            Some(credential),
+            Some((origin.clone(), credential)),
             Default::default(),
             Vec::new(),
         )

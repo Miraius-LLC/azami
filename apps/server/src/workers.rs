@@ -825,7 +825,7 @@ impl HandshakeService for WorkerTransport {
             self.connections.connect_generation(
                 &node_id,
                 &generation,
-                Some(credential),
+                Some((origin.to_owned(), credential)),
                 worker.resources.into_option().unwrap_or_default(),
                 capabilities,
             );
@@ -993,15 +993,17 @@ impl WorkerService for WorkerTransport {
         }
         if has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY) {
             if let Some(windows) = self.connections.direct_windows(&node) {
+                let dispatcher = self.direct_dispatcher();
                 for (pane, window) in &windows {
-                    self.complete_observed_window(
-                        &node,
-                        generation,
-                        pane,
-                        window,
-                        (origin, &digest),
-                    )
-                    .await;
+                    dispatcher
+                        .complete_observed_window(
+                            &node,
+                            generation,
+                            pane,
+                            window,
+                            (origin, &digest),
+                        )
+                        .await;
                 }
             }
             self.push_direct_node(&node, None).await;
@@ -1395,6 +1397,7 @@ impl WorkerService for WorkerTransport {
                 response
             });
         if let Some(after) = &after {
+            let dispatcher = self.direct_dispatcher();
             let mut lost_windows = HashSet::new();
             let mut changed_panes = HashSet::new();
             let mut rebinds = ObservedWindowRebind::default();
@@ -1415,14 +1418,15 @@ impl WorkerService for WorkerTransport {
                     lost_windows.insert(window_id);
                 }
                 if let Some(window) = current {
-                    self.complete_observed_window(
-                        &node,
-                        &generation,
-                        pane,
-                        window,
-                        (origin, &digest),
-                    )
-                    .await;
+                    dispatcher
+                        .complete_observed_window(
+                            &node,
+                            &generation,
+                            pane,
+                            window,
+                            (origin, &digest),
+                        )
+                        .await;
                     if let Some(session) = &window.session
                         && previous.is_none_or(|prior| {
                             prior.session != window.session
