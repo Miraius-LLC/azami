@@ -31,6 +31,9 @@ pub(super) async fn with_foreground_helpers(
     herdr: &Path,
     providers: &[&Provider],
 ) -> Result<()> {
+    if AgentMode::selected()? != AgentMode::Substitute {
+        return Err(io::Error::other("foreground rebind requires substitute agents").into());
+    }
     let claude = providers
         .iter()
         .copied()

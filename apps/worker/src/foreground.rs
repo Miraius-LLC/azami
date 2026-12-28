@@ -263,14 +263,40 @@ mod tests {
                     .success()
             );
         } else {
+            let stopped = std::env::var_os("AZAMI_TEST_STOPPED_FOREGROUND_JOB").map(|_| {
+                let child = Command::new("/bin/sh")
+                    .args(["-c", "kill -STOP $$"])
+                    .spawn()
+                    .unwrap();
+                let pid = rustix::process::Pid::from_raw(child.id().try_into().unwrap()).unwrap();
+                let (_, status) =
+                    rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::UNTRACED)
+                        .unwrap()
+                        .unwrap();
+                assert!(status.stopped());
+                child
+            });
             println!("foreground={}", std::process::id());
             std::io::stdout().flush().unwrap();
             std::io::stdin().read_line(&mut String::new()).unwrap();
+            if let Some(mut child) = stopped {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
         }
     }
 
     #[tokio::test]
     async fn verifies_the_rollout_of_a_foreground_process() {
+        check_foreground_rollout(false).await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_foreground_conversation_with_a_stopped_job() {
+        check_foreground_rollout(true).await;
+    }
+
+    async fn check_foreground_rollout(stopped_job: bool) {
         use std::process::Stdio;
         use tokio::{io::AsyncWriteExt as _, time::timeout_at};
 
@@ -284,6 +310,9 @@ mod tests {
         command.args(["-q", "/dev/null", "/bin/sh", "-c", launch]);
         #[cfg(target_os = "linux")]
         command.args(["-q", "-c", launch, "/dev/null"]);
+        if stopped_job {
+            command.env("AZAMI_TEST_STOPPED_FOREGROUND_JOB", "1");
+        }
         let mut child = command
             .env("SHELL", "/bin/sh")
             .env("CODEX_HOME", directory.path())
@@ -312,10 +341,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(
-            foreground_conversation(pid, None, None).as_deref(),
-            Some(session)
-        );
+        let observed = foreground_conversation(pid, None, None);
         child
             .stdin
             .take()
@@ -330,6 +356,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
+        assert_eq!(observed.as_deref(), (!stopped_job).then_some(session));
     }
 
     #[cfg(target_os = "linux")]
