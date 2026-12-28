@@ -397,6 +397,52 @@ publishing deployment identifiers or bodies.
 | PostgreSQL 19 replacement with the old Worker and isolated fallback | `0e9d454541e9bec2fd310a24d87e7f2f8f81faeb700f9d7913e660b9254c913f` |
 | PostgreSQL 19 replacement with the fixed Worker and isolated fallback | `364942d56f83e12e6c698b9b92a89d70ec7b4d6d9c7b859b6205ca9f1adeb0f3` |
 
+### Installed Linux and Server rehearsal
+
+The v0.0.3 rehearsal used build
+`e388e75d341e5f2d91d2aac5c5d54f79e428a9d7` on a disposable Ubuntu x86-64
+VM. Two separate non-root users and Nodes joined each deployment. The
+Server ran under a systemd user unit and under Compose, with separate
+PostgreSQL 19.0 Ledgers using SCRAM and OS-trusted TLS. Real Claude
+terminals used a local model. The SQLite restore used substitutes on Linux.
+These results apply to the tested build. The subsequent release candidate
+and the managed Worker child-only replacement still need their own evidence.
+
+| Acceptance item | Result on the tested build |
+| --- | --- |
+| Linux Worker login and cleanup | Met. Without linger, a new Worker started on each of two existing Nodes after relogin. The provider opened afterward and received the original Task once with one start Receipt. After uninstall and revocation, the units, enable links and active registrations were absent. |
+| Effective configuration and shutdown | Met. Both deployments used the expected API and health ports. A wrong health port returned exit 4. Both Servers exited 1 with the Ledger unreachable and never reported Ready. The isolated deployments recovered the original requests after shutdown under active Worker connections. |
+| Image and direct installation | Met. The digest-pinned Linux amd64 image ran as UID 10001, mounted TOML and TLS files read-only, and used authenticated HTTP/2. Management health was reachable only inside the container. The direct systemd service ran without root and its journal showed the effective overrides. |
+| Writes after Server replacement | Met for both deployments. The original Task, Message and Result reconciled by ID. The Task and Message each appeared once in the intended conversation and zero times in the other. The Compose commands reached the CLI while the API listener was absent. The direct fixture observed model dispatch at that boundary. |
+| Offline Receipt and previous Worker generation | Open. During the Compose Server outage, the real hook returned a local acknowledgement and the matching start Receipt appeared once after recovery. The previous Worker's input gate was unobserved. |
+| PostgreSQL replacement matrix | Open. Separate-Node TLS Server replacement ran on both deployments. The managed-child fixture did not apply to this build, leaving the child-only boundary and loopback HTTP replacement unobserved. |
+| Backup and fallback | Open. The PostgreSQL copy preserved the original Command IDs, Task, Result and start Receipt. SQLite `server/restore` passed with the same Task and Result and a passing Team check. The SQLite scene did not compare the original Command ID and Receipt across restore. The first release starts on a fresh Ledger with matching builds under [ADR 0013](../../adr/0013-fresh-ledger-release-cutover.md). |
+| Enrollment trust | Linux evidence. OS trust permitted two registrations per deployment. Unknown CA and wrong-name TLS both returned exit 11 and created no registrations. macOS and Windows need their own candidate evidence. |
+| Daily enrollment and revocation | Linux evidence. The public enrollment command and removal path ran under the test users. The other-user and stale-credential write cases were outside this rehearsal. |
+| Full stop and recovery | Met. Both Workers and the direct Server reached zero service PIDs before backup. With matching builds on the restored PostgreSQL copy, the original Command IDs reconciled and the Task, Result and Receipt were preserved. |
+
+The direct control kept both fixture failures. The first missed the dispatch
+boundary because of shell quoting. A later attempt wrote a Result before the
+recipient consumed the Task, leaving no start Receipt. The final control
+used fresh requests and checked the recipient's transcript and start Receipt
+before writing the Result. The Compose hook timing is a single observation.
+The later direct checks shared the host with other verification work.
+
+Both Teams were closed, the four local installations were removed, and
+active registrations went from two to zero per Server. The VM, containers
+and disposable PostgreSQL server were stopped. Both PostgreSQL backups and
+the original logs were retained.
+
+| Restricted record | SHA-256 |
+| --- | --- |
+| Image digest, mounts and health negatives | `e2ecb0f40ac967853ef996732727b9ac5982211fee2d0d1d4fc57bf88ba66e35` |
+| Conversation input counts | `cca641f3b7bc3b9bc13cd16625b05787a7d94ef66c754d4edd65e6b531e05610` |
+| Compose shutdown and recovery | `28ed36d11d79390c9dcf04428c011ba6659c35e4e52d06a0f7f3b2fc8d28aaa8` |
+| Offline hook acknowledgement | `75e247e3c84411bb3869f74e01b8b0cd05a9ae57df59291e643f27ee86735986` |
+| PostgreSQL source and restored pre-start projections | `58c81d594cb29dffd841c9060b49429a2997060bae3e683eb4677ca1506bfd8e` |
+| SQLite restore scenario | `740425049016fb89346c500691b3860aacfee4cfd8219e6c307648bcb065486e` |
+| Revocation and shutdown | `97c593b285c4c46430797b5c395c4fc170da94a49ee2dcecf734175cb1254cf6` |
+
 ## Decision
 
 Keep criterion 3 open. The December 28 switch still had a read refusal, and no two complete fixed-build operational pairs were recorded.
