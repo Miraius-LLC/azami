@@ -17,3 +17,9 @@ partial-budget,16,200,0,2,2,2,2,2
 partial-budget,25,45,14,25,25,25,25,25
 partial-budget,25,70,0,0,0,0,0,0
 partial-budget,25,200,0,11,11,11,11,11
+retry-once,16,45,14,16,16,16,16,16
+retry-once,16,70,0,0,0,0,0,0
+retry-once,16,200,0,2,2,2,2,2
+retry-once,25,45,14,25,25,25,25,25
+retry-once,25,70,0,0,0,0,0,0
+retry-once,25,200,0,11,11,11,11,11

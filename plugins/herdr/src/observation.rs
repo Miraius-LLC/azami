@@ -404,8 +404,9 @@ async fn verify_window_rebinds(
         dedicated_codex.next_probe = None;
     }
     let mut panes: Vec<_> = current.iter_mut().collect();
-    if rotate && let Some(start) = dedicated_codex.next_probe.take() {
-        let index = panes.partition_point(|(id, _)| *id < &start);
+    let resumed = rotate.then(|| dedicated_codex.next_probe.take()).flatten();
+    if let Some(start) = &resumed {
+        let index = panes.partition_point(|(id, _)| *id < start);
         if index < panes.len() {
             panes.rotate_left(index);
         }
@@ -417,13 +418,13 @@ async fn verify_window_rebinds(
         } else {
             deadline.min(now + Duration::from_millis(150))
         };
-        let clipped = limit < now + Duration::from_millis(150);
+        let mut clipped = limit < now + Duration::from_millis(150);
         if !qualify_observed_dedicated_codex(
             read,
             pane,
             codex_thread,
             limit,
-            Some((dedicated_codex, &mut continuity_only)),
+            Some((dedicated_codex, &mut continuity_only, &mut clipped)),
         )
         .await
         {
@@ -443,8 +444,12 @@ async fn verify_window_rebinds(
                 claude.evidence.remove(id);
                 continuity_only.remove(id);
             }
-        } else if rotate && clipped && dedicated_codex.next_probe.is_none() {
-            // Resume at the first eligible probe shortened by the shared deadline.
+        } else if rotate
+            && clipped
+            && resumed.as_ref() != Some(id)
+            && dedicated_codex.next_probe.is_none()
+        {
+            // Give a shared-deadline cutoff one retry at the front of the sweep.
             dedicated_codex.next_probe = Some(id.clone());
         }
     }
@@ -740,7 +745,7 @@ async fn qualify_observed_dedicated_codex(
     pane: &mut PaneObservation,
     probe: Option<CodexThreadProbe>,
     deadline: Instant,
-    mut observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>)>,
+    mut observations: Option<(&mut DedicatedSessions, &mut BTreeSet<String>, &mut bool)>,
 ) -> bool {
     use WindowProofFailure::{Changed, Unavailable};
 
@@ -801,7 +806,7 @@ async fn qualify_observed_dedicated_codex(
             let process = (endpoint.process_id, endpoint.process_generation);
             let watch = observations
                 .as_mut()
-                .is_some_and(|(sessions, _)| sessions.needs_watch(&pane.target.0, process));
+                .is_some_and(|(sessions, ..)| sessions.needs_watch(&pane.target.0, process));
             watched_process = Some(process);
             let Some(id) = probe(&endpoint, watch.then_some(&mut readiness)).await else {
                 return Ok(None);
@@ -818,6 +823,11 @@ async fn qualify_observed_dedicated_codex(
             Ok(Some(identity.clone()))
         })
         .await
+        .inspect(|_| {
+            if let Some((_, _, clipped)) = &mut observations {
+                **clipped = false;
+            }
+        })
         .unwrap_or(Err(Unavailable))
     } else {
         Err(Unavailable)
@@ -832,7 +842,7 @@ async fn qualify_observed_dedicated_codex(
     });
 
     let reported = pane.session.take();
-    let id = if let Some((sessions, continuity_only)) = observations {
+    let id = if let Some((sessions, continuity_only, _)) = observations {
         if let Some(probe) = foreground_probe {
             sessions.foregrounds.insert(pane.target.0.clone(), probe);
         }
@@ -3209,7 +3219,7 @@ mod tests {
                             Box::pin(async { Some(endpoint.path.to_str().unwrap().into()) })
                         }),
                         Instant::now() + Duration::from_secs(2),
-                        Some((&mut sessions, &mut continuity)),
+                        Some((&mut sessions, &mut continuity, &mut false)),
                     ),
                 )
                 .await;
@@ -3702,7 +3712,29 @@ mod tests {
         delays_ms: impl IntoIterator<Item = u64>,
         sweeps: usize,
         remove_after_first: Option<&str>,
+        remaining_ms: Option<u64>,
     ) -> Vec<RotationSweep> {
+        struct LeaveProbeBudget(Duration);
+
+        impl PaneQualifier for LeaveProbeBudget {
+            fn reconcile<'a>(
+                &'a mut self,
+                _: &'a mut Panes,
+                _: &'a Panes,
+                deadline: std::time::Instant,
+            ) -> HostFuture<'a, BTreeMap<String, azami_plugin::worker::PaneQualification>>
+            {
+                Box::pin(async move {
+                    tokio::time::sleep_until(Instant::from_std(deadline) - self.0).await;
+                    BTreeMap::new()
+                })
+            }
+
+            fn changed(&self) -> HostFuture<'_, ()> {
+                Box::pin(std::future::pending())
+            }
+        }
+
         struct LaunchDirectories(Vec<PathBuf>);
         impl Drop for LaunchDirectories {
             fn drop(&mut self) {
@@ -3760,6 +3792,9 @@ mod tests {
             super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
                 .await
                 .unwrap();
+        updates.qualifier = remaining_ms.map(|remaining| {
+            Box::new(LeaveProbeBudget(Duration::from_millis(remaining))) as Box<dyn PaneQualifier>
+        });
         updates.codex_thread = Some(|endpoint, _| {
             Box::pin(async move {
                 let delay = endpoint
@@ -3812,18 +3847,36 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dedicated_refresh_recovers_an_unstarted_window_next_sweep() {
         let delays = [210; 14].into_iter().chain([15; 2]);
-        let sweeps = dedicated_rotation_fixture(delays, 16, None).await;
-        assert!(sweeps[0].ready.is_empty());
-        for sweep in &sweeps[1..] {
-            assert_eq!(sweep.ready, ["p15", "p16"]);
+        let sweeps = dedicated_rotation_fixture(delays, 16, None, None).await;
+        for (index, sweep) in sweeps.iter().enumerate() {
+            println!(
+                "MIXED_READY,{},{:?},{:?}",
+                index + 1,
+                sweep.ready,
+                sweep.next_probe
+            );
         }
+        assert!(sweeps[0].ready.is_empty());
+        assert_eq!(sweeps[1].ready, ["p15", "p16"]);
+        for (index, pair) in sweeps[1..].windows(2).enumerate() {
+            for pane in ["p15", "p16"] {
+                assert!(
+                    pair.iter()
+                        .any(|sweep| sweep.ready.iter().any(|id| id == pane)),
+                    "{pane} missed consecutive sweeps {} and {}",
+                    index + 2,
+                    index + 3,
+                );
+            }
+        }
+        assert_eq!(sweeps[15].ready, ["p15", "p16"]);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_refresh_resumes_after_a_removed_cursor_window() {
         let delays = [210; 14].into_iter().chain([15; 2]);
-        let sweeps = dedicated_rotation_fixture(delays, 2, Some("p14")).await;
+        let sweeps = dedicated_rotation_fixture(delays, 2, Some("p14"), None).await;
         assert!(sweeps[0].ready.is_empty());
         assert_eq!(sweeps[1].ready, ["p15", "p16"]);
     }
@@ -3832,7 +3885,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dedicated_refresh_retries_a_tail_probe_with_a_partial_budget() {
         let delays = [210; 13].into_iter().chain([135]);
-        let sweeps = dedicated_rotation_fixture(delays, 4, None).await;
+        let sweeps = dedicated_rotation_fixture(delays, 4, None, None).await;
         assert!(sweeps[0].ready.is_empty());
         println!(
             "PARTIAL,{:?}",
@@ -3845,11 +3898,11 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
-    async fn dedicated_refresh_revisits_a_ready_tail_probe_with_a_partial_budget() {
+    async fn dedicated_refresh_does_not_save_a_completed_tail_probe_with_a_partial_budget() {
         let delays = [210; 13].into_iter().chain([15]);
-        let sweeps = dedicated_rotation_fixture(delays, 2, None).await;
+        let sweeps = dedicated_rotation_fixture(delays, 2, None, None).await;
         assert_eq!(sweeps[0].ready, ["p14"]);
-        assert_eq!(sweeps[0].next_probe.as_deref(), Some("p14"));
+        assert!(sweeps[0].next_probe.is_none());
         assert_eq!(sweeps[1].ready, ["p14"]);
         assert!(sweeps[1].next_probe.is_none());
     }
@@ -3857,11 +3910,36 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn dedicated_refresh_leaves_no_cursor_when_every_probe_gets_its_budget() {
-        let sweeps = dedicated_rotation_fixture([135; 14], 2, None).await;
+        let sweeps = dedicated_rotation_fixture([135; 14], 2, None, None).await;
         for sweep in sweeps {
             assert_eq!(sweep.ready.len(), 14);
             assert!(sweep.next_probe.is_none());
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_advances_past_a_completed_short_probe() {
+        let sweeps = dedicated_rotation_fixture([60, 60], 4, None, Some(100)).await;
+        let ready: Vec<_> = sweeps.into_iter().map(|sweep| sweep.ready).collect();
+        assert_eq!(ready, [["p01"], ["p02"], ["p01"], ["p02"]]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_advances_after_retrying_a_probe_that_still_times_out() {
+        let sweeps = dedicated_rotation_fixture([210, 60], 4, None, Some(100)).await;
+        let ready: Vec<_> = sweeps.into_iter().map(|sweep| sweep.ready).collect();
+        assert!(ready[0].is_empty());
+        assert!(ready[1].is_empty());
+        assert_eq!(ready[2], ["p02"]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn dedicated_refresh_cannot_qualify_a_window_without_shared_time() {
+        let sweeps = dedicated_rotation_fixture([60, 60], 4, None, Some(0)).await;
+        assert!(sweeps.iter().all(|sweep| sweep.ready.is_empty()));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3874,7 +3952,7 @@ mod tests {
                     200 => 15,
                     _ => 3 * delay,
                 });
-                let sweeps = dedicated_rotation_fixture(delays, 6, None).await;
+                let sweeps = dedicated_rotation_fixture(delays, 6, None, None).await;
                 let mut seen = BTreeSet::new();
                 let cumulative: Vec<_> = sweeps
                     .iter()

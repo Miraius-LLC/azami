@@ -4,7 +4,7 @@ topic = "herdr"
 trial_kind = "latency"
 title = "Rotate dedicated Codex observation after the shared deadline"
 status = "Adopted"
-reason = "Resuming at the first budget-limited probe reached full coverage in two virtual refreshes for both 45 ms cohorts and recovered a repeatedly truncated final window."
+reason = "A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells, with one temporary readiness loss in the longer mixed sweep."
 revisit_when = "Repeat the matched sweep if the per-window or shared observation deadlines change."
 +++
 
@@ -79,8 +79,8 @@ offered session independently of a fresh window observation.
 
 The [coverage output](fixtures/dedicated-codex-refresh-order/coverage.csv)
 contains the six cumulative counts for each revision and fixture, including
-the partial-budget follow-up. SHA-256
-`3bc323110ee73f5e4e7d24f54ef6f5fe0d9fb01ea00d4a7b4b2d3b6923e0619e`.
+both follow-ups. SHA-256
+`6115de4df4642ffb0a6b3b79590e15df924f3101113d554dcc0ef079a738b35e`.
 The source fixture is retained in the Herdr observation tests. Its
 directory and scripted host are dropped at the end of every scenario.
 
@@ -115,18 +115,72 @@ cleared. Fourteen 135 ms probes also all qualified with no saved position
 in either of two refreshes. These are observation and scheduling checks
 with simulated provider delays.
 
+### Repeated short-budget follow-up (2026-12-29)
+
+Compare the six cells above against `50dc53339`. Use a scripted qualifier
+before the dedicated probes to leave approximately 100 ms of the original
+2 s deadline. With two 60 ms probes, require each window to qualify in the
+first two sweeps. When the first probe needs 210 ms, require the second
+window to qualify by the third sweep after the first has had one retry.
+Use the same paused clock and simulated provider as the previous trials.
+
+| Probe durations | Ready per sweep at `50dc53339` | Ready per sweep with one retry |
+|---|---|---|
+| 60 ms, 60 ms | A, A, A, A | A, B, A, B |
+| 210 ms, 60 ms | None, none, none | None, none, B |
+| 60 ms, 60 ms, zero shared time | — | None, none, none, none |
+
+Reserving the start of a sweep helps only when there is time to run a
+probe. A window that completes inside its shorter budget stays ready and
+does not reserve the next sweep. The 15 ms tail control stays ready in
+both sweeps and no longer reserves a start after its first sweep.
+
+The cumulative counts in all six matrix cells matched `50dc53339`. The
+separate 16-sweep mixed check tracked readiness on each sweep for the
+two fast windows behind fourteen slow ones.
+
+| Sweep | Fast windows ready at `50dc53339` | Fast windows ready with one retry | Saved start for the next sweep with one retry |
+|---:|---|---|---|
+| 1 | None | None | p14 |
+| 2 | p15, p16 | p15, p16 | p13 |
+| 3 | p15, p16 | p15, p16 | p12 |
+| 4 | p15, p16 | p15, p16 | p11 |
+| 5 | p15, p16 | p15, p16 | p10 |
+| 6 | p15, p16 | p15, p16 | p09 |
+| 7 | p15, p16 | p15, p16 | p08 |
+| 8 | p15, p16 | p15, p16 | p07 |
+| 9 | p15, p16 | p15, p16 | p06 |
+| 10 | p15, p16 | p15, p16 | p05 |
+| 11 | p15, p16 | p15, p16 | p04 |
+| 12 | p15, p16 | p15, p16 | p03 |
+| 13 | p15, p16 | p15, p16 | p02 |
+| 14 | p15, p16 | p15, p16 | p01 |
+| 15 | p15, p16 | None | p14 |
+| 16 | p15, p16 | p15, p16 | p13 |
+
+On sweep 14, the fast windows finished within their available time. The
+first slow window was at the end of that sweep and was cut off. It started
+sweep 15, and the shared budget expired before either fast window. Both
+returned on sweep 16. The mixed check now asserts that each fast window
+qualifies on sweep 2 and never misses two consecutive sweeps thereafter.
+
 ## Decision
 
-Adopt a resume position for the background multi-window sweep. The next
-sweep begins with the first eligible window whose 150 ms budget was
-shortened by the shared deadline, even if the probe qualified or never
-started. If every eligible window had its full budget, start at the first
-ID as usual. If the saved ID was removed, use the next surviving ID,
-wrapping at the end. Ready evidence, continuity-only behavior and the rules for
-duplicate and moved conversations stay as before. The fix reallocates
-the same budget between windows. The number of RPCs within a probe remains
-the same, while total probes reached in a particular sweep can vary with
-its order and reply times.
+Adopt one retry for the first eligible window cut off by the shared
+deadline, including probes that never started. When the starting window
+is cut off again, choose another window for the next retry.
+Completed probes leave no marker. Without a candidate, start at the first
+ID. If the saved ID was removed, use the next surviving ID, wrapping at
+the end. The rules for applying evidence and validating duplicate and
+moved conversations stay as before. The number of RPCs per probe stays
+the same. The number reached per sweep depends on order and reply times.
+
+Accept the single-sweep readiness loss in the mixed check. The earlier
+rule could keep fast windows continuously ready by saving a probe that
+had already completed. The same rule could keep the first window fixed
+and indefinitely exclude the later window under a repeated short budget.
+The observed trade-off is one missed sweep for the two fast windows
+with recovery on the following sweep.
 
 ## Revisit conditions
 
