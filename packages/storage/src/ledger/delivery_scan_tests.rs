@@ -284,6 +284,862 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
     assert!(skipped.is_empty());
 }
 
+const PAGE_SIZE: usize = 32;
+const ENDED_TEAM: &str = "ended-team";
+const DELIVERY_TEAM: &str = "delivery-team";
+const CANCELLATION_TEAM: &str = "cancellation-team";
+const GENERATION: &str = "generation";
+const ORIGIN: &str = "https://fixture.invalid";
+const WORKER_DIGEST: [u8; 32] = [2; 32];
+
+#[tokio::test]
+async fn sqlite_cancellation_page_with_bad_unsupported_payload() {
+    let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    cancellation_page_with_bad_payload(sqlite.url(), UNSUPPORTED).await;
+}
+
+#[tokio::test]
+async fn sqlite_cancellation_page_with_bad_receipt_payload() {
+    let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    cancellation_page_with_bad_payload(sqlite.url(), RECEIPT).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_cancellation_page_with_bad_unsupported_payload() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    cancellation_page_with_bad_payload(database.url(), UNSUPPORTED).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_cancellation_page_with_bad_receipt_payload() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    cancellation_page_with_bad_payload(database.url(), RECEIPT).await;
+}
+
+const UNSUPPORTED: (&str, &str) = (
+    "cancellation_notice_unsupported",
+    r#"{"delivery":"delivery:cancel:damaged","generation":"\u0000"}"#,
+);
+const RECEIPT: (&str, &str) = (
+    "delivery_receipt_recorded",
+    r#"{"delivery_receipt_recorded":{"delivery_id":"delivery:cancel:damaged","stage":"\u0000","source":"worker"}}"#,
+);
+
+async fn cancellation_page_with_bad_payload(url: &str, (kind, payload): (&str, &str)) {
+    let storage = scan_storage(url).await;
+    let binding = scan_binding("node", "pane");
+    for (team, task) in [("damaged-team", "damaged"), ("healthy-team", "healthy")] {
+        seed(&storage, team, &binding, false).await;
+        seed_scan_task(&storage, team, &binding, task, true).await;
+    }
+
+    // The envelope is readable and the payload is JSON. The damaged facts
+    // cannot describe a valid transition for this Team.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    const INSERT: &str = "INSERT INTO azami_ledger_events
+        (event_id, run_id, event_type, schema_version, occurred_at, node_id, causation_id, transition)
+        VALUES ('damaged-event', 'damaged-team', $1, 1, 1, 'node', 'delivery:cancel:damaged', $2)";
+    macro_rules! insert {
+        ($connection:expr) => {
+            sqlx::query(INSERT)
+                .bind(kind)
+                .bind(payload)
+                .execute($connection)
+                .await
+                .unwrap()
+        };
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(c) => assert_eq!(insert!(c).rows_affected(), 1),
+        LedgerConnection::Postgres(c) => assert_eq!(insert!(c).rows_affected(), 1),
+    }
+    tx.finish(Ok(())).await.unwrap();
+
+    let mut skipped = HashSet::new();
+    let (cursor, entries) = storage
+        .cancellation_offer_candidates(&binding.node_id, GENERATION, 0, &mut skipped)
+        .await
+        .expect("damage in one Team must not prevent offers for another Team on the page");
+    let [offer]: [CancellationOffer; 1] = entries.try_into().unwrap();
+    assert_eq!(offer.run.0, "healthy-team");
+    assert_eq!(offer.delivery.0, "delivery:cancel:healthy");
+    assert_eq!(
+        cursor,
+        delivery_registration_sequence_for_test(&storage, &offer.run.0, &offer.delivery.0).await
+    );
+}
+
+#[tokio::test]
+async fn sqlite_terminal_page_keeps_live_rebound_and_successor() {
+    let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    terminal_page_keeps_live_rebound_and_successor(sqlite.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_terminal_page_keeps_live_rebound_and_successor() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    terminal_page_keeps_live_rebound_and_successor(database.url()).await;
+}
+
+async fn terminal_page_keeps_live_rebound_and_successor(url: &str) {
+    let storage = scan_storage(url).await;
+    let terminal = scan_binding("node", "terminal-pane");
+    let original = scan_binding("node", "old-pane");
+    let rebound = scan_binding("node", "new-pane");
+    let successor = scan_binding("node", "successor-pane");
+    let other_node = scan_binding("other-node", "peer-pane");
+    for (team, binding) in [
+        ("terminal-team", &terminal),
+        ("rebound-team", &original),
+        ("successor-team", &successor),
+        ("peer-team", &other_node),
+    ] {
+        seed(&storage, team, binding, false).await;
+    }
+    seed_scan_task(&storage, "terminal-team", &terminal, "shared", true).await;
+    seed_scan_task(&storage, "rebound-team", &original, "old", false).await;
+    append_events(
+        &storage,
+        "rebound-team",
+        &original,
+        [
+            (
+                "rebind".into(),
+                RunTransition::MemberRebound {
+                    member: MemberId("member".into()),
+                    previous_placement: "rebound-team-1".into(),
+                    coordinator_placement: "rebound-team-1".into(),
+                    destination: rebound.clone(),
+                    binding_revision: "revision".into(),
+                    administrator_recovery: false,
+                },
+            ),
+            (
+                "delivery:rebound".into(),
+                RunTransition::RegisterReboundDelivery {
+                    delivery: DeliveryId("delivery:rebound".into()),
+                    predecessor: DeliveryId("delivery:old".into()),
+                    destination: rebound,
+                    before_admission: true,
+                },
+            ),
+        ],
+    )
+    .await;
+    seed_scan_successor(&storage, "successor-team", &successor, "shared").await;
+    seed_scan_task(&storage, "terminal-team", &terminal, "last", true).await;
+    seed_scan_task(&storage, "peer-team", &other_node, "peer", false).await;
+
+    let mut skipped = HashSet::new();
+    let (cursor, entries) = storage
+        .deferred_delivery_candidates("node", GENERATION, None, 0, &mut skipped)
+        .await
+        .unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| (
+                entry.run.0.as_str(),
+                entry.delivery.0.as_str(),
+                entry.task.id.0.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("rebound-team", "delivery:rebound", "task:old"),
+            ("successor-team", "delivery:successor", "task:shared"),
+        ]
+    );
+    assert_eq!(
+        cursor,
+        delivery_registration_sequence_for_test(&storage, "terminal-team", "delivery:last").await
+    );
+    let (cursor, entries) = storage
+        .deferred_delivery_candidates("other-node", GENERATION, None, cursor, &mut skipped)
+        .await
+        .unwrap();
+    let [peer]: [DeliveryRecoveryCandidate; 1] = entries.try_into().unwrap();
+    assert_eq!(peer.delivery.0, "delivery:peer");
+    assert_eq!(cursor, peer.registration_sequence);
+    assert!(skipped.is_empty());
+}
+
+async fn seed_scan_successor(storage: &Storage, team: &str, binding: &SeatBinding, task: &str) {
+    seed_scan_task_with_id(storage, team, binding, "root", task, false).await;
+    append_events(
+        storage,
+        team,
+        binding,
+        [
+            (
+                "recover-root".into(),
+                RunTransition::RecordDeliveryRecovery {
+                    delivery: DeliveryId("delivery:root".into()),
+                    outcome: azami_formation::DeliveryRecoveryOutcome::Ready,
+                },
+            ),
+            (
+                "delivery:successor".into(),
+                RunTransition::RegisterDeliverySuccessor {
+                    delivery: DeliveryId("delivery:successor".into()),
+                    predecessor: DeliveryId("delivery:root".into()),
+                },
+            ),
+            (
+                "defer-successor".into(),
+                RunTransition::DeferDelivery {
+                    delivery: DeliveryId("delivery:successor".into()),
+                    generation: None,
+                    reason: DeliveryDeferralReason::WorkerUnavailable,
+                },
+            ),
+        ],
+    )
+    .await;
+}
+
+async fn scan_storage(url: &str) -> Storage {
+    let storage = Storage::connect(url).await.unwrap();
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    storage
+}
+
+fn scan_binding(node: &str, pane: &str) -> SeatBinding {
+    SeatBinding {
+        window_id: None,
+        node_id: node.into(),
+        pane_id: pane.into(),
+        session_id: format!("{pane}-session"),
+    }
+}
+
+async fn delivery_registration_sequence_for_test(storage: &Storage, team: &str, id: &str) -> i64 {
+    storage
+        .read_run_events(&RunId(team.into()))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.entry.event_id == id)
+        .unwrap()
+        .sequence
+}
+
+#[tokio::test]
+async fn sqlite_delivery_scan_sweeps_replay_only_the_committed_suffix() {
+    let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    delivery_scan_sweeps_replay_only_the_committed_suffix(sqlite.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_delivery_scan_sweeps_replay_only_the_committed_suffix() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    delivery_scan_sweeps_replay_only_the_committed_suffix(database.url()).await;
+}
+
+async fn delivery_scan_sweeps_replay_only_the_committed_suffix(url: &str) {
+    use super::member_discovery_tests::counted_rows;
+    use azami_formation::{Report, ReportId, ReportKind};
+
+    let storage = scan_storage(url).await;
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (team, candidate) in [
+        ("closed", None),
+        ("open", Some("delivery:open")),
+        ("successor", Some("delivery:successor")),
+        ("cancellation", Some("delivery:cancel:cancellation")),
+    ] {
+        let binding = scan_binding(team, team);
+        seed(&storage, team, &binding, false).await;
+        if team == "successor" {
+            seed_scan_successor(&storage, team, &binding, "root").await;
+        } else {
+            seed_scan_task(&storage, team, &binding, team, team == "cancellation").await;
+        }
+        if team == "closed" {
+            let task = TaskId("task:closed".into());
+            let by = MemberId("member".into());
+            append_events(
+                &storage,
+                team,
+                &binding,
+                [
+                    (
+                        "report-closed".into(),
+                        RunTransition::RecordReport {
+                            task: task.clone(),
+                            report: Report {
+                                id: ReportId("report-closed".into()),
+                                kind: ReportKind::Result,
+                                by: by.clone(),
+                            },
+                        },
+                    ),
+                    ("close-task".into(), RunTransition::CloseTask { by, task }),
+                ],
+            )
+            .await;
+        }
+
+        let initial = storage.read_run_events(&RunId(team.into())).await.unwrap();
+        assert!(
+            !Run::replay(
+                &initial
+                    .iter()
+                    .map(|row| row.entry.event.clone())
+                    .collect::<Vec<_>>()
+            )
+            .unwrap()
+            .is_ended()
+        );
+        let mut reads = Vec::new();
+        for pass in 0..4 {
+            if pass == 2 {
+                append_events(
+                    &storage,
+                    team,
+                    &binding,
+                    [(
+                        format!("message-{team}"),
+                        RunTransition::RecordMessage {
+                            by: MemberId("member".into()),
+                        },
+                    )],
+                )
+                .await;
+            }
+            let ((first, end), statements, rows) = counted_rows(async {
+                let mut skipped = HashSet::new();
+                let mut after = 0;
+                let mut pages = Vec::new();
+                loop {
+                    let (next, offers) = if team == "cancellation" {
+                        let (next, offers) = storage
+                            .cancellation_offer_candidates(team, GENERATION, after, &mut skipped)
+                            .await
+                            .unwrap();
+                        (
+                            next,
+                            offers
+                                .into_iter()
+                                .map(|offer| offer.delivery.0)
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        let (next, offers) = storage
+                            .deferred_delivery_candidates(
+                                team,
+                                GENERATION,
+                                None,
+                                after,
+                                &mut skipped,
+                            )
+                            .await
+                            .unwrap();
+                        (
+                            next,
+                            offers.into_iter().map(|offer| offer.delivery.0).collect(),
+                        )
+                    };
+                    if next == 0 {
+                        assert!(offers.is_empty());
+                        break;
+                    }
+                    assert!(next > after);
+                    pages.push((next, offers));
+                    after = next;
+                }
+                assert!(skipped.is_empty());
+                let [(cursor, offers)]: [(_, _); 1] = pages.try_into().unwrap();
+                assert_eq!(
+                    offers.iter().map(String::as_str).collect::<Vec<_>>(),
+                    candidate.into_iter().collect::<Vec<_>>()
+                );
+                (cursor, after)
+            })
+            .await;
+            let registration = match team {
+                "closed" => "delivery:closed",
+                _ => candidate.unwrap(),
+            };
+            let sequence = initial
+                .iter()
+                .find(|row| row.entry.event_id == registration)
+                .unwrap()
+                .sequence;
+            assert_eq!((first, end), (sequence, sequence));
+            assert_eq!(statements, 1, "one history query in the nonempty page");
+            reads.push(rows);
+        }
+        observed.push((team, reads));
+        expected.push((team, vec![initial.len(), 0, 1, 0]));
+    }
+    println!("decoded history rows by sweep: {observed:?}");
+    assert_eq!(
+        observed, expected,
+        "warm sweeps replay only newly visible Events"
+    );
+}
+
+#[tokio::test]
+async fn delivery_after_ended_scan_pages_admits_once_and_keeps_late_receipt() {
+    let deadline = scan_deadline();
+    tokio::time::timeout_at(deadline, async {
+        let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let fixture = TerminalScanFixture::new(sqlite.url()).await;
+        fixture.deliver_and_record_late_receipt().await;
+    })
+    .await
+    .expect("delivery and receipt deadline");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_delivery_after_ended_scan_pages_admits_once_and_keeps_late_receipt() {
+    tokio::time::timeout_at(scan_deadline(), async {
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let fixture = TerminalScanFixture::new(database.url()).await;
+        fixture.deliver_and_record_late_receipt().await;
+    })
+    .await
+    .expect("delivery and receipt deadline");
+}
+
+fn scan_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+}
+
+struct TerminalScanPages {
+    pending: DeliveryRecoveryCandidate,
+    cancellation: CancellationOffer,
+    delivery_cursor: i64,
+}
+
+struct TerminalScanFixture {
+    storage: Storage,
+    binding: SeatBinding,
+    last_ended_delivery: i64,
+    last_ended_cancellation: i64,
+}
+
+impl TerminalScanFixture {
+    async fn new(url: &str) -> Self {
+        let storage = Storage::connect(url).await.unwrap();
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let binding = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "delivery-pane".into(),
+            session_id: "delivery-session".into(),
+        };
+        let ended_binding = SeatBinding {
+            pane_id: "ended-pane".into(),
+            session_id: "ended-session".into(),
+            ..binding.clone()
+        };
+        seed(&storage, ENDED_TEAM, &ended_binding, false).await;
+        for index in 1..=PAGE_SIZE {
+            let name = format!("ended-{index}");
+            seed_scan_task(&storage, ENDED_TEAM, &ended_binding, &name, true).await;
+        }
+        append_events(
+            &storage,
+            ENDED_TEAM,
+            &ended_binding,
+            [("end-history".into(), RunTransition::End)],
+        )
+        .await;
+        let history = storage
+            .read_run_events(&RunId(ENDED_TEAM.into()))
+            .await
+            .unwrap();
+        let last_registration = |event_id: &str| {
+            history
+                .iter()
+                .find(|row| row.entry.event_id == event_id)
+                .unwrap()
+                .sequence
+        };
+        let last_ended_delivery = last_registration(&format!("delivery:ended-{PAGE_SIZE}"));
+        let last_ended_cancellation =
+            last_registration(&format!("delivery:cancel:ended-{PAGE_SIZE}"));
+
+        seed(&storage, DELIVERY_TEAM, &binding, false).await;
+        seed_scan_task(&storage, DELIVERY_TEAM, &binding, "pending", false).await;
+        let cancellation_binding = SeatBinding {
+            pane_id: "cancellation-pane".into(),
+            session_id: "cancellation-session".into(),
+            ..binding.clone()
+        };
+        seed(&storage, CANCELLATION_TEAM, &cancellation_binding, false).await;
+        seed_scan_task(
+            &storage,
+            CANCELLATION_TEAM,
+            &cancellation_binding,
+            "pending-cancellation",
+            true,
+        )
+        .await;
+        Self {
+            storage,
+            binding,
+            last_ended_delivery,
+            last_ended_cancellation,
+        }
+    }
+
+    async fn scan(&self) -> TerminalScanPages {
+        let node = &self.binding.node_id;
+        let mut skipped = HashSet::new();
+        // The first pages contain only the ended Run. Their history reads
+        // can be counted without including any replay of a live Run.
+        let (delivery_cursor, entries) = self
+            .storage
+            .deferred_delivery_candidates(node, GENERATION, None, 0, &mut skipped)
+            .await
+            .unwrap();
+        assert_eq!(delivery_cursor, self.last_ended_delivery);
+        assert!(entries.is_empty());
+
+        let (cancellation_cursor, entries) = self
+            .storage
+            .cancellation_offer_candidates(node, GENERATION, 0, &mut skipped)
+            .await
+            .unwrap();
+        assert_eq!(cancellation_cursor, self.last_ended_cancellation);
+        assert!(entries.is_empty());
+
+        let (delivery_cursor, entries) = self
+            .storage
+            .deferred_delivery_candidates(node, GENERATION, None, delivery_cursor, &mut skipped)
+            .await
+            .unwrap();
+        let [pending] = entries.try_into().unwrap();
+        let pending: DeliveryRecoveryCandidate = pending;
+        assert_eq!(pending.delivery.0, "delivery:pending");
+        assert!(!pending.waiting_for_earlier_work);
+        let (_, entries) = self
+            .storage
+            .cancellation_offer_candidates(node, GENERATION, cancellation_cursor, &mut skipped)
+            .await
+            .unwrap();
+        let [cancellation] = entries.try_into().unwrap();
+        let cancellation: CancellationOffer = cancellation;
+        assert_eq!(
+            cancellation.delivery.0,
+            "delivery:cancel:pending-cancellation"
+        );
+        assert!(skipped.is_empty());
+        TerminalScanPages {
+            pending,
+            cancellation,
+            delivery_cursor,
+        }
+    }
+
+    async fn deliver_and_record_late_receipt(&self) {
+        use azami_formation::{
+            DeliveryHookEvidence, DeliveryReceiptRecord, DeliveryReceiptSource,
+            DeliveryReceiptStage, DeliveryRecoveryOutcome,
+        };
+
+        let storage = &self.storage;
+        let node = &self.binding.node_id;
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        crate::test_fixtures::seed_enrolled_worker(storage, node, ORIGIN, &WORKER_DIGEST)
+            .await
+            .unwrap();
+        let pages = self.scan().await;
+        let recover = || {
+            storage.recover_deferred_delivery(
+                &pages.pending,
+                DeliveryRecoveryOutcome::Ready,
+                GENERATION,
+                (ORIGIN, &WORKER_DIGEST),
+                None,
+                |_| Ok(()),
+            )
+        };
+        let (successor, _) = recover().await.unwrap();
+        let delivery = successor.expect("recover the pending Delivery");
+        let event = |id: &str, transition| NewLedgerEvent {
+            event_id: id.into(),
+            occurred_at: 1,
+            source_at: None,
+            node_id: Some(node.clone()),
+            actor: LedgerActor::default(),
+            command_id: Some(id.into()),
+            causation_id: None,
+            event: RunEvent {
+                run: RunId(DELIVERY_TEAM.into()),
+                transition,
+            },
+        };
+        let bind = event(
+            "bind-pending",
+            RunTransition::BindDeliverySession {
+                delivery: delivery.clone(),
+                evidence: DeliveryBindEvidence::NativeHook {
+                    session_id: self.binding.session_id.clone(),
+                    native_session_id: Some("native-session".into()),
+                    token_digest: [7; 32],
+                },
+            },
+        );
+        storage
+            .append_worker_delivery_evidence_for_offer(&bind, Some(GENERATION), || Ok(()))
+            .await
+            .unwrap();
+        let admit = || {
+            storage.append_delivery_input_admission(
+                &delivery,
+                node,
+                DeliveryInputBinding {
+                    generation: GENERATION,
+                    expected_session_id: &self.binding.session_id,
+                    bind_event_id: &bind.event_id,
+                },
+                (60_000, 0),
+                || Ok(()),
+            )
+        };
+
+        // The receiver can acknowledge input only after the next scan.
+        let (input, received) = tokio::sync::oneshot::channel();
+        let (release_receipt, scan_finished) = tokio::sync::oneshot::channel();
+        let deliver = async {
+            let admission = admit().await.unwrap().expect("admit the first input");
+            input
+                .send((admission, &pages.pending.task.summary))
+                .unwrap();
+            let mut skipped = HashSet::new();
+            let (cursor, entries) = storage
+                .deferred_delivery_candidates(
+                    node,
+                    GENERATION,
+                    None,
+                    pages.delivery_cursor,
+                    &mut skipped,
+                )
+                .await
+                .unwrap();
+            assert!(
+                cursor > pages.delivery_cursor,
+                "scan the successor registration"
+            );
+            assert!(
+                entries.is_empty(),
+                "input in flight must not be offered again"
+            );
+            assert!(
+                recover().await.unwrap().0.is_none(),
+                "reject a stale candidate"
+            );
+            assert!(matches!(
+                admit().await,
+                Err(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryInputAlreadyAdmitted
+                ))
+            ));
+            assert!(
+                storage
+                    .reserve_cancellation_offer(
+                        &pages.cancellation,
+                        GENERATION,
+                        (ORIGIN, &WORKER_DIGEST),
+                        true,
+                        || Ok(()),
+                    )
+                    .await
+                    .unwrap(),
+                "the pending cancellation remains offerable"
+            );
+            let run = RunId(DELIVERY_TEAM.into());
+            let history = storage.read_run_events(&run).await.unwrap();
+            let abandon_at = history
+                .iter()
+                .find_map(|row| match &row.entry.event.transition {
+                    RunTransition::AdmitDeliveryInput { admission, .. } => {
+                        Some(admission.abandon_after_ms)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            // Seed the expired lease at its recorded boundary so the Run
+            // can end before the hook responds without waiting on the clock.
+            let mut tx = storage.begin_ledger_write().await.unwrap();
+            let operator = SeatingActor::Operator {
+                operator_id: "operator".into(),
+            };
+            for (id, transition) in [
+                (
+                    "abandon-pending",
+                    RunTransition::AbandonDeliveryInput {
+                        delivery: delivery.clone(),
+                        reason: "No response before the admission expired".into(),
+                        checked_at_ms: abandon_at,
+                    },
+                ),
+                (
+                    "cancel-pending",
+                    RunTransition::CancelTask {
+                        task: pages.pending.task.id.clone(),
+                        reason: "Close the fixture Task before its receipt".into(),
+                    },
+                ),
+                ("end-delivery-team", RunTransition::End),
+            ] {
+                let mut entry = event(id, transition);
+                entry.occurred_at = abandon_at;
+                append(tx.connection(), &entry, Some(&operator), None, None)
+                    .await
+                    .unwrap();
+            }
+            tx.finish(Ok(())).await.unwrap();
+            release_receipt.send(abandon_at + 1).unwrap();
+        };
+        let receive = async {
+            let (admission, body) = received.await.unwrap();
+            assert_eq!(admission, format!("delivery-input:{}", delivery.0));
+            assert_eq!(body, "Run the fixture Task");
+            let occurred_at = scan_finished.await.unwrap();
+            let mut receipt = event(
+                "late-receipt",
+                RunTransition::RecordDeliveryReceipt {
+                    delivery: delivery.clone(),
+                    receipt: DeliveryReceiptRecord {
+                        event_id: "late-receipt".into(),
+                        occurred_at,
+                        source_at: None,
+                        stage: DeliveryReceiptStage::TurnStarted,
+                        source: DeliveryReceiptSource::AgentHook,
+                        after_run_end: false,
+                    },
+                    hook_evidence: Some(DeliveryHookEvidence {
+                        session_id: "native-session".into(),
+                        token_digest: [7; 32],
+                    }),
+                    owned_evidence: None,
+                },
+            );
+            receipt.occurred_at = occurred_at;
+            for _ in 0..2 {
+                storage
+                    .append_worker_delivery_evidence_checked(&receipt, None, None, true, || Ok(()))
+                    .await
+                    .unwrap();
+            }
+        };
+        tokio::join!(deliver, receive);
+
+        let history = storage
+            .read_run_events(&RunId(DELIVERY_TEAM.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .filter(|row| matches!(
+                    row.entry.event.transition,
+                    RunTransition::AdmitDeliveryInput { .. }
+                ))
+                .count(),
+            1
+        );
+        let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
+        let projection = Run::replay(&events).unwrap();
+        let [receipt] = projection.delivery_receipts(&delivery) else {
+            panic!("expected one persisted Receipt");
+        };
+        assert!(receipt.after_run_end);
+    }
+}
+
+async fn seed_scan_task(
+    storage: &Storage,
+    team: &str,
+    binding: &SeatBinding,
+    name: &str,
+    cancelled: bool,
+) {
+    seed_scan_task_with_id(storage, team, binding, name, name, cancelled).await;
+}
+
+async fn seed_scan_task_with_id(
+    storage: &Storage,
+    team: &str,
+    binding: &SeatBinding,
+    name: &str,
+    task_name: &str,
+    cancelled: bool,
+) {
+    let member = MemberId("member".into());
+    let task = TaskId(format!("task:{task_name}"));
+    let delivery = DeliveryId(format!("delivery:{name}"));
+    let mut events = vec![
+        (
+            format!("issue-{name}"),
+            RunTransition::IssueTask {
+                by: member.clone(),
+                task: Task {
+                    id: task.clone(),
+                    member: member.clone(),
+                    summary: "Run the fixture Task".into(),
+                    touching: vec![],
+                    acceptance: vec!["Complete the fixture Task".into()],
+                },
+            },
+        ),
+        (
+            delivery.0.clone(),
+            RunTransition::RegisterDelivery {
+                delivery: delivery.clone(),
+                task: task.clone(),
+                destination: binding.clone(),
+            },
+        ),
+        (
+            format!("defer-{name}"),
+            RunTransition::DeferDelivery {
+                delivery,
+                generation: None,
+                reason: DeliveryDeferralReason::WorkerUnavailable,
+            },
+        ),
+    ];
+    if cancelled {
+        let notice = DeliveryId(format!("delivery:cancel:{name}"));
+        events.extend([
+            (
+                format!("cancel-{name}"),
+                RunTransition::CancelTask {
+                    task: task.clone(),
+                    reason: "Withdraw the fixture Task".into(),
+                },
+            ),
+            (
+                notice.0.clone(),
+                RunTransition::RegisterCancellationNotice {
+                    delivery: notice,
+                    task,
+                    member,
+                    destination: Some(binding.clone()),
+                },
+            ),
+        ]);
+    }
+    append_events(storage, team, binding, events).await;
+}
+
 pub(super) async fn append_events(
     storage: &Storage,
     team: &str,
