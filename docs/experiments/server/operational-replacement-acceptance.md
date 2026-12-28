@@ -443,10 +443,19 @@ the original logs were retained.
 | SQLite restore scenario | `740425049016fb89346c500691b3860aacfee4cfd8219e6c307648bcb065486e` |
 | Revocation and shutdown | `97c593b285c4c46430797b5c395c4fc170da94a49ee2dcecf734175cb1254cf6` |
 
+### Linux follow-up
+
 The Linux follow-up on `b49b7d963` confirmed one original Receipt and no
 new permits from the old generation during replacement, and matched the
-original Command IDs and Receipt across a same-build SQLite restore. The
-live HTTP deployment swap with CLI and hook traffic remains open.
+original Command IDs and Receipt across a same-build SQLite restore.
+It also verified separate-Node TLS Server replacement and Worker
+child-only replacement on PostgreSQL 19 with SCRAM.
+
+The loopback HTTP Server and Worker child-only swaps on `e6013402c`
+both passed with live CLI and hook traffic on PostgreSQL 19 with SCRAM.
+Each swap preserved the original Report and start Receipt, delivered
+one Task and one Message to the intended conversation, and recorded
+zero failed commands, duplicate or missing effects, or manual repairs.
 
 ## Decision
 

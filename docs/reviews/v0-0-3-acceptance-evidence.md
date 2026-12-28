@@ -15,7 +15,7 @@ and publication requirements still apply to the release candidate.
 | `isolate-terminal-host-boundary` | `native_seats_complete_task_and_recover_message_reply_without_terminal_plugin` verifies the standalone Unix workflow. `sqlite_owned_seating_orders_withdrawal_and_commit` verifies atomic withdrawal and seating. Installed host-neutral qualification remains open. | 1 |
 | `notify-member-turn-ended` | `sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices` and its PostgreSQL counterpart verify addressing after coordinator placement, preserving the known reason, and moving only notices proven not to have entered input. | 1 |
 | `rebind-member-session` | The live seat workflow and `sqlite_owned_window_rebind_moves_only_the_confirmed_ended_launch` and `sqlite_window_follow_requires_the_ended_window_identity` verify that an ended launch can be replaced and that the old window identity is required. | 1 |
-| `recover-commands-during-server-replacement` | `successive_phases_cannot_extend_the_original_invocation_deadline`, `unauthorized_prepared_operations_are_refused_during_worker_replacement`, the prepared-view revocation tests, `lost_short_report_reply_recovers_the_original_task_once`, `expiry_and_interruption_cancel_pending_reads`, and `slow_server_response_notices_once_and_idle_wait_has_no_notice` cover the original deadline, scope, reply loss and typed final diagnostics. HTTP and TLS acceptance on installed builds remains open. | 5 |
+| `recover-commands-during-server-replacement` | `successive_phases_cannot_extend_the_original_invocation_deadline`, `unauthorized_prepared_operations_are_refused_during_worker_replacement`, the prepared-view revocation tests, `lost_short_report_reply_recovers_the_original_task_once`, `expiry_and_interruption_cancel_pending_reads`, and `slow_server_response_notices_once_and_idle_wait_has_no_notice` cover the original deadline, scope, reply loss and typed final diagnostics. | 5 |
 | `seated-run-commands` | The coordinator and assignee command contract is exercised from verified seats. In the live workflow the added Member picked up a Task, produced a Receipt and Result, and the coordinator closed the same Task. | 2 |
 | `use-enrolled-nodes-for-daily-operations` | `team_directory_preserves_owner_node_and_lifecycle_scope` tests ownership and lifecycle scope. Named seat transfer keeps the stable destination identity. The revoked-coordinator replacement checks test denial of a live old authority and recovery after retirement. The recorded platform checks retain failures and skips. | 4 |
 
@@ -33,15 +33,16 @@ The 105 rows use the original inventory's task line numbers. The 24
 previously accepted rows already include C03. The 25th build supplies
 evidence for 11 more rows. The
 [installed Linux and Server rehearsal](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal)
-supplies evidence for five on the rehearsal build and two more in the
-Linux follow-up. The
+supplies evidence for five on the rehearsal build and three more in the
+Linux follow-up, including the HTTP and TLS replacement matrix. The
+candidate container readiness probe closes one more row. The
 [release criteria](../roadmap/v0-0-3.md#completion-criteria) still apply to
 the exact release build.
 
 | Disposition | Rows |
 | --- | ---: |
-| Closed | 42 |
-| Close with the 25th candidate checks | 2 |
+| Closed | 44 |
+| Close with the 25th candidate checks | 0 |
 | Close with the Windows overnight checks alone | 0 |
 | Wait for the isolated Mac installed run | 14 |
 | Wait for the standard-user Windows GUI run | 13 |
@@ -52,14 +53,15 @@ the exact release build.
 The 25th candidate is `e6013402c59cd669f01d6db4aec118197e040f7e`.
 It passed 2,064 macOS tests, 1,997 Linux tests, 141 PostgreSQL 19 tests,
 and 56 substitute end-to-end scenes. The real-agent run passed 14 of
-15 trials. Herdr Team creation timed out in the harness before
-Task read. The installed runs still have login, provider, and
+15 trials. Herdr Team creation timed out in the first run before
+Task read and passed a separate run on the same build. The installed
+runs still have login, provider, and
 deployment conditions beyond those trials. The overnight Windows
 verification qualifies the candidate. Standard-user GUI rows still
 require an interactive login, installation evidence, or both.
 Cross-platform rows are counted once. Linux completed its part of
-enrollment and daily-operation checks. The actual HTTP deployment
-replacement and the candidate container readiness probe remain open.
+enrollment and daily-operation checks. The remaining pre-publication
+rows are the Mac and Windows GUI installed runs.
 
 | Original task row | Disposition | Evidence or remaining check |
 | --- | --- | --- |
@@ -96,7 +98,7 @@ replacement and the candidate container readiness probe remain open.
 | `deliver-task-cancellation:7` | Closed | The 25th build adds evidence for one cancellation and notice commit, rollback, and competing writes. |
 | `deliver-task-cancellation:8` | Closed | SQLite and PostgreSQL reader-gate tests prove rollback without partial cancellation or retroactive notices. |
 | `deliver-task-cancellation:10` | Mac installed run | Cancel in the installed CLI and verify one notice and Receipt in the original conversation and zero input in the reused window. |
-| `explain-ledger-reader-shutdown:9` | Candidate checks | Typed readiness and the port override passed locally. Run the effective-port probe inside the candidate container. |
+| `explain-ledger-reader-shutdown:9` | Closed | Candidate image: the in-container probe returned Ready and exit 0 on the overridden port. The file-configured port returned exit 4 without the override. The same-build Linux suite covered typed readiness and recovery. |
 | `explain-ledger-reader-shutdown:5` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `fence-claude-conversation-attachments:3` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `fence-claude-conversation-attachments:7` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
@@ -138,7 +140,7 @@ replacement and the candidate container readiness probe remain open.
 | `recover-commands-during-server-replacement:9` | Closed | Previously accepted in the evidence table above. |
 | `recover-commands-during-server-replacement:10` | Closed | Previously accepted in the evidence table above. |
 | `recover-commands-during-server-replacement:28` | Closed | Previously accepted in the evidence table above. |
-| `recover-commands-during-server-replacement:12` | Candidate checks | Linux child-only and separate-Node TLS Server replacement passed on PostgreSQL 19, with the original body and Report. Loopback HTTP controls passed. The actual HTTP deployment swap with the CLI and hook remains open. |
+| `recover-commands-during-server-replacement:12` | Closed | [Linux follow-up](../experiments/server/operational-replacement-acceptance.md#linux-follow-up): live loopback HTTP Server and Worker child-only swaps passed 2/2, complementing separate-Node TLS on PostgreSQL 19/SCRAM. Each preserved the original Report and Receipt without failed commands, duplicate or missing effects, or manual recovery. |
 | `recover-commands-during-server-replacement:24` | Windows GUI run | Keep the Windows Member, Status, Report and original subscription across replacement. Share both Ledger restores and verify old-authority refusal. |
 | `recover-commands-during-server-replacement:17` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `recover-commands-during-server-replacement:18` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
