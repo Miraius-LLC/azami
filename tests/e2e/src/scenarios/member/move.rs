@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crate::world::{departure::*, formation::SeatedTeam};
+use crate::world::{
+    departure::*,
+    formation::{SeatedTeam, target_rows},
+};
 use crate::{
     Member, Result, World,
     providers::{HeldTurn, Provider},
@@ -26,7 +29,7 @@ pub(crate) async fn run(
         pending,
         paused,
     } = Fixture::start(binary, peer, sender, receiver).await?;
-    await_parked_refusal(&world, &mut a, &team, &original, &pending).await?;
+    await_parked_message(&world, &mut a, &team, &original, &pending, &pane).await?;
     assert!(!b.has_input_line(PENDING)?);
     b.close_terminal().await?;
     drop(paused);
@@ -65,30 +68,40 @@ pub(crate) async fn run(
     outcome.and(team_check)
 }
 
-async fn await_parked_refusal(
+async fn await_parked_message(
     world: &World,
     sender: &mut Member,
     team: &str,
     member: &str,
     message: &str,
+    pane: &str,
 ) -> Result<()> {
     let deadline = world.deadline.at();
     let mut last = serde_json::Value::Null;
     let result: std::result::Result<Result<()>, _> = tokio::time::timeout_at(deadline, async {
         loop {
             last = message_receipt(sender, team, member, message).await?;
-            if last["delivery_stage"] == "waiting"
-                && matches!(
+            if last["delivery_stage"] == "waiting" {
+                if matches!(
                     last["reason"].as_str(),
                     Some(
                         "The recipient's Codex conversation could not be verified."
                             | "The Worker could not identify the agent in the recipient's window."
                             | "The recipient's seated window is no longer available."
                     )
-                )
-            {
-                println!("EVIDENCE old offer ended before input: {last}");
-                return Ok(());
+                ) {
+                    println!("EVIDENCE old offer ended before input: {last}");
+                    return Ok(());
+                }
+                if last["reason"].is_null() {
+                    let inventory = sender.invoke(&["pane", "list"], None).await?;
+                    if target_rows(&inventory)?.iter().any(|row| {
+                        row["target_id"] == pane && row["seating"]["status"] == "identity_pending"
+                    }) {
+                        println!("EVIDENCE parked window {pane} has identity pending: {last}");
+                        return Ok(());
+                    }
+                }
             }
             tokio::task::yield_now().await;
         }
@@ -101,7 +114,7 @@ async fn await_parked_refusal(
         Ok(result) => return result,
     };
     Err(std::io::Error::other(format!(
-        "no before-input refusal for {message}: {error}; last delivery_stage={}, reason={}",
+        "no before-input refusal or pending identity for {message} in {pane}: {error}; last delivery_stage={}, reason={}",
         last["delivery_stage"], last["reason"],
     ))
     .into())
