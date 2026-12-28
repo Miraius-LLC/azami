@@ -23,6 +23,199 @@ pub(super) async fn pause_candidate_page() {
     }
 }
 
+async fn with_paused_deferred_scan(
+    storage: &Storage,
+    node: &str,
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = ()>,
+) {
+    use tokio::{sync::oneshot, time::timeout_at};
+
+    let (entered, reached) = oneshot::channel();
+    let (_resume, stopped) = oneshot::channel();
+    let scan = SCAN_PAUSE.scope(std::cell::RefCell::new(Some((entered, stopped))), async {
+        storage
+            .deferred_delivery_candidates(node, GENERATION, None, 0, &mut HashSet::new())
+            .await
+    });
+    tokio::pin!(scan);
+    tokio::select! {
+        result = &mut scan => panic!("scan did not pause: {result:?}"),
+        result = timeout_at(deadline, reached) => {
+            result.expect("scan must reach its candidate page").unwrap();
+        }
+    }
+    work.await;
+}
+
+#[tokio::test]
+async fn sqlite_delivery_scans_on_other_nodes_finish() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    delivery_scans_on_other_nodes_finish(database.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_delivery_scans_on_other_nodes_finish() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    delivery_scans_on_other_nodes_finish(database.url()).await;
+}
+
+async fn delivery_scans_on_other_nodes_finish(url: &str) {
+    use azami_formation::message::MessageRoute;
+    use sha2::{Digest, Sha256};
+    use tokio::time::timeout_at;
+
+    let storage = scan_storage(url).await;
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let first = scan_binding("first-node", "first-pane");
+    let peer = scan_binding("peer-node", "peer-pane");
+    let source = RunId("run:first".into());
+    let target = RunId("run:peer".into());
+    seed(&storage, &source.0, &first, false).await;
+    seed(&storage, &target.0, &peer, false).await;
+    seed_scan_task(&storage, &source.0, &first, "first", false).await;
+    seed_scan_task(&storage, &target.0, &peer, "pending", false).await;
+    seed_scan_task(&storage, &target.0, &peer, "withdrawn", true).await;
+    let reoffer = DeliveryId("delivery:reoffer".into());
+    let reoffer_task = TaskId("task:reoffer".into());
+    let member = MemberId("member".into());
+    append_events(
+        &storage,
+        &target.0,
+        &peer,
+        [
+            (
+                "issue-reoffer".into(),
+                RunTransition::IssueTask {
+                    by: member.clone(),
+                    task: Task {
+                        id: reoffer_task.clone(),
+                        member: member.clone(),
+                        summary: "Retry the fenced delivery".into(),
+                        touching: vec![],
+                        acceptance: vec!["The replacement Node can offer it".into()],
+                    },
+                },
+            ),
+            (
+                reoffer.0.clone(),
+                RunTransition::RegisterDelivery {
+                    delivery: reoffer.clone(),
+                    task: reoffer_task,
+                    destination: peer.clone(),
+                },
+            ),
+            (
+                "reserve-reoffer".into(),
+                RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: reoffer.clone(),
+                    generation: "previous".into(),
+                    previous_generation: None,
+                },
+            ),
+        ],
+    )
+    .await;
+
+    for (binding, digest) in [(&first, WORKER_DIGEST), (&peer, [29; 32])] {
+        crate::test_fixtures::seed_enrolled_worker(&storage, &binding.node_id, ORIGIN, &digest)
+            .await
+            .unwrap();
+    }
+    let scope = messages::MessageScope {
+        team: &source,
+        member: &member,
+        binding: &first,
+        credential: (ORIGIN, &WORKER_DIGEST),
+        confirm_live: &|_| Ok(()),
+        commit_gate: None,
+    };
+    let body = "Check independent Message notices";
+    let prepared = storage
+        .prepare_message(
+            scope,
+            MessageRoute::TeamCoordinator(target.clone()),
+            Sha256::digest(body).into(),
+        )
+        .await
+        .unwrap();
+    let message = storage
+        .submit_entry_message(scope, &prepared.command_id, body, || Ok(()))
+        .await
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    with_paused_deferred_scan(&storage, &first.node_id, deadline, async {
+        let node = &peer.node_id;
+        let mut reoffer_skipped = HashSet::new();
+        let mut cancellation_skipped = HashSet::new();
+        let mut deferred_skipped = HashSet::new();
+        let mut message_skipped = HashSet::new();
+        let (reoffers, cancellations, deferred, notices) = tokio::join!(
+            timeout_at(
+                deadline,
+                storage.pending_delivery_reoffers(node, GENERATION, 0, &mut reoffer_skipped)
+            ),
+            timeout_at(
+                deadline,
+                storage.cancellation_offer_candidates(
+                    node,
+                    GENERATION,
+                    0,
+                    &mut cancellation_skipped
+                )
+            ),
+            timeout_at(
+                deadline,
+                storage.deferred_delivery_candidates(
+                    node,
+                    GENERATION,
+                    None,
+                    0,
+                    &mut deferred_skipped
+                )
+            ),
+            timeout_at(
+                deadline,
+                storage.scan_message_notice_candidates(
+                    node,
+                    GENERATION,
+                    false,
+                    &mut message_skipped
+                )
+            ),
+        );
+        let finished = [
+            reoffers.is_ok(),
+            cancellations.is_ok(),
+            deferred.is_ok(),
+            notices.is_ok(),
+        ];
+        assert_eq!(
+            finished, [true; 4],
+            "peer reoffer, cancellation, deferred delivery, and Message scans must finish"
+        );
+        let [offer] = &reoffers.unwrap().unwrap().1[..] else {
+            panic!("expected one pending reoffer");
+        };
+        assert_eq!(offer.delivery, reoffer);
+        let [offer] = &cancellations.unwrap().unwrap().1[..] else {
+            panic!("expected one cancellation");
+        };
+        assert_eq!(offer.delivery.0, "delivery:cancel:withdrawn");
+        let [candidate] = &deferred.unwrap().unwrap().1[..] else {
+            panic!("expected one deferred delivery");
+        };
+        assert_eq!(candidate.delivery.0, "delivery:pending");
+        let [notice] = &notices.unwrap().unwrap()[..] else {
+            panic!("expected one pending Message notice");
+        };
+        assert_eq!(notice.message_id, message.receipt.id);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn sqlite_delivery_scans_leave_capacity_for_foreground_history() {
     let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
@@ -37,12 +230,9 @@ async fn postgres_delivery_scans_leave_capacity_for_foreground_history() {
 }
 
 async fn delivery_scans_leave_capacity_for_foreground_history(url: &str) {
+    use super::member_discovery_tests::counted_rows;
     use crate::{MemberPlacement, MemberReadScope};
-    use std::{future::poll_fn, task::Poll, time::Duration};
-    use tokio::{
-        sync::oneshot,
-        time::{Instant, timeout_at},
-    };
+    use tokio::time::timeout_at;
 
     let storage = scan_storage(url).await;
     for node in ["first-scan", "second-scan"] {
@@ -50,6 +240,10 @@ async fn delivery_scans_leave_capacity_for_foreground_history(url: &str) {
         seed(&storage, node, &binding, false).await;
         seed_scan_task(&storage, node, &binding, node, false).await;
     }
+    let cold = RunId("cold-foreground".into());
+    let cold_binding = scan_binding("cold-foreground", "cold-pane");
+    seed(&storage, &cold.0, &cold_binding, false).await;
+
     let team = RunId("foreground".into());
     let binding = scan_binding("foreground", "pane");
     seed(&storage, &team.0, &binding, false).await;
@@ -82,87 +276,26 @@ async fn delivery_scans_leave_capacity_for_foreground_history(url: &str) {
     assert_eq!(member().await.unwrap(), team);
     assert!(wait().await.unwrap());
 
-    let paused_scan = |node: &'static str, pause| {
-        let storage = &storage;
-        SCAN_PAUSE.scope(std::cell::RefCell::new(Some(pause)), async move {
-            storage
-                .deferred_delivery_candidates(node, GENERATION, None, 0, &mut HashSet::new())
-                .await
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    with_paused_deferred_scan(&storage, "first-scan", deadline, async {
+        with_paused_deferred_scan(&storage, "second-scan", deadline, async {
+            let (selected, waiting, (cold_run, _, replayed)) = timeout_at(deadline, async {
+                tokio::join!(
+                    member(),
+                    wait(),
+                    counted_rows(storage.with_run_history(&cold, |run, _| run.id().clone())),
+                )
+            })
+            .await
+            .expect("warm and cold foreground reads must finish while both scans are paused");
+            assert_eq!(selected.unwrap(), team);
+            assert!(waiting.unwrap());
+            assert_eq!(cold_run.unwrap(), Some(cold));
+            assert_eq!(replayed, 2, "the cold read must replay its Team history");
         })
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let (entered_first, reached_first) = oneshot::channel();
-    let (_resume_first, stopped_first) = oneshot::channel();
-    let mut first = Box::pin(paused_scan("first-scan", (entered_first, stopped_first)));
-    tokio::select! {
-        result = &mut first => panic!("first scan did not pause: {result:?}"),
-        result = timeout_at(deadline, reached_first) => result.unwrap().unwrap(),
-    }
-
-    let (entered_second, mut reached_second) = oneshot::channel();
-    let (_resume_second, stopped_second) = oneshot::channel();
-    let mut second = Box::pin(paused_scan("second-scan", (entered_second, stopped_second)));
-    poll_fn(|context| {
-        assert!(second.as_mut().poll(context).is_pending());
-        Poll::Ready(())
+        .await;
     })
     .await;
-    let foreground = async { tokio::join!(member(), wait()) };
-    let reads = tokio::select! {
-        biased;
-        result = &mut second => panic!("second scan did not pause: {result:?}"),
-        result = timeout_at(deadline, foreground) => result,
-    };
-    if reads.is_err() {
-        reached_second
-            .try_recv()
-            .expect("both scans reached their candidate pages");
-    }
-    let (selected, waiting) =
-        reads.expect("warm foreground reads must finish while scans are paused");
-    assert_eq!(selected.unwrap(), team);
-    assert!(waiting.unwrap());
-    assert_eq!(
-        reached_second.try_recv(),
-        Err(oneshot::error::TryRecvError::Empty)
-    );
-
-    // Cancelling the first scan lets the waiting scan enter its page.
-    drop(first);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    tokio::select! {
-        result = &mut second => panic!("second scan did not pause: {result:?}"),
-        result = timeout_at(deadline, &mut reached_second) => result.unwrap().unwrap(),
-    }
-    drop(second);
-    timeout_at(deadline, async {
-        let _first = storage
-            .writer_histories
-            .acquire_replay_slot()
-            .await
-            .unwrap();
-        let _second = storage
-            .writer_histories
-            .acquire_replay_slot()
-            .await
-            .unwrap();
-    })
-    .await
-    .expect("cancelled scans must release both replay permits");
-    let (_, next) = timeout_at(
-        deadline,
-        storage.deferred_delivery_candidates(
-            "second-scan",
-            GENERATION,
-            None,
-            0,
-            &mut HashSet::new(),
-        ),
-    )
-    .await
-    .expect("cancelled scans must release the scan permit")
-    .unwrap();
-    assert_eq!(next.len(), 1);
 }
 
 #[tokio::test]
