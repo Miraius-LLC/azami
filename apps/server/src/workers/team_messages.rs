@@ -23,6 +23,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::{formation_entry::PreparedEntry, *};
 
+const MESSAGE_DISPATCH_REPLY_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
+
 pub(super) fn message_destination(
     destination: Option<Destination>,
 ) -> Result<MessageDestination, ConnectError> {
@@ -282,9 +284,13 @@ impl WorkerTransport {
                 }
                 other => other.map_err(message_error)?,
             };
-        let node = self
-            .push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
-            .await;
+        let dispatch =
+            self.start_admitted_direct(receipt.receipt.recipient.clone(), admission.cloned());
+        // Timing out drops only the join handle. The dispatch still owns its drain admission.
+        let node = match tokio::time::timeout(MESSAGE_DISPATCH_REPLY_BUDGET, dispatch).await {
+            Ok(Ok(node)) => node,
+            _ => None,
+        };
         Ok(WireResult::Recorded(Box::new(
             self.wire_write_receipt(receipt, node.as_deref()),
         )))

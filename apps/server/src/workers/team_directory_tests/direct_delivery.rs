@@ -7638,3 +7638,493 @@ async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String
     .await;
     observed
 }
+
+#[tokio::test]
+async fn sqlite_message_write_replies_with_the_destination_gate_held() {
+    Fixture::sqlite(message_write_with_held_dispatch).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_message_write_replies_with_the_destination_gate_held() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(message_write_with_held_dispatch)
+        .await;
+}
+
+#[tokio::test]
+async fn sqlite_message_write_replies_with_an_offline_destination() {
+    Fixture::sqlite(message_write_without_a_live_destination).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_message_write_replies_with_an_offline_destination() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(message_write_without_a_live_destination)
+        .await;
+}
+
+const MESSAGE_REPLY_SENDER: &str = "run:sender";
+const MESSAGE_REPLY_RECIPIENT: &str = "run:recipient";
+const MESSAGE_REPLY_BUDGET: Duration = Duration::from_secs(10);
+
+async fn message_reply_nodes(fixture: &Fixture, online: bool) -> ServiceStream<Delivery> {
+    fixture.seed(MESSAGE_REPLY_SENDER, "owner").await;
+    let node = if online { "node" } else { "offline-node" };
+    if !online {
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &fixture.transport.storage,
+            node,
+            &fixture.origin,
+            &digest("offline-worker"),
+        )
+        .await
+        .unwrap();
+    }
+    fixture
+        .seed_team(
+            MESSAGE_REPLY_RECIPIENT,
+            "owner",
+            MESSAGE_REPLY_RECIPIENT,
+            node,
+            Some("recipient-window"),
+            None,
+        )
+        .await;
+    let connections = &fixture.transport.connections;
+    connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let offers = connections.subscribe("node", "generation").unwrap();
+    let panes = [
+        (MESSAGE_REPLY_SENDER, "sender-window"),
+        (MESSAGE_REPLY_RECIPIENT, "recipient-window"),
+    ]
+    .into_iter()
+    .take(if online { 2 } else { 1 })
+    .map(|(pane, window)| ObservedPane {
+        pane_id: pane.into(),
+        window_id: Some(window.into()),
+        session: ObservedSession {
+            session_id: pane.into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    })
+    .collect();
+    connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: "generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes,
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    offers
+}
+
+async fn prepare_message_reply(
+    fixture: &Fixture,
+    intent: Intent<'_>,
+    message_write: Option<PrepareTeamMessage>,
+) -> (axum::http::HeaderValue, PrepareFormationEntryResponse) {
+    let prepared = fixture
+        .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+        .body(
+            encode_proto(&PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: MESSAGE_REPLY_SENDER.into(),
+                pane_id: MESSAGE_REPLY_SENDER.into(),
+                session_id: MESSAGE_REPLY_SENDER.into(),
+                message_write: message_write.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    if !prepared.status().is_success() {
+        panic!(
+            "Message preparation failed: {}",
+            prepared.text().await.unwrap()
+        );
+    }
+    let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+    let preparation = decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+    (proof, preparation)
+}
+
+fn execute_message_reply(
+    fixture: &Fixture,
+    proof: axum::http::HeaderValue,
+    command: Command,
+) -> reqwest::RequestBuilder {
+    fixture
+        .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+        .timeout(MESSAGE_REPLY_BUDGET + Duration::from_secs(1))
+        .header(FORMATION_PREPARATION_HEADER, proof)
+        .body(
+            encode_proto(&ExecuteFormationEntryRequest {
+                command: Some(command),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+}
+
+async fn prepare_message_write(fixture: &Fixture, body: &str) -> (String, reqwest::RequestBuilder) {
+    let body_sha256: [u8; 32] = Sha256::digest(body.as_bytes()).into();
+    let (proof, preparation) = prepare_message_reply(
+        fixture,
+        Intent::MessageWrite(body_sha256),
+        Some(PrepareTeamMessage {
+            destination: Some(Destination::CoordinatorTeamId(
+                MESSAGE_REPLY_RECIPIENT.into(),
+            )),
+            body_sha256: body_sha256.to_vec(),
+            ..Default::default()
+        }),
+    )
+    .await;
+    let id = preparation.message_command_id;
+    let request = execute_message_reply(
+        fixture,
+        proof,
+        Command::SubmitMessage(Box::new(SubmitTeamMessage {
+            command_id: id.clone(),
+            body: body.as_bytes().to_vec(),
+            ..Default::default()
+        })),
+    );
+    (id, request)
+}
+
+async fn recorded_message_reply(
+    response: reqwest::Response,
+) -> azami_protocol::azami::v1::TeamMessageReceipt {
+    use azami_protocol::azami::v1::execute_formation_entry_response::Result::Message;
+    use azami_protocol::azami::v1::team_message_response::Result::Recorded;
+
+    let response = response.error_for_status().unwrap();
+    let response: ExecuteFormationEntryResponse =
+        decode_proto(&response.bytes().await.unwrap()).unwrap();
+    let Some(Message(message)) = response.result else {
+        panic!("expected a Message reply");
+    };
+    let Some(Recorded(receipt)) = message.result else {
+        panic!("expected the original recorded Message receipt");
+    };
+    *receipt
+}
+
+async fn lookup_message_reply(
+    fixture: &Fixture,
+    id: &str,
+) -> azami_protocol::azami::v1::TeamMessageReceipt {
+    use azami_protocol::azami::v1::{TeamMessageRequest, team_message_request::Action};
+
+    let request = TeamMessageRequest {
+        action: Some(Action::Lookup(Box::new(LookupTeamMessage {
+            command_id: id.into(),
+            ..Default::default()
+        }))),
+        ..Default::default()
+    };
+    let (proof, _) = prepare_message_reply(fixture, Intent::MessageRead(&request), None).await;
+    recorded_message_reply(
+        execute_message_reply(fixture, proof, Command::ReadMessage(Box::new(request)))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+async fn confirm_message_handoff(fixture: &Fixture, offer: Delivery) {
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: offer.delivery_id,
+                connection_generation: "generation".into(),
+                window_id: offer.window_id,
+                direct_offer_reference: offer.direct_offer_reference,
+                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+async fn message_write_without_a_live_destination(fixture: &mut Fixture) {
+    let _offers = message_reply_nodes(fixture, false).await;
+    let (_, request) = prepare_message_write(fixture, "Message for an offline Worker").await;
+    let receipt = recorded_message_reply(request.send().await.unwrap()).await;
+    assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
+    assert_eq!(receipt.notice_reason.as_deref(), Some("worker_offline"));
+}
+
+async fn message_write_with_held_dispatch(fixture: &mut Fixture) {
+    use futures_util::FutureExt as _;
+
+    let mut offers = message_reply_nodes(fixture, true).await;
+    let (failed_id, failed) = prepare_message_write(fixture, " \n").await;
+    let (_, first) =
+        prepare_message_write(fixture, "First Message committed before dispatch").await;
+    let storage = &fixture.transport.storage;
+    let dispatch = &fixture.transport.direct_dispatch;
+    let before = dispatch
+        .node_dispatches
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let failed = failed.send().await.unwrap();
+    assert_eq!(failed.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(failed.text().await.unwrap().contains("message_body_blank"));
+    assert!(
+        storage
+            .waiting_direct_messages("node", Some(MESSAGE_REPLY_RECIPIENT))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a refused write must leave no delivery for its command {failed_id}"
+    );
+    assert_eq!(
+        dispatch
+            .node_dispatches
+            .load(std::sync::atomic::Ordering::Relaxed),
+        before,
+        "a refused write must never start direct dispatch",
+    );
+
+    let (holding, held) = tokio::sync::oneshot::channel();
+    *dispatch.before_waiting_direct_read.lock().unwrap() = Some(holding);
+    let reply = tokio::time::timeout(MESSAGE_REPLY_BUDGET, first.send());
+    tokio::pin!(reply, held);
+    let (early, release) = tokio::select! {
+        response = &mut reply => (Some(response), held.await.unwrap()),
+        release = &mut held => (None, release.unwrap()),
+    };
+    let waiting = storage
+        .waiting_direct_messages("node", Some(MESSAGE_REPLY_RECIPIENT))
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1, "one Message is already committed");
+    assert_eq!(waiting[0].body, "First Message committed before dispatch");
+    let first_receipt = recorded_message_reply(
+        match early {
+            Some(response) => response,
+            None => reply.await,
+        }
+        .expect("recorded Message must reply by the 10-second RPC deadline with the gate held")
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(first_receipt.delivery_stage.as_deref(), Some("waiting"));
+
+    let (second_id, second) =
+        prepare_message_write(fixture, "Second Message committed before dispatch").await;
+    let second_receipt = recorded_message_reply(second.send().await.unwrap()).await;
+    assert_eq!(second_receipt.delivery_stage.as_deref(), Some("waiting"));
+    assert_eq!(
+        storage
+            .waiting_direct_messages("node", Some(MESSAGE_REPLY_RECIPIENT))
+            .await
+            .unwrap()
+            .len(),
+        2,
+    );
+    assert!(offers.next().now_or_never().is_none());
+
+    let mut drain = std::pin::pin!(crate::quiesce_api(
+        &fixture.phase,
+        &fixture.active,
+        Instant::now() + Duration::from_secs(5),
+        std::future::pending(),
+        std::future::pending(),
+    ));
+    assert!(drain.as_mut().now_or_never().is_none());
+    assert!(*fixture.phase.borrow() == crate::ServerPhase::Quiescing);
+    release.send(()).unwrap();
+    let first_offer = next(&mut offers).await;
+    let second_offer = next(&mut offers).await;
+    for (offer, receipt, expected) in [
+        (
+            &first_offer,
+            first_receipt,
+            "First Message committed before dispatch",
+        ),
+        (
+            &second_offer,
+            second_receipt,
+            "Second Message committed before dispatch",
+        ),
+    ] {
+        assert_eq!(
+            offer.delivery_id,
+            format!("delivery:{}", receipt.message_id)
+        );
+        assert_eq!(offer.pane_id, MESSAGE_REPLY_RECIPIENT);
+        assert!(offer.message.body.contains(expected));
+        assert!(!offer.retransmission);
+    }
+    tokio::time::timeout(Duration::from_secs(3), drain)
+        .await
+        .unwrap();
+    assert!(*fixture.phase.borrow() == crate::ServerPhase::Draining);
+    assert!(
+        offers.next().now_or_never().is_none(),
+        "dispatch must offer each body once"
+    );
+
+    // Reopen the test API after proving the in-flight dispatch survives quiescing.
+    fixture.phase.send_replace(crate::ServerPhase::Ready);
+    let first_id = first_offer
+        .delivery_id
+        .strip_prefix("delivery:message:")
+        .unwrap()
+        .to_owned();
+    for (id, offer) in [
+        (first_id.as_str(), first_offer),
+        (second_id.as_str(), second_offer),
+    ] {
+        confirm_message_handoff(fixture, offer).await;
+        assert_eq!(
+            lookup_message_reply(fixture, id)
+                .await
+                .delivery_stage
+                .as_deref(),
+            Some("handed_off"),
+        );
+    }
+
+    let (unknown_id, unknown) = prepare_message_write(fixture, "Commit acknowledgement lost").await;
+    storage.lose_next_prepared_commit_acknowledgement();
+    let response = unknown.send().await.unwrap();
+    assert!(!response.status().is_success());
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("message_commit_unknown")
+    );
+    let offer = next(&mut offers).await;
+    assert_eq!(offer.delivery_id, format!("delivery:message:{unknown_id}"));
+    assert!(!offer.retransmission);
+    assert!(offers.next().now_or_never().is_none());
+}
+
+#[tokio::test]
+#[ignore = "manual dispatch timing"]
+async fn sqlite_message_dispatch_reply_samples() {
+    Fixture::sqlite(sample_message_dispatch_reply).await;
+}
+
+#[tokio::test]
+#[ignore = "manual dispatch timing; requires a disposable PostgreSQL service"]
+async fn postgres_message_dispatch_reply_samples() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(sample_message_dispatch_reply)
+        .await;
+}
+
+async fn sample_message_dispatch_reply(fixture: &mut Fixture) {
+    use azami_formation::message::MessageRoute;
+    use azami_protocol::azami::v1::team_message_response::Result::Recorded;
+    use azami_storage::messages::MessageScope;
+
+    let mut offers = message_reply_nodes(fixture, true).await;
+    let transport = &fixture.transport;
+    let source = MessageScope {
+        team: &RunId(MESSAGE_REPLY_SENDER.into()),
+        member: &MemberId("leader".into()),
+        binding: &SeatBinding {
+            node_id: "node".into(),
+            pane_id: MESSAGE_REPLY_SENDER.into(),
+            session_id: MESSAGE_REPLY_SENDER.into(),
+            window_id: None,
+        },
+        credential: (&fixture.origin, &digest("directory-worker")),
+        confirm_live: &|_| Ok(()),
+        commit_gate: None,
+    };
+    for sample in -5..25 {
+        let body = format!("Direct dispatch sample {sample}");
+        let prepared = transport
+            .storage
+            .prepare_message(
+                source,
+                MessageRoute::TeamCoordinator(RunId(MESSAGE_REPLY_RECIPIENT.into())),
+                Sha256::digest(body.as_bytes()).into(),
+            )
+            .await
+            .unwrap();
+        let receipt = transport
+            .storage
+            .submit_direct_message(
+                source,
+                &prepared.command_id,
+                body.as_bytes(),
+                || Ok(()),
+                &|_| false,
+            )
+            .await;
+        let started = Instant::now();
+        let reply = transport
+            .finish_message_delivery(receipt, None)
+            .await
+            .unwrap();
+        let elapsed_us = started.elapsed().as_micros();
+        let Recorded(receipt) = reply else {
+            panic!("the sample must record its Message");
+        };
+        let offer = next(&mut offers).await;
+        assert_eq!(
+            offer.delivery_id,
+            format!("delivery:{}", receipt.message_id)
+        );
+        assert!(offer.message.body.contains(&body));
+        assert!(!offer.retransmission);
+        confirm_message_handoff(fixture, offer).await;
+        let lookup = lookup_message_reply(fixture, &prepared.command_id).await;
+        assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
+        assert_eq!(receipt.notice_state, "pending");
+        assert_eq!(lookup.delivery_stage.as_deref(), Some("handed_off"));
+        if sample >= 0 {
+            println!("DISPATCH\t{sample}\t{elapsed_us}\twaiting\tpending\thanded_off");
+        }
+    }
+}

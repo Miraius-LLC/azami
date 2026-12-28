@@ -594,6 +594,20 @@ fn read_body(input: impl io::Read) -> Result<String, Failure> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn confirmed_message_handoff_still_renders_as_handed_off() {
+        assert_eq!(
+            render_message_notice(
+                Language::Japanese,
+                Some("handed_off"),
+                "received",
+                None,
+                false
+            ),
+            "窓に渡した",
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn codex_queue_acceptance_is_distinct_from_start() {

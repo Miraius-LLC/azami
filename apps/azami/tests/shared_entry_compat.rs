@@ -6749,7 +6749,7 @@ async fn check_message_reads(database: Option<&str>) {
     let (message, command) = seed_message(&fixture, binary).await;
     let inbox = ["message", "read", "--team", TEAM, "--history"];
     let exact = ["message", "read", &message, "--team", TEAM];
-    let lookup = ["message", "write", "--team", TEAM, "--command-id", &command];
+    let lookup = ["message", "write", "--team", TEAM, "-c", &command];
     let before = history(&storage).await;
     let trace = fixture.trace.as_ref().unwrap();
     for (pane, args) in [

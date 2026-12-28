@@ -9,6 +9,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
 - [Fixed waits in Server delivery and report reads](fixed-wait-survey.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
+- [Message write reply budget](message-dispatch-reply-budget.md)
 - [PostgreSQL CLI smoke timeout during input abandonment](postgresql-cli-smoke-input-abandonment-timeout.md)
 - [Report recovery across Server replacement](report-recovery-deadline.md)
 - [Server and storage latency census](server-storage-latency.md)
@@ -24,6 +25,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Latency | Bound the recorded Message write reply wait | Adopted | With a 250 ms reply budget, uncontended dispatch peaked at 3.812 ms on SQLite and 12.530 ms on PostgreSQL 19. The blocked reply returned a recorded receipt and both committed bodies were offered once in order. | [Record](../server/message-dispatch-reply-budget.md) |
 | 2026-12-27 | I/O | Measure direct Message writes during a prolonged endpoint outage | Adopted | Recorded 120 and 1200 committed writes in five minutes with one and ten pending destinations, using the existing Server claim and refusal paths. | [Record](../server/direct-message-heartbeat-write-cost.md#preregistration) |
 | 2026-12-24 | Latency | Diagnose the PostgreSQL reoffer query plan switch | Adopted | ANALYZE did not prevent a sixth-execution generic plan with 646 repeated ended checks. Distinct candidate Team IDs reduce it to one, with no new index or setting. | [Record](../server/current-recovery-contention.md#reoffer-plan) |
 | 2026-12-24 | Latency | Resolve Node directory Team starts once | Adopted | On the analyzed copy, the median for the enrolled Team directory fell from 1,798.360 to 0.312 ms. The separate local Node inventory and revocation queries fell from about 9 ms to about 1 ms. | [Record](../server/current-recovery-contention.md#node-directory) |

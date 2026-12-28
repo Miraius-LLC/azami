@@ -500,10 +500,20 @@ impl WorkerTransport {
         recipient: MessageEndpoint,
         admission: Option<crate::AdmittedRequest>,
     ) {
+        drop(self.start_admitted_direct(recipient, admission));
+    }
+
+    pub(super) fn start_admitted_direct(
+        &self,
+        recipient: MessageEndpoint,
+        admission: Option<crate::AdmittedRequest>,
+    ) -> tokio::task::JoinHandle<Option<String>> {
+        use tracing::Instrument as _;
+
         let dispatcher = self.direct_dispatcher();
-        tokio::spawn(async move {
-            dispatcher.push_to(&recipient, admission, None).await;
-        });
+        tokio::spawn(
+            async move { dispatcher.push_to(&recipient, admission, None).await }.in_current_span(),
+        )
     }
 
     pub(crate) async fn push_direct_to(&self, recipient: &MessageEndpoint) {
