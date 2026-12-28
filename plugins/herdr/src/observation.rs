@@ -901,10 +901,17 @@ async fn reconcile_window_session(
     let owner = prove_in_current_window(read, pane, deadline, async {
         let socket = read.socket;
         let processes = foreground_processes(socket, &pane.target).await.ok()?;
-        let [process] = processes.as_slice() else {
-            return None;
-        };
-        if runtime_id(&process.name) != Some(agent) {
+        // A qualified owner can share its foreground group with helpers.
+        // Keep every recognized agent in the candidate set to reject conflicts.
+        let mut candidates = processes.iter().filter(|process| {
+            claude
+                .is_none_or(|owner| process.pid == owner.pid || runtime_id(&process.name).is_some())
+        });
+        let process = candidates.next()?;
+        if candidates.next().is_some()
+            || claude.is_some_and(|owner| process.pid != owner.pid)
+            || runtime_id(&process.name) != Some(agent)
+        {
             return None;
         }
         let (pid, claude) = (process.pid, claude.cloned());
