@@ -5931,24 +5931,6 @@ pub(crate) async fn read_run_events_through(
     read_run_events_range(connection, run, i64::MIN, last_sequence).await
 }
 
-async fn scan_delivery_history(
-    transaction: &mut LedgerTransaction,
-    team: &RunId,
-    skipped: &mut HashSet<RunId>,
-) -> Result<Option<Arc<Run>>, LedgerError> {
-    let history = transaction
-        .committed_histories
-        .clone()
-        .snapshot(transaction, team, None)
-        .await
-        .and_then(|history| {
-            history
-                .and_then(|history| history.run.clone())
-                .ok_or(LedgerError::InvalidEvent)
-        });
-    delivery_scan_result(history, team, skipped)
-}
-
 fn delivery_scan_result<T>(
     history: Result<T, LedgerError>,
     team: &RunId,
@@ -5976,8 +5958,17 @@ async fn restore_delivery_scan_team<'a>(
     let projection = match teams.entry(run.clone()) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            let projection = scan_delivery_history(transaction, run, skipped).await?;
-            entry.insert(projection)
+            let projection = transaction
+                .committed_histories
+                .clone()
+                .snapshot(transaction, run, None)
+                .await
+                .and_then(|history| {
+                    history
+                        .and_then(|history| history.run.clone())
+                        .ok_or(LedgerError::InvalidEvent)
+                });
+            entry.insert(delivery_scan_result(projection, run, skipped)?)
         }
     };
     Ok(projection.as_deref())

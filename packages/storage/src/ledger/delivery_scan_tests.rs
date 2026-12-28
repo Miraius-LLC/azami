@@ -629,7 +629,16 @@ async fn terminal_page_keeps_live_rebound_and_successor(url: &str) {
 }
 
 async fn seed_scan_successor(storage: &Storage, team: &str, binding: &SeatBinding, task: &str) {
-    seed_scan_task_with_id(storage, team, binding, "root", task, false).await;
+    seed_scan_task_with_id(
+        storage,
+        team,
+        binding,
+        "root",
+        task,
+        false,
+        DeliveryDeferralReason::WorkerUnavailable,
+    )
+    .await;
     append_events(
         storage,
         team,
@@ -689,6 +698,240 @@ async fn delivery_registration_sequence_for_test(storage: &Storage, team: &str, 
         .find(|row| row.entry.event_id == id)
         .unwrap()
         .sequence
+}
+
+#[tokio::test]
+async fn sqlite_warm_delivery_order_sees_an_external_task_close() {
+    let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    warm_delivery_order_sees_an_external_task_close(sqlite.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_warm_delivery_order_sees_an_external_task_close() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    warm_delivery_order_sees_an_external_task_close(database.url()).await;
+}
+
+async fn warm_delivery_order_sees_an_external_task_close(url: &str) {
+    use azami_formation::{DeliveryRecoveryOutcome, Report, ReportId, ReportKind};
+
+    let scanner = scan_storage(url).await;
+    let reserver = Storage::connect(url).await.unwrap();
+    let external = Storage::connect(url).await.unwrap();
+    let _reader = scanner.register_ledger_reader().await.unwrap();
+    let binding = scan_binding("node", "shared-pane");
+    for team in ["earlier", "later"] {
+        seed(&scanner, team, &binding, false).await;
+        seed_scan_task_with_id(
+            &scanner,
+            team,
+            &binding,
+            team,
+            team,
+            false,
+            DeliveryDeferralReason::WorkerAtCapacity,
+        )
+        .await;
+    }
+    crate::test_fixtures::seed_enrolled_worker(&scanner, &binding.node_id, ORIGIN, &WORKER_DIGEST)
+        .await
+        .unwrap();
+
+    async fn scan(storage: &Storage) -> Vec<DeliveryRecoveryCandidate> {
+        storage
+            .deferred_delivery_candidates("node", GENERATION, None, 0, &mut HashSet::new())
+            .await
+            .unwrap()
+            .1
+    }
+    for storage in [&scanner, &reserver] {
+        let page = scan(storage).await;
+        let [earlier, later] = page.as_slice() else {
+            panic!("expected both deliveries on the original page");
+        };
+        assert_eq!(earlier.delivery.0, "delivery:earlier");
+        assert!(!earlier.waiting_for_earlier_work);
+        assert_eq!(later.delivery.0, "delivery:later");
+        assert!(later.waiting_for_earlier_work);
+    }
+    let (_, _, warm_rows) = super::member_discovery_tests::counted_rows(scan(&scanner)).await;
+    assert_eq!(warm_rows, 0);
+    let (stale_page, _, warm_rows) =
+        super::member_discovery_tests::counted_rows(scan(&reserver)).await;
+    assert_eq!(warm_rows, 0);
+    let stale_offer = &stale_page[1];
+    let recover = || {
+        reserver.recover_deferred_delivery(
+            stale_offer,
+            DeliveryRecoveryOutcome::Ready,
+            GENERATION,
+            (ORIGIN, &WORKER_DIGEST),
+            None,
+            |_| Ok(()),
+        )
+    };
+    assert!(
+        recover().await.unwrap().0.is_none(),
+        "the earlier Task holds the window"
+    );
+
+    let by = MemberId("member".into());
+    let task = TaskId("task:earlier".into());
+    let entry = |id: &str, transition| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 2,
+        source_at: None,
+        actor: LedgerActor {
+            member: Some(by.clone()),
+            role: Some(RoleId("lead".into())),
+            session_id: Some(binding.session_id.clone()),
+            ..LedgerActor::default()
+        },
+        node_id: Some(binding.node_id.clone()),
+        command_id: Some(id.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: RunId("earlier".into()),
+            transition,
+        },
+    };
+    external
+        .append_bound_member_command(
+            &entry(
+                "earlier-result",
+                RunTransition::RecordReport {
+                    task: task.clone(),
+                    report: Report {
+                        id: ReportId("earlier-result".into()),
+                        kind: ReportKind::Result,
+                        by: by.clone(),
+                    },
+                },
+            ),
+            &binding,
+        )
+        .await
+        .unwrap();
+    external
+        .append_task_close(
+            &entry(
+                "close-earlier",
+                RunTransition::CloseTask {
+                    by: by.clone(),
+                    task,
+                },
+            ),
+            &binding,
+            |_, _, _, _| Ok(()),
+        )
+        .await
+        .unwrap();
+
+    let after = scan(&scanner).await;
+    let offers: Vec<_> = after
+        .iter()
+        .map(|offer| (offer.delivery.0.as_str(), offer.waiting_for_earlier_work))
+        .collect();
+    let reserved = recover().await.unwrap().0.is_some();
+    assert_eq!(
+        (offers.as_slice(), reserved),
+        (&[("delivery:later", false)][..], true),
+        "the scan and the writer's independent stale prefix must both see the closure"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_warm_scan_retries_only_the_unreadable_team() {
+    let sqlite = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    warm_scan_retries_only_the_unreadable_team(sqlite.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_warm_scan_retries_only_the_unreadable_team() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    warm_scan_retries_only_the_unreadable_team(database.url()).await;
+}
+
+async fn warm_scan_retries_only_the_unreadable_team(url: &str) {
+    use super::member_discovery_tests::counted_rows;
+
+    let storage = scan_storage(url).await;
+    let external = Storage::connect(url).await.unwrap();
+    let binding = scan_binding("node", "pane");
+    for team in ["healthy", "unreadable"] {
+        let binding = scan_binding("node", team);
+        seed(&storage, team, &binding, false).await;
+        seed_scan_task(&storage, team, &binding, team, false).await;
+    }
+
+    let mut skipped = HashSet::new();
+    let (_, initial) = storage
+        .deferred_delivery_candidates(&binding.node_id, GENERATION, None, 0, &mut skipped)
+        .await
+        .unwrap();
+    assert_eq!(initial.len(), 2);
+    assert!(skipped.is_empty());
+    let (page, _, rows) = counted_rows(storage.deferred_delivery_candidates(
+        &binding.node_id,
+        GENERATION,
+        None,
+        0,
+        &mut skipped,
+    ))
+    .await;
+    assert_eq!(rows, 0, "both histories must be warm before the append");
+    let (cursor, _) = page.unwrap();
+
+    let mut tx = external.begin_ledger_write().await.unwrap();
+    const INSERT: &str = "INSERT INTO azami_ledger_events
+        (event_id, run_id, event_type, schema_version, occurred_at, transition)
+        VALUES ('future-event', 'unreadable', 'message_recorded', 999, 2, '{\"message_recorded\":{\"by\":\"member\"}}')";
+    let inserted = match tx.connection() {
+        LedgerConnection::Sqlite(c) => sqlx::query(INSERT)
+            .execute(c)
+            .await
+            .unwrap()
+            .rows_affected(),
+        LedgerConnection::Postgres(c) => sqlx::query(INSERT)
+            .execute(c)
+            .await
+            .unwrap()
+            .rows_affected(),
+    };
+    assert_eq!(inserted, 1);
+    tx.finish(Ok(())).await.unwrap();
+
+    for _ in 0..2 {
+        let (page, statements, rows) = counted_rows(storage.deferred_delivery_candidates(
+            &binding.node_id,
+            GENERATION,
+            None,
+            0,
+            &mut skipped,
+        ))
+        .await;
+        let (next, offers) = page.unwrap();
+        assert_eq!(
+            next, cursor,
+            "advance past the unreadable Team's registration"
+        );
+        assert_eq!(
+            offers
+                .iter()
+                .map(|offer| offer.run.0.as_str())
+                .collect::<Vec<_>>(),
+            ["healthy"],
+            "an unreadable suffix must suppress only its own Team"
+        );
+        assert_eq!(skipped, HashSet::from([RunId("unreadable".into())]));
+        assert_eq!(
+            (statements, rows),
+            (2, 1),
+            "each sweep tries the unreadable suffix again"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1233,7 +1476,16 @@ async fn seed_scan_task(
     name: &str,
     cancelled: bool,
 ) {
-    seed_scan_task_with_id(storage, team, binding, name, name, cancelled).await;
+    seed_scan_task_with_id(
+        storage,
+        team,
+        binding,
+        name,
+        name,
+        cancelled,
+        DeliveryDeferralReason::WorkerUnavailable,
+    )
+    .await;
 }
 
 async fn seed_scan_task_with_id(
@@ -1243,6 +1495,7 @@ async fn seed_scan_task_with_id(
     name: &str,
     task_name: &str,
     cancelled: bool,
+    reason: DeliveryDeferralReason,
 ) {
     let member = MemberId("member".into());
     let task = TaskId(format!("task:{task_name}"));
@@ -1274,7 +1527,7 @@ async fn seed_scan_task_with_id(
             RunTransition::DeferDelivery {
                 delivery,
                 generation: None,
-                reason: DeliveryDeferralReason::WorkerUnavailable,
+                reason,
             },
         ),
     ];
