@@ -798,13 +798,18 @@ impl WorkerConnections {
             .unwrap_or_default()
     }
 
-    pub(in crate::workers) fn send_codex_check(
+    pub(in crate::workers) fn send_direct_check(
         &self,
         node: &str,
         generation: &str,
         offer: Delivery,
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && (offer.socket_process.is_none()
+                || connection
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == azami_protocol::WORKER_SOCKET_EXIT_CAPABILITY))
             && let Some(direct) = &connection.direct
         {
             let _ = direct.sender.send(offer);

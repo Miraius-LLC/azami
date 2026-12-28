@@ -222,6 +222,25 @@ pub(super) async fn submit(
     if offer.action.as_known() == Some(DeliveryAction::FirstInput) {
         return report_first_input(worker, input.map(|(host, _)| host), offer, &tracking).await;
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(process) = offer.socket_process {
+        if let Ok(Some(process)) = tokio::task::spawn_blocking(move || {
+            (socket_process_ended(&process) == Some(true)).then_some(process)
+        })
+        .await
+        {
+            sleep(super::READER_GATE_MAX_DELAY).await;
+            worker
+                .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id,
+                    socket_process: Some(process),
+                    socket_process_ended: true,
+                    ..Default::default()
+                })
+                .await?;
+        }
+        return Ok(AttemptOutcome::Complete);
+    }
     let started = &tracking.started;
     let (route, outcome) = if let Some(route) = started.route() {
         (route, Ok(()))
@@ -513,6 +532,21 @@ async fn report_continuing_offer(
         }
         result => result.map(|()| disposition),
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn socket_process_ended(proof: &str) -> Option<bool> {
+    use azami_plugin::unix_process::{LaunchState, launch_state, worker_effective_uid};
+    let (pid, proof) = proof.split_once(':')?;
+    let (start, launch) = proof.split_once(':')?;
+    let process = (pid.parse().ok()?, start.parse().ok()?);
+    let current = crate::host::foreground_launch(process)?;
+    Some(
+        launch.len() == 64
+            && launch.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && (current != launch
+                || launch_state(process, worker_effective_uid()?) == LaunchState::Ended),
+    )
 }
 
 fn unconfirmed_end(offer: &Delivery) -> ReportDirectDeliveryOutcomeRequest {
@@ -1065,7 +1099,7 @@ impl DirectDeliveries {
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
         receipt: Option<ReceiptProbe>,
     ) {
-        if crate::delivery::is_codex_delivery_check(&offer) {
+        if offer.socket_process.is_some() || crate::delivery::is_codex_delivery_check(&offer) {
             // A read-only check can arrive after the fresh body offer. It has
             // no input slot or cancellation relationship with that offer.
             let check = submit(offer, false, DirectTracking::default());
@@ -1458,6 +1492,20 @@ impl DirectDeliveries {
 #[cfg(test)]
 mod tests {
     use std::{future::poll_fn, sync::Arc, task::Poll};
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn live_socket_process_does_not_confirm_exit() {
+        use azami_plugin::unix_process::process_info;
+        let pid = std::process::id();
+        let start = process_info(pid).unwrap().generation;
+        let launch = crate::host::foreground_launch((pid, start)).unwrap();
+        assert_eq!(
+            super::socket_process_ended(&format!("{pid}:{start}:{launch}")),
+            Some(false)
+        );
+        assert_eq!(super::socket_process_ended("not a process"), None);
+    }
 
     use tokio::sync::{Notify, mpsc};
 

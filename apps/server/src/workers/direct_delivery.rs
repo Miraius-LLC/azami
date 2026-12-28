@@ -281,7 +281,7 @@ impl WorkerTransport {
                     && active.session.as_ref() == Some(session)
             }) && sent.insert((pane, window, session))
             {
-                self.connections.send_codex_check(
+                self.connections.send_direct_check(
                     node,
                     generation,
                     Delivery {
@@ -1675,6 +1675,18 @@ impl DirectDeliveryService for WorkerTransport {
         let (origin, digest) = request_credential(&ctx)?;
         let node = self.authenticate_credential(origin, &digest).await?;
         let request = request.to_owned_message();
+        if request.socket_process_ended
+            && let Some(process) = request.socket_process.as_deref()
+        {
+            self.connections
+                .confirm_delivery_generation(&node, &request.connection_generation)
+                .map_err(|error| delivery_receipt_error(DeliveryReceiptError::Ledger(error)))?;
+            self.storage
+                .confirm_socket_exit(&request.delivery_id, &node, process, (origin, &digest))
+                .await
+                .map_err(team_messages::message_error)?;
+            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        }
         use azami_storage::messages::DirectMessageOutcome;
         let reported_route = request.route.as_known();
         let message = request.delivery_id.starts_with("delivery:message:");

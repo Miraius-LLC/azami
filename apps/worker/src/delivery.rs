@@ -107,7 +107,7 @@ pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
         && offer.message.as_option().is_none()
 }
 
-pub(crate) fn is_task_failure_notice(offer: &Delivery) -> bool {
+pub(crate) fn is_reconcilable_notice(offer: &Delivery) -> bool {
     offer.delivery_id.starts_with("non-delivery:task-notice:")
         || offer.delivery_id.starts_with("start-unconfirmed:")
 }
@@ -1362,7 +1362,7 @@ pub mod native_input {
             .as_deref()
             .filter(|id| valid_window_id(id))
             .ok_or(DirectWindowError::MissingOfferIdentity)?;
-        let notice_recheck = is_task_failure_notice(offer)
+        let notice_recheck = is_reconcilable_notice(offer)
             && (offer.action.as_known() == Some(azami_client::DeliveryAction::Reconcile)
                 || reconciliation != CodexReconciliation::None);
         if notice_recheck {

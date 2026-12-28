@@ -2269,6 +2269,8 @@ impl Client {
             capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
             capabilities.push(azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY);
             capabilities.push(azami_protocol::WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY);
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            capabilities.push(azami_protocol::WORKER_SOCKET_EXIT_CAPABILITY);
             if self.first_input {
                 capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
             }

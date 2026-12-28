@@ -86,6 +86,8 @@ pub const WORKER_DIRECT_DELIVERY_CAPABILITY: &str = "worker.direct-delivery-wind
 /// Ability to check a direct reoffer for evidence without submitting its body.
 pub const WORKER_DIRECT_RECONCILIATION_CAPABILITY: &str =
     "worker.direct-delivery-read-only-reconciliation";
+/// Ability to verify the exit of an original native socket process.
+pub const WORKER_SOCKET_EXIT_CAPABILITY: &str = "worker.socket-exit";
 /// Ability to check unloaded Codex threads on the Worker heartbeat.
 pub const WORKER_CODEX_DELIVERY_CHECKS_CAPABILITY: &str = "worker.codex-delivery-checks-v2";
 /// A direct Message refusal ends all input attempts under that offer.
