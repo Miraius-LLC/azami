@@ -7,7 +7,7 @@ matching builds for the v0.0.3 cutover. The reader fences below describe how
 seated operations are protected.
 
 Proposed. The authority boundary below is the recommended design for
-[seated-run-commands](../../openspec/changes/seated-run-commands/proposal.md).
+[seated-run-commands](../../openspec/changes/archive/2026-12-29-seated-run-commands/proposal.md).
 The [seated Team guide](../seated-run-commands.md) describes the current
 commands for filling vacant Roles or creating Roles with their initial seats.
 
@@ -50,7 +50,7 @@ keeps active Tasks, Reports, and Delivery evidence in their original Team.
    Roles and initial seats together as versioned facts and preserve the original
    Formation snapshot, coordinator authority and current Tasks. The command
    syntax and acceptance cases are owned by the
-   [Role-addition design](../../openspec/changes/seated-run-commands/design.md#create-roles-with-initial-seats). Replaying a
+   [Role-addition design](../../openspec/changes/archive/2026-12-29-seated-run-commands/design.md#create-roles-with-initial-seats). Replaying a
    Role addition requires current write authority and the original actor.
 5. Role addition reuses ADR 0005's existing reader-lease registry and monotonic
    Event kind/version activation. An incompatible live reader prevents new

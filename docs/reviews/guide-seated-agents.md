@@ -1,7 +1,7 @@
 # Seated-agent guidance closeout review
 
 Reviewed develop at `b92e5a9` against the original 15
-[guide-seated-agents tasks](../../openspec/changes/guide-seated-agents/tasks.md).
+[guide-seated-agents tasks](../../openspec/changes/archive/2026-12-29-guide-seated-agents/tasks.md).
 Keep the change open for representative provider acceptance. Stage 1 ships
 the help and display surfaces together. This review adds the guidance that
 a recipient still needs when given only the delivered Task.
@@ -20,7 +20,7 @@ a recipient still needs when given only the delivered Task.
 | 4.3 | No longer needed as a separate stage | The footer points to the same CLI's built-in role display. A binary supporting only the footer was a proposed rollout step. [Help renderer](../../apps/cli/src/help.rs), [Skills display](../../apps/cli/src/skills.rs) |
 | 4.4 | Still needed | Run display-only with no installed Azami skills, explicitly reading the displayed role. Check actual results, blocker progress, and reporting failure. |
 | 5.0 | Still needed | Run the representative release exercise once per provider, splitting English and Japanese. Record ordinary Receipt evidence and live use of the shipped help for both providers. Keep the help check separate from the delivery-only condition. |
-| 5.01 | Still needed | Record delivery-only, display-only and installed-mode results separately, including fresh IDs for a second Task and compaction. Reuse the existing install-agent-skills acceptance plan. [Skills acceptance](../../openspec/changes/install-agent-skills/tasks.md) |
+| 5.01 | Still needed | Record delivery-only, display-only and installed-mode results separately, including fresh IDs for a second Task and compaction. Reuse the existing install-agent-skills acceptance plan. [Skills acceptance](../../openspec/changes/archive/2026-12-29-install-agent-skills/tasks.md) |
 | 5.1 | Still needed, addressed in this review | Review the guidance diff and run the focused and workspace checks. Actual checks appear below. |
 | 5.2 | Still needed at closeout | Run strict OpenSpec and diff checks on the candidate and reconcile the recorded provider evidence before archiving. |
 

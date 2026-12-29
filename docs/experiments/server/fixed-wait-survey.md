@@ -142,7 +142,7 @@ already committed and retained. The response handler does not wake the
 stream, so a separate scan tick usually delivers the successor.
 
 The zero-Task report hold is a control for recognizing intentional waits.
-The [open wait specification](../../../openspec/changes/wait-for-all-open-task-reports/specs/formation-cli/spec.md)
+The [open wait specification](../../../openspec/changes/archive/2026-12-29-wait-for-all-open-task-reports/specs/formation-cli/spec.md)
 permits a newly assigned Task to supply the next Report. Canceling the
 last Task cannot make this selector terminal. An ended Team or a
 revoked report-reader placement is a different condition and was not
