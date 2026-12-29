@@ -110,7 +110,7 @@ session again before requesting a replacement. The server rechecks the
 binding before issuing the replacement. The caller can then reconnect
 and inspect Run state. Recovery neither replays the failed command nor
 switches actors.
-[Server client credential recovery](../../add-server-client/design.md)
+[Server client credential recovery](../2026-12-29-add-server-client/design.md)
 
 `establish-formation-run-lifecycle` owns command authorization for the Operator and the
 current coordinator Member, the Run start and end Events, and actor
@@ -143,7 +143,7 @@ the live server remains pending.
 The picker and Run lifecycle contracts own command preconditions. The
 provider checks the live binding again at input submission under the
 host services contract.
-[Server client observation boundary](../../add-server-client/design.md)
+[Server client observation boundary](../2026-12-29-add-server-client/design.md)
 
 ### Repository evidence
 
