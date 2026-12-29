@@ -156,6 +156,24 @@ pub fn message_reply_command(
     recipient_team: &str,
     recipient_member: &str,
 ) -> Option<String> {
+    message_reply_command_with_quote(
+        source_team,
+        source_member,
+        recipient_team,
+        recipient_member,
+        shell_word,
+    )
+}
+
+/// Format the same reply guidance using the caller's command argument quoting.
+#[must_use]
+pub fn message_reply_command_with_quote(
+    source_team: &str,
+    source_member: &str,
+    recipient_team: &str,
+    recipient_member: &str,
+    quote: impl FnOnce(&str) -> String,
+) -> Option<String> {
     if source_team != recipient_team
         || source_member == recipient_member
         || [source_team, source_member].iter().any(|id| {
@@ -169,7 +187,7 @@ pub fn message_reply_command(
     }
     Some(format!(
         "azami message write member id={}",
-        shell_word(source_member)
+        quote(source_member)
     ))
 }
 

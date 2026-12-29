@@ -7,7 +7,7 @@ use crate::Language;
 /// Render the Node registration invocation shown in CLI guidance.
 #[must_use]
 pub fn node_registration_command(origin: &str, replace: bool) -> String {
-    let server = crate::quote_shell_word(origin);
+    let server = crate::quote_command_word(origin);
     let option = if replace { " --replace" } else { "" };
     format!("azami node add {server}{option}")
 }

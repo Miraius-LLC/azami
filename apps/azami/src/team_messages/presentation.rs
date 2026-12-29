@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use azami_cli::team_messages::{escape_body, message_failure, render};
-use azami_cli::{Failure, Language, MemberArgs, quote_shell_word, write_json};
+use azami_cli::{Failure, Language, MemberArgs, quote_command_word, write_json};
 use azami_client::ClientError;
 #[cfg(any(test, unix, windows))]
 use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt};
@@ -345,7 +345,7 @@ fn render_receipt(
     let next = (receipt.notice_reason.as_deref() != Some("worker_offline")
         && notice_needs_follow_up(&receipt.notice_state))
     .then(|| {
-        let team = quote_shell_word(&receipt.recipient_team_id);
+        let team = quote_command_word(&receipt.recipient_team_id);
         render(
             language,
             "cli-message-notice-follow-up",
@@ -545,11 +545,12 @@ pub(super) fn write_page(
         if !receipt.operator_sender
             && actor.run == receipt.recipient_team_id
             && actor.as_member == receipt.recipient_member_id
-            && let Some(reply) = azami_message::formation::message_reply_command(
+            && let Some(reply) = azami_message::formation::message_reply_command_with_quote(
                 &receipt.source_team_id,
                 &receipt.source_member_id,
                 &receipt.recipient_team_id,
                 &receipt.recipient_member_id,
+                quote_command_word,
             )
         {
             writeln!(output, "{reply}").map_err(Failure::OutputFailed)?;
@@ -567,7 +568,7 @@ pub(super) fn write_page(
             output,
             "{} {command} --page-token={}",
             render(language, "cli-message-continue", &[]),
-            quote_shell_word(&page.next_page_token)
+            quote_command_word(&page.next_page_token)
         )
         .map_err(Failure::OutputFailed)?;
     }

@@ -5,7 +5,7 @@ use azami_client::{ListAssignmentReportsResponse, ReportKind};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
-use crate::{Failure, Language, MemberArgs, SuccessReport, quote_shell_word, write_json};
+use crate::{Failure, Language, MemberArgs, SuccessReport, quote_command_word, write_json};
 
 #[derive(Args)]
 pub struct TaskWaitArgs {
@@ -44,17 +44,17 @@ impl TaskWaitArgs {
         .to_owned();
         for target in targets {
             command.push(' ');
-            command.push_str(&quote_shell_word(target));
+            command.push_str(&quote_command_word(target));
         }
         if !self.actor.run.is_empty() {
-            command.push_str(&format!(" --team={}", quote_shell_word(&self.actor.run)));
+            command.push_str(&format!(" --team={}", quote_command_word(&self.actor.run)));
         }
         command.push_str(&format!(" --timeout={}", self.timeout));
         if self.progress {
             command.push_str(" --progress");
         }
         if let Some(cursor) = cursor {
-            command.push_str(&format!(" --after={}", quote_shell_word(cursor)));
+            command.push_str(&format!(" --after={}", quote_command_word(cursor)));
         }
         command
     }
@@ -68,7 +68,7 @@ impl TaskWaitArgs {
         if self.actor.run.is_empty() {
             list.to_owned()
         } else {
-            format!("{list} --team={}", quote_shell_word(&self.actor.run))
+            format!("{list} --team={}", quote_command_word(&self.actor.run))
         }
     }
 
@@ -160,8 +160,8 @@ impl TaskWaitArgs {
         let close = (kind == "result").then(|| {
             format!(
                 "azami task close {} --team={}",
-                quote_shell_word(&matched.task_id),
-                quote_shell_word(&self.actor.run)
+                quote_command_word(&matched.task_id),
+                quote_command_word(&self.actor.run)
             )
         });
         let actions = close
@@ -250,8 +250,8 @@ fn wait_body<'a>(
     let read_command = oversized.then(|| {
         format!(
             "azami task read {} --team={} --page-token={}",
-            quote_shell_word(&matched.task_id),
-            quote_shell_word(team),
+            quote_command_word(&matched.task_id),
+            quote_command_word(team),
             matched.previous_sequence
         )
     });
@@ -484,8 +484,8 @@ impl TaskWaitState {
                     writeln!(
                         notices,
                         "azami task read {} --team={} --history",
-                        quote_shell_word(task),
-                        quote_shell_word(&self.args.actor.run)
+                        quote_command_word(task),
+                        quote_command_word(&self.args.actor.run)
                     )
                     .map_err(Failure::OutputFailed)?;
                 }
@@ -561,7 +561,7 @@ impl TaskWaitState {
                 "Unconfirmed"
             },
             unconfirmed,
-            quote_shell_word(&self.cursor())
+            quote_command_word(&self.cursor())
         )
         .map_err(Failure::OutputFailed)
     }

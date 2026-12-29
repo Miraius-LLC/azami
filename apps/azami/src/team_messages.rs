@@ -224,7 +224,7 @@ async fn read_messages(
 fn message_history_command(team: &str) -> String {
     format!(
         "azami message read --team={} --history",
-        quote_shell_word(team)
+        quote_command_word(team)
     )
 }
 
@@ -246,7 +246,7 @@ async fn send(
 ) -> Result<(), Failure> {
     let team = args.team.as_deref();
     let scope = team.map_or_else(String::new, |team| {
-        format!(" --team={}", quote_shell_word(team))
+        format!(" --team={}", quote_command_word(team))
     });
     let (destination, inspect) = match args.destination.as_deref() {
         Some("coordinator") => (
@@ -370,7 +370,7 @@ fn set_recipient_guidance(
     team: &str,
     candidates: Vec<(String, String)>,
 ) {
-    failure.next = format!("azami member list {}", quote_shell_word(team));
+    failure.next = format!("azami member list {}", quote_command_word(team));
     failure.candidates = candidates;
 }
 
@@ -451,10 +451,7 @@ fn lookup_command(team: &str, command: &str) -> String {
 
 #[cfg(any(test, unix, windows))]
 fn format_lookup_command(team: Option<&str>, command: &str) -> String {
-    #[cfg(windows)]
-    let quote = azami_cli::quote_powershell_word;
-    #[cfg(not(windows))]
-    let quote = quote_shell_word;
+    let quote = quote_command_word;
     let team = team.map_or_else(String::new, |team| format!(" --team={}", quote(team)));
     let command = quote(command);
     #[cfg(windows)]

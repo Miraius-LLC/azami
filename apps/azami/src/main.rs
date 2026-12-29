@@ -41,7 +41,8 @@ use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
     NodeCommand, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand, WindowRead,
-    WorkerAction, WorkerCommand, explain_config, quote_shell_word, write_json, write_member_status,
+    WorkerAction, WorkerCommand, explain_config, quote_command_word, write_json,
+    write_member_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
@@ -486,7 +487,7 @@ fn resolve_member_selection_from_seats(
                     Failure::ExplicitTeamSeatUnavailable {
                         inspect: format!(
                             "azami team show {}",
-                            azami_cli::quote_shell_word(&actor.run)
+                            azami_cli::quote_command_word(&actor.run)
                         ),
                     }
                 } else {
@@ -599,7 +600,7 @@ async fn waiting_inbox_hint(
             {
                 let mut command = "azami message read --history".to_owned();
                 if let Some(team) = team {
-                    command.push_str(&format!(" --team={}", quote_shell_word(&team)));
+                    command.push_str(&format!(" --team={}", quote_command_word(&team)));
                 }
                 let text = azami_cli::team_messages::render(
                     language,
@@ -1229,13 +1230,13 @@ async fn reconnect_member(
     let manual = || vec!["azami member move --help".into()];
     let move_command = format!(
         "azami member move {}",
-        azami_cli::quote_shell_word(&request.member),
+        azami_cli::quote_command_word(&request.member),
     );
     let command_for_team = |team: Option<&str>| {
         if let Some(team) = team {
             format!(
                 "{move_command} --team {}",
-                azami_cli::quote_shell_word(team)
+                azami_cli::quote_command_word(team)
             )
         } else {
             move_command.clone()
@@ -1245,7 +1246,7 @@ async fn reconnect_member(
         format!(
             "{} --command-id {}",
             command_for_team(request.team.as_deref()),
-            azami_cli::quote_shell_word(&request.command),
+            azami_cli::quote_command_word(&request.command),
         )
     };
     let retry = || {
@@ -1259,7 +1260,7 @@ async fn reconnect_member(
         Reply::Moved { team, member } => {
             let tasks = format!(
                 "azami task list --team {}",
-                azami_cli::quote_shell_word(&team)
+                azami_cli::quote_command_word(&team)
             );
             let result = if json {
                 azami_cli::write_json(
@@ -1481,7 +1482,11 @@ async fn run_command(
             }
             let command = if config.database_url_from_environment() {
                 // Pass the original override through the shell without printing its value.
-                r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server"#
+                if cfg!(windows) {
+                    r#"if ([string]::IsNullOrEmpty($env:AZAMI_DATABASE_URL)) { throw 'Restore the original AZAMI_DATABASE_URL' }; azami server"#
+                } else {
+                    r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server"#
+                }
             } else {
                 "azami server"
             };
@@ -1925,7 +1930,7 @@ async fn write_member_contexts(
         };
         if let Some(target) = target {
             let member = select(target).ok_or_else(|| Failure::MemberDisplayTargetNotFound {
-                inspect: format!("azami member list {}", azami_cli::quote_shell_word(team)),
+                inspect: format!("azami member list {}", azami_cli::quote_command_word(team)),
             })?;
             let member = member.to_owned();
             summary
@@ -2547,15 +2552,15 @@ async fn move_enrolled_coordinator(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    use azami_cli::{CoordinatorRecoveryFailure, quote_shell_word};
+    use azami_cli::{CoordinatorRecoveryFailure, quote_command_word};
 
     let id = &args.command_id;
     let move_command = format!(
         "azami member move {} --team {}",
-        quote_shell_word(&args.member),
-        quote_shell_word(&args.team),
+        quote_command_word(&args.member),
+        quote_command_word(&args.team),
     );
-    let command = format!("{move_command} --command-id {}", quote_shell_word(id));
+    let command = format!("{move_command} --command-id {}", quote_command_word(id));
     let retry = if args.reconcile {
         &command
     } else {
@@ -4612,7 +4617,7 @@ fn server_retry_command(
     bind_address: Option<std::net::IpAddr>,
 ) -> Option<String> {
     let shell_word =
-        |value: &str| (!value.chars().any(char::is_control)).then(|| quote_shell_word(value));
+        |value: &str| (!value.chars().any(char::is_control)).then(|| quote_command_word(value));
     let mut retry = command.to_owned();
     if let Some(config) = config {
         let path = config.to_str()?;
@@ -4949,9 +4954,11 @@ mod config_environment_tests {
                 None,
             )
             .as_deref(),
-            Some(
+            Some(if cfg!(windows) {
+                "azami server start --config 'with spaces and '' quote.toml' --listen '127.0.0.1:7420'"
+            } else {
                 r"azami server start --config 'with spaces and '\'' quote.toml' --listen '127.0.0.1:7420'"
-            ),
+            }),
         );
         assert_eq!(
             server_retry_command(

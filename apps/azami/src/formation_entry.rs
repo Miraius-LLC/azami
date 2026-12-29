@@ -918,10 +918,10 @@ function Start-Process {{
 fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
     let mut lookup = format!(
         "azami task create --command-id={}",
-        azami_cli::quote_shell_word(command_id)
+        azami_cli::quote_command_word(command_id)
     );
     if let Some(team) = team {
-        lookup.push_str(&format!(" --team={}", azami_cli::quote_shell_word(team)));
+        lookup.push_str(&format!(" --team={}", azami_cli::quote_command_word(team)));
     }
     Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
@@ -959,7 +959,7 @@ async fn complete_task(
             let inspect = if selector.run.starts_with("run:") {
                 format!(
                     "azami task list --team={} --all",
-                    azami_cli::quote_shell_word(&selector.run)
+                    azami_cli::quote_command_word(&selector.run)
                 )
             } else {
                 "azami member show".into()
@@ -1013,7 +1013,7 @@ async fn complete_task(
         {
             return Failure::MemberConnection(error).for_member(&selected);
         }
-        let word = azami_cli::quote_shell_word;
+        let word = azami_cli::quote_command_word;
         let guidance = if let WireCommand::CloseTask(request) = &command
             && matches!(&error, azami_client::TaskCompletionError::Client(error)
                 if error.code() == "assignment_result_required")
@@ -1230,7 +1230,7 @@ pub(super) async fn dispatch_team_mutation(
                 "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
                     inspect: format!(
                         "azami team show {}",
-                        azami_cli::quote_shell_word(&selector.run)
+                        azami_cli::quote_command_word(&selector.run)
                     ),
                 },
                 _ => error,
@@ -1515,7 +1515,7 @@ pub(super) async fn dispatch_single_task(
                     command_id: Some(id.clone()),
                     inspect_command: Some(format!(
                         "azami team show {}",
-                        azami_cli::quote_shell_word(&selected.run)
+                        azami_cli::quote_command_word(&selected.run)
                     )),
                 }
                 .for_member(&selected)
@@ -1529,7 +1529,7 @@ pub(super) async fn dispatch_single_task(
                 id,
                 &format!(
                     "azami team show {}",
-                    azami_cli::quote_shell_word(&selected.run)
+                    azami_cli::quote_command_word(&selected.run)
                 ),
                 json,
                 language,
@@ -1649,8 +1649,8 @@ pub(super) async fn dispatch_single_task(
                             command_id: Some(id.clone()),
                             inspect_command: Some(format!(
                                 "azami task read {} --team={} --history",
-                                azami_cli::quote_shell_word(&target),
-                                azami_cli::quote_shell_word(&selected.run)
+                                azami_cli::quote_command_word(&target),
+                                azami_cli::quote_command_word(&selected.run)
                             )),
                         }
                         .for_member(&selected);
@@ -2363,7 +2363,7 @@ fn rebind_member_id(
         let failure = Failure::RebindMemberNotFound {
             inspect: format!(
                 "azami member list {}",
-                azami_cli::quote_shell_word(&actor.run)
+                azami_cli::quote_command_word(&actor.run)
             ),
         };
         failure.for_member(actor)
@@ -2454,11 +2454,11 @@ pub(super) async fn move_member(
         command_id: command_id.clone(),
         ..Default::default()
     });
-    let team = azami_cli::quote_shell_word(&selected.run);
-    let member = azami_cli::quote_shell_word(&member_id);
+    let team = azami_cli::quote_command_word(&selected.run);
+    let member = azami_cli::quote_command_word(&member_id);
     let inspect = format!(
         "azami member move {member} --team {team} --command-id {}",
-        azami_cli::quote_shell_word(command_id)
+        azami_cli::quote_command_word(command_id)
     );
     let response = prepared.execute(request).await.map_err(|error| {
         if error.code() == "invalid_window_selection" {

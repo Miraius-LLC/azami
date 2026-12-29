@@ -33,7 +33,7 @@ use crate::{
     Failure, SuccessReport,
     catalog::cached_product_catalog,
     pane_readiness::Seating,
-    quote_shell_word,
+    quote_command_word,
     seating_target::{TargetSelectionError, observed_target, target_by_label, unseated_targets},
     write_json,
 };
@@ -96,8 +96,8 @@ pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Fa
         inspect_command: status_command(run),
         retry_command: format!(
             "azami team close {} --command-id={}",
-            quote_shell_word(run),
-            quote_shell_word(command_id)
+            quote_command_word(run),
+            quote_command_word(command_id)
         ),
     }
 }
@@ -322,7 +322,7 @@ fn write_created_team_result(
     let next = name_only.then(|| {
         let add = "azami member add --new-role 'reviewer@WINDOW'";
         if json {
-            format!("{add} --team {}", quote_shell_word(team_id))
+            format!("{add} --team {}", quote_command_word(team_id))
         } else {
             add.to_owned()
         }
@@ -366,7 +366,7 @@ fn status_command_with_format(run: &str, format: &str) -> String {
     let separator = if run.starts_with('-') { "-- " } else { "" };
     format!(
         "azami team show {format}{separator}{}",
-        quote_shell_word(run)
+        quote_command_word(run)
     )
 }
 
@@ -1435,16 +1435,16 @@ impl CreateTaskArgs {
     pub fn retry_command(request: &CreateAssignmentRequest) -> String {
         let mut command = format!(
             "azami task create {} --team={} --command-id={} --summary={}",
-            quote_shell_word(&request.member_id),
-            quote_shell_word(&request.run_id),
-            quote_shell_word(&request.command_id),
-            quote_shell_word(&request.summary),
+            quote_command_word(&request.member_id),
+            quote_command_word(&request.run_id),
+            quote_command_word(&request.command_id),
+            quote_command_word(&request.summary),
         );
         for path in &request.editable_paths {
-            command.push_str(&format!(" --touching={}", quote_shell_word(path)));
+            command.push_str(&format!(" --touching={}", quote_command_word(path)));
         }
         for criterion in &request.acceptance_criteria {
-            command.push_str(&format!(" --acceptance={}", quote_shell_word(criterion)));
+            command.push_str(&format!(" --acceptance={}", quote_command_word(criterion)));
         }
         command
     }
@@ -1555,17 +1555,14 @@ pub struct ReportArgs {
 
 /// Format a Report retry for its original scope, identity, kind, and stdin.
 pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -> String {
-    #[cfg(windows)]
-    use crate::quote_powershell_word as quote_shell_word;
-
-    let task = quote_shell_word(task);
-    let command = quote_shell_word(command);
+    let task = quote_command_word(task);
+    let command = quote_command_word(command);
     if team.is_empty() {
         format!("azami task write {task} -k {kind} -c {command}")
     } else {
         format!(
             "azami task write {task} --team={} -k {kind} -c {command}",
-            quote_shell_word(team),
+            quote_command_word(team),
         )
     }
 }
@@ -1650,8 +1647,8 @@ pub fn write_task_report_result(
         command_id,
         inspect: format!(
             "azami task read {} --team={} --history",
-            quote_shell_word(task),
-            quote_shell_word(team)
+            quote_command_word(task),
+            quote_command_word(team)
         ),
     };
     let outcome = if kind != ReportKind::Result {
@@ -1793,14 +1790,14 @@ pub fn task_completion_failure(
         TaskCompletionError::SeatingWindowOccupied { member, team } => {
             let delete_command = format!(
                 "azami member delete {} --team {}",
-                crate::quote_shell_word(&member),
-                crate::quote_shell_word(&team),
+                crate::quote_command_word(&member),
+                crate::quote_command_word(&team),
             );
             Failure::SeatingWindowOccupied {
                 move_command: format!(
                     "azami member move {} WINDOW --team {}",
-                    crate::quote_shell_word(&member),
-                    crate::quote_shell_word(&team),
+                    crate::quote_command_word(&member),
+                    crate::quote_command_word(&team),
                 ),
                 member,
                 delete_command,
@@ -1946,11 +1943,11 @@ impl TaskReportsArgs {
         let mut command = "azami task read".to_owned();
         if !request.assignment_id.is_empty() {
             command.push(' ');
-            command.push_str(&quote_shell_word(&request.assignment_id));
+            command.push_str(&quote_command_word(&request.assignment_id));
         }
         if !request.run_id.is_empty() {
             command.push_str(" --team=");
-            command.push_str(&quote_shell_word(&request.run_id));
+            command.push_str(&quote_command_word(&request.run_id));
         }
         if !request.latest {
             command.push_str(" --history");
@@ -1985,7 +1982,7 @@ impl TaskReportsArgs {
         let mut command = Self::first_page_command(request);
         if !error.explicitly_requires_team_actor() && !request.page_token.is_empty() {
             command.push_str(" --page-token=");
-            command.push_str(&quote_shell_word(&request.page_token));
+            command.push_str(&quote_command_word(&request.page_token));
         }
         Failure::TaskReportsRead { error, command }
     }
@@ -2092,7 +2089,7 @@ pub fn write_task_reports(
         }
     }
     if let Some(token) = next_page_token {
-        let token = quote_shell_word(&token);
+        let token = quote_command_word(&token);
         let message = render_run_message(
             language,
             "cli-task-reports-more",
@@ -2230,7 +2227,7 @@ fn valid_task_list_cursor_format(cursor: &str) -> bool {
 fn inbox_command(team: &str, all: bool) -> String {
     let mut command = "azami task list".to_owned();
     if !team.is_empty() {
-        command.push_str(&format!(" --team={}", quote_shell_word(team)));
+        command.push_str(&format!(" --team={}", quote_command_word(team)));
     }
     if all {
         command.push_str(" --all");
@@ -2277,7 +2274,7 @@ impl InboxArgs {
         let restart = self.start_command();
         let command = self.after.as_ref().map_or_else(
             || restart.clone(),
-            |after| format!("{restart} --after={}", quote_shell_word(after)),
+            |after| format!("{restart} --after={}", quote_command_word(after)),
         );
         let continuing = self.after.is_some();
         let page = client
@@ -2441,7 +2438,7 @@ impl InboxArgs {
             }
         }
         if let Some(after) = page.next_cursor {
-            let command = format!("{restart} --after={}", quote_shell_word(&after));
+            let command = format!("{restart} --after={}", quote_command_word(&after));
             let message = render_run_message(
                 language,
                 "cli-inbox-more",
@@ -2628,14 +2625,14 @@ impl MemberAddRecovery<'_> {
     fn retry_command(&self) -> String {
         let mut command = format!(
             "azami member add --team={} --command-id={}",
-            quote_shell_word(&self.actor.run),
-            quote_shell_word(self.command_id),
+            quote_command_word(&self.actor.run),
+            quote_command_word(self.command_id),
         );
         for item in self.additions {
             let pair = if item.label.is_empty() {
-                quote_shell_word(&item.role)
+                quote_command_word(&item.role)
             } else {
-                quote_shell_word(&format!("{}@{}", item.role, item.label))
+                quote_command_word(&format!("{}@{}", item.role, item.label))
             };
             if item.creates_role {
                 command.push_str(&format!(" --new-role={pair}"));
@@ -4626,7 +4623,12 @@ mod tests {
     fn status_guidance_quotes_the_whole_run_id() {
         assert_eq!(
             status_command("-run's\nname"),
-            "azami team show -- '-run'\\''s\nname'",
+            if cfg!(windows) {
+                "azami team show -- '-run''s
+name'"
+            } else {
+                "azami team show -- '-run'\\''s\nname'"
+            },
         );
     }
 
@@ -4796,7 +4798,15 @@ mod tests {
                 start_id.as_str(),
                 "azami team show 'run:start-fixture'",
             ),
-            ("seat", "existing'run", "azami team show 'existing'\\''run'"),
+            (
+                "seat",
+                "existing'run",
+                if cfg!(windows) {
+                    "azami team show 'existing''run'"
+                } else {
+                    "azami team show 'existing'\\''run'"
+                },
+            ),
         ] {
             for error in [
                 ClientError::OutcomeUnknown,

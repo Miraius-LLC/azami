@@ -79,9 +79,17 @@ pub fn quote_shell_word(value: &str) -> String {
 }
 
 /// Quote a literal for PowerShell.
-#[cfg(windows)]
 pub fn quote_powershell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Quote an argument in guidance meant to run in the current platform's shell.
+pub fn quote_command_word(value: &str) -> String {
+    if cfg!(windows) {
+        quote_powershell_word(value)
+    } else {
+        quote_shell_word(value)
+    }
 }
 
 #[derive(Parser)]

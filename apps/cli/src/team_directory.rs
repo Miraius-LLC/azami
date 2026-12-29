@@ -107,7 +107,7 @@ impl ListArgs {
         let mut command = "azami team list".to_owned();
         if let Some(node) = &self.node {
             command.push_str(" --node=");
-            command.push_str(&crate::quote_shell_word(node));
+            command.push_str(&crate::quote_command_word(node));
         }
         command
     }

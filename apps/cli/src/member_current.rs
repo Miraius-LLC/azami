@@ -6,7 +6,7 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use crate::{
-    Failure, Language, SuccessReport, output::product_message, quote_shell_word, write_json,
+    Failure, Language, SuccessReport, output::product_message, quote_command_word, write_json,
 };
 
 #[derive(Subcommand)]
@@ -126,7 +126,7 @@ pub fn write_current(
         .map(|seat| Seat {
             next_commands: vec![format!(
                 "azami team show {}",
-                quote_shell_word(&seat.run_id)
+                quote_command_word(&seat.run_id)
             )],
             run_id: seat.run_id,
             member_id: seat.member_id,
@@ -247,7 +247,7 @@ pub fn select_overview(
         }
         if overview.members.len() != 1 {
             return Err(Failure::MemberDisplayTargetNotFound {
-                inspect: format!("azami member list {}", quote_shell_word(&status.run_id)),
+                inspect: format!("azami member list {}", quote_command_word(&status.run_id)),
             });
         }
     }

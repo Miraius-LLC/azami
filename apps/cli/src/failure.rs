@@ -566,7 +566,7 @@ impl Failure {
         } else {
             format!(
                 "azami task list --team={} --all --json",
-                crate::quote_shell_word(team)
+                crate::quote_command_word(team)
             )
         };
         Self::TaskFullIdRequired { next }
@@ -611,7 +611,7 @@ impl Failure {
 
     /// Preserve the selected Member in inspection and exact-retry guidance.
     pub fn for_member(mut self, actor: &crate::MemberArgs) -> Self {
-        let inspect = format!("azami team show {}", crate::quote_shell_word(&actor.run));
+        let inspect = format!("azami team show {}", crate::quote_command_word(&actor.run));
         match &mut self {
             Self::RunWrite {
                 error: ClientError::OutcomeUnknown,
@@ -626,7 +626,7 @@ impl Failure {
                 if error.code() == "assignment_already_closed" {
                     *command = format!(
                         "azami task list --team={} --all",
-                        crate::quote_shell_word(&actor.run)
+                        crate::quote_command_word(&actor.run)
                     );
                 }
             }
@@ -1737,7 +1737,7 @@ impl fmt::Display for FailureReport<'_> {
             }
         }
         if let Some(cursor) = self.next_cursor {
-            write!(formatter, "\n--after={}", crate::quote_shell_word(cursor))?;
+            write!(formatter, "\n--after={}", crate::quote_command_word(cursor))?;
         }
         Ok(())
     }

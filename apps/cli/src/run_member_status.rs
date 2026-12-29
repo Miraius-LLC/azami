@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::formation::escape_terminal_text;
-use crate::{Failure, Language, catalog::cached_product_catalog, quote_shell_word};
+use crate::{
+    Failure, Language, catalog::cached_product_catalog, quote_powershell_word, quote_shell_word,
+};
 
 pub(super) struct Context<'a> {
     pub run: &'a str,
@@ -20,6 +22,17 @@ pub fn format_unix_millis(ms: i64) -> Option<String> {
         .ok()?
         .format(&time::format_description::well_known::Rfc3339)
         .ok()
+}
+
+fn with_server_origin(origin: &str, command: &str, powershell: bool) -> String {
+    if powershell {
+        format!(
+            "& {{ $previousAzamiOrigin = $env:AZAMI_SERVER_URL; $env:AZAMI_SERVER_URL = {}; try {{ {command} }} finally {{ $env:AZAMI_SERVER_URL = $previousAzamiOrigin }} }}",
+            quote_powershell_word(origin)
+        )
+    } else {
+        format!("AZAMI_SERVER_URL={} {command}", quote_shell_word(origin))
+    }
 }
 
 fn report(value: &StatusReport) -> Value {
@@ -36,6 +49,14 @@ fn report(value: &StatusReport) -> Value {
 }
 
 pub(super) fn overview(value: Option<&RunMemberOverview>, context: &Context<'_>) -> Value {
+    overview_for_shell(value, context, cfg!(windows))
+}
+
+fn overview_for_shell(
+    value: Option<&RunMemberOverview>,
+    context: &Context<'_>,
+    powershell: bool,
+) -> Value {
     let Some(value) = value else {
         return json!({"availability":"unavailable","reason":"unsupported","scope":"none","members":[]});
     };
@@ -45,9 +66,14 @@ pub(super) fn overview(value: Option<&RunMemberOverview>, context: &Context<'_>)
         if let Some(report) = row.latest_report.as_option() { ids.push(&report.task_id); }
         if let Some(cancel) = row.latest_cancellation.as_option() { ids.push(&cancel.task_id); }
         ids.sort_unstable(); ids.dedup();
-        let prefix = format!("AZAMI_SERVER_URL={} azami", quote_shell_word(context.origin));
-        let mut commands: Vec<String> = context.member.map_or_else(Vec::new, |_member| ids.iter().map(|task| format!("{prefix} task read {} --team={}", quote_shell_word(task), quote_shell_word(context.run))).collect());
-        commands.push(format!("{prefix} {}", if context.member.is_some() { "member show" } else { "pane list" }));
+        let quote = if powershell { quote_powershell_word } else { quote_shell_word };
+        let mut commands: Vec<String> = context.member.map_or_else(Vec::new, |_| {
+            ids.iter().map(|task| {
+                with_server_origin(context.origin, &format!("azami task read {} --team={}", quote(task), quote(context.run)), powershell)
+            }).collect()
+        });
+        let inspect = if context.member.is_some() { "azami member show" } else { "azami pane list" };
+        commands.push(with_server_origin(context.origin, inspect, powershell));
         json!({
             "member_id":row.member_id,"role_id":row.role_id,
             "seat":row.seat.as_option().map(|seat| {
@@ -287,6 +313,32 @@ pub(super) fn write(
         return line(&mut output, &message(language, "compact-guidance"), width);
     };
     line(&mut output, &message(language, "guidance"), width)?;
+    if cfg!(windows) {
+        if context.member.is_some() {
+            line(&mut output, &message(language, "template"), width)?;
+            let command = format!(
+                "azami task read TASK_ID --team={}",
+                quote_powershell_word(context.run)
+            );
+            writeln!(
+                output,
+                "{}",
+                with_server_origin(context.origin, &command, true)
+            )
+            .map_err(Failure::OutputFailed)?;
+        }
+        let inspect = if context.member.is_some() {
+            "azami member show"
+        } else {
+            "azami pane list"
+        };
+        return writeln!(
+            output,
+            "{}",
+            with_server_origin(context.origin, inspect, true)
+        )
+        .map_err(Failure::OutputFailed);
+    }
     if context.member.is_some() {
         line(&mut output, &message(language, "template"), width)?;
         // Break only between arguments so the displayed shell example is copyable.
@@ -474,6 +526,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn displayed_commands_preserve_long_shell_arguments() {
         let run = format!("run:{} with 'quotes'", "r".repeat(160));
@@ -532,7 +585,7 @@ mod tests {
             member: Some("member-3"),
             origin: "http://127.0.0.1:9999",
         };
-        let json = overview(Some(&fixture), &context);
+        let json = overview_for_shell(Some(&fixture), &context, false);
         for language in [Language::English, Language::Japanese] {
             let mut output = Vec::new();
             write(&json, None, &mut output, language, 80).unwrap();
@@ -572,8 +625,39 @@ mod tests {
             ..context
         };
         assert_eq!(
-            overview(Some(&fixture), &operator)["members"][0]["next_commands"],
+            overview_for_shell(Some(&fixture), &operator, false)["members"][0]["next_commands"],
             json!(["AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list"])
+        );
+    }
+    #[test]
+    fn windows_status_commands_preserve_origin_scope_and_quoting() {
+        let context = Context {
+            run: "run:with'quote",
+            member: Some("member-3"),
+            origin: "https://server.example",
+        };
+        let mut data = fixture();
+        data.members = vec![data.members.remove(2)];
+        let overview = overview_for_shell(Some(&data), &context, true);
+        let commands = overview["members"][0]["next_commands"].as_array().unwrap();
+        let read = commands[0].as_str().unwrap();
+        assert!(
+            read.contains("$env:AZAMI_SERVER_URL = 'https://server.example'"),
+            "{read}"
+        );
+        assert!(
+            read.contains(
+                "azami task read 'task:00000000000000000000000000000003' --team='run:with''quote'"
+            ),
+            "{read}"
+        );
+        assert!(
+            commands
+                .last()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("azami member show")
         );
     }
 }
