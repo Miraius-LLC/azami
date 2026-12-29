@@ -99,7 +99,13 @@ Negotiate any new evidence fields through existing capability handling. When ena
 
 ### Explain refusal and support recovery
 
-Use typed failures and existing Delivery deferrals. Distinguish a verified replacement from unavailable or ambiguous attachment evidence. Give localized guidance to verify the intended pane with `azami member show` and check the provider connection with `azami worker status`. For a different attachment that needs placement recovery, direct the authorized coordinator or owning Operator to the existing preview and recovery path. Reverification can qualify a still-authorized current attachment. It cannot make an old preparation or an old input offer current. Keep raw session IDs, proof values and payloads out of diagnostics.
+Use typed failures and existing Delivery deferrals. Distinguish a verified replacement from unavailable or ambiguous attachment evidence. Give localized guidance to verify the intended pane with `azami member show` and check the provider connection with `azami node show`. For a different attachment that needs placement recovery, direct the authorized coordinator or owning Operator to the existing preview and recovery path. Reverification can qualify a still-authorized current attachment. It cannot make an old preparation or an old input offer current. Keep raw session IDs, proof values and payloads out of diagnostics.
+
+### Qualification cases
+
+On the exact build and launch mode, run both transition orders at reader handoff and writer COMMIT on SQLite and PostgreSQL. Cover clear, resume, A→B→A, compact, registration lag, missing or late events, timeout, abort, cancellation, disconnect and lost COMMIT acknowledgement for the full authorization table. Verify the provider's actual transition order. For switch-first, require zero protected payloads, writes and admissions under old authority.
+
+Separately pause after committed admission and repeat A→B→A with the original UUID, PID and socket. Require zero replacement input and Receipts. Keep positive controls for current attachments, authorized recovery, compact and operation-first outcomes. Verify unknown-outcome reconciliation without resend and typed recovery guidance. Record qualification for Member operations and provider input separately, and prove excluded routes cannot regain access through old credentials, preparations, weaker observations or legacy peers.
 
 ## Risks / Trade-offs
 

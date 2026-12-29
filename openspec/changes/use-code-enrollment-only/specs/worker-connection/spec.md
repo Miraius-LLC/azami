@@ -70,7 +70,7 @@ This discovery SHALL grant no authority or Worker generation.
 ### Requirement: Identify the Worker pairing result
 
 **Reason**: The v0.0.3 cutover removes issuance of legacy pairing input.
-**Migration**: Use approved-code Worker join.
+**Migration**: Use approved-code enrollment with `azami node add SERVER`.
 
 ### Requirement: Explain the next enrollment action without secrets
 

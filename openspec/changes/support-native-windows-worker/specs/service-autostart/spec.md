@@ -2,12 +2,11 @@
 
 ### Requirement: Windows Worker login startup
 
-An enrolled Windows user SHALL be able to manage the Worker's automatic
-interactive login startup with `azami worker install`, `status`, `restart`
-and `uninstall`. The installation SHALL use a single limited login task
-scoped to the installing user and SHALL reuse the user's existing Worker
-configuration, enrollment and trust. Azami SHALL verify ownership before
-changing a registration or controlling a running instance.
+Azami SHALL verify ownership of a single limited login task for the current
+Windows user before changing it or controlling the Worker. Use
+`azami node add SERVER` and setup to register, `azami node show` to inspect,
+`azami worker restart` to restart, and `azami node delete` to remove it.
+Registration SHALL reuse the user's Worker configuration, enrollment and trust.
 
 #### Scenario: Install and sign in again
 
@@ -35,7 +34,8 @@ changing a registration or controlling a running instance.
 - **THEN** Azami requests cooperative shutdown and verifies exit within a
   bounded operation
 - **AND** restart launches one replacement while uninstall removes the login task
-- **AND** enrollment, trust, configuration and logs remain available
+- **AND** restart preserves enrollment, trust, configuration and logs
+- **AND** `azami node delete` removes the selected local credential and preserves trust, configuration and logs
 
 #### Scenario: Ownership or shutdown cannot be verified
 

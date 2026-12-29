@@ -24,7 +24,7 @@ Recommend `status`, not `current` or `check`: this inspects a managed service, n
 | `azami server status` | Read registration, PID/process state, readiness, configured executable entry and running build evidence without changing anything. |
 | `azami server restart` | Gracefully stop the owned process, verify exit, then start once using installed settings and check readiness. |
 | `azami server uninstall` | Gracefully stop and unregister the owned service; preserve all deployment data. |
-| `azami worker install/status/restart/uninstall` | Worker macOS stage 1; install accepts the same three optional path overrides and uses existing enrollment/provider settings. |
+| `azami node add SERVER`, `azami setup`, `azami node show`, `azami worker restart`, `azami node delete` | Current Worker registration, setup, inspection, restart and removal. See the [enrolled Node contract](../use-enrolled-nodes-for-daily-operations/specs/node-enrollment-administration/spec.md) for the current command and credential lifecycle. |
 
 Do not add a daemonizing flag to foreground `start`. Stage 1 ships macOS Worker and only its required shared foundations. Stage 2 adds Linux Worker, stage 3 Linux server, and stage 4 macOS server. Unsupported platform actions remain absent until their stage ships. Identical install is a no-op (no restart); report current status and offer restart if stopped. Changed explicit inputs require uninstall then install. A changed invoking PATH refreshes the owned Worker registration.
 
@@ -115,6 +115,8 @@ Daily update procedure: inspect status and preserve current build identity; foll
 Status distinguishes configured entry, currently selected file version, and the running process. Reuse identify-prerelease-builds startup logs tied to PID/start instance for running version/commit/source state; a new file's `--version` does not prove the old process changed. If correlation is unavailable, say running build unknown and provide the log location; never substitute the selected file version. Do not add RPCs solely for build identity.
 
 ### Worker provider socket selection and persistence (stages 1 and 2)
+
+The service-only examples below describe the initial CLI. Follow the [current setup and recovery guidance](../../../docs/getting-started.md#register-with-a-live-approval-code) for the enrolled Node lifecycle.
 
 `azami worker install` needs no new socket flag. Reuse the existing resolver in this order: `AZAMI_WORKER_PROVIDER_SOCKET`, configuration file `worker.provider_socket`, `HERDR_SOCKET_PATH`, then the existing default location. Preserve config-relative path semantics and resolve to an absolute path before registration. The first applicable source selects the endpoint; lower-priority alternatives do not create ambiguity and an unavailable explicit selection must not silently fall back. Do not choose the first of multiple sessions when the resolver cannot identify one, or scan unrelated sessions to invent a default.
 

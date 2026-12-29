@@ -2,9 +2,6 @@
 
 ## 4. Repository policy
 
-- [ ] 4.12 Verify seated coordinator attribution and the
-  visible deferred Delivery and notice when no guaranteed route exists.
+- [ ] On the installed Herdr build, verify the Ledger records the seated coordinator as actor, the unroutable Message remains deferred, the coordinator receives one notice, and the recipient receives zero inputs.
 
-## Formation localization
-
-- [x] Verify English and Japanese CLI and Picker presentation against the same recorded communication policy. Preserve user text, identifiers, current selectors, canonical JSON and stable typed failures. Check replay under changed local preferences. Unsupported recorded languages fall back to English while preserving the same input authority.
+Presentation and authorization fixture evidence is in the [acceptance inventory](../../../docs/reviews/v0-0-3-acceptance-evidence.md#remaining-rows-for-v003).

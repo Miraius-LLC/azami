@@ -1,15 +1,11 @@
 # Tasks
 
-## 1. Shared server startup
+The [Linux rehearsal](../../../docs/experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) verified digest-pinned Compose and non-root systemd deployment, configuration and port overrides, journal output, authenticated HTTP/2, isolated health, and matching-build recovery. The [acceptance inventory](../../../docs/reviews/v0-0-3-acceptance-evidence.md) records fresh-Ledger and interrupted initialization evidence.
 
-- [ ] Verify the release image and directly installed non-root service use the effective deployment configuration, credentials and port overrides. Cover bounded shutdown with active Worker and client connections, recoverable requests, the effective health port and an unavailable Ledger.
-- [x] Qualify a fresh Ledger and interrupted initialization on SQLite and PostgreSQL 19. Verify the migration lock, redacted failures, an incompatible Ledger refusal and restore with a matching build.
+## Release candidate
 
-## 2. Deployment packaging
+- [ ] On the release image and directly installed non-root service, verify effective configuration, credentials and ports, bounded shutdown with active connections, and refusal when the Ledger is unavailable. Verify writes and reads after replacement on both deployments and use the [Stage 1 matrix](../recover-commands-during-server-replacement/tasks.md#1-stage-1--recover-commands-across-a-short-interruption) for same-ID reconciliation.
 
-- [ ] Rehearse a digest-pinned Linux amd64 image with the documented TOML and PEM mounts, UID 10001, HTTP/2, authentication, and health isolation. Verify the source build and direct systemd installation, including environment overrides and journal output.
-- [ ] Verify the approved public image tag resolves to the recorded digest and is available for anonymous pull.
+## Publication
 
-## 3. Deployment acceptance
-
-- [ ] Run both documented deployments on the release build and verify writes and reads after replacement. Reuse the [replacement acceptance](../recover-commands-during-server-replacement/tasks.md) for same-ID reconciliation.
+- [ ] Confirm that the public image tag resolves to the approved digest and can be pulled anonymously.

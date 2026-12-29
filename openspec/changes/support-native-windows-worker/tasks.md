@@ -2,50 +2,22 @@
 
 ## 1. Enroll and restart the foreground Worker
 
-- [ ] 1.3b Verify a fresh standard-user login, continuity after sign-out and sign-in, interrupted local credential writes, and registration against a disposable Server with publicly trusted HTTPS.
+- [ ] In a fresh standard-user Windows 11 x64 logon, approve `azami node add SERVER` once, verify interrupted credential writes against the Credential Manager inventory, and sign out and back in. Repeat setup and verify one owned login task, one console-free Worker on the same Node, saved enrollment and trust, and distinct registration, process, and connection status. Verify bounded cooperative restart and `azami node delete` preserve foreign tasks and configuration. Reuse [native TLS enrollment checks](../use-code-enrollment-only/tasks.md#consolidated-acceptance).
 
 ## 2. Complete a Task from an owned Codex conversation
 
-- [ ] 2.1 In a standard-user Windows 11 x64 logon, qualify the dedicated
-  Herdr pane and owned Codex stdio launch. Record the exact thread ID
-  source before the first prompt, approval, refusal, interruption, exit
-  and picker result. The earlier stock-TUI check failed at the same-PID
-  switch. Keep it as a [regression reference](design.md#stage-2-live-identity-trial).
-- [ ] 2.2 Verify the same-logon local boundary. The raw Herdr pipe answered
-  an earlier read across two logons of the same account. Verify refusal
-  of live endpoints from a different logon and from a different user,
-  plus a stale generation, reused ID, adjacent pane and relogon. Test the
-  common disconnect checks, positive ownership capability and the Windows
-  manual Worker's deferral before reserve. Exercise missing capabilities and supported peer versions without
-  unsafe fallback. Preserve eligible native Delivery on macOS and Linux.
-- [ ] 2.3b Repeat the [installed Windows walkthrough](../../../docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker) in a fresh standard-user profile with live Codex and a separate coordinator. Verify Task pickup, Result and closure with zero input permits and Receipts.
+- [ ] On the installed standard-user candidate, qualify the dedicated Herdr pane and live Codex stdio launch. Record the pre-prompt thread and Picker result, approval, refusal, interruption and exit. With a separate coordinator, verify seated status, Task pickup, Result and closure with zero automatic permits and start Receipts. Verify typed refusal when shared entry or status capability is missing. Use the [installed walkthrough](../../../docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+- [ ] Verify the same-logon boundary against another user, another logon of the same account, a stale generation, reused ID, adjacent pane, and relogon. Exercise disconnect, ownership capability, manual deferral before reserve, and refusal of missing capabilities without fallback. Preserve eligible Unix Delivery.
+
+The [Windows workflow record](../../../docs/reviews/windows-manual-workflow-acceptance.md) records a scripted App Server round trip and a failed live Codex control. The [stock-TUI trial](design.md#stage-2-live-identity-trial) records the earlier same-PID failure. [Windows coordinator creation](../use-enrolled-nodes-for-daily-operations/tasks.md#2-cover-one-registration-and-daily-operations) is a separate installed workflow.
 
 ## 3. Publish the manual workflow through WinGet
 
-Hold Windows WinGet publication until stage 2 passes and the installable
-build completes the manual Member workflow.
-
-- [ ] 3.1 Build, optionally sign, and attest the final Windows ZIP in the
-  authorized platform-check candidate job. Before either tag, record the
-  source SHA, workflow run, final digest, provenance, and Authenticode
-  decision. Verify local-manifest install and upgrade under a standard account
-  using the retained ZIP. Record the installed owned Codex walkthrough and
-  the linked v0.0.3 Member gates in the candidate evidence.
-- [ ] 3.2 Bind the approved run and digest to the annotated tag. Verify the
-  tag workflow rejects a mismatched run, commit, version, ZIP or attestation
-  before upload and publishes the retained Windows ZIP unchanged. Document
-  Windows verification against the signer and tagged commit. Verify the
-  existing macOS and Linux verification against the tag ref.
-- [ ] 3.3 Exercise restart, the manual workflow and uninstall on an installed Windows candidate. Use the same candidate for macOS Homebrew and Linux mise and retain Linuxbrew tap behavior.
-
-## Next release: Windows Codex outside Herdr
-
-See [next-release verification](../../../docs/roadmap/v0-0-3.md#next-release-verification).
+- [ ] Retain the exact unsigned v0.0.3 candidate ZIP and record its workflow run, attempt, commit, digest and build provenance. Use the local WinGet manifest to install and upgrade it on the same standard account as the manual workflow, then uninstall. Qualify the matching macOS Homebrew and Linux mise artifacts, including Linuxbrew tap behavior.
+- [ ] Bind the approved run, attempt and digest to the annotated tag. Verify tag publication refuses mismatched run, commit, version, ZIP or attestation, then compare the retained and published ZIP and verify provenance on all three platforms.
 
 ## After v0.0.3: Published channel verification
 
-- [ ] Submit the WinGet manifest for the verified stable ZIP and verify the published channel. Verify the official Homebrew tap and public mise archives. A WinGet catalog delay or rejection leaves Homebrew and mise available.
+- [ ] Submit the WinGet manifest for the verified stable ZIP and verify the published channel, official Homebrew tap, and public mise archives. Homebrew and mise remain available during a WinGet catalog delay.
 
-## Windows login startup
-
-- [ ] Qualify the limited interactive login task on the installed Windows candidate. Verify one task and one console-free Worker after repeat install and sign-in, saved enrollment and trust, separate registration/process/connection status, bounded cooperative restart and uninstall, and preservation of unowned tasks and configuration. Reuse the same standard-user session for the installed walkthrough.
+[Windows Codex outside Herdr](../../../docs/roadmap/v0-0-3.md#next-release-verification) remains a later verification item.

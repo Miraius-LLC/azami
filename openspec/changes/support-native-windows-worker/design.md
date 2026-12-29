@@ -22,22 +22,14 @@ Codex launch in [ADR 0017](../../../docs/adr/0017-own-member-sessions.md).
 
 ### 1. Enroll and restart the foreground Worker
 
-Use the existing `azami worker join <HTTPS-origin> --code` and
-`azami worker start` entry points. An Operator uses the existing approval path
-on a supported client. Use hidden console input and restore echo on completion,
-cancel, or error. Preserve ordinary TLS name validation and the existing
-exact-origin private CA flow. Enable only the approved-code Worker path,
-its existing recovery, protected Worker trust import and loading, foreground
-start, and the authorized Member commands in stage 2. Preserve the early
-`local_protected_state_unsupported` (69, `retry_safe: false`) for saved
-Operator operations, Operator or combined enrollment, approval operations
-requiring protected local state, legacy Worker pairing, and other unsupported
-protected operations. Preserve parser errors and the existing explicit
-Operator flow over public roots. In the supported Worker path, a broken,
-unreadable, or invalid matching CA slot is a typed trust failure before
-connection. Public roots are allowed only after establishing absence of the
-matching slot. The unsupported Operator private-trust path retains its early
-typed refusal for any matching slot it cannot use.
+Use `azami node add SERVER` for approved-code enrollment and login startup, and
+`azami node add SERVER --replace` for explicit same-origin replacement. An
+administrator approves through the protected Server-local interface. Use
+system TLS trust with hostname verification. See the
+[enrolled Node contract](../use-enrolled-nodes-for-daily-operations/specs/node-enrollment-administration/spec.md)
+and [native enrollment qualification](../use-code-enrollment-only/tasks.md#consolidated-acceptance).
+`azami worker start` remains the foreground control. Unsupported protected
+operations still fail before changing local credentials.
 
 Place the final Worker bearer in Credential Manager using an Azami Worker
 entry keyed by the canonical origin and the existing credential scope. It
@@ -138,10 +130,10 @@ Mixed-version acceptance does not qualify a cross-cutover deployment.
 
 | Combination in the normal compatibility window | Required behavior |
 | --- | --- |
-| Windows code join or resume against a Server | Require `auth.code-enrollment` over HTTPS and `worker.enrollment-inspection` to verify the Worker enrollment before local promotion. If either is missing, stop after non-mutating capability discovery, before Start, Resume, Complete or persisting a new pending attempt. Preserve the existing pending record, saved origin and credentials. Return `code_enrollment_unsupported` for missing code enrollment and `client_protocol_incompatible` for missing inspection (both exit 13, `retry_safe: false`). |
+| Windows `node add` or enrollment resume against a Server | Require `auth.code-enrollment` over HTTPS and `worker.enrollment-inspection` to verify the Worker enrollment before local promotion. If either is missing, stop after non-mutating capability discovery, before Start, Resume, Complete or persisting a new pending attempt. Preserve the existing pending record, saved origin and credentials. Return `code_enrollment_unsupported` for missing code enrollment and `client_protocol_incompatible` for missing inspection (both exit 13, `retry_safe: false`). |
 | Stage 1 Windows foreground Worker against a Server | Require `worker.connection-generation` before opening a generation. Maintain its heartbeat without advertising observation, delivery, input or Receipt capabilities. An incompatible Server returns `client_protocol_incompatible` (13, `retry_safe: false`) before opening the generation. |
 | Stage 2 Windows Worker and seated CLI against a Server | Require `worker.connection-generation`, `worker.observations` and the common owned-launch capability for Worker seat readiness. Require `auth.member-credential` and `formation.shared-entry-v1` for the Member flow, plus `worker.member_identity` when using Member discovery. If the required feature is absent, return `client_protocol_incompatible` (13, `retry_safe: false`) for that operation. Check support with non-mutating negotiation before opening a Worker generation. No generation, observation or Delivery subscription is started on an unsupported Worker path. No Member preparation, command execution, or mutation is dispatched for an unsupported Member operation. Use only a non-mutating handshake or discovery to establish support. No fallback to legacy pairing, Operator authority, or a legacy mutation path. |
-| Older Windows CLI with a compatible Server | It retains its early protected-state refusals. Upgrading the Server alone cannot enable Windows join or seated commands in that CLI. No migration of local credentials is triggered by a rejected command. |
+| Older Windows CLI with a compatible Server | It retains its early protected-state refusals. Upgrading the Server alone cannot enable Windows enrollment or seated commands in that CLI. No migration of local credentials is triggered by a rejected command. |
 | Older coordinator with a compatible Server and manual Windows Worker | If it supports the existing seating, Task and Report operations, it can seat the Member, create the Task, then read the Result and close it. It may show generic unavailability for automatic Delivery. It must not require a Receipt for manual completion. Document the manual path. If its required RPC or capability is absent, use the existing compatibility failure before mutation and use a compatible coordinator. |
 
 The client repeats capability discovery before each enrollment RPC. If a
@@ -164,20 +156,18 @@ and artifact allowlist. Use the following handoff for each RC and stable version
    Enable the Windows package and attestation job only for this authorized
    candidate dispatch. The job checks that the workflow's source SHA and its
    actual checkout equal that commit and validates the version before building.
-   After the signing decision, it generates the final ZIP, SHA-256 sidecar and GitHub build
-   provenance over the final ZIP digest, then retains those bytes as a workflow
-   artifact. If Authenticode is required, sign and timestamp the executable
-   before making the ZIP. Neither the build nor signing is assumed reproducible.
+   For v0.0.3 the executable is unsigned. The job retains the final ZIP,
+   SHA-256 sidecar and GitHub build provenance over the ZIP digest.
    Pull request runs do not attest or publish.
 2. On standard Windows, use a local WinGet manifest to install and upgrade
    the exact retained ZIP from the preceding package or a qualified test
    baseline. Keep the nested executable path, x64, user scope, portable alias
    and installer hash identical to the intended catalog manifest. Record the run
-   ID, ZIP digest, installation results and Authenticode decision in the
+   ID, ZIP digest, installation results and unsigned executable status in the
    pre-tag evidence. Validate the actual installed binary under default OS
    settings. Herdr and Codex remain separate prerequisites.
-3. The existing annotated version tag carries the approved Windows run ID and
-   ZIP digest. Before the dist host creation or upload steps, the tag workflow
+3. The existing annotated version tag carries the approved Windows run ID,
+   attempt and ZIP digest. Before the dist host creation or upload steps, the tag workflow
    (`.github/workflows/release.yml`) resolves the tag to its commit and fetches
    the selected run's Windows artifact. It checks the canonical repository,
    platform-check workflow identity, successful candidate dispatch, head SHA
@@ -239,14 +229,6 @@ to complete the stage 2 workflow and the other v0.0.3 Member release
 gates to pass. The Windows job's pre-tag evidence includes the owned
 pane and full Task-to-Result walkthrough as well as install and upgrade.
 
-## Stage acceptance and size
+## Stage acceptance
 
-| Stage | Acceptance | Files |
-| --- | --- | ---: |
-| 1. Enrollment and restart | Complete the remaining sign-out, sign-in and public-root TLS checks. | Implementation landed |
-| 2. Manual owned Codex | Qualify standard-user Herdr and Codex, same-logon ownership, picker, revocation, and Task-to-Result completion against the common acceptance. | 6–10 Windows-specific |
-| 3. WinGet | Qualify the exact Windows ZIP before tagging and prove the installed workflow, publication and independent channels. | 9–14 |
-
-The remaining Windows-specific estimate is **15–24 files**, in addition
-to shared owner and Codex work. The cross-provider total is in the
-[common design](../archive/2026-12-27-own-member-sessions/design.md#risks--trade-offs).
+The [remaining acceptance checks](tasks.md) cover the installed Windows workflow and publication.

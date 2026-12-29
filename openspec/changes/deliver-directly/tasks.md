@@ -1,14 +1,7 @@
 ## Direct delivery
 
-- [x] Verify that a Claude Code conversation reopened in another Herdr window receives its waiting Message or Report once, using the original seat and delivery identity. Track the seat fix in [cross-window seat recovery](../rebind-member-session/tasks.md).
-- [ ] Verify that a pending queue acceptance report leaves the next delivery free to proceed without repeating input, and that the current assignee's Result clears the waiting display without creating a Receipt.
-- [x] Notify the sender when handoff fails. Withdraw a failure notice that has yet to reach the sender when a late Receipt confirms the original delivery.
+- [ ] On the installed candidate, verify continued delivery after a pending queue acknowledgement, one input to the intended conversation, and clearing the waiting display when the assignee records a Result without a new Receipt.
 
-A lost queue acknowledgement can trigger an unconfirmed-input notice before the recipient starts reading, because an idle conversation can still be accepting the original input.
+The fixtures `a_pending_queue_acceptance_report_does_not_block_the_same_window` and `a_current_result_ends_the_assignee_task_waiting_display` cover these outcomes. The [acceptance inventory](../../../docs/reviews/v0-0-3-acceptance-evidence.md#remaining-rows-for-v003) records the remaining installed-build check. A lost acknowledgement can lead to a notice before the recipient starts reading. A matching late Receipt withdraws a failure notice that has yet to reach the sender.
 
-The [acceptance inventory](../../../docs/reviews/v0-0-3-acceptance-evidence.md#remaining-rows-for-v003)
-records the fixture evidence and the remaining installed-build check.
-
-## Delivery route consolidation (next release)
-
-Qualification is tracked in the [next-release verification list](../../../docs/roadmap/v0-0-3.md#next-release-verification).
+See [seat recovery](../rebind-member-session/tasks.md) for work that follows the conversation and [next-release verification](../../../docs/roadmap/v0-0-3.md#next-release-verification) for delivery route consolidation.

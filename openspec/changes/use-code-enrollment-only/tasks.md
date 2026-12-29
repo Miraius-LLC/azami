@@ -1,15 +1,7 @@
 # Tasks
 
-## 3. Retire legacy interfaces with the new Ledger baseline
-
-### Stage 3 verification
-
-- [ ] Repeat the native Windows enrollment check in an interactive standard-user session, verify the Credential Manager inventory before and after, and account for the earlier wrapper discrepancy.
-
 ## Consolidated acceptance
 
-- [ ] Qualify an installed, enrolled Worker on current matching builds through disconnect, reconnect, and restart in the intended macOS login context. Verify the same authenticated Node, scoped Member authority, a fresh sequence and snapshot, refusal of stale observations, and continuity of live work and Receipts.
+- [ ] On installed macOS and standard-user Windows candidates, use `azami node add SERVER` against a trusted private CA, an unknown CA and a wrong-name endpoint. Also verify the Windows public-root path. Confirm no registration on refusal, isolated origins, and recovery through protected local Server administration.
 
-## System trust and a fresh origin
-
-- [ ] On installed macOS, Linux and Windows builds, qualify system-trusted private CA enrollment and reject an untrusted or wrong-name endpoint. Keep OS trust separate from enrolled credentials, verify origin isolation on a fresh deployment, and check failure and recovery through protected local Server administration.
+The [Linux rehearsal and follow-up](../../../docs/experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal) cover the Linux trust and rejection controls. Installed [macOS reconnect and restart](../autostart-services/tasks.md#1-macos-worker) and [Windows credential interruption and relogon](../support-native-windows-worker/tasks.md#1-enroll-and-restart-the-foreground-worker) own the respective continuity checks.
