@@ -189,11 +189,17 @@ impl Popup {
     }
 
     fn ready_pane(&mut self, name: &str) -> String {
-        self.wait_for_frame(name, Duration::from_secs(5), |frame| {
-            frame.contains("Connected")
-                && frame
-                    .lines()
-                    .any(|row| row.contains(name) && row.contains("Unselected"))
+        self.ready_panes(&[name])
+    }
+
+    fn ready_panes(&mut self, names: &[&str]) -> String {
+        self.wait_for_frame(&names.join(", "), Duration::from_secs(5), |frame| {
+            (frame.contains("Connected") || frame.contains("接続済み"))
+                && names.iter().all(|name| {
+                    frame.lines().any(|row| {
+                        row.contains(name) && (row.contains("Unselected") || row.contains("未選択"))
+                    })
+                })
         })
     }
 
@@ -423,18 +429,7 @@ fn focus_next(popup: &mut Popup, name: &str) {
 }
 
 fn wait_for_selectable_window(popup: &mut Popup) {
-    tokio::task::block_in_place(|| {
-        popup.wait_for_frame(
-            "a selectable verify desk",
-            Duration::from_secs(5),
-            |frame| {
-                frame.lines().any(|row| {
-                    row.contains("verify desk")
-                        && (row.contains("Unselected") || row.contains("Ready"))
-                })
-            },
-        )
-    });
+    tokio::task::block_in_place(|| popup.ready_pane("verify desk"));
 }
 
 fn create_two_seated(fixture: &ServerFixture, socket: &Path) {
@@ -451,7 +446,7 @@ fn create_two_seated(fixture: &ServerFixture, socket: &Path) {
 fn open_two_seated(fixture: &ServerFixture, socket: &Path) -> Popup {
     create_two_seated(fixture, socket);
     let mut popup = Popup::open(fixture, socket, "en");
-    tokio::task::block_in_place(|| popup.frame("space role"));
+    tokio::task::block_in_place(|| popup.ready_pane("docs desk"));
     focus_next(&mut popup, "verify desk");
     popup
 }
@@ -510,8 +505,20 @@ pub(super) fn exercise_initial_seat_focus(fixture: &ServerFixture, socket: &Path
             frame.contains("Reading windows")
                 && (focused(frame, "verify desk") || focused(frame, "test desk"))
         });
+        popup.press(b" ");
+        popup.frame("Wait for the window list, then press Space again.");
         release.write_all(b"ready\n").unwrap();
-        let settled = popup.frame("7 windows");
+        let settled = popup.ready_pane("docs desk");
+        assert!(settled.contains("7 windows"), "{settled}");
+        assert!(
+            settled.lines().any(|row| {
+                row.contains("verify desk")
+                    && row.contains("Member")
+                    && !row.contains("→ Unselected")
+            }),
+            "early Space changed the Member role: {settled}"
+        );
+        println!("Early Space was refused while the window list was held.");
         assert!(
             focused(&initial, "lead desk") && focused(&early, "verify desk"),
             "focus before Down:\n{initial}\nfocus after Down:\n{early}"
@@ -656,7 +663,7 @@ pub(super) async fn exercise_mixed_exchange_lost(
     drop(popup);
 
     let mut popup = Popup::open(fixture, socket, "en");
-    tokio::task::block_in_place(|| popup.frame("space role"));
+    tokio::task::block_in_place(|| popup.ready_pane("docs desk"));
     focus_next(&mut popup, "verify desk");
     popup.press(b"  ");
     focus_next(&mut popup, "docs desk");
@@ -981,7 +988,7 @@ pub(super) async fn exercise(
         "Team created"
     };
     let teams = async || active_teams(fixture).await;
-    let initial = tokio::task::block_in_place(|| popup.settled_frame(ready));
+    let initial = tokio::task::block_in_place(|| popup.ready_pane("verify desk"));
     assert!(
         initial.contains("formation.toml")
             && initial.contains("lead desk")
@@ -1195,7 +1202,11 @@ pub(super) async fn exercise(
             member.wait_for_frame(
                 "the Member can use the seat keys",
                 Duration::from_secs(5),
-                |frame| frame.contains("Team demo") && frame.contains("space role"),
+                |frame| {
+                    frame.contains("Team demo")
+                        && frame.contains("Connected")
+                        && frame.contains("space role")
+                },
             )
         });
         assert!(member_frame.contains("verify desk"));
@@ -1205,6 +1216,7 @@ pub(super) async fn exercise(
         let status = coordinator_status(fixture, &listed[0].id().0).await;
         assert_eq!(status.seated_roles, 2);
 
+        tokio::task::block_in_place(|| seated.ready_panes(&["docs desk", "test desk"]));
         focus_next(&mut seated, "verify desk");
         focus_next(&mut seated, "docs desk");
         seated.press(b" ");
@@ -1535,7 +1547,7 @@ pub(super) async fn exercise_short(fixture: &ServerFixture, socket: &Path) {
         );
         assert!(!vacant.contains("verify desk ("), "{vacant}");
         popup.press(b"\x1b");
-        tokio::task::block_in_place(|| popup.settled_frame("lead desk"));
+        tokio::task::block_in_place(|| popup.ready_pane("verify desk"));
         popup.press(b"\t");
         focus_next(&mut popup, "verify desk");
         popup.press(b" \t\r");
@@ -1864,7 +1876,7 @@ pub(super) async fn exercise_disband(
         .unwrap();
 
     let mut popup = Popup::open(fixture, socket, "en");
-    tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
+    tokio::task::block_in_place(|| popup.ready_pane("verify desk"));
     popup.press(b"ndemo\r");
     focus_next(&mut popup, "verify desk");
     popup.press(b" \t\r");
@@ -2210,7 +2222,7 @@ pub(super) async fn exercise_pending_conversation(
         .await
         .unwrap();
     let mut popup = Popup::open(fixture, socket, "en");
-    tokio::task::block_in_place(|| popup.settled_frame("verify desk"));
+    tokio::task::block_in_place(|| popup.ready_pane("verify desk"));
     popup.press(b"\x1b[B");
     let frame = tokio::task::block_in_place(|| popup.frame("space role"));
     assert!(frame.contains("verify desk"), "{frame}");
