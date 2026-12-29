@@ -663,7 +663,7 @@ pub(super) async fn exercise_mixed_exchange_lost(
     drop(popup);
 
     let mut popup = Popup::open(fixture, socket, "en");
-    tokio::task::block_in_place(|| popup.ready_pane("docs desk"));
+    tokio::task::block_in_place(|| popup.ready_pane("test desk"));
     focus_next(&mut popup, "verify desk");
     popup.press(b"  ");
     focus_next(&mut popup, "docs desk");
