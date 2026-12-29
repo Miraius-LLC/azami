@@ -29,13 +29,13 @@ when a context fails. Continue a paginated read with an explicit Team and its
 own cursor. `team list` and `pane list` reject `--team`; their scope is the
 union of authorized contexts, optionally filtered by immutable `--node` ID.
 
-Only `task write` and `task read` can infer a Task: it must be the one open Task
+For assignee reads and writes, `task write` and `task read` can infer the one open Task
 currently assigned to the actor in one unambiguous context. Coordinator-authored
 Tasks assigned to colleagues do not count. A coordinator can
 [wait for all open Tasks](task-wait.md) without naming them.
-`task close` and `task cancel` require explicit Task IDs. `team close`
-requires a Team ID.
-Use explicit IDs for continuing work because the set of active seats can change.
+Use an explicit Task for `task cancel`. For `task close` inference and
+`team close` selectors, see [Close and recover](seated-run-commands.md#close-and-recover).
+Prefer immutable IDs when continuing work because the set of active seats can change.
 
 The Server rechecks the selected seat and the Node’s registration at the
 write boundary. Discovery trusts the Worker and OS-user boundary. Follow

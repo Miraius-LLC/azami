@@ -224,54 +224,11 @@ failure.
 
 ## Screen examples
 
-Paths and PIDs below are illustrative. `--lang ja` selects Japanese;
-`--json` returns the same observations as structured fields. Install's
-preview goes to stderr and the final result goes to stdout.
-
-```text
-$ azami --lang en node add SERVER
-Worker login service plan:
-  executable: /absolute/bin/azami
-  Herdr: /absolute/herdr.sock (HERDR_SOCKET_PATH)
-  working directory: /absolute/home
-  config: (default)
-The terminal adapter responded. This socket will be saved. (HERDR_SOCKET_PATH)
-Worker status: running (pid: 4100)
-Installed: true; Enabled at login: true
-Selected build: azami 0.0.3-dev (commit abc123; source clean)
-Running build: 0.0.3-dev (abc123 clean)
-Executable: /absolute/bin/azami
-Herdr: /absolute/herdr.sock (available)
-Starts after login. Does not respawn after a crash.
-Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
-Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
-tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
-Next: azami node show; azami worker restart
-```
-
-A repeat install shows the same preview and status, omits the new-verification
-line, and retains PID 4100. After replacing the binary, status can show:
-
-```text
-Selected build: azami 0.0.3-dev (commit def456; source clean)
-Running build: 0.0.3-dev (abc123 clean)
-```
-
-After restart, the PID changes and running build becomes `def456`. Japanese
-status begins with `Worker の状態`, `登録済み`, `ログイン時に起動`,
-`選択中の版`, and `稼働中の版`. Uninstall reports:
-
-```text
-Retained file: /absolute/home/Library/Application Support/azami/org.azami.worker/recovery/removed-example/org.azami.worker.plist
-Retained file: /absolute/home/Library/Application Support/azami/org.azami.worker/recovery/removed-example2/ownership.json
-Worker status: not_loaded (pid: -)
-Installed: false; Enabled at login: false
-Selected build: unknown
-Running build: unknown
-Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
-tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
-Next: azami node add SERVER
-```
+Use `azami node show` for terminal status, `azami --lang ja node show` for
+Japanese, or `azami --json node show` for structured output. During
+registration the service preview goes to stderr and the final result goes
+to stdout. See [replacement](#replace-a-development-build) for interpreting
+build identity and [logs and removal](#logs-and-removal) for retained files.
 
 <a id="manual-loginreboot-acceptance"></a>
 

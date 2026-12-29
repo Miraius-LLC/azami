@@ -27,15 +27,12 @@ Git hooks, and run the initial workspace check.
 ## Check your work and open a pull request
 
 Write code comments, documentation, and commit messages in English.
-Follow the [naming conventions](docs/conventions/naming.md) and run the
-workspace check with `mise run check` in your checkout before pushing. The
-[standalone check](docs/development.md#set-up-and-check-a-checkout) needs no shared service.
-For changes that affect the Ledger, test with SQLite and
-[PostgreSQL 19](docs/development.md#continuous-integration) and report the
-number of passing tests separately for each backend. Pull requests rely on
-local verification. The maintainer runs checks on macOS, Windows, and Linux
-for integration candidates. GitHub Actions runs the full platform
-checks [before a release is tagged](docs/release-candidates.md#prepare-before-tagging).
+Follow the [naming conventions](docs/conventions/naming.md) and the
+[local verification procedure](docs/development.md#set-up-and-check-a-checkout)
+before pushing. Report the results, including separate SQLite and
+PostgreSQL 19 counts for changes that affect the Ledger. See the
+[release procedure](docs/release-candidates.md#prepare-before-tagging)
+for the maintainer's platform checks.
 
 Stage the files you changed before committing. Begin the commit subject with exactly one
 emoji from the [gitmoji list](https://gitmoji.dev/), followed by one ASCII
@@ -87,14 +84,14 @@ request, as can behavior-preserving edits such as typo fixes and refactors.
    `specs/<capability>/spec.md` inside that change. If the capability has a
    consolidated specification, check [OpenSpec specs](openspec/specs/) as well.
 2. Create a named change. For example, run
-   `sh .config/openspec-ci new change improve-setup-guidance`.
+   `mise exec -- .config/openspec-ci new change improve-setup-guidance`.
    See [Install OpenSpec](docs/development.md#install-openspec) for setup.
 3. Under `openspec/changes/improve-setup-guidance/`, explain the problem and
    scope in `proposal.md` and record the design and implementation tasks.
    Write the behavior and scenarios in a delta file at
    `openspec/changes/<change>/specs/<capability>/spec.md` for each affected
    capability, substituting the change and capability names. Validate the
-   proposal with `sh .config/openspec-ci validate improve-setup-guidance --strict`.
+   proposal with `mise exec -- .config/openspec-ci validate improve-setup-guidance --strict`.
 4. Open a draft pull request with the proposal for feedback before
    implementing the behavior. Once the proposal is agreed on, add the
    implementation to the same pull request and mark it ready for review.

@@ -12,6 +12,7 @@ Run from the checkout root after [setting up the development tools](development.
 
 ```sh
 cargo xtask e2e --list
+cargo xtask e2e --stage quick
 cargo xtask e2e --stage quick --agents codex
 cargo xtask e2e team --agents claude,codex --real
 cargo xtask e2e team/create --azami /path/to/azami --substitute
@@ -23,7 +24,7 @@ to test a specific executable as the Server, Worker, and CLI.
 
 | Select | Options |
 | --- | --- |
-| Team composition | `--agents codex` selects one agent type. `--agents claude,codex` selects a mixed Team. |
+| Team composition | `--agents codex` uses Codex for both roles. `--agents claude,codex` uses Claude Code as coordinator and Codex for the assignees. |
 | Execution mode | `--real` runs installed agents with local model stand-ins. `--substitute` runs provider substitutes. The runner checks agent CLI availability for both modes. |
 | Ledger | `--ledger sqlite` or `--ledger postgres` filters the run plan. |
 | Parallelism | `--jobs N` allows up to N independent attempts at once. The default is one. |

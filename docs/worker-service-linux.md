@@ -44,12 +44,9 @@ azami node add SERVER
 azami node show
 ```
 
-Install previews and verifies the selected endpoint. With the adapter enabled,
-a new service uses the approved adapter socket, the deployment file socket,
-or the discoverable default, in that order. A repeat install leaves a stopped
-service stopped and a running Worker of the same build in place. To change the
-saved socket, update the approved adapter settings and run
-`azami worker restart`.
+The service uses the same [socket selection and restart procedure](worker-service.md#install-and-inspect)
+as on macOS. A repeat install leaves a stopped service stopped and a
+running Worker of the same build in place.
 
 The unit is stored in `$XDG_CONFIG_HOME/systemd/user` (default
 `~/.config/systemd/user`). Private ownership, lock, recovery and running-build
@@ -82,17 +79,11 @@ To switch builds, follow the
 [coordinated development replacement](operations/upgrade-v0-0-3.md#replace-a-development-build)
 and verify that the new build can reuse the existing Ledger.
 
-`--executable /absolute/path/azami` at install supports a stable Homebrew
-entry or a development build. The command also accepts `--working-directory` and
-`--config /absolute/worker.toml`.
-Selected version comes from the file's `--version`; running version comes
-from the host startup record validated against the actual PID and process
-start time. Status also reports the Worker delivery process when the service
-connection is available. The service supervises the Worker process and
-keeps the receipt socket open during a supported application replacement.
-A legacy single-process Worker needs an explicit `azami worker restart`
-once to enter this mode. See the [managed replacement contract](worker-service.md#replace-a-development-build)
-for admission and receipt behavior.
+Use a stable executable path for installation, such as the
+[mise global link](getting-started.md#use-mise-on-linux). See the
+[managed replacement contract](worker-service.md#replace-a-development-build)
+for selected and running builds, receipt continuity, and the one-time restart
+from a legacy single-process Worker.
 
 Restart checks ownership and requests a non-blocking systemd stop. After
 that request returns, it polls for an inactive process with a 30-second

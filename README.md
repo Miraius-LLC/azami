@@ -24,13 +24,9 @@ for terminal workspaces and the Formation picker.
 
 ## Quick start
 
-1. [Install a compatible Azami build](docs/getting-started.md#install-azami). Then [register with an existing HTTPS server](docs/getting-started.md#register-with-a-live-approval-code)
-   or [try a local SQLite server](docs/getting-started.md#try-a-local-sqlite-server).
-2. [Check your Worker and seat from the CLI](docs/getting-started.md#start-with-the-cli).
-3. [Create a Team and finish a Task](docs/getting-started.md#create-a-team-and-finish-a-task). With Herdr, you can also [seat Codex Members from the Picker](plugins/herdr/README.md) before their conversations start.
-
-To remove Azami, follow the [uninstall steps](docs/getting-started.md#uninstall-azami)
-before removing the executable.
+Follow [Getting started](docs/getting-started.md#start-with-the-cli) to
+install Azami, register a Worker, and run a first Task. The guide also
+links to the Windows walkthrough and the uninstall steps.
 
 ## One Formation across many machines
 

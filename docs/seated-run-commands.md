@@ -128,14 +128,15 @@ While the original process is running, the seat stays in its original
 window. If the old terminal closes while the Worker is stopped, automatic
 recovery on macOS requires proof that the saved terminal ended. If Azami
 cannot prove that, delivery waits on the recorded seat until it can be
-[restored](#restore-a-members-seat). An uncertain previous offer still
-needs its own delivery evidence before it can be submitted again.
-This Claude Code path applies to ordinary terminals.
+[restored](#restore-a-members-seat). If an earlier Message offer is
+uncertain, follow the [original-offer guidance](#restore-delivery-after-a-machine-restarts).
 
 ## Resume managed Codex in another window
 
-Start a new conversation in a separate window to keep the seated conversation available.
-If the seated Codex has switched conversations, exit it and run `azami agent create codex -- resume SESSION-ID` in the same window with the original conversation ID.
+Start unrelated work in a separate window. Codex `/new` leaves the seat
+with the previous conversation. To return to it, exit Codex and run
+`azami agent create codex -- resume SESSION-ID` in the same window, using
+the original conversation ID.
 
 On macOS and Linux, close the original managed Codex window and run
 `azami agent create codex -- resume SESSION-ID` in another window on the
@@ -210,9 +211,10 @@ to continue any Tasks whose input was kept without resending. A registered
 replacement Delivery has unconfirmed input at registration. The coordinator
 can run the returned `azami team show` command to check its current state.
 
-If the rebind response is lost, append the original
-`--command-id` to the command with its original pane ID and immutable Team ID.
-The current coordinator can inspect the recorded result without writing.
+If the rebind response is lost, omit the destination window and use
+`azami member move MEMBER --team TEAM-ID --command-id COMMAND-ID` with
+the original Command ID and immutable Team ID. The current coordinator
+can inspect the recorded result without initiating another move.
 
 ### Restore the coordinator’s seat
 
@@ -255,7 +257,7 @@ Team close and rename accept a name, full Team ID, or unique eight-character
 reference. Closure records the notices for the seats at the time of closure
 and returns without waiting for them to arrive.
 
-Supply the Team name, eight-digit reference, or immutable `run:…` ID even with one seat.
+Supply that selector even with one seat.
 A coordinator can run `azami task close` for the only open Task in the selected
 Team with a Result from its current assignment. Supply a Task ID if there
 are several. With a Command ID, closing by Team name or eight-digit reference,

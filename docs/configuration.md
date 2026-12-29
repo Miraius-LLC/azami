@@ -122,9 +122,8 @@ Credential Manager. There is no credential path to configure.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
-Run `azami node add SERVER` to register the Node at the exact HTTPS origin.
-Ask the Server administrator to approve the request. Running the registration command again
-verifies the saved Node.
+Use [approval-code registration](getting-started.md#register-with-a-live-approval-code)
+to save a credential for the exact HTTPS origin.
 
 `azami --json config show` reports the Node credential kind in
 `result.credential_source` without exposing its value, location, or ID.
@@ -138,12 +137,12 @@ saved Node credential. To revoke the registration, an administrator runs
 
 To clean up a retired Client credential, remove the `azami` keyring entry for `client:ORIGIN` or the old `client-*` file under `$XDG_DATA_HOME/azami/credentials` (default `~/.local/share/azami/credentials`).
 
-Workers have their own saved credentials from
-`azami node add SERVER`. Start the Worker with the same account
-and profile used for enrollment. See the
-[Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
-
 ### Set a Worker display name
+
+Full `azami setup` can set the name before enrollment or change it later.
+On macOS and Linux, Enter at the name prompt keeps the configured name or
+accepts the OS name. `azami setup --yes` uses the OS name only when none is
+configured. Follow setup's restart instruction to publish a changed name.
 
 A Worker can publish a display name when it connects with its existing
 registration. Set the name in the file selected by its `--config`. Without

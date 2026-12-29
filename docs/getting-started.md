@@ -9,9 +9,10 @@
 3. [Open Codex for seating](#open-codex-for-seating). Check the Worker with
    `azami node show` and look for `is_self: true` and `seating.status: ready`
    in `azami --json pane list`.
-4. If you are joining an existing Team, ask its coordinator to seat your
-   agent. To create your first Team yourself, follow
-   [Create a Team and finish a Task](#create-a-team-and-finish-a-task).
+4. To join an existing Team, ask its coordinator to seat your agent. On
+   macOS or Linux, follow [Create a Team and finish a Task](#create-a-team-and-finish-a-task)
+   to start your first Team. For Windows, follow the
+   [installed Windows Worker walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
 
 ## Register with a live approval code
 
@@ -49,13 +50,8 @@ approval. To switch Servers, use
 and run `azami node add SERVER` for the new origin. Setup shows the
 registration command when needed.
 
-Full `azami setup` can save a machine name before enrollment and change it
-later. On macOS and Linux, the prompt follows the setup review. Enter keeps the
-configured name or accepts the OS name. Authorized readers can see this name
-on the Server, including in the Picker Teams view. On macOS, Linux, and
-Windows, `azami setup --yes` uses the OS name only when no name is configured.
-After changing a registered Worker's name, follow setup's restart instruction
-to publish it.
+To name the Worker before or after enrollment, see
+[Set a Worker display name](configuration.md#set-a-worker-display-name).
 
 ## Start the Worker at sign-in on Windows
 
@@ -209,9 +205,8 @@ to avoid a model-switch prompt near a usage limit that can cover the input box
 and wait for your response. On macOS and Linux, `azami agent create codex`
 supplies this default, honors explicit `-c` overrides, and leaves your file unchanged.
 
-On macOS and Linux, when you start a fresh conversation with `/new` in a
-seated Codex window, the seat stays with the previous conversation.
-The window can be absent from `azami pane list` for about a minute after the switch.
+To return to an earlier seated Codex conversation on macOS or Linux, see
+[Resume managed Codex](seated-run-commands.md#resume-managed-codex-in-another-window).
 
 For Windows manual Task pickup, see the
 [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).

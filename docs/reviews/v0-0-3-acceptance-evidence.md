@@ -1,8 +1,8 @@
 # v0.0.3 acceptance evidence reconciliation
 
-Reviewed on 2026-12-28. This review reconciles the open acceptance rows
-against the checks that were recorded. Installed-build, cross-machine,
-and publication requirements still apply to the release candidate.
+This review reconciles the original acceptance inventory with recorded
+checks. Installed-build, cross-machine, and publication requirements
+apply to the exact release candidate.
 
 | OpenSpec change | Verified checks and evidence | Rows |
 | --- | --- | ---: |
@@ -48,15 +48,14 @@ exact release build.
 | Next release | 31 |
 | **Total** | **105** |
 
-The 25th candidate is `e6013402c59cd669f01d6db4aec118197e040f7e`.
-It passed 2,064 macOS tests, 1,997 Linux tests, 141 PostgreSQL 19 tests,
-and 56 substitute end-to-end scenes. The real-agent run passed 14 of
+The development build `e6013402c59cd669f01d6db4aec118197e040f7e`
+passed 2,064 macOS tests, 1,997 Linux tests, 1,249 native Windows tests,
+141 PostgreSQL 19 tests, and 56 substitute end-to-end scenes. The real-agent run passed 14 of
 15 trials. Herdr Team creation timed out in the first run before
 Task read and passed a separate run on the same build. The installed
-runs still have login, provider, and
-deployment conditions beyond those trials. The overnight Windows
-verification qualifies the candidate. Standard-user GUI rows still
-require an interactive login, installation evidence, or both.
+runs still have login, provider, and deployment conditions beyond those
+trials. Native Windows automated checks and the standard-user GUI
+walkthrough provide separate evidence.
 Cross-platform rows are counted once. The Linux rehearsal and follow-up
 covered enrollment, cleanup, and the rejected writes. Candidate deployment,
 replacement, and installed Mac and Windows GUI checks remain before publication.
@@ -129,7 +128,7 @@ replacement, and installed Mac and Windows GUI checks remain before publication.
 | `rebind-member-session:10` | Closed | Both Ledgers grant zero open Tasks to an unverified or ambiguous successor and preserve the verified-success control. |
 | `rebind-member-session:11` | Closed | Revoked-coordinator recovery tests preserve work, reject retired authority, and reconcile the original ID after a lost reply. |
 | `rebind-member-session:15` | Mac installed run | Switch a real Claude conversation during input. Require zero remaining bytes in the new conversation and a late Receipt attached only to the old attempt. |
-| `rebind-member-session:16` | Mac installed run | The candidate passed ordinary-terminal and Herdr substitute cases. Three real Herdr resume trials retained the seat, pending Message and Task, and Report authority. The installed ordinary-terminal workflow and old-seat checks remain. |
+| `rebind-member-session:16` | Mac installed run | Earlier real Herdr resumes retained the seat, pending Message and Task, and Report authority. The same-terminal repair (`53ff7ee00`, exercised on development build `ea94ecfff`) passed the real Claude Code Member and coordinator controls. The Member received the pending Message once. The coordinator received the pending Result once and could read the earlier Report. `member/show` passed all four ordinary-terminal and all four Herdr substitute pairings on `cac707c2e`. Repeat the installed workflow and old-seat checks on the exact candidate. |
 | `rebind-member-session:20` | Closed | The existing Worker tests refuse a changed Claude conversation after connecting and write zero bytes under the old observation. |
 | `record-runtime-quota-notices:5` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |
 | `record-runtime-quota-notices:12` | Next release | Deferred in [next-release verification](../roadmap/v0-0-3.md#next-release-verification). |

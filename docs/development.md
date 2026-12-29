@@ -115,11 +115,9 @@ also works in PowerShell.
 
 ## Run the independent end-to-end suite
 
-Run `cargo xtask e2e --stage quick` before integrating changes to window
-identity, seats, delivery, Receipts, or process restarts and replacement.
-The workspace check builds and lints the harness. Run the scenarios locally
-to collect behavioral evidence, and use the
-[E2E guide](independent-e2e.md) to select scenarios and read their results.
+Before integrating changes to window identity, seats, delivery, Receipts,
+or process restarts and replacement, use the
+[independent E2E quick stage](independent-e2e.md#run-scenarios).
 
 ## Verify on native Windows
 
@@ -346,9 +344,9 @@ Result Command IDs, and unchanged Event history on the source and copy.
 
 ## Try the current checkout in isolation
 
-Use the [independent end-to-end suite](independent-e2e.md) for a disposable
-Server, Worker, and agent workflow. The earlier local trial was built for an
-older enrollment interface.
+Use the [independent end-to-end suite](independent-e2e.md) for an automated
+isolated workflow or the [local SQLite trial](getting-started.md#try-a-local-sqlite-server)
+for a walkthrough in a disposable login.
 
 ## Check documented commands for removed CLI syntax
 

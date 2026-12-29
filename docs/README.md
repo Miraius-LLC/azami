@@ -5,7 +5,7 @@
 | I want to | Start here |
 | --- | --- |
 | Install Azami and set up agent integrations | [Getting started](getting-started.md) |
-| Start a Worker automatically at login | [macOS](worker-service.md) · [Linux](worker-service-linux.md) |
+| Start a Worker automatically at login | [macOS](worker-service.md) · [Linux](worker-service-linux.md) · [Windows](getting-started.md#start-the-worker-at-sign-in-on-windows) |
 | Register a machine and start a Formation Team | [HTTPS registration](getting-started.md#register-with-a-live-approval-code) · [Local SQLite trial](getting-started.md#try-a-local-sqlite-server) · [First Team](getting-started.md#create-a-team-and-finish-a-task) |
 | Upgrade from v0.0.2 or an older 0.0.3-dev | [Coordinated v0.0.3 upgrade](operations/upgrade-v0-0-3.md) |
 | Deploy and operate a server | [Server deployment](operations/server.md) |
@@ -16,7 +16,7 @@
 | Write a Formation file | [Formation file guide](formation-file.md) |
 | Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |
 | Find a version's scope, acceptance status, and upgrade guidance | [v0.0.3 preview](release/v0-0-3.md) · [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
-| Plan work for the next release | [v0.0.3 roadmap](roadmap/v0-0-3.md) |
+| Find remaining release work | [TODO](../TODO.md) · [v0.0.3 scope](roadmap/v0-0-3.md) · [Acceptance evidence](reviews/v0-0-3-acceptance-evidence.md) |
 | Run current Formation acceptance checks | [Independent end-to-end suite](independent-e2e.md) |
 | Read historical Formation acceptance evidence | [Single-host record](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |

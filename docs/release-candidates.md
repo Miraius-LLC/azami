@@ -96,25 +96,12 @@ for RCs. Both Homebrew gates remain stable-only.
 
 ## Install an exact candidate
 
-After publication, download the selected version's archive and checksum into a
-new directory; never overwrite Homebrew-managed files. For macOS Apple Silicon:
-
-```sh
-version=0.0.3-rc.1
-archive=azami-aarch64-apple-darwin.tar.xz
-url="https://github.com/Miraius-LLC/azami/releases/download/v$version"
-curl --fail --location --proto '=https' --proto-redir '=https' -O "$url/$archive"
-curl --fail --location --proto '=https' --proto-redir '=https' -O "$url/$archive.sha256"
-shasum -a 256 -c "$archive.sha256"
-gh attestation verify "$archive" --repo Miraius-LLC/azami
-tar -xJf "$archive"
-```
-
-On x86-64 Linux use `azami-x86_64-unknown-linux-gnu.tar.xz` and `sha256sum -c`.
-Inspect the extracted layout and invoke that directory's `azami --version` by
-absolute path. Require the exact RC version and match attestation provenance to
-the candidate commit before replacing anything. Record hashes and results.
-Do not use `/latest/` URLs or assume an RC image exists.
+After publication, download the archive and checksum from the exact numbered
+RC into a new directory. Follow [release asset verification](release.md#release-assets)
+with the RC tag. Match the attestation to the approved candidate commit and,
+on Windows, the approved platform-check artifact. Extract separately from
+Homebrew-managed files. Run the extracted executable's `--version` by
+absolute path and record the exact RC version, hashes, and provenance.
 
 ## Resume a partial publication
 
@@ -149,17 +136,10 @@ then obtain stable publication approval. Rebuild stable artifacts; never relabel
 RC binaries or change an RC Release into a stable Release. Run fresh version,
 readiness and Worker smoke checks on the stable artifacts.
 
-Use matching server, Worker, and CLI builds during RC acceptance. Start the
-v0.0.3 line on a fresh Ledger. Record the candidate's schema generation,
-activated Events, and matching configuration and toolchain. Treat a return
-to v0.0.2 as a separate deployment with its preserved Ledger and artifacts.
-
-Before either direction: pause commands, resolve uncertain Team/Task creations
-with the originating toolchain and original command identity, and inspect status
-and reports. Empty reports do not prove creation failed. Stop Workers, then server;
-take consistent database and protected configuration/Worker-state/launcher/Formation
-backups following [server operations](operations/server.md). Never copy only a
-live SQLite main file. Keep tokens out of release evidence.
+Follow the [cutover guide](operations/upgrade-v0-0-3.md) for matching builds,
+fresh Ledger, uncertain commands, backups, and rollback. Record the
+candidate's schema generation, activated Events, and matching configuration
+and toolchain. Keep tokens out of release evidence.
 
 For RC-to-final, declare Ledger reuse for the exact candidate. Preserve data
 only after the final readers replay RC-written Events on disposable SQLite

@@ -132,7 +132,7 @@ The earlier resolver procedure is preserved only in
 
 ## Release assets
 
-The workflow publishes these archives and their corresponding
+Starting with v0.0.3, the workflow publishes these archives and their corresponding
 `.sha256` files to each versioned
 [GitHub Release](https://github.com/Miraius-LLC/azami/releases).
 
@@ -168,9 +168,12 @@ release you downloaded. The example verifies the Apple silicon archive.
 ```sh
 tag=v0.0.2
 archive=azami-aarch64-apple-darwin.tar.xz
+repo=Miraius-LLC/azami
+commit=$(gh api "repos/$repo/commits/$tag" --jq .sha) || exit 1
 gh attestation verify "$archive" \
-  --repo Miraius-LLC/azami \
-  --signer-workflow Miraius-LLC/azami/.github/workflows/release.yml \
+  --repo "$repo" \
+  --signer-workflow "$repo/.github/workflows/release.yml" \
+  --source-digest "$commit" \
   --source-ref "refs/tags/$tag"
 ```
 

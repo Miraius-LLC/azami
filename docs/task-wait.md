@@ -31,10 +31,13 @@ beginning without updating the saved position, including after a restart
 that restores the binding. An explicit `--after` continues independently
 of the local position. JSON still returns `result.next_cursor`.
 
-An empty Team can wait for new work. A timeout reports what the last check
-found and gives the same wait command and a Task list in `next_commands`.
-Timeout keeps exit 7. The all-open wait considers Teams with more than 16
-open Tasks and returns one match at a time.
+An empty Team can wait for new work. A timeout exits 7, reports what the
+last check found, and gives a continuation and a Task list in
+`next_commands`. Use the Task list or
+`azami team show TEAM` to check whether Azami could confirm Task input
+before it expired. Automatic Task input expiry appears in status without
+an input-expiry notice in the conversation. The all-open wait considers
+Teams with more than 16 open Tasks and returns one match at a time.
 
 ## Wait for named Tasks
 
