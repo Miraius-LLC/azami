@@ -297,8 +297,8 @@ the first Team row in 25.903 / 37.653 ms. The tab-only maximum was
 81.139 ms. The shell denials were `client_member_credential_rejected`
 before the enrolled read. [The CLI requires a bound caller before
 issuing that query](../../../../apps/azami/src/main.rs#L2595).
-The Picker uses [the launching pane as the directory
-source](../../../../apps/azami/src/herdr_picker.rs#L1160). Its successful
+The measured Picker used [the launching pane as the directory
+source](https://github.com/Miraius-LLC/azami/blob/8c113febfe2abf9a5fa2c9a7b9ade424992444ea/apps/azami/src/herdr_picker.rs#L991-L1012). Its successful
 Team tab read went to the deployed Server. The missing local
 administrative config provides no measurement of the deployed admin
 operation. The successful inventory row is from the installed Server's

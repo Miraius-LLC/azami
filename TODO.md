@@ -11,7 +11,7 @@ This comes before every release item.
 
 ## Respond at once
 
-- [ ] **Keep everyday commands responsive.** Close when representative [baseline commands](docs/experiments/cli/startup/command-latency-baseline.md) that wait for neither Delivery nor Result have warm median and p95 below 0.5 seconds, with a measured cause and decision for each p95 at or above 0.1 seconds.
+- [ ] **Recheck everyday HTTPS after the next rollout.** Repeat the same [11 forms](docs/experiments/cli/startup/command-latency-baseline.md#everyday-https-recheck) under the same conditions. Close when they meet the recorded response targets.
 
 ## Qualify and release v0.0.3
 

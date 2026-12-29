@@ -4,8 +4,8 @@ topic = "cli"
 trial_kind = "latency"
 title = "Baseline installed CLI command latency"
 status = "On hold"
-reason = "The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures."
-revisit_when = "Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup."
+reason = "The isolated representative forms passed. The everyday HTTPS recheck exceeded the p95 target on six of eleven forms."
+revisit_when = "After the next rollout, repeat the same eleven HTTPS forms under matching conditions. Keep unmeasured interactive and service-manager routes separate."
 +++
 
 # Installed CLI command latency baseline
@@ -121,6 +121,10 @@ The Member team's directory authorization returned
 the successful command. The wait rows distinguish an already recorded
 Result and a deliberately pending Task with a one-second CLI deadline.
 That timeout is an input, not a tail percentile for successful wait.
+
+#### Everyday HTTPS recheck
+
+On 2026-12-29, all 35 representative isolated forms passed. In everyday HTTPS (11 forms, 20 warm samples each), six p95 values exceeded 500 ms: `member show` 522, `team show` 511, `task list` 839, `task list --all` 679, `message read --history` 758, and `team list` 835. The other forms were `member list`, `message list`, `message read`, `node show`, and `pane list`. Repeat these 11 after the next rollout with matching conditions. The targets remain warm median and p95 below 500 ms, with a measured cause and decision for p95 at or above 100 ms.
 
 ### Selected isolated successful writes
 
