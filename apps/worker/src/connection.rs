@@ -902,6 +902,7 @@ async fn serve_connection(
                 offer,
                 retrying,
                 tracking,
+                timing.delivery_budget,
             )
             .await
         }
@@ -911,6 +912,7 @@ async fn serve_connection(
         renewed_rx.clone(),
         Some(worker.clone()),
     );
+    direct_deliveries.delivery_budget = timing.delivery_budget;
     let report = async {
         match reports {
             Some(reports) => {

@@ -2813,6 +2813,7 @@ mod admission_race {
             heartbeat_interval_ms: std::num::NonZeroU64::new(5_000).unwrap(),
             reconnect_initial_delay: Duration::ZERO,
             reconnect_max_delay: Duration::ZERO,
+            ..azami_config::WorkerDeployment::default().resolve().unwrap()
         };
         let connection = azami_worker::run_managed_connection(
             &client,

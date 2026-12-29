@@ -196,6 +196,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
                     heartbeat_interval_ms: NonZeroU64::new(500).unwrap(),
                     reconnect_initial_delay: Duration::from_millis(25),
                     reconnect_max_delay: Duration::from_millis(100),
+                    ..azami_config::WorkerDeployment::default().resolve().unwrap()
                 },
                 Some(Box::new(host)),
                 async {
@@ -423,6 +424,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         heartbeat_interval_ms: NonZeroU64::new(500).unwrap(),
         reconnect_initial_delay: Duration::from_millis(25),
         reconnect_max_delay: Duration::from_millis(100),
+        ..azami_config::WorkerDeployment::default().resolve().unwrap()
     };
     let worker = azami_worker::run_connection_with_observation_sources(
         &client,

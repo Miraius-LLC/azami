@@ -21,6 +21,8 @@ pub struct WorkerTiming {
     pub heartbeat_interval_ms: NonZeroU64,
     pub reconnect_initial_delay: Duration,
     pub reconnect_max_delay: Duration,
+    /// The effective per-attempt delivery budget.
+    pub delivery_budget: Duration,
 }
 
 impl WorkerDeployment {
@@ -35,6 +37,7 @@ impl WorkerDeployment {
                 .unwrap_or(NonZeroU64::new(5_000).unwrap()),
             reconnect_initial_delay: Duration::from_millis(initial),
             reconnect_max_delay: Duration::from_millis(maximum),
+            delivery_budget: Duration::from_millis(crate::DEFAULT_DELIVERY_DEADLINE_MS.get()),
         })
     }
 }

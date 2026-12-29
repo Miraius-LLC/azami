@@ -3721,7 +3721,12 @@ async fn run_worker(
         WorkerAction::Start => {
             use std::io::IsTerminal as _;
 
-            let timing = timing()?;
+            let timing = azami_config::WorkerTiming {
+                delivery_budget: std::time::Duration::from_millis(
+                    settings.delivery_deadline_ms.value.get(),
+                ),
+                ..timing()?
+            };
             let (host, endpoint) = composition::windows_worker_host(
                 socket_environment.as_deref().map(std::path::Path::new),
                 settings
@@ -3830,7 +3835,12 @@ async fn run_worker(
         }
         #[cfg(not(windows))]
         WorkerAction::Start => {
-            let timing = timing()?;
+            let timing = azami_config::WorkerTiming {
+                delivery_budget: std::time::Duration::from_millis(
+                    settings.delivery_deadline_ms.value.get(),
+                ),
+                ..timing()?
+            };
             #[cfg(unix)]
             let receipt_socket =
                 validated_receipt_socket_path(worker_failure(ClientError::InvalidConfiguration))?;
@@ -3941,8 +3951,7 @@ async fn run_worker(
             let runtime_catalog =
                 azami_worker::native_input::runtime_catalog(language).map_err(worker_failure)?;
             #[cfg(unix)]
-            let delivery_budget =
-                std::time::Duration::from_millis(settings.delivery_deadline_ms.value.get());
+            let delivery_budget = timing.delivery_budget;
             let client = client.with_delivery_offers();
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let owned_routes =

@@ -179,6 +179,7 @@ pub(super) async fn submit(
     offer: Delivery,
     retrying: bool,
     tracking: DirectTracking,
+    budget: Duration,
 ) -> Result<AttemptOutcome, ClientError> {
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
@@ -220,7 +221,14 @@ pub(super) async fn submit(
         return Ok(AttemptOutcome::Complete);
     }
     if offer.action.as_known() == Some(DeliveryAction::FirstInput) {
-        return report_first_input(worker, input.map(|(host, _)| host), offer, &tracking).await;
+        return report_first_input(
+            worker,
+            input.map(|(host, _)| host),
+            offer,
+            &tracking,
+            budget,
+        )
+        .await;
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(process) = offer.socket_process {
@@ -288,7 +296,7 @@ pub(super) async fn submit(
                         reference: &offer.short_reference,
                         body: &body,
                         read_only,
-                        deadline: Instant::now() + Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+                        deadline: Instant::now() + budget,
                     }) => match result {
                         SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
                         _ if read_only => Err(DirectFailure::OwnedUnconfirmed),
@@ -304,15 +312,7 @@ pub(super) async fn submit(
         match input {
             #[cfg(unix)]
             Some((host, agents)) => {
-                submit_body(
-                    worker,
-                    host,
-                    agents,
-                    &offer,
-                    Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
-                    &tracking,
-                )
-                .await
+                submit_body(worker, host, agents, &offer, budget, &tracking).await
             }
             #[cfg(not(unix))]
             Some(_) if offer.message.as_option().is_none() => (
@@ -579,6 +579,7 @@ async fn report_first_input(
     host: Option<&dyn WorkerHost>,
     offer: Delivery,
     tracking: &DirectTracking,
+    budget: Duration,
 ) -> Result<AttemptOutcome, ClientError> {
     let outcome = if offer.retransmission || tracking.retransmission {
         SubmissionOutcome::Uncertain
@@ -588,6 +589,7 @@ async fn report_first_input(
         .zip(first_input_deadline(
             offer.body_expires_at_unix_ms,
             (SystemTime::now(), Instant::now()),
+            budget,
         ))
     {
         let mut cancelled = tracking.cancelled.subscribe();
@@ -642,8 +644,8 @@ async fn report_first_input(
 fn first_input_deadline(
     expires_ms: Option<i64>,
     (wall, monotonic): (SystemTime, Instant),
+    budget: Duration,
 ) -> Option<Instant> {
-    let budget = Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get());
     let remaining = if let Some(expires) = expires_ms {
         let expires =
             UNIX_EPOCH.checked_add(Duration::from_millis(u64::try_from(expires).ok()?))?;
@@ -1052,8 +1054,8 @@ enum Event {
     AwaitingReceipt,
 }
 
-#[derive(Default)]
 pub(super) struct DirectDeliveries {
+    pub(super) delivery_budget: Duration,
     windows: Arc<DirectWindows>,
     offers: HashMap<String, ActiveOffer>,
     waiting: HashMap<String, VecDeque<Attempt>>,
@@ -1062,6 +1064,24 @@ pub(super) struct DirectDeliveries {
     heartbeat: Option<tokio::sync::watch::Receiver<bool>>,
     waiting_for_codex: HashMap<String, Attempt>,
     worker: Option<ConnectedWorker>,
+}
+
+impl Default for DirectDeliveries {
+    fn default() -> Self {
+        Self {
+            delivery_budget: Duration::from_millis(
+                azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get(),
+            ),
+            windows: Arc::default(),
+            offers: HashMap::new(),
+            waiting: HashMap::new(),
+            events: JoinSet::new(),
+            socket_checks: HashSet::new(),
+            heartbeat: None,
+            waiting_for_codex: HashMap::new(),
+            worker: None,
+        }
+    }
 }
 
 impl DirectDeliveries {
@@ -1362,10 +1382,7 @@ impl DirectDeliveries {
                                     .load(std::sync::atomic::Ordering::Relaxed)
                             {
                                 attempt.endpoint_wait_deadline.get_or_insert_with(|| {
-                                    tokio::time::Instant::now()
-                                        + Duration::from_millis(
-                                            azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get(),
-                                        )
+                                    tokio::time::Instant::now() + self.delivery_budget
                                 });
                             }
                             attempt.retransmission = true;
@@ -1502,6 +1519,24 @@ impl DirectDeliveries {
 
 #[cfg(test)]
 mod tests {
+    async fn submit(
+        worker: &ConnectedWorker,
+        input: Option<(&dyn WorkerHost, &AgentCatalog)>,
+        offer: Delivery,
+        retrying: bool,
+        tracking: DirectTracking,
+    ) -> Result<AttemptOutcome, ClientError> {
+        super::submit(
+            worker,
+            input,
+            offer,
+            retrying,
+            tracking,
+            Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+        )
+        .await
+    }
+
     use std::{future::poll_fn, sync::Arc, task::Poll};
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1665,11 +1700,43 @@ mod tests {
     fn first_input_uses_the_original_body_deadline_after_waiting() {
         let wall = UNIX_EPOCH + Duration::from_millis(1_000);
         let monotonic = Instant::now();
-        assert_eq!(first_input_deadline(Some(950), (wall, monotonic)), None);
-        assert_eq!(first_input_deadline(Some(1_000), (wall, monotonic)), None);
+        let clock = (wall, monotonic);
+        let budget = Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get());
+        assert_eq!(first_input_deadline(Some(950), clock, budget), None);
+        assert_eq!(first_input_deadline(Some(1_000), clock, budget), None);
         assert_eq!(
-            first_input_deadline(Some(1_050), (wall, monotonic)),
+            first_input_deadline(Some(1_050), clock, budget),
             Some(monotonic + Duration::from_millis(50))
+        );
+        assert_eq!(
+            first_input_deadline(None, clock, budget),
+            Some(monotonic + budget)
+        );
+    }
+
+    #[test]
+    fn first_input_honors_a_shorter_delivery_budget() {
+        let monotonic = Instant::now();
+        let clock = (UNIX_EPOCH, monotonic);
+        let budget = Duration::from_secs(2);
+        assert_eq!(
+            first_input_deadline(Some(120_000), clock, budget),
+            Some(monotonic + budget)
+        );
+    }
+
+    #[test]
+    fn first_input_honors_a_longer_delivery_budget() {
+        let monotonic = Instant::now();
+        let clock = (UNIX_EPOCH, monotonic);
+        let budget = Duration::from_secs(60);
+        assert_eq!(
+            first_input_deadline(None, clock, budget),
+            Some(monotonic + budget)
+        );
+        assert_eq!(
+            first_input_deadline(Some(45_000), clock, budget),
+            Some(monotonic + Duration::from_secs(45))
         );
     }
 
@@ -3702,18 +3769,22 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_heartbeat_rechecks_the_same_offer_after_the_codex_endpoint_returns() {
-        for queued in [false, true] {
-            assert_codex_endpoint_returns(queued).await;
+        let default = Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get());
+        for budget in [Duration::from_secs(2), default, Duration::from_secs(60)] {
+            for queued in [false, true] {
+                assert_codex_endpoint_returns(queued, budget).await;
+            }
         }
     }
 
     #[cfg(unix)]
-    async fn assert_codex_endpoint_returns(queued: bool) {
+    async fn assert_codex_endpoint_returns(queued: bool, budget: Duration) {
         use futures_util::FutureExt as _;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let (heartbeat, ticks) = tokio::sync::watch::channel(false);
         let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks, None);
+        deliveries.delivery_budget = budget;
         let available = AtomicBool::new(false);
         let (sent, mut attempts) = mpsc::unbounded_channel();
         let submit = |offer: Delivery, _, tracking: DirectTracking| {
@@ -3751,7 +3822,11 @@ mod tests {
         assert!(waiting.message.as_option().unwrap().body.is_empty());
         assert_eq!(deliveries.waiting_for_codex.len(), 1);
 
-        let budget_ms = azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get();
+        assert_eq!(
+            deliveries.waiting_for_codex[&original.delivery_id].endpoint_wait_deadline,
+            (!queued).then(|| tokio::time::Instant::now() + budget)
+        );
+        let budget_ms = budget.as_millis() as u64;
         tokio::time::advance(Duration::from_millis(budget_ms - 1)).await;
         available.store(true, Ordering::Relaxed);
         tokio::time::advance(Duration::from_millis(2)).await;

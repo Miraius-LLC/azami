@@ -18,6 +18,7 @@
 
 ### Tasks and Messages
 
+- Apply the configured delivery deadline to direct deliveries as well as regular Worker offers.
 - **Track Tasks from assignment to closure.** Create a Task with optional acceptance criteria, cancel with an optional reason, and follow the Result's suggested close command. Cancellation records a notice for the assignee. Task and Message reads show the latest item by default. [Task wait](docs/task-wait.md) can follow all readable open Tasks from a saved position and suggests a scoped status read after a timeout.
 - **Send a private Message to one recipient.** Reach a Member on the same Team or, as coordinator, another Team's coordinator by Team name or ID. The former cross-Team broadcast is removed. A saved write waits briefly for direct delivery while dispatch can continue after the reply. Use `message list` for delivery stages and `message write -c` to check an uncertain send before retrying.
 - **Recover delivery with verified evidence.** Tasks and Messages keep working when a seated Codex conversation uses a helper agent or `/side`. Codex queue acceptance can stay pending while an active turn runs. Pending Messages can follow a verified move after the original attempt is confirmed to have submitted no input.
