@@ -227,7 +227,7 @@ and Member reports.
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config show`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server show` and verify that the Ledger supports the required event. |
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami team show` command to inspect the requested Team before deciding what to do next. |
-| `delivery_input_unresolved` | 5 | No | Add `--json` to the supplied `azami team show` to find a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Server records it and notifies the original sender. |
+| `delivery_input_unresolved` | 5 | No | Add `--json` to the supplied `azami team show` to find a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Server records it. Check Task status with `azami task list` or `azami team show`. For Message input, the Server notifies the original sender. |
 | `delivery_input_lease_active` | 5 | Yes, after expiry | Wait for the lease and grace period to expire, then repeat the same command. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
