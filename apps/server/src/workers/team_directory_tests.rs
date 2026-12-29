@@ -353,7 +353,8 @@ impl Fixture {
         session: &str,
         continuity_only: bool,
     ) {
-        self.rpc("WorkerService/ReportObservations", "directory-worker")
+        let response = self
+            .rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
                 encode_proto(&ReportObservationsRequest {
                     connection_generation: generation.into(),
@@ -379,9 +380,13 @@ impl Fixture {
             )
             .send()
             .await
-            .unwrap()
-            .error_for_status()
             .unwrap();
+        assert!(
+            response.error_for_status_ref().is_ok(),
+            "ReportObservations generation {generation} sequence {sequence}: HTTP {}: {}",
+            response.status(),
+            response.text().await.unwrap_or_default()
+        );
     }
 
     async fn page(&self, bearer: &str, token: &str) -> reqwest::Response {
@@ -944,7 +949,16 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
 
         // Failed one-shot reads must release the shared proof slot. Use alternating
         // actions and more requests than the production capacity.
+        let mut last_heartbeat = tokio::time::Instant::now();
         for index in 0..1025 {
+            if index == 0 || last_heartbeat.elapsed() >= Duration::from_secs(5) {
+                fixture
+                    .transport
+                    .connections
+                    .renew("node", "generation")
+                    .unwrap();
+                last_heartbeat = tokio::time::Instant::now();
+            }
             let (action, reason) = if index % 2 == 0 {
                 (
                     Action::Lookup(Box::new(LookupTeamMessage {

@@ -793,6 +793,7 @@ async fn waiting_notices_have_an_eligible_claim_or_leave_the_scan(url: &str) {
         rows.iter()
             .all(|row| row.delivery_id != "delivery:waiting-fixture-3")
     );
+    crate::test_fixtures::close_pool(&storage).await;
 }
 
 #[tokio::test]

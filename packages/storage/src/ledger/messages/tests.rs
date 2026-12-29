@@ -6488,7 +6488,7 @@ async fn window_loss_notices_read_only_the_warm_team_suffix(url: &str) {
 
     let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
     let node = "window-loss-history-node";
     worker(&storage, node, 18).await;
     let roles = [
@@ -6610,6 +6610,8 @@ async fn window_loss_notices_read_only_the_warm_team_suffix(url: &str) {
     eprintln!(
         "warm window loss: record {record_rows} rows in {record_reads} queries, offer {offer_rows} rows in {offer_reads} queries"
     );
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
 }
 
 #[tokio::test]
