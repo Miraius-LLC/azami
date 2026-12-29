@@ -4,7 +4,7 @@ The [Linux rehearsal](../../../docs/experiments/server/operational-replacement-a
 
 ## Release candidate
 
-- [ ] On the release image and directly installed non-root service, verify effective configuration, credentials and ports, bounded shutdown with active connections, and refusal when the Ledger is unavailable. Verify writes and reads after replacement on both deployments and use the [Stage 1 matrix](../recover-commands-during-server-replacement/tasks.md#1-stage-1--recover-commands-across-a-short-interruption) for same-ID reconciliation.
+- [ ] On the release image and a directly installed non-root service from a source build, verify effective configuration, credentials and ports, bounded shutdown with active connections, and refusal when the Ledger is unavailable. Verify writes and reads after replacement on both deployments and use the [Stage 1 matrix](../recover-commands-during-server-replacement/tasks.md#1-stage-1--recover-commands-across-a-short-interruption) for same-ID reconciliation.
 
 ## Publication
 

@@ -74,7 +74,7 @@ The current coordinator SHALL be able to seat Members, end its Team subject to e
 - **AND** existing exceptional late-Receipt handling is not broadened to these commands
 
 #### Scenario: Role is absent or occupied
-- **WHEN** Stage A receives an unknown or occupied Role
+- **WHEN** a command that seats existing Roles receives an unknown or occupied Role
 - **THEN** the whole command is rejected with guidance identifying the authorized selection problem and no hidden follow-on Team
 
 ### Requirement: Separate membership verbs
@@ -144,32 +144,32 @@ Deliveries. Unsupported or invalid requests SHALL leave the Team unchanged.
 - **THEN** a supported reader reconstructs the same effective Roles, seats and unchanged Tasks
 - **AND** an incompatible reader refuses under the declared storage compatibility policy rather than ignoring the additions
 
-### Requirement: Match Stage B retries under current authority
+### Requirement: Match Role-addition retries under current authority
 
-A Stage B range SHALL start with the versioned Role-addition acceptance event,
+A Role-addition range SHALL start with the versioned Role-addition acceptance event,
 then reuse the counted seating header and one Add seat event per new Role.
 A retry SHALL require current write authority for the active Team and a matching
 original actor, Team, command kind/version and intent before returning results.
 
 #### Scenario: Validate the complete seating envelope
-- **WHEN** a Stage B retry matches the accepted intent and original actor
+- **WHEN** a Role-addition retry matches the accepted intent and original actor
 - **THEN** the complete range matches the Role order, seating count, event types, Team, command and actor
 - **AND** replay reaches the final seat event and returns the recorded allocations from the Add events
 
 #### Scenario: Invalid recorded range
-- **WHEN** a Stage B range is missing entries, has extra entries, or has inconsistent counts, Role order or metadata
+- **WHEN** a Role-addition range is missing entries, has extra entries, or has inconsistent counts, Role order or metadata
 - **THEN** the retry fails as invalid ledger data without returning an allocation or writing new events
 
 #### Scenario: Retry after labels change
-- **WHEN** the same authorized actor repeats a committed Stage B intent after labels change
+- **WHEN** the same authorized actor repeats a committed Role-addition intent after labels change
 - **THEN** it returns the allocation recorded in the original range without new changes
 
 #### Scenario: Reuse a command ID across modes
-- **WHEN** Stage A retries a Stage B command ID or Stage B retries a Stage A command ID
+- **WHEN** a command that seats existing Roles retries a Role-addition command ID, or a Role addition retries an existing-Role seating command ID
 - **THEN** the request conflicts without returning an allocation or committing new changes
 
 #### Scenario: Current authority or original actor does not match
-- **WHEN** an ordinary Member, former or successor coordinator, another owner, a caller in another Team, or a caller for a closed Team attempts a Stage B retry
+- **WHEN** an ordinary Member, former or successor coordinator, another owner, a caller in another Team, or a caller for a closed Team attempts a Role-addition retry
 - **THEN** the request is denied or conflicts without returning an allocation or writing events
 
 #### Scenario: Fresh write loses authority or its binding
@@ -193,7 +193,7 @@ Formation snapshot and visibility contracts SHALL remain unchanged.
 
 ### Requirement: Gate Role additions with existing Ledger reader leases
 
-Stage B SHALL reuse ADR 0005's reader leases and monotonic Event version activation. An incompatible live reader SHALL block activation and Role-plus-seat writes. The write transaction SHALL reject atomically without changing Roles, seats, command results or existing work. Admission SHALL reject readers missing an activated version. A new mechanism SHALL require a demonstrated gap in the existing registry.
+Role additions SHALL reuse ADR 0005's reader leases and monotonic Event version activation. An incompatible live reader SHALL block activation and Role-plus-seat writes. The write transaction SHALL reject atomically without changing Roles, seats, command results or existing work. Admission SHALL reject readers missing an activated version. A new mechanism SHALL require a demonstrated gap in the existing registry.
 
 #### Scenario: Old and new readers overlap
 - **WHEN** an old reader with a live lease lacks the Role Event version and a capable reader receives a valid Role-plus-seat command
@@ -205,7 +205,7 @@ Stage B SHALL reuse ADR 0005's reader leases and monotonic Event version activat
 - **THEN** the new version becomes active and a valid Role-plus-seat command can commit atomically
 - **AND** compatible readers reconstruct the same Roles, seats and continuing Tasks after restart
 
-#### Scenario: Registration activates before the first Stage B write
+#### Scenario: Registration activates before the first Role addition
 - **WHEN** a compatible reader registers and durably activates the Role event version
 - **THEN** an incompatible binary cannot reopen the same Ledger even if no Role event has been written
 - **AND** before activation, reader admission remains available under the existing compatibility policy

@@ -120,7 +120,7 @@ See the controlled Delivery timing and recording plan in
 
 The guarded Herdr handoff is specified in [deliver-guarded-herdr-text](../2026-12-27-deliver-guarded-herdr-text/tasks.md).
 Session-bound quota notices are specified in
-[record-runtime-quota-notices](../../record-runtime-quota-notices/tasks.md).
+the [next-release verification list](../../../../docs/roadmap/v0-0-3.md#next-release-verification).
 
 ## Native input and hook failure explanations
 

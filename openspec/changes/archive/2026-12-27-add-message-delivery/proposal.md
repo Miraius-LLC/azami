@@ -29,7 +29,7 @@ happened and avoid duplicate input.
   agent input.
 - Keep CLI sends on the central API with shared command identity.
   Formation MCP sends follow after v0.0.2. The
-  [runtime quota follow-up](../../record-runtime-quota-notices/proposal.md)
+  [runtime quota follow-up](../../../../docs/roadmap/v0-0-3.md#next-release-verification)
   tracks notices from explicit session-bound runtime rejections.
 
 ## Capabilities

@@ -17,3 +17,6 @@ Use the [Team CLI command table](../2026-12-24-rename-run-to-team/design.md#stag
 ## 5. Create Roles with initial seats
 
 - [x] 5.7 Verify one real native Delivery to a Member seated in an added Role. Follow the [live acceptance procedure](../../../../docs/reviews/stage-b-seated-team-acceptance.md#one-live-native-delivery) and record the correlated prompt, Receipt, and Result.
+
+Cross-version checks for the reader leases remain in the
+[next-release verification list](../../../../docs/roadmap/v0-0-3.md#next-release-verification).

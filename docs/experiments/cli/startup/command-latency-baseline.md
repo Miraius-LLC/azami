@@ -124,7 +124,7 @@ That timeout is an input, not a tail percentile for successful wait.
 
 #### Everyday HTTPS recheck
 
-On 2026-12-29, all 35 representative isolated forms passed. In everyday HTTPS (11 forms, 20 warm samples each), six p95 values exceeded 500 ms: `member show` 522, `team show` 511, `task list` 839, `task list --all` 679, `message read --history` 758, and `team list` 835. The other forms were `member list`, `message list`, `message read`, `node show`, and `pane list`. Repeat these 11 after the next rollout with matching conditions. The targets remain warm median and p95 below 500 ms, with a measured cause and decision for p95 at or above 100 ms.
+The 35 representative isolated forms [passed on 2026-12-28](everyday-remote-latency.md). On 2026-12-29, 11 everyday HTTPS forms ran on macOS arm64 from 13:24 to 13:25 JST with Server `4cde0b3f6` and CLI and Worker `2a69f579c`. Each form ran sequentially, with 20 samples after a discarded first call and no failures. The client load average was 7.5–11.6 and the Server host load average was 25.2. The p50 range was 38–137 ms. Six p95 values exceeded 500 ms: `member show` 522, `team show` 511, `task list` 839, `task list --all` 679, `message read --history` 758, and `team list` 835. The other forms were `member list`, `message list`, `message read`, `node show`, and `pane list`. Repeat these 11 after the next rollout with matching conditions. The targets remain warm median and p95 below 500 ms, with a measured cause and decision for p95 at or above 100 ms.
 
 ### Selected isolated successful writes
 
