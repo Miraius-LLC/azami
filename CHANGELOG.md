@@ -15,6 +15,8 @@
 - **Find active Teams across Nodes.** The directory is scoped to the verified caller. Team status puts seats, open work, and unresolved delivery first.
 - **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a verified resume in another window after the old window closes. See the [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Restore seats after restarting Herdr.** The coordinator and Members return to their original seats. A Herdr restart can restore a verified Claude Code seat while helper processes share its foreground group.
+- **Restore a verified Claude Code seat in the same terminal.** Reopening the same conversation there returns it to its seat.
+- **Keep seat commands available during brief Herdr read timeouts.** Existing seats keep working while Azami can still verify the conversation.
 - **List windows while the Worker is starting.** An agent can wait for its first window observation instead of having to run `azami pane list` again.
 - **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. Managed windows keep their window context and preserve Codex startup errors in the terminal. To use a named profile, open Codex directly with its original arguments. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
 
@@ -25,7 +27,9 @@
 - **Send a private Message to one Member or coordinator.** The former cross-Team broadcast is removed. Use `message list` to distinguish waiting, acceptance, confirmed input, and an unknown result. Azami can recover delivery to a verified conversation without asking the sender to submit the body again. Pending Messages follow a verified Member move when the original input is known not to have started.
 - **Keep receiving Tasks and Messages in Codex.** Using a helper agent or `/side` in a seated window keeps delivery working.
 - **Avoid premature unknown-delivery notices.** When Codex acknowledges a Message during a long turn, Azami gives it time to start before sending an unknown-delivery notice.
+- **Learn when Claude Code exits before starting work.** Azami warns the sender once when it cannot confirm that a delivered Task or Message started. It does not send the input again automatically.
 - **Keep Workers connected while Messages are waiting.** The Server replies to Worker updates and renews the connection while pending Messages are delivered in the background.
+- **Return from Message writes promptly.** Azami confirms the saved Message while delivery continues in the background.
 - Reduce repeated database reads while checking for pending deliveries.
 - **Check an uncertain write before repeating it.** Follow the diagnostic. It can direct you to the original Command ID or, for creation and addition with explicit windows, to inspect the Team first.
 - **Move a Member by window name.** Use a unique name on the Member’s original Node or its full window ID. To check an uncertain move, use the original Command ID without the window name.

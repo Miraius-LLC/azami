@@ -14,7 +14,7 @@ topic = "server"
 trial_kind = "latency"
 title = "Measure end-to-end Member Show deadlines during delivery"
 status = "On hold"
-reason = "The HTTP fixture completed Prepare and Execute within 0.344 seconds and omitted local caller verification."
+reason = "The HTTP fixture completed Prepare and Execute in about 0.344 seconds or less and omitted local caller verification."
 revisit_when = "Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline."
 anchor = "member-show"
 
@@ -110,7 +110,7 @@ wait. The condition did not occur.
 | `4cde0b3f6` | 0.152–0.161 | 0 | 5 | 64 | 0.070 | 0 | 0/12 | 0/12 |
 | `14e97ba1e` | 0.154–0.160 | 0 | 5 | 64 | 0.074 | 0 | 0/12 | 0/12 |
 | `e6013402c` | 6.859–7.451 | 898 | 903 | 4,105 | 0.623 | 78 | 10/12 | 2/12 |
-| `dcca42fb7` | 0.156–0.183 | 0 | 5 | 64 | 0.073 | 0 | 0/12 | 0/12 |
+| `dcca42fb7` | 0.156–0.183 | 0 | 5 | 64–65 | 0.073 | 0 | 0/12 | 0/12 |
 
 An empty write here is a transaction whose claim or unavailable update
 affected zero rows. PostgreSQL writer lock acquisitions count transaction
@@ -138,7 +138,7 @@ Member Show pair uses the combined Prepare and Execute time once per Node.
 
 ### Member Show
 
-Every Member Show HTTP pair completed within 0.344 seconds. The harness
+Every Member Show HTTP pair completed in about 0.344 seconds or less. The harness
 supplied a confirmed local identity and explicit Team, with a stable
 observation for the caller. It sent each RPC once. It bypassed the CLI,
 managed Worker parent and child, local Herdr lookups, and client retries.
