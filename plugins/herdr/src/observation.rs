@@ -4845,14 +4845,11 @@ mod tests {
                 })
             })
             .to_vec();
-        let (exited, exit_app) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let _subscription = accept_subscription(&listener).await;
             let (mut initial, request) = accept_snapshot(&listener).await;
             reply_snapshot(&mut initial, &request, panes.clone()).await;
             let (slow, _) = accept_snapshot(&listener).await;
-            exit_app.await.unwrap();
-            app.kill().await.unwrap();
             let (retry, _) = accept_snapshot(&listener).await;
             let (mut recovered, request) = accept_snapshot(&listener).await;
             reply_snapshot(&mut recovered, &request, panes).await;
@@ -4898,7 +4895,8 @@ mod tests {
         );
         assert!(observation.continuity_only(&held.target));
 
-        exited.send(()).unwrap();
+        // Finish the real process exit before starting another paused-clock timeout.
+        app.kill().await.unwrap();
         assert_eq!(
             observation.next().await,
             Ok(ObservationChange::PaneRemoved(held.target.clone()))
