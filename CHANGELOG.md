@@ -6,44 +6,31 @@
 
 ### Upgrade
 
-- **Start v0.0.3 with a fresh Ledger.** Keep the previous database, binary, and configuration for rollback. Use matching Server, Worker, and CLI builds with SQLite or PostgreSQL 19, and register each machine over HTTPS with a live approval code. See the [cutover guide](docs/operations/upgrade-v0-0-3.md).
+- **Start v0.0.3 with a fresh Ledger.** Keep the previous database, binary, and configuration for rollback. Use matching Server, Worker, and CLI builds with SQLite or PostgreSQL 19, and enroll each Node over HTTPS with a live approval code. See the [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Use Team, Member, Task, and Message commands.** The old Run, assignment, report, inbox, and acting-Member forms are removed. Formation files use `[task_defaults]`. See the [command and JSON migration](docs/operations/upgrade-v0-0-3.md#4-install-matching-v003-builds).
 
 ### Teams and windows
 
-- **Create a named Team from an eligible window.** Seat Members from the CLI or Herdr Picker. Use window IDs for duplicate labels on your machine and a unique label on another machine. Use short references for supported Team operations and omit selectors when the CLI can resolve them uniquely.
-- **Find active Teams across Nodes.** The directory is scoped to the verified caller. Team status puts seats, open work, and unresolved delivery first.
-- **Keep seats through verified conversation changes.** A seat can follow Claude Code `/clear` or a verified resume in another window after the old window closes. See the [recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
-- **Restore seats after restarting Herdr.** The coordinator and Members return to their original seats. A Herdr restart can restore a verified Claude Code seat while helper processes share its foreground group.
-- **Restore a verified Claude Code seat in the same terminal.** Reopening the same conversation there returns it to its seat.
-- **Keep seat commands available during brief Herdr read timeouts.** Existing seats keep working while Azami can still verify the conversation.
-- **List windows while the Worker is starting.** An agent can wait for its first window observation instead of having to run `azami pane list` again.
-- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` can receive the first Task before a human prompt and supports explicit Team placement and resume. Managed windows suppress the rate-limit model-switch prompt by default. Managed windows keep their window context and preserve Codex startup errors in the terminal. To use a named profile, open Codex directly with its original arguments. See the [Windows seating and manual Task workflow](docs/getting-started.md#open-codex-for-seating).
+- **Create and find named Teams.** Seat Members from the CLI or Herdr Picker, even when opening the Picker from a shell. Use a window ID or an unambiguous label, and omit selectors when the CLI can infer them. Team lists show authorized active Teams across Nodes. Team status prioritizes seats, open Tasks, and unresolved delivery.
+- **Recover verified seats and choose where Members move.** Seats can follow Claude Code `/clear`, a verified resume after the old window closes, reopening the same conversation in its own terminal, or a Herdr restart. Use an unambiguous window name on the original Node or a full window ID for an explicit move. Look up an uncertain move by its original Command ID. See [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+- **Keep Herdr window discovery responsive.** The CLI can wait for the first observation during Worker startup. Picker explains its initial load and preserves focus. During a quiet snapshot timeout, Herdr can retain verified existing Claude seats and live managed Codex windows. Dedicated Codex probes rotate after the shared deadline so later windows get a turn.
+- **Open Codex for seating.** On macOS and Linux, `azami agent create codex` supports explicit placement and resume. An eligible cold Codex window can receive its first Task or Message through Herdr, and a verified conversation then uses direct delivery. Managed windows suppress the rate-limit model-switch prompt by default and keep their window context and startup errors visible. Open Codex directly to use a named profile. See [seating and manual pickup](docs/getting-started.md#open-codex-for-seating).
 
 ### Tasks and Messages
 
-- **Create Tasks with optional acceptance criteria and cancel with an optional reason.** Results offer the coordinator the next close command. Task and Message reads show the latest item by default, and [Task wait](docs/task-wait.md) can follow all readable open Tasks from a saved position.
-- **See when Task delivery could not be confirmed.** If the Worker cannot confirm delivery before the deadline, `azami task list` and `azami team show` report it without interrupting the sender's window.
-- **Send a private Message to one Member or coordinator.** The former cross-Team broadcast is removed. Use `message list` to distinguish waiting, acceptance, confirmed input, and an unknown result. Azami can recover delivery to a verified conversation without asking the sender to submit the body again. Pending Messages follow a verified Member move when the original input is known not to have started.
-- **Keep receiving Tasks and Messages in Codex.** Using a helper agent or `/side` in a seated window keeps delivery working.
-- **Avoid premature unknown-delivery notices.** When Codex acknowledges a Message during a long turn, Azami gives it time to start before sending an unknown-delivery notice.
-- **Learn when Claude Code exits before starting work.** Azami warns the sender once when it cannot confirm that a delivered Task or Message started. It does not send the input again automatically.
-- **Keep Workers connected while Messages are waiting.** The Server replies to Worker updates and renews the connection while pending Messages are delivered in the background.
-- **Return from Message writes promptly.** Azami confirms the saved Message while delivery continues in the background.
-- Reduce repeated database reads while checking for pending deliveries.
-- **Check an uncertain write before repeating it.** Follow the diagnostic. It can direct you to the original Command ID or, for creation and addition with explicit windows, to inspect the Team first.
-- **Move a Member by window name.** Use a unique name on the Member’s original Node or its full window ID. To check an uncertain move, use the original Command ID without the window name.
-- **See why caller verification failed.** Formation commands distinguish an unverified window or a changed seat binding from a missing seat.
+- **Track Tasks from assignment to closure.** Create a Task with optional acceptance criteria, cancel with an optional reason, and follow the Result's suggested close command. Cancellation records a notice for the assignee. Task and Message reads show the latest item by default. [Task wait](docs/task-wait.md) can follow all readable open Tasks from a saved position and suggests a scoped status read after a timeout.
+- **Send a private Message to one recipient.** Reach a Member on the same Team or, as coordinator, another Team's coordinator by Team name or ID. The former cross-Team broadcast is removed. A saved write waits briefly for direct delivery while dispatch can continue after the reply. Use `message list` for delivery stages and `message write -c` to check an uncertain send before retrying.
+- **Recover delivery with verified evidence.** Tasks and Messages keep working when a seated Codex conversation uses a helper agent or `/side`. Codex queue acceptance can stay pending while an active turn runs. Pending Messages can follow a verified move after the original attempt is confirmed to have submitted no input.
+- **Distinguish an unconfirmed input from a handoff.** Expired Task inputs appear in Task and Team status without a pushed expiry notice. A verified Claude Code socket exit before a confirmed start can notify the sender once. Reopening Claude Code can surface an unresolved Message to its sender. Missing evidence alone never authorizes another submission.
+- **Keep foreground requests moving during delivery.** The Server replies to Worker observations before dispatch and releases admission before withdrawing a started Message's pending offer. Background scans reuse committed Team history on successive sweeps and skip legacy Task input notices.
+- **Recover uncertain Formation writes.** Diagnostics distinguish unverified windows, changed bindings, and missing seats. Follow the suggested lookup with the original Command ID, or inspect the Team after uncertain creation and addition.
 
 ### Setup and operations
 
-- **Keep delivery running through repeated connection loss.** A managed Worker retries if the connection drops while delivery is opening. Restart an already running managed Worker once after upgrading to this build.
-- **Recover delivery once after an unexpected Worker delivery-process exit.** A live managed Worker on macOS or Linux keeps saved Receipts while it restores delivery. If delivery stops again, `azami node show` gives restart guidance.
-- On Linux and macOS, Azami creates missing enrollment and configuration directories with owner-only permissions and preserves existing directory permissions.
-- **Set up integrations and manage local services.** Choose a display language, machine name, and agent integrations. Review hook and skill changes while keeping unrelated files and user edits. Check the [running build](docs/operations/server.md#identify-a-running-server-or-worker) when replacing a service. The Windows Worker can start at sign-in without a console on Windows 11 24H2 and later.
-- **Keep the Herdr Picker across Homebrew upgrades.** Run `azami plugin install` to migrate a registration from a versioned keg. Pressing Enter during the first load explains that the Picker is still reading the list.
-- **Remove a failed Linux login Worker.** Service removal clears the failed unit state so the Worker can be installed again.
-- **Remove a mise installation cleanly.** Unregister the local Worker and remove its integrations before uninstalling the binary.
+- **Recover managed Worker delivery.** Managed Workers retry interrupted connection admission. A live managed Worker on macOS or Linux can restart its delivery process once after a verified exit while preserving saved Receipts. Restart an already running managed Worker once after upgrading, and use `azami node show` for current recovery guidance.
+- **Manage local integrations and installations.** `azami setup` configures language, Node identity, hooks, skills, and local services while preserving unrelated edits. On Linux and macOS, missing configuration and enrollment directories receive owner-only permissions. A failed Linux login service can be removed and installed again. Unregister the Worker and remove integrations before uninstalling a mise installation.
+- **Keep the Herdr Picker across Homebrew upgrades.** Run `azami plugin install herdr` to migrate a registration from a versioned keg. Herdr observation warnings are recorded in the Worker log.
+- **Set up the Windows login Worker and verify release assets.** Windows 11 24H2 and later can start the Worker at sign-in without a console. The release workflow takes the Windows ZIP and attestation from the approved pre-tag candidate. See [candidate verification](docs/release-candidates.md#prepare-before-tagging).
 
 ## 2026-12
 

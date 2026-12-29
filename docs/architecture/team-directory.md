@@ -3,11 +3,10 @@
 This page records the original API design and its implementation checks.
 For current CLI usage, see [Team discovery and selection](../conventions/cli.md#selectors-and-authority).
 
-`FormationService.ListActiveTeams` is an additive read gated by
-`formation.active-team-directory`. The shared client negotiates this capability
-before dispatch and reports protocol incompatibility on older servers, rather
-than returning an empty or own-seat listing. The CLI parser and public terminology
-cutover are owned by the separate Stage 1 CLI implementation.
+`azami team list` reads active Teams through shared Formation entry for a
+verified seat or through the enrolled view when the window has no seat.
+The original `FormationService.ListActiveTeams` read below is gated by
+`formation.active-team-directory`.
 
 The request accepts an optional immutable `machine_id`, a `page_size` (0 means
 50; 1–100 is accepted), and a continuation `page_token`. There is no Team selector.

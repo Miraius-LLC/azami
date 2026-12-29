@@ -546,11 +546,10 @@ Compare the commit shown by `azami --version` when matching development builds.
 
 `azami help OBJECT` and `azami OBJECT --help` show the same local help.
 
-When the Server cannot confirm input after the delivery lease and grace
-period, it records the outcome as unknown and notifies the original sender.
-Use `azami team show` to inspect Task delivery and `azami message list` to
-inspect sent Messages. A late Receipt can supply evidence without repeating
-the input.
+When input remains unconfirmed after the delivery lease and grace period,
+the Server records an unknown outcome. Check expired Task input with
+`azami task list` or `azami team show`. For sent Messages, use
+`azami message list`. A late Receipt can supply evidence for the original input.
 `azami help setup` lists server, Worker, hooks, configuration and skill
 maintenance. Bare objects perform no action and return usage errors. Removed
 commands have no compatibility redirect or special migration hint.
@@ -558,9 +557,8 @@ commands have no compatibility redirect or special migration hint.
 ### Selectors and authority
 
 Use positional Member and Task targets. The `--team` and `--node`
-options select Team scope and filter Node lists. Team names are available on the v0.0.3 Team surface. Machine names,
-Task titles and independent messages have separate changes.
-Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
+options select Team scope and filter by Node ID. Team names are supported,
+and immutable Team IDs retain the `run:` prefix.
 
 Member authority is the default. The Worker verifies the acting pane;
 A positional Member is the target. The verified caller supplies the authority. Writes require exactly one
@@ -631,7 +629,9 @@ only other seated Member. Specify your own Role to assign a Task to yourself.
 Without an explicit Role, `member add` requires one
 vacant Role and one eligible window. `team rename --name NAME` uses the current
 coordinator's Team. `message write -c ID` checks a recorded send in the current
-seat without writing a Message.
+seat without writing a Message. After saving a new Message, the Server
+waits up to 250 ms for direct dispatch. A recorded reply can show delivery
+still waiting while dispatch continues.
 
 When providing a Command ID to write a Report, also specify its Task.
 Use the original full Team and Command IDs for an uncertain write. A cross-Team
