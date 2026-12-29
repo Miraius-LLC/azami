@@ -629,12 +629,32 @@ async fn add_turn(turns: &Mutex<Vec<Value>>, params: &Value) -> io::Result<()> {
     let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
     {
         let mut turns = turns.lock().await;
-        let id = turns.len().to_string();
-        turns.push(json!({"id":id,"status":"completed","items":[{
-            "type":"userMessage","clientId":params["clientUserMessageId"],"content":params["input"]
-        }]}));
+        record_completed_turn(&mut turns, params);
     }
     record_input(body).await
+}
+
+fn record_completed_turn(turns: &mut Vec<Value>, params: &Value) {
+    let id = turns.len().to_string();
+    // The earlier idle pickup can finish its receipt after a newer turn begins.
+    let index = active_turn_index(turns).unwrap_or(turns.len());
+    turns.insert(index, json!({"id":id,"status":"completed","items":[{
+        "type":"userMessage","clientId":params["clientUserMessageId"],"content":params["input"]
+    }]}));
+}
+
+#[cfg(test)]
+#[test]
+fn delayed_idle_input_keeps_the_active_turn_latest() {
+    let mut turns = Vec::new();
+    begin_turn(&mut turns);
+    let params = json!({"clientUserMessageId":"older","input":[{"text":"Earlier input"}]});
+    record_completed_turn(&mut turns, &params);
+
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns.last().unwrap()["id"], "0");
+    assert_eq!(turns.last().unwrap()["status"], "inProgress");
+    assert_eq!(turns[0]["items"][0]["clientId"], "older");
 }
 
 use crate::{Member, Result, World, world::LaunchTerminal};
