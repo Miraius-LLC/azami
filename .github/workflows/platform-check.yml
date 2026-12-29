@@ -44,10 +44,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: sh .config/release/check-revision.sh
-      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           minimum_release_age: '0s'
-      - uses: fujimogn/develop-tools-action@378b4968736bc38b93fd971ff8abd1692ffa6085 # v0.3.14
+      - uses: fujimogn/develop-tools-action@4838c220a046b35c1178422dbb87262809415c1d # v0.3.15
       - run: develop-docs-check --tracked
       - run: mise exec -- gitleaks git . --redact --no-banner --log-opts=--all
       - run: mise exec -- cargo deny --locked --config .config/deny.toml check advisories
@@ -92,7 +92,7 @@ jobs:
           persist-credentials: false
       - run: sh .config/release/check-revision.sh
         shell: bash
-      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
         with:
           minimum_release_age: '0s'
       - name: Add Git for Windows utilities
