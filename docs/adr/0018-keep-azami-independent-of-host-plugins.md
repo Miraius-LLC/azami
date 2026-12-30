@@ -77,13 +77,20 @@ owns the crate dependency rules and [ADR 0006](0006-plugins.md) owns the
 plugin lifecycle. The rules also replace the Herdr-first priority in
 ADR 0002.
 
-Existing code and public surfaces are still moving to this boundary.
+The Herdr plugin owns Picker rendering, display text, selection state and
+the order in which it presents scoped results. The executable selects the
+activated plugin, opens the terminal surface and provides scoped services.
+Those services verify the caller and selected window, authorize seating
+changes and reconcile them by Command ID.
+
+The installed acceptance checks and other public surfaces remain in the
+boundary migration.
 The [boundary migration](../../openspec/changes/isolate-terminal-host-boundary/design.md)
 lists the remaining exceptions and their order. New changes follow the
 rules now and add no exception to that list. Reaching the boundary is a
-minimum condition for releasing v0.0.3. Its last stage adds automated
-checks for the vocabulary and a build without the plugin. Until then,
-reviewers check the rules.
+minimum condition for releasing v0.0.3. The workspace checks host
+vocabulary and builds without the plugin. The release checks also
+exercise a standalone round trip and the installed bundled integration.
 
 ## Alternatives
 

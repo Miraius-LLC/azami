@@ -70,6 +70,11 @@ in the conversation. Ask Codex to list Tasks with `task_list` or submit a
 Result with `task_result`. The coordinator reads the Result and closes the
 Task and sends or reads Messages with the seated CLI.
 
+If the list is shortened to fit a local reply, call `task_list` again with
+the returned `next_cursor` as `cursor`. The next page starts after the
+last returned Task. If even the first Task cannot fit, the tool reports
+it as unavailable.
+
 #### Try the installed Windows Worker
 
 See the [Windows seating requirements](../getting-started.md#open-codex-for-seating).
@@ -138,7 +143,10 @@ and can wait until the current turn ends when Codex is working. “Accepted into
 queue acceptance for an active conversation. When the App Server has not
 confirmed an active conversation, pickup stays unconfirmed until a matching
 Receipt or conversation history confirms it. The prompt submission hook
-confirms “Started reading.”
+confirms “Started reading.” Reconnecting the Worker preserves the first
+recheck deadline for uncertain socket input. If history later confirms
+that a Report reached its recipient, Azami suppresses a waiting failure
+notice or requests withdrawal of an outstanding notice offer.
 
 ## Delivery receipt hooks
 
@@ -428,6 +436,9 @@ installed agent Hooks and skills. It also points to the full read-only
 reports in `azami config show` and `azami node show`.
 Enable Picker with `azami setup` or `azami plugin install herdr`.
 See the [Herdr integration guide](../../plugins/herdr/README.md).
+The plugin supplies the popup and its controls. The executable verifies
+the source and selected seats before it submits a change or looks up an
+earlier submission.
 
 With the manifest linked, open a workspace and select the source pane.
 Run `herdr plugin action invoke azami.open` in that context. Use the Left and
