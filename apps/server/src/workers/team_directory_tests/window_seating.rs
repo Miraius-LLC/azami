@@ -6739,7 +6739,15 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
         ..Default::default()
     };
     let report = async |sequence, old_present| {
-        let mut panes = vec![pane(&old_team.0, "new-window", new_session)];
+        let window = if old_present {
+            "first-window"
+        } else {
+            "new-window"
+        };
+        let mut panes = vec![
+            pane(&old_team.0, window, new_session),
+            pane("neighbor", "neighbor-window", "neighbor-session"),
+        ];
         use azami_protocol::azami::v1::{OwnedLaunchObservation, OwnedLaunchProvider};
         use azami_protocol::owned_session::{NATIVE_LAUNCH_TARGET_PREFIX, OwnedSessionProvider};
 
@@ -6813,11 +6821,33 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
         let response: ReadPickerViewResponse = decode_proto(&response).unwrap();
         response
     };
+    report(1, true).await;
+    let source_binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: source.pane_id.clone(),
+        session_id: source.session_id.clone(),
+        window_id: None,
+    };
+    let previous = transport
+        .connections
+        .observed_seat_identity(&source_binding)
+        .unwrap()
+        .1;
     let create = async |command: &str, name: &str| {
+        let bearer = if command == "unknown-worker" {
+            "unknown-worker"
+        } else {
+            "directory-worker"
+        };
+        let (pane, session) = if command == "neighbor-seat" {
+            ("neighbor", "neighbor-session")
+        } else {
+            (old_team.0.as_str(), new_session)
+        };
         let destination = SeatBinding {
             node_id: "node".into(),
-            pane_id: old_team.0.clone(),
-            session_id: new_session.into(),
+            pane_id: pane.into(),
+            session_id: session.into(),
             window_id: None,
         };
         let (_, revision, _) = transport
@@ -6825,14 +6855,14 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
             .observed_seat_identity(&destination)
             .unwrap();
         fixture
-            .rpc("FormationService/StartRun", "directory-worker")
+            .rpc("FormationService/StartRun", bearer)
             .body(
                 encode_proto(&StartRunRequest {
                     worker_create: source.clone().into(),
                     team_name: name.into(),
-                    formation_toml:
-                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
-                            .into(),
+                    formation_toml: format!(
+                        "version = 1\nid = '{name}'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                    ),
                     command_id: command.into(),
                     initial_seats: vec![SeatAdd {
                         role_id: "lead".into(),
@@ -6841,7 +6871,11 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
                             node_id: destination.node_id,
                             pane_id: destination.pane_id,
                             session_id: destination.session_id,
-                            binding_revision: revision,
+                            binding_revision: if command == "stale-binding" {
+                                previous.clone()
+                            } else {
+                                revision
+                            },
                             ..Default::default()
                         }
                         .into(),
@@ -6855,7 +6889,6 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
             .await
             .unwrap()
     };
-    report(1, true).await;
     assert!(
         !picker()
             .await
@@ -6878,6 +6911,13 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
             .iter()
             .any(|pane| pane.pane.pane_id == old_team.0)
     );
+    for command in ["unknown-worker", "neighbor-seat", "stale-binding"] {
+        let response = create(command, "replacement-team").await;
+        assert!(!response.status().is_success(), "{command} created a Team");
+        let rejected = RunId(azami_protocol::start_run_id(command));
+        let events = transport.storage.read_run_events(&rejected).await.unwrap();
+        assert!(events.is_empty(), "{command} wrote Team events");
+    }
     let response = create("create-replacement", "replacement-team")
         .await
         .error_for_status()
