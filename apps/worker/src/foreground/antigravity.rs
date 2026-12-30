@@ -40,6 +40,7 @@ pub struct SharedReceiver {
     pub conversation: Option<String>,
     receiver: shared::Process,
     connection: Option<SharedAttachment>,
+    ambiguous_conversation: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -56,10 +57,12 @@ impl SharedReceiver {
     fn observation(&self, runtime: &AgentDefinition) -> PaneObservation {
         PaneObservation {
             alternate_target_id: None,
-            kind: if self.attached() {
-                TargetKind::AttachedSharedTerminal
-            } else {
+            kind: if !self.attached() {
                 TargetKind::DisconnectedSharedTerminal
+            } else if self.ambiguous_conversation {
+                TargetKind::NativeTerminal
+            } else {
+                TargetKind::AttachedSharedTerminal
             },
             window_id: Some(self.target.0.clone()),
             target: self.target.clone(),
@@ -347,6 +350,7 @@ fn observed(
         conversation: connection.as_ref().and(status.conversation_id),
         receiver,
         connection,
+        ambiguous_conversation: false,
     })
 }
 
@@ -420,6 +424,7 @@ async fn receivers() -> Vec<SharedReceiver> {
                 .is_some_and(|id| counts.get(id) != Some(&1))
             {
                 receiver.conversation = None;
+                receiver.ambiguous_conversation = true;
             }
         }
         receivers
@@ -479,9 +484,10 @@ pub(crate) async fn qualify_adapter_panes(
             continue;
         };
         let mut matches = receivers.iter().filter(|receiver| {
-            processes
-                .iter()
-                .any(|process| process.pid == receiver.receiver.pid)
+            !receiver.ambiguous_conversation
+                && processes
+                    .iter()
+                    .any(|process| process.pid == receiver.receiver.pid)
                 && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
         });
         let (Some(receiver), None) = (matches.next(), matches.next()) else {
@@ -522,6 +528,7 @@ mod tests {
                 daemon: process(11, 201),
                 peer: "127.0.0.1:1234".parse().unwrap(),
             }),
+            ambiguous_conversation: false,
         };
 
         assert!(
@@ -530,6 +537,14 @@ mod tests {
                 .is_none()
         );
         assert!(receiver(true, None).into_delivery_identity().is_none());
+        let runtime = shared_runtime().unwrap();
+        let mut fresh = receiver(true, None);
+        assert_eq!(
+            fresh.observation(runtime).kind,
+            TargetKind::AttachedSharedTerminal,
+        );
+        fresh.ambiguous_conversation = true;
+        assert_eq!(fresh.observation(runtime).kind, TargetKind::NativeTerminal);
         let reopened = receiver(true, Some("previous-conversation"))
             .into_delivery_identity()
             .unwrap();
