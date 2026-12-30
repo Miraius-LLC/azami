@@ -364,11 +364,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami-server",
         "workers::team_directory_tests::direct_delivery::sqlite_message_dispatch_reply_samples",
     ),
-    // The reconnect trial needs native Codex and Herdr in the macOS sandbox, with either database.
-    (
-        "azami::owned_codex_terminal_round_trip",
-        "owned_codex_recovers_after_server_and_link_reconnect",
-    ),
     // The macOS Worker status trial requires two release binaries and a disposable LaunchAgent.
     (
         "azami::bin/azami",
@@ -378,21 +373,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami::bin/azami",
         "managed_codex::tests::tmpfiles_preserves_the_managed_codex_socket_alias",
-    ),
-    // The first Task trial needs native Codex and Herdr in the macOS sandbox with SQLite.
-    (
-        "azami::owned_codex_terminal_round_trip",
-        "dedicated_codex_terminal_receives_the_first_task",
-    ),
-    // The busy-turn Message trial needs a native Codex binary in the macOS sandbox with SQLite.
-    (
-        "azami::owned_codex_terminal_round_trip",
-        "message_reaches_busy_owned_codex_terminal",
-    ),
-    // The terminal round trip uses native Codex in the macOS sandbox with SQLite.
-    (
-        "azami::owned_codex_terminal_round_trip",
-        "owned_codex_terminal_round_trip",
     ),
     // The seat recovery matrix requires a disposable controlling terminal and uses SQLite.
     (

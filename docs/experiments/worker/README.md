@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Diagnosis | Retire the unused Unix owned Codex relay | Adopted | Default and seat-selected managed launches bypassed the legacy relay. The managed Worker replacement fixture covered delivery on the current path. | [Record](../worker/retired-unix-owned-codex.md) |
 | 2026-12-28 | Latency | Trace Message start evidence through a held Codex turn | Adopted | Two notices sent about 34 seconds into a 61-second held turn fell to zero in both runs, and the second Message still reached the same turn within 76 ms. | [Record](../worker/busy-codex-message-timing.md#held-turn) |
 | 2026-12-28 | CPU | Share a fresh PID enumeration within each Worker observation sweep | Adopted | In the 13-pane fixture, the candidate cut full PID enumerations from 13 to 1 per complete sweep in each Worker process and showed no slower pane appearance or removal. | [Record](../worker/managed-worker-sweep-pid-enumeration.md) |
 | 2026-12-27 | Latency | Observe Claude socket delivery in the transcript | Adopted | Enqueue appeared in all twenty writes and the applied records depended on turn state. Use matching rows as positive evidence only. | [Record](../worker/claude-socket-transcript-evidence.md) |
