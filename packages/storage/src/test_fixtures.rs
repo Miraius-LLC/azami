@@ -1328,3 +1328,29 @@ pub async fn seed_unreadable_input_admission(storage: &Storage) {
     };
     transaction.finish(Ok(())).await.unwrap();
 }
+
+/// Insert a readable admission whose Team history cannot be replayed.
+pub async fn seed_input_admission_with_unreadable_history(storage: &Storage) {
+    const INSERT: &str = "INSERT INTO azami_ledger_events
+        (event_id, run_id, event_type, schema_version, occurred_at, transition)
+        VALUES
+        ('unreadable-start', 'unreadable-history', 'run_started', 999, 0, '{}'),
+        ('delivery-input:unreadable-history', 'unreadable-history',
+         'delivery_input_admitted', 1, 1,
+         '{\"delivery_input_admitted\":{\"delivery_id\":\"unreadable-history\",
+         \"generation\":\"before\",\"expected_session_id\":\"session\",
+         \"bind_event_id\":\"binding\",\"abandon_after_ms\":1000}}')";
+    let mut transaction = storage
+        .begin_named_ledger_write("seed_unreadable_input_history")
+        .await
+        .unwrap();
+    match transaction.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query(INSERT).execute(conn).await.unwrap();
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query(INSERT).execute(conn).await.unwrap();
+        }
+    }
+    transaction.finish(Ok(())).await.unwrap();
+}

@@ -3652,6 +3652,22 @@ async fn postgres_slow_input_expiry_does_not_starve_the_next_candidate() {
 }
 
 #[tokio::test]
+async fn sqlite_input_expiry_walks_past_old_pages_with_pending_candidates() {
+    sqlite_expiry(ExpiryProbe::EarlierPending).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_input_expiry_walks_past_old_pages_with_pending_candidates() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::EarlierPending),
+        database.url(),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_current_result_ends_the_assignee_task_waiting_display() {
     sqlite_expiry(ExpiryProbe::Result).await;
 }
@@ -3720,6 +3736,7 @@ enum ExpiryProbe {
     Replay,
     UnreadableAdmission,
     SlowCandidate,
+    EarlierPending,
     Result,
     ClosedWindow,
     Handoff,
@@ -4022,7 +4039,29 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap();
 
-        if probe == ExpiryProbe::Replay {
+        let early = DeliveryId("not-yet-due".into());
+        if probe == ExpiryProbe::EarlierPending {
+            let bound = prepare_delivery(&early, [15; 32], false).await;
+            storage
+                .append_delivery_input_admission(
+                    &early,
+                    &node,
+                    DeliveryInputBinding {
+                        generation: "before",
+                        expected_session_id: &binding.session_id,
+                        bind_event_id: &bound,
+                    },
+                    (60_000, 1_000),
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            azami_storage::test_fixtures::seed_input_admission_with_unreadable_history(&storage)
+                .await;
+        }
+
+        if matches!(probe, ExpiryProbe::Replay | ExpiryProbe::EarlierPending) {
             for index in 0..64 {
                 let past = DeliveryId(format!("past-expiry-{index}"));
                 let bound = prepare_delivery(&past, [13; 32], false).await;
@@ -4316,6 +4355,22 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             return;
         }
         sweep.sweep(&restarted, first).await;
+        if probe == ExpiryProbe::EarlierPending {
+            assert_eq!(
+                restarted
+                    .connections
+                    .input_admission_observed_at(&automatic),
+                Some(first),
+                "an earlier pending candidate must not defer discovery to the next tick"
+            );
+            sweep
+                .sweep(&restarted, first + Duration::from_millis(6_002))
+                .await;
+            let current = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert!(current.has_unresolved_delivery_input(&early));
+            assert!(!current.has_unresolved_delivery_input(&automatic));
+            return;
+        }
         if probe == ExpiryProbe::Replay {
             assert_eq!(
                 restarted

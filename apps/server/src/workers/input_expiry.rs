@@ -21,6 +21,7 @@ pub(crate) struct InputExpirySweep {
 
 impl InputExpirySweep {
     pub(crate) async fn sweep(&mut self, workers: &WorkerTransport, observed_at: Instant) {
+        let mut unchecked = self.pending.len();
         loop {
             let advanced = match workers
                 .storage
@@ -28,6 +29,7 @@ impl InputExpirySweep {
                 .await
             {
                 Ok((through, candidates)) => {
+                    unchecked += candidates.len();
                     self.pending.extend(candidates);
                     let advanced = self.after < through;
                     self.after = through;
@@ -38,15 +40,23 @@ impl InputExpirySweep {
                     false
                 }
             };
-            self.settle_pending(workers, observed_at).await;
-            if !advanced || !self.pending.is_empty() {
+            // Entries already checked this tick precede the new page.
+            self.pending.rotate_left(self.pending.len() - unchecked);
+            self.settle_pending(workers, observed_at, unchecked).await;
+            unchecked = 0;
+            if !advanced {
                 break;
             }
         }
     }
 
-    async fn settle_pending(&mut self, workers: &WorkerTransport, observed_at: Instant) {
-        for _ in 0..self.pending.len() {
+    async fn settle_pending(
+        &mut self,
+        workers: &WorkerTransport,
+        observed_at: Instant,
+        unchecked: usize,
+    ) {
+        for _ in 0..unchecked {
             // The maintenance deadline can cancel the await, leaving the
             // candidate queued behind the other work for the next tick.
             self.pending.rotate_left(1);
