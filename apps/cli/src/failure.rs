@@ -1741,7 +1741,11 @@ impl fmt::Display for FailureReport<'_> {
             }
         }
         if let Some(cursor) = self.next_cursor {
-            write!(formatter, "\n--after={}", crate::quote_command_word(cursor))?;
+            write!(
+                formatter,
+                "\n{}",
+                crate::task_wait::after_argument(cursor, cfg!(windows))
+            )?;
         }
         Ok(())
     }
