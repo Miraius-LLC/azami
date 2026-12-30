@@ -76,6 +76,21 @@ fn flush_failure_keeps_the_previous_position_and_concurrent_updates_are_preserve
 }
 
 #[test]
+fn saving_a_different_position_reports_a_concurrent_update() {
+    let fixture = private_fixture();
+    let state_home = state_home(&fixture);
+    let first = pending(&state_home, 2);
+    let same = pending(&state_home, 2);
+    let later = pending(&state_home, 3);
+
+    first.save().unwrap();
+    same.save().unwrap();
+    let error = later.save().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(saved_sequence(&state_home), Some(2));
+}
+
+#[test]
 fn rejects_symlinked_or_writable_ancestors_and_non_private_files() {
     let fixture = private_fixture();
     let state_home = state_home(&fixture);

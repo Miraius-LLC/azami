@@ -50,16 +50,9 @@ impl RunLifecycle {
         team: Result<&azami_formation::RunId, &azami_formation::TeamName>,
         confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<Run>, LedgerError> {
-        let teams = self
-            .storage
-            .read_enrolled_team_directory(&binding.node_id, credential, confirm)
-            .await?;
-        let mut matches = teams.into_iter().filter(|run| match team {
-            Ok(id) => run.id() == id,
-            Err(selector) => selector.matches_selector(run.id(), run.name()),
-        });
-        let selected = matches.next();
-        Ok(selected.filter(|_| matches.next().is_none()))
+        self.storage
+            .read_enrolled_team_summary(&binding.node_id, credential, team, confirm)
+            .await
     }
 
     /// Read the enrolled Node's own Teams using the original creation record.

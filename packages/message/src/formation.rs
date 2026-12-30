@@ -74,8 +74,19 @@ pub fn render(
             seat.role != coordinator && !matches!(seat.activity, Activity::WaitingForConversation)
         })
         .or_else(|| seats.iter().find(|seat| seat.role != coordinator))
+        && !target.member.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '\'' | '"' | '\\' | '\u{2018}'..='\u{201f}' | '\u{2028}' | '\u{2029}'
+                )
+        })
     {
-        let member = shell_word(target.member);
+        let member = if target.member.starts_with("id=") || target.member.starts_with('-') {
+            shell_word(&format!("id={}", target.member))
+        } else {
+            shell_word(target.member)
+        };
         let team = shell_word(&team);
         let assign = text(
             "formation-notice-assign",
@@ -161,8 +172,16 @@ pub fn message_reply_command(
         source_member,
         recipient_team,
         recipient_member,
-        shell_word,
+        |value| reply_shell_word(value, cfg!(windows)),
     )
+}
+
+fn reply_shell_word(value: &str, windows: bool) -> String {
+    if windows {
+        quote_powershell_word(value)
+    } else {
+        shell_word(value)
+    }
 }
 
 /// Format the same reply guidance using the caller's command argument quoting.
@@ -191,6 +210,106 @@ pub fn message_reply_command_with_quote(
     ))
 }
 
+/// Quote a literal for PowerShell.
+pub fn quote_powershell_word(value: &str) -> String {
+    // PowerShell also closes single-quoted strings at typographic quotes.
+    let mut word = String::from("'");
+    for ch in value.chars() {
+        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+            word.push(ch);
+        }
+        word.push(ch);
+    }
+    word.push('\'');
+    word
+}
+
 fn shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn powershell_words_escape_every_single_quote_character() {
+        for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+            assert_eq!(
+                quote_powershell_word(&format!("O{quote}Brien")),
+                format!("'O{quote}{quote}Brien'")
+            );
+        }
+    }
+
+    fn assignment_example(member: &str) -> String {
+        render(
+            |key, values| {
+                Some(if let [("team", team), ("member", member)] = values {
+                    format!("azami task create --team {team} {member}")
+                } else {
+                    key.into()
+                })
+            },
+            "team",
+            "lead",
+            &[
+                Seat {
+                    member,
+                    role: "review",
+                    window: None,
+                    activity: Activity::Idle,
+                },
+                Seat {
+                    member: "reviewer",
+                    role: "another",
+                    window: None,
+                    activity: Activity::Idle,
+                },
+            ],
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn assignment_examples_keep_ordinary_ids_and_escape_exact_selectors() {
+        for (member, expected) in [
+            ("reviewer", "reviewer"),
+            ("id=reviewer", "id=id=reviewer"),
+            ("--help", "id=--help"),
+        ] {
+            let notice = assignment_example(member);
+            assert!(
+                notice.ends_with(&format!("azami task create --team 'team' '{expected}'")),
+                "{notice}"
+            );
+        }
+    }
+
+    #[test]
+    fn assignment_examples_omit_quotes_that_depend_on_the_receiving_shell() {
+        for member in ["O'Brien", "a\"b", "a’b", "a”b", "a\nb", "dir\\"] {
+            let notice = assignment_example(member);
+            assert!(notice.contains("formation-notice-guide"), "{notice}");
+            assert!(!notice.contains("azami task create"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn reply_guidance_quotes_for_the_receiving_shell() {
+        let reply = |windows| {
+            message_reply_command_with_quote(
+                "run:team",
+                "O'Brien",
+                "run:team",
+                "reviewer",
+                |value| reply_shell_word(value, windows),
+            )
+            .unwrap()
+        };
+
+        assert_eq!(reply(false), r"azami message write member id='O'\''Brien'");
+        assert_eq!(reply(true), "azami message write member id='O''Brien'");
+    }
 }

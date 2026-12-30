@@ -2176,6 +2176,280 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct CreationFixture {
+        submitted: std::sync::Mutex<Vec<String>>,
+        lookups: std::sync::Mutex<Vec<String>>,
+        refuse: bool,
+    }
+
+    impl Backend for CreationFixture {
+        type Enrolled = ();
+        type Team = ();
+        type Addition = ();
+        type Closure = ();
+        type Lookup = String;
+
+        async fn settings_details(&self) -> SettingsDetails {
+            SettingsDetails::default()
+        }
+        fn node_registered(&self) -> Result<(), &'static str> {
+            Ok(())
+        }
+        fn parse(_: &str) -> io::Result<Formation> {
+            Ok(Formation {
+                roles: vec!["lead".into(), "review".into(), "verify".into()],
+                coordinator: "lead".into(),
+            })
+        }
+        fn standard_formation(_: &str) -> Option<String> {
+            Some("fixture".into())
+        }
+        fn valid_name(_: &str) -> bool {
+            true
+        }
+        fn communication(&self, _: Option<&Path>) -> String {
+            "en".into()
+        }
+        async fn resolve(&self) -> Result<Vec<Target>, &'static str> {
+            Ok(Vec::new())
+        }
+        async fn read(
+            &self,
+            _: String,
+            _: String,
+            _: usize,
+            _: Instant,
+            _: &tokio::sync::mpsc::UnboundedSender<Update<(), ()>>,
+        ) -> Option<&'static str> {
+            None
+        }
+        async fn read_node(
+            &self,
+            _: Instant,
+            _: &tokio::sync::mpsc::UnboundedSender<Update<(), ()>>,
+        ) -> Option<&'static str> {
+            None
+        }
+        async fn node_page(&self, _: String) -> Result<(Vec<TeamRow>, String), &'static str> {
+            Ok((Vec::new(), String::new()))
+        }
+        async fn page(
+            &self,
+            _: &str,
+            _: &str,
+            _: String,
+        ) -> Result<(Vec<TeamRow>, String), &'static str> {
+            unreachable!()
+        }
+        async fn detail(&self, _: &str, _: &str, _: &str) -> Result<Status, &'static str> {
+            unreachable!()
+        }
+        fn addition(&self, _: &(), _: &mut [AdditionRow], _: bool) -> Option<()> {
+            unreachable!()
+        }
+        async fn confirm(
+            &self,
+            _: &(),
+            _: &(),
+            _: AdditionAction,
+        ) -> Result<Option<String>, WriteError> {
+            unreachable!()
+        }
+        async fn adjust(
+            &self,
+            _: &(),
+            _: &SeatChanges,
+            _: Option<&()>,
+            _: &str,
+            _: bool,
+        ) -> Result<AdjustmentOutcome, WriteError> {
+            unreachable!()
+        }
+        fn adjustment_id(&self) -> String {
+            unreachable!()
+        }
+        async fn seat_roles(&self, _: &(), _: &()) -> Option<Vec<(String, String)>> {
+            unreachable!()
+        }
+        async fn review_closure(&self, _: &(), _: &()) -> Option<ClosureReview<()>> {
+            unreachable!()
+        }
+        async fn close(&self, _: &(), _: &(), _: bool) -> Result<ClosureResult, CloseError> {
+            unreachable!()
+        }
+
+        async fn create(&self, intent: Intent) -> Result<Outcome<String>, &'static str> {
+            self.submitted.lock().unwrap().push(intent.name);
+            if self.refuse {
+                return Err("herdr-picker-create-refused");
+            }
+            Ok(Outcome::Unknown {
+                run_id: "run:original".into(),
+                lookup: "creation:original".into(),
+            })
+        }
+
+        async fn lookup(&self, pending: &String) -> Option<Creation> {
+            let mut lookups = self.lookups.lock().unwrap();
+            lookups.push(pending.clone());
+            (lookups.len() > 1).then(|| Creation {
+                team_name: "fixture".into(),
+                run_id: "run:original".into(),
+                formation_notice_status: None,
+            })
+        }
+    }
+
+    fn creation_popup(refuse: bool) -> Popup<CreationFixture> {
+        let mut popup = Popup::start(
+            CreationFixture {
+                refuse,
+                ..Default::default()
+            },
+            None,
+            str::to_owned,
+        );
+        popup.draft.name = "fixture".into();
+        let mut source = picker_pane("source-window", "source-session");
+        source.source = true;
+        popup.panes.push(source);
+        popup.button = Some(Button::Confirm);
+        popup
+    }
+
+    #[tokio::test]
+    async fn a_creation_draft_preserves_roles_across_tabs_and_can_be_dismissed() {
+        let mut popup = creation_popup(false);
+        popup.button = None;
+        let mut candidate = picker_pane("candidate-window", "candidate-session");
+        candidate.id = "candidate".into();
+        candidate.binding.as_mut().unwrap().pane = candidate.id.clone();
+        let mut unavailable = picker_pane("unavailable-window", "unavailable-session");
+        unavailable.id = "unavailable".into();
+        unavailable.binding = None;
+        popup.panes.extend([candidate, unavailable]);
+        popup.draft.formation = Some(CreationFixture::parse("").unwrap());
+
+        popup.draft.focus = 2;
+        popup.key(KeyCode::Char(' ')).await;
+        assert!(popup.draft.placements.is_empty());
+        popup.draft.focus = 1;
+        for expected in [Some(0), Some(1), None, Some(0)] {
+            popup.key(KeyCode::Char(' ')).await;
+            assert_eq!(
+                popup.draft.choice(popup.panes[1].vacancy().unwrap()),
+                expected
+            );
+        }
+        for tab in [Tab::Teams, Tab::Settings, Tab::Picker] {
+            popup.key(KeyCode::Right).await;
+            assert!(popup.tab == tab);
+        }
+        popup.key(KeyCode::Tab).await;
+        popup.key(KeyCode::Enter).await;
+        let intent = popup.review.as_ref().unwrap();
+        assert_eq!(
+            intent
+                .seats
+                .iter()
+                .map(|seat| seat.role.as_str())
+                .collect::<Vec<_>>(),
+            ["lead", "review"]
+        );
+        assert_eq!(intent.seats[1].binding.pane, "candidate");
+        popup.key(KeyCode::Esc).await;
+        assert!(popup.review.is_none());
+        assert!(popup.backend.submitted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_creation_draft_clears_a_role_when_only_the_window_revision_changes() {
+        let mut popup = creation_popup(false);
+        popup.button = None;
+        let source = popup.panes[0].clone();
+        popup.origin.pane = Some(source.id.clone());
+        let mut candidate = picker_pane("candidate-window", "candidate-session");
+        candidate.id = "candidate".into();
+        let binding = candidate.binding.as_mut().unwrap();
+        binding.pane = candidate.id.clone();
+        binding.local.as_mut().unwrap().source = candidate.id.clone();
+        let windows = [&source, &candidate].map(|pane| crate::picker::PickerWindow {
+            id: pane.id.clone(),
+            adopted: Some((pane.id.clone(), Some(pane.session.clone()))),
+            name: pane.label.clone(),
+            group: String::new(),
+            group_id: String::new(),
+            nearby: true,
+            activity: Activity::Unknown,
+            agent: None,
+            agent_reported: true,
+            window_id: pane.window_id.clone(),
+            repo_unverified: false,
+        });
+        popup.update_panes(Update::Windows(windows.to_vec(), true));
+        let observed = vec![source, candidate];
+        popup.update_panes(Update::Panes("node".into(), observed.clone()));
+        popup.key(KeyCode::Down).await;
+        popup.key(KeyCode::Char(' ')).await;
+        assert_eq!(
+            popup.draft.placements,
+            [(observed[1].vacancy().unwrap().clone(), 0)]
+        );
+
+        popup.update_panes(Update::Panes("node".into(), observed.clone()));
+        assert_eq!(popup.draft.placements.len(), 1);
+        let mut updated = observed;
+        updated[1].binding.as_mut().unwrap().revision = "updated-revision".into();
+        let current = updated[1].vacancy().unwrap().clone();
+        popup.update_panes(Update::Panes("node".into(), updated));
+
+        assert_eq!(popup.panes[popup.draft.focus].vacancy(), Some(&current));
+        assert!(popup.draft.placements.is_empty());
+        assert_eq!(popup.message, Some("herdr-picker-changed"));
+        popup.key(KeyCode::Char(' ')).await;
+        assert_eq!(popup.draft.placements, [(current, 0)]);
+        assert!(popup.backend.submitted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_creation_requires_another_review_before_submitting_again() {
+        let mut popup = creation_popup(true);
+        popup.key(KeyCode::Enter).await;
+        assert!(popup.review.is_some());
+        assert!(popup.backend.submitted.lock().unwrap().is_empty());
+        popup.key(KeyCode::Enter).await;
+        assert_eq!(popup.message, Some("herdr-picker-create-refused"));
+        assert!(popup.review.is_none());
+        popup.key(KeyCode::Char('c')).await;
+        popup.key(KeyCode::Enter).await;
+        assert!(popup.review.is_some());
+        assert_eq!(*popup.backend.submitted.lock().unwrap(), ["fixture"]);
+        assert!(popup.backend.lookups.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_uncertain_creation_looks_up_the_original_request_without_resubmitting() {
+        let mut popup = creation_popup(false);
+        popup.key(KeyCode::Enter).await;
+        assert!(popup.backend.submitted.lock().unwrap().is_empty());
+        popup.key(KeyCode::Enter).await;
+        assert!(
+            matches!(&popup.outcome, Some(Outcome::Unknown { run_id, .. }) if run_id == "run:original")
+        );
+        popup.key(KeyCode::Enter).await;
+        assert!(matches!(popup.outcome, Some(Outcome::Unknown { .. })));
+        popup.key(KeyCode::Enter).await;
+        assert!(
+            matches!(&popup.outcome, Some(Outcome::Created { result, .. }) if result.run_id == "run:original")
+        );
+        assert_eq!(*popup.backend.submitted.lock().unwrap(), ["fixture"]);
+        assert_eq!(
+            *popup.backend.lookups.lock().unwrap(),
+            ["creation:original", "creation:original"]
+        );
+    }
+
     #[tokio::test]
     async fn pending_window_read_does_not_swallow_role_keys() {
         let (_release, held) = tokio::sync::oneshot::channel::<()>();

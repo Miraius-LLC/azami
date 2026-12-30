@@ -475,6 +475,7 @@ dependencies = [
  "azami-config",
  "azami-formation",
  "azami-i18n",
+ "azami-message",
  "clap",
  "hex",
  "serde",

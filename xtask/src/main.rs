@@ -780,6 +780,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
             "packages/client",
             "packages/config",
             "packages/i18n",
+            "packages/message",
             "packages/protocol",
             "domain/",
         ]),

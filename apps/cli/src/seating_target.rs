@@ -127,7 +127,12 @@ pub(crate) fn unseated_targets(
                     pane_id: seat.pane_id.clone(),
                     session_id: seat.session_id.clone(),
                     window_id: seat.window_id.clone(),
-                })
+                }) || (seat.node_id == binding.node_id
+                    && seat.pane_id == binding.pane_id
+                    && binding
+                        .window_id
+                        .as_ref()
+                        .is_some_and(|window| seat.window_id.as_ref() == Some(window)))
             })
         });
         (!already_seated).then_some((observation, target))
@@ -309,6 +314,53 @@ mod tests {
             .map(|(_, target)| target.pane_id)
             .collect();
         assert_eq!(panes, ["original-pane", "other-pane"]);
+    }
+
+    #[test]
+    fn an_addition_without_a_window_excludes_the_same_seated_window_after_a_session_change() {
+        let observed = |pane: &str, window: &str| PickerPaneObservation {
+            node_id: "node".into(),
+            pane: ObservedPane {
+                pane_id: pane.into(),
+                window_id: Some(window.into()),
+                session: Some(ObservedSession {
+                    session_id: format!("new-{pane}"),
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            binding_revision: Some("revision".into()),
+            ..Default::default()
+        };
+        let mut view = ReadPickerViewResponse {
+            panes: vec![
+                observed("seated", "original-window"),
+                observed("vacant", "other-window"),
+            ],
+            seating: azami_client::PickerSeating {
+                seats: vec![azami_client::PickerSeat {
+                    node_id: "node".into(),
+                    pane_id: "seated".into(),
+                    session_id: "old-session".into(),
+                    window_id: Some("original-window".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let available = |view: &ReadPickerViewResponse| {
+            unseated_targets(view)
+                .map(|(_, target)| target.pane_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(available(&view), ["vacant"]);
+        view.panes[0] = observed("seated", "replacement-window");
+        assert_eq!(available(&view), ["seated", "vacant"]);
     }
 
     #[test]

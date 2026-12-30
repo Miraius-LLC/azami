@@ -121,7 +121,7 @@ Full `azami setup` SHALL offer a display name after interactive review and befor
 #### Scenario: Choose a name with a default
 
 - **WHEN** full interactive setup reaches the name prompt
-- **THEN** Enter or end of input retains a configured value, including an explicit empty value
+- **THEN** Enter retains a configured value, including an explicit empty value
 - **AND** when the key is absent, the default is the OS machine name with a trailing `.local` removed, if the result is a valid nonempty display name
 - **AND** the user may enter a different valid nonempty name
 
@@ -135,6 +135,11 @@ Full `azami setup` SHALL offer a display name after interactive review and befor
 - **WHEN** the key is absent and setup cannot read a usable OS name
 - **THEN** interactive setup offers entry without a default
 - **AND** a blank answer, or setup with automatic consent, leaves the key absent
+
+#### Scenario: The name prompt receives end of input
+
+- **WHEN** the name prompt receives end of input before any bytes are read
+- **THEN** setup reports that input was closed and stops before saving a name or applying the plan
 
 ### Requirement: Save the chosen name for the selected Worker
 

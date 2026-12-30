@@ -4683,7 +4683,7 @@ async fn postgres_message_response_uses_the_dispatch_destination_after_a_move() 
 async fn message_response_uses_the_dispatch_destination_after_a_move(url: &str) {
     use azami_formation::message::MessageRoute;
     use azami_protocol::azami::v1::team_message_response::Result::Recorded;
-    use azami_storage::messages::{MessageNotice, MessageScope};
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
 
     Fixture::with_database(url)
         .await
@@ -4761,7 +4761,7 @@ async fn message_response_uses_the_dispatch_destination_after_a_move(url: &str) 
                 assert!(matches!(
                     write.notice,
                     MessageNotice::Direct {
-                        unoffered: true,
+                        unoffered_node: Some(_),
                         ..
                     }
                 ));
@@ -4775,6 +4775,17 @@ async fn message_response_uses_the_dispatch_destination_after_a_move(url: &str) 
                 };
                 assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
                 assert_eq!(receipt.notice_reason.as_deref(), expected);
+                let lookup = storage
+                    .lookup_message(scope, &prepared.command_id)
+                    .await
+                    .unwrap();
+                let MessageOutcome::Recorded(lookup) = lookup else {
+                    panic!("expected the recorded Message lookup");
+                };
+                let MessageNotice::Direct { unoffered_node, .. } = lookup.notice else {
+                    panic!("expected the direct Message notice");
+                };
+                assert_eq!(unoffered_node.as_deref(), Some(dispatched_to));
             }
         })
         .await;
@@ -8046,10 +8057,38 @@ async fn confirm_message_handoff(fixture: &Fixture, offer: Delivery) {
 
 async fn message_write_without_a_live_destination(fixture: &mut Fixture) {
     let _offers = message_reply_nodes(fixture, false).await;
-    let (_, request) = prepare_message_write(fixture, "Message for an offline Worker").await;
+    azami_storage::test_fixtures::place_direct_notice_sender(
+        &fixture.transport.storage,
+        MESSAGE_REPLY_RECIPIENT,
+        "leader",
+        &SeatBinding {
+            node_id: "offline-node".into(),
+            pane_id: MESSAGE_REPLY_RECIPIENT.into(),
+            session_id: MESSAGE_REPLY_RECIPIENT.into(),
+            window_id: Some("recipient-window".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let (command, request) = prepare_message_write(fixture, "Message for an offline Worker").await;
     let receipt = recorded_message_reply(request.send().await.unwrap()).await;
+    assert_eq!(receipt.notice_state, "pending");
     assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
     assert_eq!(receipt.notice_reason.as_deref(), Some("worker_offline"));
+    let lookup = lookup_message_reply(fixture, &command).await;
+    assert_eq!(lookup.message_id, receipt.message_id);
+    assert_eq!(lookup.delivery_stage, receipt.delivery_stage);
+    assert_eq!(lookup.notice_reason, receipt.notice_reason, "{lookup:?}");
+
+    fixture.transport.connections.connect(
+        "offline-node",
+        "recipient-generation",
+        WorkerResources::default(),
+        vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+    );
+    let connected = lookup_message_reply(fixture, &command).await;
+    assert_eq!(connected.delivery_stage, receipt.delivery_stage);
+    assert_eq!(connected.notice_reason, None);
 }
 
 async fn message_write_with_held_dispatch(fixture: &mut Fixture) {

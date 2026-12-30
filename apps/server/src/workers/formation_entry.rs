@@ -781,11 +781,11 @@ impl WorkerTransport {
                 .formation_preparations
                 .lock()
                 .expect("Formation preparation mutex")
-                .start_delivery(token, Instant::now())
-                .map_err(|error| match error {
-                    EntryError::Rejected => self.formation_proof_rejection(),
-                    other => other.rpc_error(),
-                })?;
+                .start_delivery(token, Instant::now());
+            let slot = slot.map_err(|error| match error {
+                EntryError::Rejected => self.formation_proof_rejection(),
+                other => other.rpc_error(),
+            })?;
             if let Some(slot) = slot {
                 let ctx = crate::hold_delivery_slot(ctx, Some(slot));
                 return crate::run_delivery_write(async move {

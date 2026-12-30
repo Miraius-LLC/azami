@@ -10555,6 +10555,61 @@ async fn check_member_rebind(database: Option<&str>) {
             .args(write);
         command
     };
+    let inferred = reject(&["task", "write", "--team", TEAM, "-k", "result"], REPORT)
+        .output()
+        .await
+        .unwrap();
+    assert!(!inferred.status.success(), "{inferred:?}");
+    let refusal: serde_json::Value = serde_json::from_slice(&inferred.stderr).unwrap();
+    let retry = refusal["next_commands"][0].as_str().unwrap();
+    assert!(
+        retry.starts_with("azami task write 'TASK_ID' "),
+        "{refusal}"
+    );
+    assert_eq!(retry_count(), 1);
+    let saved = std::fs::read_dir(&retries)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), REPORT);
+    let unedited = format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {retry}"#);
+    let denied = shell(SUCCESSOR_PANE, other_tmp.path())
+        .args(["-c", &unedited])
+        .output()
+        .await
+        .unwrap();
+    assert!(!denied.status.success(), "{denied:?}");
+    assert_eq!(retry_count(), 1);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), REPORT);
+
+    let edited_retry = retry.replacen("'TASK_ID'", "'task:matrix-task'", 1);
+    let command =
+        format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {edited_retry}"#);
+    let retried = shell(SUCCESSOR_PANE, other_tmp.path())
+        .args(["-c", &command])
+        .output()
+        .await
+        .unwrap();
+    assert!(retried.status.success(), "{retried:?}");
+    let report: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
+    let report_id = report["result"]["report_id"].as_str().unwrap();
+    let (_, original) = retry.split_once(" -c '").unwrap();
+    let (original, _) = original.split_once('\'').unwrap();
+    assert!(original.starts_with("report-"), "{refusal}");
+    assert_eq!(report_id, format!("report:{original}"));
+    let retry_history = successful_member(&fixture, binary, SUCCESSOR_PANE, READ, None).await;
+    assert!(
+        retry_history["result"]["reports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["report_id"] == report_id && row["body"] == REPORT }),
+        "{retry_history}"
+    );
+    assert_eq!(retry_count(), 0);
+
     let mut other_write = WRITE.to_vec();
     *other_write.last_mut().unwrap() = "other-rejected-report";
     let other_body = "Another Result from the displaced seat.";

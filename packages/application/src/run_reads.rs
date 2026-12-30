@@ -457,6 +457,7 @@ impl RunLifecycle {
                 .filter_map(|event| match &event.entry.event.transition {
                     RunTransition::RegisterDelivery { delivery, .. }
                     | RunTransition::RegisterCancellationNotice { delivery, .. }
+                    | RunTransition::RegisterReboundDelivery { delivery, .. }
                     | RunTransition::RegisterDeliverySuccessor { delivery, .. } => Some(delivery),
                     _ => None,
                 })

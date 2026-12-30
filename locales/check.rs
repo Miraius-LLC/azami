@@ -43,10 +43,6 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-example-status", &[]),
     // The picker also renders this message directly.
     ("cli-error-seat-identity-pending", &[]),
-    ("picker-new-run", &["formation"]),
-    ("picker-active-run", &["formation", "time"]),
-    ("picker-unassigned", &[]),
-    ("picker-controls", &[]),
     ("worker-member-guidance", &["role"]),
 ];
 

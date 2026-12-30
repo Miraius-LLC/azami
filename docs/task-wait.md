@@ -15,8 +15,11 @@ and close the Task explicitly when ready. A Result can describe a failure.
 Omit `-p` to wait for Results only. Use `azami task list --all` for
 cancellation reasons.
 
-Repeat the same wait to continue even if the previous Task stays open.
-Azami saves the last successfully printed Report position on this machine,
+On Windows, pass the returned cursor with the displayed `--after` continuation command,
+or pass JSON's `result.next_cursor` to the next wait.
+
+On macOS and Linux, repeat the same wait to continue even if the previous
+Task stays open. Azami saves the last successfully printed Report position on this machine,
 separately for each Server, Team, seat and Report filter. The Server must
 confirm the history through that position. If it cannot, wait reads from
 the beginning. For large Reports use the displayed body-read command.

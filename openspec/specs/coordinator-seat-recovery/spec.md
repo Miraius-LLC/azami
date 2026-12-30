@@ -2,7 +2,9 @@
 
 ## Purpose
 
-Recover a seated Member or coordinator in the same Herdr pane after the previous Claude conversation ends, using evidence from the current enrolled Worker.
+Recover a seated Member or coordinator after the previous Claude conversation
+ends, or restore the coordinator's seat when the same live conversation moves
+to a new address. Both use evidence from the current enrolled Worker.
 
 ## Requirements
 
@@ -74,6 +76,24 @@ the same Node and canonical pane.
 - **THEN** it fences old Member proofs and new input admission on the old placement and applies the existing same-pane notice handoff for pending, unexpired, unadmitted notices with retained bodies
 - **AND** a Task with earlier admission qualifies only with definitive non-submission for that admission
 - **AND** possible or sent input is never replayed, and late Receipts stay with the original Delivery
+
+### Requirement: Restore the coordinator at a new address for the same conversation
+
+An enrolled coordinator using `member move` to restore the same session ID on
+the same Node SHALL use a current observation that reports the session only at
+the destination pane. The prior pane ID and recorded window ID SHALL be absent.
+The Server SHALL verify the existing coordinator authority and destination revision.
+
+#### Scenario: The same conversation appears at only the new address
+
+- **WHEN** the current enrolled Worker reports the coordinator's existing session only at the new pane, and neither the old pane nor its recorded window is present
+- **THEN** the coordinator can restore the seat at the new address with `azami member move MEMBER --team TEAM-ID`
+
+#### Scenario: The previous address or session location is unresolved
+
+- **WHEN** the observations are stale, the previous address is still present, or the session appears at another pane
+- **THEN** the same-session move is refused and the old placement remains recorded
+- **AND** moving to a different conversation still requires the enrolled recovery checks, including that the old session is no longer observed on an active source Node
 
 ### Requirement: Give the caller a specific next action
 

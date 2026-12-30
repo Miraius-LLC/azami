@@ -1555,16 +1555,53 @@ pub struct ReportArgs {
 
 /// Format a Report retry for its original scope, identity, kind, and stdin.
 pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -> String {
-    let task = quote_command_word(task);
-    let command = quote_command_word(command);
-    if team.is_empty() {
-        format!("azami task write {task} -k {kind} -c {command}")
-    } else {
-        format!(
-            "azami task write {task} --team={} -k {kind} -c {command}",
-            quote_command_word(team),
-        )
+    report_write_command(
+        "azami task write",
+        team,
+        report_retry_task(task),
+        kind,
+        Some(command),
+        quote_command_word,
+    )
+}
+
+/// Format the native argument string for a Windows retry that redirects saved input.
+#[cfg(any(test, windows))]
+pub fn windows_report_retry_arguments(team: &str, task: &str, kind: &str, command: &str) -> String {
+    report_write_command(
+        "task write",
+        team,
+        report_retry_task(task),
+        kind,
+        Some(command),
+        crate::quote_windows_argument,
+    )
+}
+
+fn report_retry_task(task: &str) -> &str {
+    if task.is_empty() { "TASK_ID" } else { task }
+}
+
+fn report_write_command(
+    prefix: &str,
+    team: &str,
+    task: &str,
+    kind: &str,
+    command: Option<&str>,
+    quote: fn(&str) -> String,
+) -> String {
+    let mut text = prefix.to_owned();
+    if !task.is_empty() {
+        text.push_str(&format!(" {}", quote(task)));
     }
+    if !team.is_empty() {
+        text.push_str(&format!(" --team={}", quote(team)));
+    }
+    text.push_str(&format!(" -k {kind}"));
+    if let Some(command) = command {
+        text.push_str(&format!(" -c {}", quote(command)));
+    }
+    text
 }
 
 impl ReportArgs {
@@ -1573,6 +1610,24 @@ impl ReportArgs {
             return Err(Failure::ReportTaskRequired);
         }
         Ok(())
+    }
+
+    /// Read a Report before resolving the seat or submitting its Command.
+    pub fn read_input(&self, input: impl Read) -> Result<String, Failure> {
+        read_report_input(input, || {
+            let kind = match self.kind {
+                ReportType::Progress => "progress",
+                ReportType::Result => "result",
+            };
+            report_write_command(
+                "azami task write",
+                &self.actor.run,
+                &self.task,
+                kind,
+                self.command_id.as_deref(),
+                quote_command_word,
+            )
+        })
     }
 
     /// Normalize Report input and pin its Command ID.
@@ -4086,12 +4141,21 @@ fn run_write_failure(
 /// Read and classify Report input before dispatch.
 ///
 /// # Errors
-/// Returns the diagnostic for unreadable, invalid UTF-8, or blank input.
-pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
+/// Returns the diagnostic for oversized, unreadable, invalid UTF-8, or blank input.
+fn read_report_input(input: impl Read, retry: impl FnOnce() -> String) -> Result<String, Failure> {
+    use azami_formation::REPORT_BODY_LIMIT;
+
     let mut bytes = Vec::new();
     input
+        .take((REPORT_BODY_LIMIT + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| Failure::ReportInputUnreadable)?;
+    if bytes.len() > REPORT_BODY_LIMIT {
+        return Err(Failure::ReportTooLarge {
+            bytes: None,
+            retry_command: retry(),
+        });
+    }
     let body = String::from_utf8(bytes).map_err(|_| Failure::ReportInputEncoding)?;
     if body.trim().is_empty() {
         return Err(Failure::ReportInput);
@@ -4101,6 +4165,42 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unselected_report_retry_keeps_the_command_and_marks_the_missing_task() {
+        assert_eq!(
+            super::report_retry_command("run:example", "", "result", "report-id"),
+            "azami task write 'TASK_ID' --team='run:example' -k result -c 'report-id'"
+        );
+        assert_eq!(
+            super::windows_report_retry_arguments("run:example", "", "result", "report-id"),
+            r#"task write "TASK_ID" --team="run:example" -k result -c "report-id""#
+        );
+    }
+
+    #[test]
+    fn report_input_does_not_read_past_the_first_excess_byte() {
+        use super::read_report_input;
+        use std::io::{self, Cursor, Read as _};
+
+        let limit = 64 * 1024;
+        let acceptable = vec![b'x'; limit];
+        assert_eq!(
+            read_report_input(&acceptable[..], String::new)
+                .unwrap()
+                .len(),
+            limit
+        );
+        let beyond_limit = vec![b'x'; limit + 2];
+        let mut input = Cursor::new(beyond_limit).chain(io::repeat(b'x').take(1));
+        let retry = "azami task write task -k result -c report";
+        let error = read_report_input(&mut input, || retry.into()).unwrap_err();
+        let diagnostic = error.report();
+        assert_eq!(diagnostic.code, "report_body_too_large");
+        assert_eq!(diagnostic.next_commands, [retry]);
+        assert!(diagnostic.message.contains("64 KiB"));
+        assert_eq!(input.into_inner().0.position(), (limit + 1) as u64);
+    }
+
     #[test]
     fn result_without_notification_registration_reports_not_registered() {
         use super::{Language, ReportKind, SubmitReportResponse, write_task_report_result};
@@ -4443,12 +4543,12 @@ mod tests {
             ),
             (Box::new(Unreadable), Failure::ReportInputUnreadable),
         ] {
-            let failure = read_report_input(input).unwrap_err();
+            let failure = read_report_input(input, String::new).unwrap_err();
             assert_eq!(failure.report().message, expected.report().message);
             assert!(!failure.report().message.contains("private"));
         }
         assert_eq!(
-            read_report_input(&b" hello\r\n\n"[..]).unwrap(),
+            read_report_input(&b" hello\r\n\n"[..], String::new).unwrap(),
             " hello\r\n\n"
         );
     }

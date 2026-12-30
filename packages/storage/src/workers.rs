@@ -135,6 +135,12 @@ pub struct CoordinatorTeam {
     pub member_id: String,
 }
 
+/// A committed Node revocation with any recovery guidance that could be read.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct NodeRevocation {
+    pub coordinator_teams: Option<Vec<CoordinatorTeam>>,
+}
+
 #[derive(sqlx::FromRow)]
 struct NodeInventoryRow {
     #[sqlx(flatten)]
@@ -440,19 +446,37 @@ impl Storage {
     ) -> Result<bool, WorkerRegistryError> {
         self.revoke_worker(node_id, None, None)
             .await
-            .map(|changed| changed.is_some())
             .map_err(|_| WorkerRegistryError)
     }
 
-    /// Revoke a Node and return the Teams whose coordinator seats it held.
+    /// Revoke a Node and return its recovery guidance if the lookup succeeds.
     pub async fn revoke_worker_as_bootstrap(
         &self,
         node_id: &str,
         origin: &str,
         authority: &[u8; 32],
-    ) -> Result<Option<Vec<CoordinatorTeam>>, LedgerError> {
-        self.revoke_worker(node_id, Some(origin), Some(authority))
-            .await
+    ) -> Result<Option<NodeRevocation>, LedgerError> {
+        if !self
+            .revoke_worker(node_id, Some(origin), Some(authority))
+            .await?
+        {
+            return Ok(None);
+        }
+        let sql = match &self.pool {
+            Pool::Sqlite(_) => revoked_node_teams_sql!("e.transition", "started.transition"),
+            Pool::Postgres(_) => revoked_node_teams_sql!(
+                "CAST(e.transition AS jsonb)",
+                "CAST(started.transition AS jsonb)"
+            ),
+        };
+        let coordinator_teams = query_worker_registry!(self, |pool| sqlx::query_as(sql)
+            .bind(node_id)
+            .fetch_all(pool))
+        .inspect_err(|_| {
+            tracing::warn!(node_id, "Could not read Team recovery guidance");
+        })
+        .ok();
+        Ok(Some(NodeRevocation { coordinator_teams }))
     }
 
     async fn revoke_worker(
@@ -460,7 +484,7 @@ impl Storage {
         node_id: &str,
         origin: Option<&str>,
         bootstrap: Option<&[u8; 32]>,
-    ) -> Result<Option<Vec<CoordinatorTeam>>, LedgerError> {
+    ) -> Result<bool, LedgerError> {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if let Some(authority) = bootstrap {
@@ -493,24 +517,11 @@ impl Storage {
             .map(|node| node.is_some())
             .map_err(|_| LedgerError::Write)?;
             if !changed {
-                return Ok(None);
+                return Ok(false);
             }
             crate::code_enrollment::db::cancel_worker_replacements(&mut transaction, node_id)
                 .await?;
-            let teams = if bootstrap.is_some() {
-                match transaction.connection() {
-                    LedgerConnection::Sqlite(connection) => sqlx::query_as(
-                        revoked_node_teams_sql!("e.transition", "started.transition"))
-                        .bind(node_id).fetch_all(connection).await,
-                    LedgerConnection::Postgres(connection) => sqlx::query_as(
-                        revoked_node_teams_sql!("CAST(e.transition AS jsonb)", "CAST(started.transition AS jsonb)"))
-                        .bind(node_id).fetch_all(connection).await,
-                }
-                .map_err(|_| LedgerError::Read)?
-            } else {
-                Vec::new()
-            };
-            Ok(Some(teams))
+            Ok(true)
         }
         .await;
         transaction.finish(result).await

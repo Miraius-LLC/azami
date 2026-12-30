@@ -829,50 +829,16 @@ fn windows_saved_report_retry(
 ) -> String {
     use azami_cli::quote_powershell_word;
 
-    let mut args = vec![
-        "task",
-        "write",
+    let args = quote_powershell_word(&azami_cli::windows_report_retry_arguments(
+        team,
         &request.assignment_id,
-        "-k",
         "result",
-        "-c",
         &request.command_id,
-    ];
-    if !team.is_empty() {
-        args.extend(["--team", team]);
-    }
-    let args = args
-        .into_iter()
-        .map(windows_argument)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let args = quote_powershell_word(&args);
+    ));
     let path = quote_powershell_word(&path.to_string_lossy());
     format!(
         "if ((Start-Process -FilePath azami.exe -ArgumentList {args} -RedirectStandardInput {path} -NoNewWindow -Wait -PassThru -ErrorAction Stop).ExitCode -eq 0) {{ Remove-Item -LiteralPath {path} }}"
     )
-}
-
-#[cfg(windows)]
-fn windows_argument(value: &str) -> String {
-    // Start-Process passes one command line to the Windows native parser.
-    let mut quoted = String::from("\"");
-    let mut slashes = 0;
-    for ch in value.chars() {
-        if ch == '\\' {
-            slashes += 1;
-        } else {
-            quoted.extend(std::iter::repeat_n(
-                '\\',
-                if ch == '"' { 2 * slashes + 1 } else { slashes },
-            ));
-            quoted.push(ch);
-            slashes = 0;
-        }
-    }
-    quoted.extend(std::iter::repeat_n('\\', 2 * slashes));
-    quoted.push('"');
-    quoted
 }
 
 #[cfg(all(test, windows))]
@@ -880,22 +846,26 @@ fn windows_argument(value: &str) -> String {
 fn windows_saved_report_retry_keeps_input_until_success() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("report with 'quote'.txt");
-    let request = azami_client::SubmitReportRequest {
-        assignment_id: "task:assigned".into(),
+    let mut request = azami_client::SubmitReportRequest {
         command_id: "report-id".into(),
         ..Default::default()
     };
     let body = "Report \u{65e5}\n";
     std::fs::write(&path, body).unwrap();
-    let retry = windows_saved_report_retry("run:fixture", &request, &path);
-    for exit in [17, 0] {
+    for (assignment_id, expected_task, exit) in [
+        ("", "TASK_ID", 17),
+        ("task:assigned", "task:assigned", 17),
+        ("task:assigned", "task:assigned", 0),
+    ] {
+        request.assignment_id = assignment_id.into();
+        let retry = windows_saved_report_retry("run:fixture", &request, &path);
         let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 function Start-Process {{
     param($FilePath, $ArgumentList, $RedirectStandardInput,
         [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru, $ErrorAction)
     if ($FilePath -ne 'azami.exe' -or
-        $ArgumentList -cne '"task" "write" "task:assigned" "-k" "result" "-c" "report-id" "--team" "run:fixture"' -or
+        $ArgumentList -cne 'task write "{expected_task}" --team="run:fixture" -k result -c "report-id"' -or
         -not $NoNewWindow -or -not $Wait -or -not $PassThru) {{ throw 'Incorrect retry invocation' }}
     if (([IO.File]::ReadAllBytes($RedirectStandardInput) -join ',') -ne '{}') {{ throw 'Changed report bytes' }}
     [pscustomobject]@{{ ExitCode = {exit} }}
@@ -912,6 +882,9 @@ function Start-Process {{
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(path.is_file(), exit != 0);
+        if exit != 0 {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        }
     }
 }
 
@@ -1553,7 +1526,7 @@ pub(super) async fn dispatch_single_task(
                         .or(configured_origin);
                     preserve_report_retry(error, origin, team, request, retry)
                 };
-            let body = azami_cli::read_report_input(io::stdin().lock())?;
+            let body = args.read_input(io::stdin().lock())?;
             let bytes = body.len();
             let mut request = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
@@ -1632,7 +1605,7 @@ pub(super) async fn dispatch_single_task(
                         preserve_result(error, binding, &selected.run, &request, retry)
                     }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
-                        bytes,
+                        bytes: Some(bytes),
                         retry_command: retry,
                     },
                     ClientError::DeadlineExceeded

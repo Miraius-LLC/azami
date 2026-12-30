@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Limit enrolled Team reads to selected histories | Adopted | Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. The follow-up kept both foreground replay slots available and brought short-read p95 under Node directory contention from 1389.205 to 12.491 ms on SQLite and 705.605 to 594.416 ms on PostgreSQL 19. | [Record](../storage/enrolled-team-reads.md) |
 | 2026-12-28 | Diagnosis | Measure shared history in delivery sweeps and foreground reads | Adopted | Ungated shared histories shortened the four-Node cold sweeps and reduced peak RSS. Warm PostgreSQL Task list median rose about 2 ms on both routes while p95 fell. | [Record](../storage/delivery-shared-history-cost.md) |
 | 2026-12-27 | Latency | Check seat presence for a missing Team without replay | Adopted | The current-seat lookup returns the same presence result without decoding Events. With 37,700 extra Events it cuts the SQLite median from about 314 ms to 0.22 ms and the PostgreSQL median from 191–194 ms to 1.02 ms. | [Record](../storage/missing-team-seat-presence.md) |
 | 2026-12-27 | Diagnosis | Bound short Message prefix lookup on PostgreSQL | Adopted | PostgreSQL 19 used the existing command index with at most two prefix candidates. Both reads returned the same expired metadata in one lookup statement. | [Record](../storage/short-message-prefix-lookup.md) |

@@ -41,7 +41,7 @@ use tokio::{
 
 use crate::observations::{
     BindingRevision, ObservationProjection, ObservationReport, OwnedLaunch, OwnedProvider,
-    PaneObservation, PaneView, ReportOutcome, SessionObservation,
+    PaneObservation, PaneView, ReportOutcome, SessionObservation, WindowLossSeatRead,
 };
 
 use super::{delivery_receipt_error, now_ms};
@@ -1566,11 +1566,11 @@ impl WorkerConnections {
             PaneView::Current(pane) | PaneView::Stale(pane) => pane,
             PaneView::Unavailable => return unavailable("not_observed"),
         };
-        let activity = if let Some(launch) = pane.observation.owned_codex() {
+        let (activity, retained) = if let Some(launch) = pane.observation.owned_codex() {
             if launch.session() != binding.session_id {
                 return unavailable("session_mismatch");
             }
-            None
+            (None, false)
         } else {
             let Some(session) = pane
                 .observation
@@ -1580,7 +1580,12 @@ impl WorkerConnections {
             else {
                 return unavailable("session_mismatch");
             };
-            session.activity.clone()
+            let activity = if session.continuity_only {
+                None
+            } else {
+                session.activity.clone()
+            };
+            (activity, session.continuity_only)
         };
         let now = Instant::now();
         let received = pane
@@ -1593,7 +1598,10 @@ impl WorkerConnections {
             .and_then(|age| u64::try_from(age.as_millis()).ok());
         MemberStatusObservation {
             available: true,
-            continuity: if node.projection.is_current() && node.has_live_connection(now) {
+            continuity: if !retained
+                && node.projection.is_current()
+                && node.has_live_connection(now)
+            {
                 "current"
             } else {
                 "stale"
@@ -1936,27 +1944,31 @@ impl WorkerConnections {
         revision: &str,
         source_revoked: bool,
     ) -> Result<Option<String>, LedgerError> {
-        let source_ended = source_revoked
+        let same_conversation =
+            old.node_id == replacement.node_id && old.session_id == replacement.session_id;
+        let source_clear = (!same_conversation && source_revoked)
             || self.with_active_projection(&old.node_id, |_, projection| {
                 projection.is_current()
                     && !projection.panes().any(|pane| {
                         let observed = &pane.observation;
-                        observed
-                            .session
-                            .as_ref()
-                            .is_some_and(|session| session.session_id == old.session_id)
-                            || observed
-                                .owned_codex()
-                                .is_some_and(|launch| launch.session() == old.session_id)
-                            || ((observed.pane_id == old.pane_id
-                                || old.window_id.as_ref().is_some_and(|window| {
-                                    observed.window_id.as_ref() == Some(window)
-                                }))
-                                && observed.owned_codex().is_none()
-                                && !observed.can_seat_or_deliver())
+                        let at_old_address = observed.pane_id == old.pane_id
+                            || old
+                                .window_id
+                                .as_ref()
+                                .is_some_and(|window| observed.window_id.as_ref() == Some(window));
+                        let reports_source = observed.reports_session(&old.session_id);
+                        if same_conversation {
+                            at_old_address
+                                || (reports_source && observed.pane_id != replacement.pane_id)
+                        } else {
+                            reports_source
+                                || (at_old_address
+                                    && observed.owned_codex().is_none()
+                                    && !observed.can_seat_or_deliver())
+                        }
                     })
             }) == Some(true);
-        if old == replacement || !source_ended {
+        if old == replacement || !source_clear {
             return Err(LedgerError::TargetSessionIneligible);
         }
         self.with_active_projection(&replacement.node_id, |_, projection| {
@@ -2076,7 +2088,13 @@ impl WorkerConnections {
                 }
                 PaneView::Stale(_) => false,
             };
+            // An address can disappear before the same live conversation is reseated.
+            let source_still_observed = old.session_id != new.session_id
+                && projection
+                    .panes()
+                    .any(|pane| pane.observation.reports_session(&old.session_id));
             (old_is_gone
+                && !source_still_observed
                 && projection
                     .current_seating_binding_revision(new)
                     .is_some_and(|current| current.opaque_token() == revision))
@@ -2356,14 +2374,15 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
-        seated: &std::collections::HashSet<String>,
+        sequence: u64,
+        seated: WindowLossSeatRead<'_>,
     ) -> Option<(u64, Vec<String>)> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;
         nodes
             .get_mut(node)?
             .projection
-            .retry_native_window_losses(seated)
+            .retry_native_window_losses(sequence, seated)
     }
 
     pub(super) fn reconcile_window_report(
@@ -2371,7 +2390,7 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
         sequence: u64,
-        seated: Option<&std::collections::HashSet<String>>,
+        seated: WindowLossSeatRead<'_>,
     ) -> Option<Vec<String>> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;

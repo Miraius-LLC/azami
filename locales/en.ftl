@@ -227,10 +227,6 @@ cli-example-task-create =
         --acceptance "Report findings"
 cli-example-status = Example: azami team show
 
-picker-new-run = Start { $formation }
-picker-active-run = { $formation } · { $time }
-picker-unassigned = Unassigned
-picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc Discard
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
@@ -291,6 +287,7 @@ cli-error-recorded-output = Result output failed. Use the command below to inspe
 cli-error-invalid-team-directory-cursor = This Team page token is invalid for the current selection or filters. Repeat the same team list command without --page-token to start from the first page.
 cli-error-report-body-too-large = The Report exceeds the 64 KiB limit. Shorten the text before submitting with the same Command ID.
 cli-error-report-body-size = The Report is { $bytes } bytes. The limit is 64 KiB. Shorten the text before submitting with the same Command ID.
+cli-error-report-input-over-limit = The Report exceeds 64 KiB. Shorten the text before submitting and reuse the Command ID if supplied.
 cli-error-ledger-invalid-command = The Ledger rejected this Command as invalid. Check the command arguments and input before submitting again.
 cli-error-ledger-invalid-event = The Ledger rejected an invalid Event. Inspect the current Team state and report the failure to the Operator before retrying.
 cli-error-check-failed = The check finished with a failing result.
@@ -315,7 +312,7 @@ cli-error-client-ledger-reader-deadline-exceeded = The server could not confirm 
 cli-error-client-outcome-unknown = The server may have applied the command. Inspect its outcome.
 cli-error-retry-same-command = The server may have recorded this write. Review the outcome with the inspection command. Repeat the same write with the retry command, against the original server as the same actor and with the same Command ID and inputs. The write will not be recorded twice.
 cli-error-retry-same-command-stdin = The server may have recorded this write. Check the Task history with the inspection command. To repeat the write, use the retry command with the original text on standard input. Use the same server, actor, and Command ID. The write will not be recorded twice.
-cli-error-report-retry-stdin = Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input.
+cli-error-report-retry-stdin = Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input. If the command shows TASK_ID, replace it with the ID from azami task list.
 cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified. Check that the HTTPS hostname matches the certificate and that this account trusts its issuing CA. For a disposable local trial, set SSL_CERT_FILE to the absolute path of the trial CA PEM file.
 cli-error-local-protected-state-unsupported = This operation requires protected local state. Use a Linux or macOS environment.
@@ -807,7 +804,6 @@ cli-option-new-role = Create one new Role and seat its first Member. Omit the wi
 cli-error-member-add-role-exists = That Role already exists. Choose a new Role ID, or use member add without --new-role for an existing vacant Role.
 cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
-picker-role-added = (added Role)
 
 cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
 cli-option-replace = Explicitly replace an existing local Worker enrollment.
@@ -815,6 +811,7 @@ cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-node-deleted = Removed the local Node credential and Worker login service. To register again, choose a Server and use azami node add.
     If you are uninstalling a mise installation, run azami hooks uninstall and azami skills uninstall first, then run mise unuse --global github:Miraius-LLC/azami to remove the global request and prune unused versions.
 cli-service-server-node-revoked = Revoked the Node credential.
+cli-service-server-node-recovery-guidance-unavailable = Could not read Team recovery guidance. Using the same configuration, check again with azami server node list.
 cli-service-server-node-coordinator = Coordinator
 cli-service-server-node-recovery-pending = Revoked, recovery pending
 cli-service-server-node-recover-coordinators = To recover a coordinator seat, run its command from a new window on a Node registered with this same Server. Skip Teams that have already closed.
@@ -867,8 +864,9 @@ cli-example-message-write =
     Send a new Message to a Role on the same Team: azami message write member lead < message.txt
     Reply to the sender shown by azami message read: azami message write member id=MEMBER_ID < reply.txt
     Use azami member list to find other recipient Roles and Member IDs.
-    Check a previous write: azami message write -c COMMAND </dev/null
-    PowerShell: @() | azami message write -c COMMAND
+    Check a previous write using its original source Team and Command ID.
+    POSIX: azami message write --team=TEAM -c COMMAND </dev/null
+    PowerShell: @() | azami message write --team=TEAM -c COMMAND
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
     Only coordinators can reply across Teams. Use the source Team ID shown on the left as the destination:
@@ -886,7 +884,7 @@ cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
     To send the body, omit --command-id.
         azami message write DESTINATION --team=TEAM < message.txt
-    To look up the earlier write, use its original Team and Command ID.
+    To look up the earlier write from a POSIX shell, use its original Team and Command ID.
         azami message write --team=TEAM --command-id=COMMAND </dev/null
     In Windows PowerShell, use an empty pipeline.
         @() | azami message write --team=TEAM --command-id=COMMAND
@@ -1400,7 +1398,7 @@ cli-window-loss-notice = Window loss notice: { $state ->
 cli-window-loss-pending-work = Member { $member }, open Tasks: { $count } ({ $tasks })
 
 cli-service-coordinator-recovery-recorded = Coordinator restored.
-cli-error-coordinator-recovery-ineligible = The old session has not been confirmed ended, or this window is ineligible.
+cli-error-coordinator-recovery-ineligible = The old session has not been confirmed ended, or this window is ineligible. To restore the same conversation, retry after the old window is gone and only this window reports it.
 cli-error-coordinator-recovery-changed = The placement or observation changed. Check the coordinator and window and try again.
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.
 

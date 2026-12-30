@@ -70,7 +70,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     ServerPhase,
-    observations::ObservationProjection,
+    observations::{ObservationProjection, WindowLossSeatRead},
     worker_access::{
         MemberBinding, MemberCredentials, PendingMemberCredential, PreparationRejection,
     },
@@ -136,8 +136,14 @@ impl MemberSeatSnapshot {
 }
 
 #[cfg(test)]
-type WindowNoticeWriteGate =
+type WindowNoticeGate =
     tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<()>)>;
+
+#[cfg(test)]
+type WindowNoticeReadPause = tokio::sync::oneshot::Sender<(
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+)>;
 
 /// Handles the authenticated Worker protocol and its durable enrollment boundary.
 pub(crate) struct WorkerTransport {
@@ -160,7 +166,11 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     window_follow_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
-    before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
+    before_window_notice_write: Mutex<Option<WindowNoticeGate>>,
+    #[cfg(test)]
+    before_window_notice_read: Mutex<Option<WindowNoticeGate>>,
+    #[cfg(test)]
+    after_window_notice_read: Mutex<Option<WindowNoticeReadPause>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
@@ -214,6 +224,10 @@ impl WorkerTransport {
             window_follow_reads: Default::default(),
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
+            #[cfg(test)]
+            before_window_notice_read: Mutex::default(),
+            #[cfg(test)]
+            after_window_notice_read: Mutex::default(),
             direct_dispatch: Arc::default(),
             managed_launches: Mutex::default(),
             lifetimes,
@@ -437,7 +451,7 @@ impl WorkerTransport {
         origin: &str,
         node: &str,
         authority: &[u8; 32],
-    ) -> Result<Option<Vec<azami_storage::CoordinatorTeam>>, azami_storage::LedgerError> {
+    ) -> Result<Option<azami_storage::NodeRevocation>, azami_storage::LedgerError> {
         let _admission = self.admission.lock().await;
         let changed = self
             .storage
@@ -1031,35 +1045,78 @@ impl WorkerService for WorkerTransport {
         let notice_transport = ctx
             .extensions()
             .get::<Arc<WorkerTransport>>()
-            .filter(|transport| {
-                transport.window_task_notice_renderer.is_some()
-                    && self
-                        .connections
-                        .with_active_projection(&node, |current, projection| {
-                            current == generation && projection.has_pending_native_loss()
-                        })
-                        == Some(true)
+            .filter(|transport| transport.window_task_notice_renderer.is_some())
+            .and_then(|transport| {
+                let (sequence, revision) = self
+                    .connections
+                    .with_active_projection(&node, |current, projection| {
+                        if current == generation {
+                            let sequence = projection.native_loss_retry_sequence()?;
+                            Some((sequence, projection.window_loss_revision()))
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten()?;
+                Some((transport, sequence, revision))
             });
-        if let Some(transport) = notice_transport {
-            match self.storage.seated_window_ids(&node).await {
-                Ok(seated) => {
-                    if let Some((sequence, windows)) =
-                        self.connections
-                            .retry_native_window_losses(&node, &generation, &seated)
-                    {
-                        let (transport, node, generation) =
-                            (Arc::clone(transport), node.clone(), generation.clone());
-                        tokio::spawn(async move {
+        drop(admission);
+        if let Some((transport, sequence, revision)) = notice_transport {
+            let (transport, node, generation) =
+                (Arc::clone(transport), node.clone(), generation.clone());
+            tokio::spawn(async move {
+                #[cfg(test)]
+                {
+                    let pause = transport.before_window_notice_read.lock().unwrap().clone();
+                    if let Some(pause) = pause {
+                        let (release, wait) = tokio::sync::oneshot::channel();
+                        if pause.send((node.clone(), release)).is_ok() {
+                            let _ = wait.await;
+                        }
+                    }
+                }
+                match transport.storage.seated_window_ids(&node).await {
+                    Ok(seated) => {
+                        #[cfg(test)]
+                        let finished = {
+                            let pause = transport.after_window_notice_read.lock().unwrap().take();
+                            if let Some(pause) = pause {
+                                let (release, wait) = tokio::sync::oneshot::channel();
+                                let (finished, completed) = tokio::sync::oneshot::channel();
+                                if pause.send((release, completed)).is_ok() {
+                                    let _ = wait.await;
+                                }
+                                Some(finished)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((sequence, windows)) =
+                            transport.connections.retry_native_window_losses(
+                                &node,
+                                &generation,
+                                sequence,
+                                WindowLossSeatRead::Read {
+                                    revision,
+                                    windows: &seated,
+                                },
+                            )
+                        {
                             transport
                                 .notice_lost_windows(&node, &generation, sequence, windows)
                                 .await;
-                        });
+                        }
+                        #[cfg(test)]
+                        if let Some(finished) = finished {
+                            let _ = finished.send(());
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not retry seated window loss checks")
                     }
                 }
-                Err(error) => tracing::warn!(%error, "Could not retry seated window loss checks"),
-            }
+            });
         }
-        drop(admission);
         // A ReportObservations RPC can be dropped after publishing the view
         // but before its seat writes finish. Check the current view even when
         // the next observation is identical.
@@ -1359,34 +1416,33 @@ impl WorkerService for WorkerTransport {
             .then(|| ctx.extensions().get::<Arc<WorkerTransport>>())
             .flatten()
             .filter(|transport| transport.window_task_notice_renderer.is_some());
-        let read_seats = notice_transport.is_some()
-            && (request.native_window_closed
-                || snapshot.is_some_and(|snapshot| {
-                    self.connections
-                        .with_active_projection(&node, |current, projection| {
-                            current == generation
-                                && projection.snapshot_may_lose_window(
+        let seat_revision = notice_transport.and_then(|_| {
+            self.connections
+                .with_active_projection(&node, |current, projection| {
+                    (current == generation
+                        && (request.native_window_closed
+                            || snapshot.is_some_and(|snapshot| {
+                                projection.snapshot_may_lose_window(
                                     snapshot
                                         .panes
                                         .iter()
                                         .filter_map(|pane| pane.window_id.as_deref()),
                                 )
-                        })
-                        == Some(true)
-                }));
-        let seated = if read_seats {
+                            })))
+                    .then(|| projection.window_loss_revision())
+                })
+                .flatten()
+        });
+        let seated = if let Some(revision) = seat_revision {
             match self.storage.seated_window_ids(&node).await {
-                Ok(seated) => Some(seated),
+                Ok(seated) => Some((revision, seated)),
                 Err(error) => {
                     tracing::warn!(%error, "Could not read seated windows for a loss notice");
                     None
                 }
             }
         } else {
-            // A complete unchanged layout establishes or refreshes the baseline.
-            snapshot
-                .filter(|_| notice_transport.is_some())
-                .map(|_| Default::default())
+            None
         };
         let _observations = self.connections.create_observations.write().await;
         let gate = self.connections.authorization_gate(&node);
@@ -1403,7 +1459,14 @@ impl WorkerService for WorkerTransport {
                 &node,
                 &generation,
                 sequence,
-                seated.as_ref(),
+                match &seated {
+                    Some((revision, windows)) => WindowLossSeatRead::Read {
+                        revision: *revision,
+                        windows,
+                    },
+                    None if seat_revision.is_some() => WindowLossSeatRead::Unavailable,
+                    None => WindowLossSeatRead::Skipped,
+                },
             ),
             _ => None,
         });

@@ -113,11 +113,12 @@ assembly binary wires the product libraries together.
 Calls from client surfaces flow through the shared client to the central
 API. Client surfaces and the Worker cannot reach the server's application
 or storage crates, even through intermediate packages. The CLI and Worker
-may depend on `packages/config` to resolve their settings. The Worker may
-also depend on `packages/agent-runtime` for runtime definitions and on
-`packages/message` for handoff contracts. The Worker uses the public plugin
-API. The bundled Herdr provider uses that API and has a development
-dependency on `azami-e2e` for its end-to-end scenarios. The harness has no
+may depend on `packages/config` to resolve their settings. The CLI may depend
+on `packages/message` for reply guidance. The Worker may depend on
+`packages/agent-runtime` for runtime definitions and on `packages/message`
+for handoff contracts. The Worker uses the public plugin API. The bundled
+Herdr provider uses that API and has a development dependency on `azami-e2e`
+for its end-to-end scenarios. The harness has no
 workspace dependencies. The server calls application use cases
 and storage through their declared boundaries. The workspace check
 rejects every dependency path from the API server to `packages/i18n`.

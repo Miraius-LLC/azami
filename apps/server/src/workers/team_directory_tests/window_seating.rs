@@ -903,10 +903,25 @@ async fn sqlite_window_seating_rejects_a_reused_pane() {
 }
 
 #[tokio::test]
-async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_ended() {
+async fn sqlite_explicit_rebind_requires_fresh_evidence_that_the_source_conversation_ended() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_explicit_rebind_source(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_explicit_rebind_requires_fresh_evidence_that_the_source_conversation_ended() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_explicit_rebind_source(database.url()).await;
+}
+
+async fn exercise_explicit_rebind_source(url: &str) {
     use azami_protocol::azami::v1::RebindMember;
 
-    Fixture::sqlite(async |fixture| {
+    let exercise = async |fixture: &mut Fixture| {
         let transport = &fixture.transport;
         let connections = &transport.connections;
         connections.connect(
@@ -950,7 +965,7 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
                     start: RunStart {
                         definition: FormationDefinition::from_toml(
                             "version=1\nid='held-source'\ncoordinator='lead'\n\
-                             [[roles]]\nid='lead'\n[[roles]]\nid='reader'\n",
+                         [[roles]]\nid='lead'\n[[roles]]\nid='reader'\n",
                         )
                         .unwrap(),
                         definition_digest: "fixture".into(),
@@ -981,7 +996,7 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
             .into(),
             ..Default::default()
         };
-        let observe = |sequence, session, continuity_only| {
+        let observe = |sequence, address, session, continuity_only, destination| {
             connections
                 .report_observations(
                     "node",
@@ -992,8 +1007,8 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
                             ObservationSnapshot {
                                 panes: vec![
                                     pane(coordinator, caller, false),
-                                    pane(source, session, continuity_only),
-                                    pane(target, replacement, false),
+                                    pane(address, session, continuity_only),
+                                    pane(destination, replacement, false),
                                 ],
                                 ..Default::default()
                             },
@@ -1003,7 +1018,7 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
                 )
                 .unwrap();
         };
-        let rebind = async |command: &str| {
+        let rebind = async |command: &str, target: &str| {
             write_for_window(
                 fixture,
                 &run,
@@ -1022,11 +1037,11 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
             )
             .await
         };
-        observe(1, original, false);
-        observe(2, later, false);
+        observe(1, source, original, false, target);
+        observe(2, source, later, false, target);
         // The original conversation can reopen while Herdr cannot read this window.
-        observe(3, later, true);
-        let refused = rebind("while-held").await;
+        observe(3, source, later, true, target);
+        let refused = rebind("while-held", target).await;
         let status = refused.status();
         let reason = refused.text().await.unwrap();
         assert!(
@@ -1037,16 +1052,266 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
         let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
         assert_eq!(placements[member].1, source);
 
-        observe(4, later, false);
-        rebind("after-fresh-observation")
+        observe(4, "source-new-address", original, false, target);
+        let refused = rebind("live-conversation-at-another-address", target).await;
+        let status = refused.status();
+        let body = refused.text().await.unwrap();
+        let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert!(
+            status.is_client_error() && placements[member].1 == source,
+            "rebind returned {status}, persisted pane {}: {body}",
+            placements[member].1,
+        );
+        assert!(body.contains("target_session_ineligible"), "{body}");
+
+        observe(5, source, later, false, target);
+        rebind("after-fresh-observation", target)
             .await
             .error_for_status()
             .unwrap();
         let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
         assert_eq!(placements[member].1, target);
         assert_eq!(placements[member].2.as_deref(), Some("destination-window"));
-    })
+
+        // The same conversation can still recover its seat at a new address.
+        let recovered = "destination-new-address";
+        observe(6, source, later, false, recovered);
+        rebind("same-conversation-address-recovery", recovered)
+            .await
+            .error_for_status()
+            .unwrap();
+        let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert_eq!(placements[member].1, recovered);
+    };
+    Fixture::with_database(url).await.run(exercise).await;
+}
+
+#[tokio::test]
+async fn sqlite_enrolled_coordinator_recovers_the_same_conversation_at_a_new_address() {
+    Fixture::sqlite(exercise_enrolled_coordinator_address_recovery).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_enrolled_coordinator_recovers_the_same_conversation_at_a_new_address() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(exercise_enrolled_coordinator_address_recovery)
+        .await;
+}
+
+async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture) {
+    use azami_protocol::azami::v1::{MoveCoordinatorRequest, report_observations_request::Report};
+
+    let team = "run:coordinator-address";
+    let old_window = "old-window";
+    let destination = "new-pane";
+    let original = r#"["herdr:claude","claude","original"]"#;
+    let other = r#"["herdr:claude","claude","replacement"]"#;
+    fixture
+        .seed_team(team, "operator", original, "node", Some(old_window), None)
+        .await;
+    let pane = |id: &str, window: &str, session: &str| ObservedPane {
+        pane_id: id.into(),
+        window_id: Some(window.into()),
+        session: ObservedSession {
+            session_id: session.into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let report = async |sequence, report| {
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    };
+    let observe = |sequence, panes| {
+        report(
+            sequence,
+            Report::Snapshot(Box::new(ObservationSnapshot {
+                panes,
+                ..Default::default()
+            })),
+        )
+    };
+    let recover = async |command: &str, session: &str| {
+        fixture
+            .rpc("WorkerService/MoveCoordinator", "directory-worker")
+            .body(
+                encode_proto(&MoveCoordinatorRequest {
+                    team_id: team.into(),
+                    member_id: "leader".into(),
+                    pane_id: destination.into(),
+                    session_id: session.into(),
+                    command_id: command.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let refuse = async |command: &str, session: &str| {
+        let response = recover(command, session).await;
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert!(
+            status.is_client_error() && body.contains("target_session_ineligible"),
+            "{command} returned {status}: {body}"
+        );
+        let seats = fixture
+            .transport
+            .storage
+            .direct_seats_for_team(&RunId(team.into()))
+            .await
+            .unwrap();
+        assert_eq!(seats["leader"].1, team);
+    };
+    let recovered_pane = pane(destination, "new-window", original);
+    let second_pane = pane("second-pane", "second-window", original);
+    observe(1, vec![pane(team, old_window, original)]).await;
+    for (index, (command, session, panes)) in [
+        (
+            "other-conversation",
+            other,
+            vec![second_pane.clone(), pane(destination, "new-window", other)],
+        ),
+        (
+            "duplicate-conversation",
+            original,
+            vec![second_pane, recovered_pane.clone()],
+        ),
+        (
+            "old-pane-still-observed",
+            original,
+            vec![pane(team, "changed-window", other), recovered_pane.clone()],
+        ),
+        (
+            "old-window-still-observed",
+            original,
+            vec![
+                pane("different-pane", old_window, other),
+                recovered_pane.clone(),
+            ],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        observe(u64::try_from(index).unwrap() + 2, panes).await;
+        refuse(command, session).await;
+    }
+
+    observe(6, vec![recovered_pane.clone()]).await;
+    report(
+        7,
+        Report::ContinuityLost(Box::new(ObservationContinuityLost {
+            reason: ObservationContinuityReason::Gap.into(),
+            ..Default::default()
+        })),
+    )
     .await;
+    refuse("stale-observations", original).await;
+
+    observe(8, vec![recovered_pane]).await;
+    let response = recover("same-conversation", original).await;
+    let status = response.status();
+    assert!(
+        status.is_success(),
+        "unique same-conversation recovery returned {status}: {}",
+        response.text().await.unwrap()
+    );
+    let seats = fixture
+        .transport
+        .storage
+        .direct_seats_for_team(&RunId(team.into()))
+        .await
+        .unwrap();
+    assert_eq!(seats["leader"].1, destination);
+    assert_eq!(seats["leader"].2.as_deref(), Some("new-window"));
+}
+
+#[tokio::test]
+async fn member_status_does_not_treat_retained_activity_as_current() {
+    let connections = WorkerConnections::new(Duration::from_secs(30));
+    connections.connect(
+        "node",
+        "retained",
+        WorkerResources::default(),
+        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+    );
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "claude-thread".into(),
+        window_id: Some("window".into()),
+    };
+    let pane = |continuity_only, activity: &str| ObservedPane {
+        pane_id: binding.pane_id.clone(),
+        window_id: binding.window_id.clone(),
+        session: ObservedSession {
+            session_id: binding.session_id.clone(),
+            activity: Some(activity.into()),
+            continuity_only,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let observe = |sequence, report| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "retained".into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        connections.member_observation(Some(&binding), false)
+    };
+    let fresh = observe(
+        1,
+        Observation::Snapshot(Box::new(ObservationSnapshot {
+            panes: vec![pane(false, "idle")],
+            ..Default::default()
+        })),
+    );
+    assert_eq!(fresh.continuity, "current");
+    assert_eq!(fresh.activity.as_deref(), Some("idle"));
+
+    let retained = observe(2, Observation::PaneUpdated(Box::new(pane(true, "idle"))));
+    assert_eq!(
+        retained.continuity, "stale",
+        "retained activity: {:?}, received age: {:?}",
+        retained.activity, retained.age_ms,
+    );
+    assert!(retained.activity.is_none());
+
+    let recovered = observe(
+        3,
+        Observation::PaneUpdated(Box::new(pane(false, "working"))),
+    );
+    assert_eq!(recovered.continuity, "current");
+    assert_eq!(recovered.activity.as_deref(), Some("working"));
 }
 
 #[tokio::test]
@@ -3761,32 +4026,49 @@ async fn team_start_records_a_verified_window_without_a_delivery_subscription() 
 
 #[tokio::test]
 async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
-    sqlite_worker_replacement_and_window_loss(false).await;
+    sqlite_worker_replacement_and_window_loss(None).await;
 }
 
 #[tokio::test]
 async fn native_window_loss_retries_on_heartbeat() {
-    sqlite_worker_replacement_and_window_loss(true).await;
+    sqlite_worker_replacement_and_window_loss(Some(LossDuringRetry::NewClose)).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_native_window_loss_retries_on_heartbeat() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    check_worker_replacement_and_window_loss(database.url(), true).await;
+    check_worker_replacement_and_window_loss(database.url(), Some(LossDuringRetry::NewClose)).await;
 }
 
-async fn sqlite_worker_replacement_and_window_loss(heartbeat_only: bool) {
+#[tokio::test]
+async fn native_window_loss_survives_an_unchanged_snapshot_without_a_seat_read() {
+    sqlite_worker_replacement_and_window_loss(Some(LossDuringRetry::SkippedSeatRead)).await;
+}
+
+#[tokio::test]
+async fn native_window_loss_survives_a_write_failure_after_a_heartbeat_seat_read() {
+    sqlite_worker_replacement_and_window_loss(Some(LossDuringRetry::WriteCompleted)).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LossDuringRetry {
+    NewClose,
+    SkippedSeatRead,
+    WriteCompleted,
+}
+
+async fn sqlite_worker_replacement_and_window_loss(race: Option<LossDuringRetry>) {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    check_worker_replacement_and_window_loss(sqlite_fixture.url(), heartbeat_only).await;
+    check_worker_replacement_and_window_loss(sqlite_fixture.url(), race).await;
     sqlite_fixture
         .close()
         .expect("remove the closed SQLite fixture");
 }
 
-async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: bool) {
+async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDuringRetry>) {
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::DeliveryAction;
@@ -3854,6 +4136,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: boo
                 ..Default::default()
             });
         }
+        formation.push_str("[[roles]]\nid = 'late'\n");
         let (_, lead, binding) = seats[0].placement().unwrap();
         let principal = RunPrincipal::Member {
             run: run.clone(),
@@ -4144,19 +4427,57 @@ async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: boo
             1,
             "route loss does not confirm a terminal close"
         );
+        if race == Some(LossDuringRetry::SkippedSeatRead) {
+            let (pause, mut writes) = tokio::sync::mpsc::unbounded_channel();
+            *fixture.transport.before_window_notice_write.lock().unwrap() = Some(pause);
+            report_observation("replacement", 422, removed(), true).await;
+            let (window, release) = tokio::time::timeout(Duration::from_secs(5), writes.recv())
+                .await
+                .expect("native notice must reserve its window and reach the writer")
+                .unwrap();
+            assert_eq!(window, native);
+            panes.retain(|pane| pane.pane_id != native);
+            assert_eq!(
+                fixture
+                    .transport
+                    .connections
+                    .with_active_projection("node", |_, projection| {
+                        projection.snapshot_may_lose_window(
+                            panes.iter().filter_map(|pane| pane.window_id.as_deref()),
+                        )
+                    }),
+                Some(false),
+                "the unchanged snapshot must skip the seat read",
+            );
+            observe("replacement", 423, snapshot(panes)).await;
+            assert_eq!(pending().await.len(), 1);
+            *fixture.transport.before_window_notice_write.lock().unwrap() = None;
+            release.send(()).unwrap();
+            let native_offer = tokio::time::timeout(
+                Duration::from_secs(5),
+                futures_util::StreamExt::next(&mut replacement),
+            )
+            .await
+            .expect("the unchanged snapshot must preserve the in-flight native notice")
+            .unwrap()
+            .unwrap();
+            assert_eq!(native_offer.member_id, "lead");
+            assert!(native_offer.message.body.contains("task:loss-work-2"));
+            assert_eq!(pending().await.len(), 2, "one notice per lost window");
+            return;
+        }
         let storage = &fixture.transport.storage;
         azami_storage::test_fixtures::hide_fixture_seated_windows(storage, true).await;
         report_observation("replacement", 422, removed(), true).await;
         azami_storage::test_fixtures::hide_fixture_seated_windows(storage, false).await;
         assert_eq!(pending().await.len(), 1, "only the Herdr notice exists");
         panes.retain(|pane| pane.pane_id != native);
-        let heartbeat = async || {
-            use azami_protocol::azami::v1::WorkerHeartbeatRequest;
+        let heartbeat = async |bearer: &str, generation: &str| {
             fixture
-                .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                .rpc("WorkerService/WorkerHeartbeat", bearer)
                 .body(
                     encode_proto(&WorkerHeartbeatRequest {
-                        connection_generation: "replacement".into(),
+                        connection_generation: generation.into(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -4167,8 +4488,199 @@ async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: boo
                 .error_for_status()
                 .unwrap();
         };
-        if heartbeat_only {
-            heartbeat().await;
+        if let Some(race) = race {
+            azami_storage::test_fixtures::seed_enrolled_worker(
+                storage,
+                "other-node",
+                &fixture.origin,
+                &digest("other-worker"),
+            )
+            .await
+            .unwrap();
+            fixture.transport.connections.connect(
+                "other-node",
+                "other-generation",
+                WorkerResources::default(),
+                Default::default(),
+            );
+            let late = "tty:boot:8802:a:45";
+            let connections = &fixture.transport.connections;
+            let register_late_close = async || {
+                observe(
+                    "replacement",
+                    423,
+                    report_observations_request::Report::PaneUpdated(Box::new(ObservedPane {
+                        pane_id: late.into(),
+                        window_id: Some(late.into()),
+                        target_kind: azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
+                            .into(),
+                        session: Some(ObservedSession {
+                            session_id: "late-session".into(),
+                            ..Default::default()
+                        })
+                        .into(),
+                        ..Default::default()
+                    })),
+                )
+                .await;
+                connections
+                    .report_observations(
+                        "node",
+                        ReportObservationsRequest {
+                            connection_generation: "replacement".into(),
+                            sequence: 424,
+                            report: Some(report_observations_request::Report::PaneRemovedId(
+                                late.into(),
+                            )),
+                            native_window_closed: true,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            };
+            let seat_late = async || {
+                let changes = [SeatingChange::Add {
+                    role: RoleId("late".into()),
+                    member: MemberId("late".into()),
+                    binding: SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: late.into(),
+                        window_id: Some(late.into()),
+                        session_id: "late-session".into(),
+                    },
+                }];
+                let revision = storage
+                    .with_run_history(&run, |run, _| run.seating_revision(&changes))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                lifecycle
+                    .apply_seating_plan(
+                        &SeatingCommand {
+                            run: &run,
+                            command_id: "seat-after-retry-read",
+                            occurred_at: 40,
+                            actor: &actor,
+                        },
+                        &revision,
+                        &changes,
+                        |_| true,
+                    )
+                    .await
+                    .unwrap();
+                lifecycle
+                    .create_task(
+                        &RunCommand {
+                            run: &run,
+                            command_id: "loss-late",
+                            occurred_at: 41,
+                        },
+                        &principal,
+                        Task {
+                            id: TaskId("task:loss-late".into()),
+                            member: MemberId("late".into()),
+                            summary: "Continue the assigned work".into(),
+                            touching: Vec::new(),
+                            acceptance: vec!["Report the result".into()],
+                        },
+                    )
+                    .await
+                    .unwrap();
+            };
+            let reserve_late_notice = async || {
+                register_late_close().await;
+                let revision = connections
+                    .with_active_projection("node", |_, projection| {
+                        projection.window_loss_revision()
+                    })
+                    .unwrap();
+                let seated = storage.seated_window_ids("node").await.unwrap();
+                let windows = connections
+                    .reconcile_window_report(
+                        "node",
+                        "replacement",
+                        424,
+                        WindowLossSeatRead::Read {
+                            revision,
+                            windows: &seated,
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(windows, [late]);
+                windows
+            };
+            // Leave the close reserved while the Heartbeat reads. Its writer
+            // will fail and return it without advancing the observation.
+            let in_flight = if race == LossDuringRetry::WriteCompleted {
+                seat_late().await;
+                Some(reserve_late_notice().await)
+            } else {
+                None
+            };
+            let (pause, mut reads) = tokio::sync::mpsc::unbounded_channel();
+            *fixture.transport.before_window_notice_read.lock().unwrap() = Some(pause);
+            let (pause, stale_read) = tokio::sync::oneshot::channel();
+            *fixture.transport.after_window_notice_read.lock().unwrap() = Some(pause);
+            let heartbeat_returned = tokio::sync::Notify::new();
+            tokio::join!(
+                async {
+                    heartbeat("directory-worker", "replacement").await;
+                    heartbeat_returned.notify_one();
+                },
+                async {
+                    let (node, release) =
+                        tokio::time::timeout(Duration::from_secs(5), reads.recv())
+                            .await
+                            .expect("the native loss retry must reach the seat read")
+                            .unwrap();
+                    assert_eq!(node, "node");
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        heartbeat("other-worker", "other-generation"),
+                    )
+                    .await
+                    .expect("another Node's heartbeat must pass while the seat read is paused");
+                    tokio::time::timeout(Duration::from_secs(2), heartbeat_returned.notified())
+                        .await
+                        .expect("the original heartbeat must reply while the seat read is paused");
+                    assert_eq!(
+                        pending().await.len(),
+                        1,
+                        "the native notice is still pending"
+                    );
+                    *fixture.transport.before_window_notice_read.lock().unwrap() = None;
+                    release.send(()).unwrap();
+                },
+            );
+            let (release, completed) = tokio::time::timeout(Duration::from_secs(5), stale_read)
+                .await
+                .expect("the native loss retry must finish its seat read")
+                .unwrap();
+            let windows = if let Some(in_flight) = in_flight {
+                in_flight
+            } else {
+                seat_late().await;
+                reserve_late_notice().await
+            };
+            // Complete a failing write before the old heartbeat uses its seat snapshot.
+            azami_storage::test_fixtures::hide_fixture_seated_windows(storage, true).await;
+            fixture
+                .transport
+                .notice_lost_windows("node", "replacement", 424, windows)
+                .await;
+            azami_storage::test_fixtures::hide_fixture_seated_windows(storage, false).await;
+            assert_eq!(pending().await.len(), 1, "the late close write failed");
+            release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), completed)
+                .await
+                .expect("the stale retry must finish")
+                .unwrap();
+            assert_eq!(
+                pending().await.len(),
+                1,
+                "the stale seat read must leave the newly returned retry for a fresh read"
+            );
+            heartbeat("directory-worker", "replacement").await;
         } else {
             observe("replacement", 423, snapshot(panes.clone())).await;
         }
@@ -4182,9 +4694,23 @@ async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: boo
         .unwrap();
         assert_ne!(native_offer.delivery_id, offer.delivery_id);
         assert_eq!(native_offer.member_id, "lead");
-        if heartbeat_only {
-            heartbeat().await;
-            assert_eq!(pending().await.len(), 2, "one notice per lost window");
+        if race.is_some() {
+            let late_offer = tokio::time::timeout(
+                Duration::from_secs(5),
+                futures_util::StreamExt::next(&mut replacement),
+            )
+            .await
+            .expect("the late native close must survive the stale seat read")
+            .unwrap()
+            .unwrap();
+            assert_ne!(late_offer.delivery_id, native_offer.delivery_id);
+            assert_eq!(late_offer.member_id, "lead");
+            let bodies = [&native_offer.message.body, &late_offer.message.body];
+            for task in ["task:loss-work-2", "task:loss-late"] {
+                assert_eq!(bodies.iter().filter(|body| body.contains(task)).count(), 1);
+            }
+            heartbeat("directory-worker", "replacement").await;
+            assert_eq!(pending().await.len(), 3, "one notice per lost window");
             return;
         }
         let author = RunPrincipal::Member {
@@ -4479,7 +5005,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
         .unwrap();
     assert!(transport.storage.record_window_task_notices(
         "node", "lost-window", std::future::ready(Some(())), render,
-    ).await.unwrap().is_empty());
+    ).await.unwrap().recipients.is_empty());
     let pending = lifecycle
         .read_status(&operator, &run)
         .await
@@ -7196,4 +7722,192 @@ async fn enrolled_create_reports_pending_proof_for_the_listed_caller() {
         .await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn sqlite_move_lookup_accepts_the_moves_fenced_offer_deferral() {
+    Fixture::sqlite(exercise_move_lookup_with_fenced_offer).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_move_lookup_accepts_the_moves_fenced_offer_deferral() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(exercise_move_lookup_with_fenced_offer)
+        .await;
+}
+
+async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
+    use azami_formation::{DeliveryDeferralReason, DeliveryRecoveryProof, RunEvent, Task, TaskId};
+    use azami_protocol::azami::v1::{MemberRebindResult, MoveCoordinatorRequest};
+
+    let team = RunId("run:fenced-move".into());
+    let member = MemberId("leader".into());
+    let source = SeatBinding {
+        node_id: "node".into(),
+        pane_id: team.0.clone(),
+        session_id: "old-conversation".into(),
+        window_id: None,
+    };
+    fixture
+        .seed_at_session(&team.0, "operator", &source.session_id)
+        .await;
+    let task = TaskId("task:fenced-move".into());
+    let predecessor = DeliveryId("delivery:create-fenced-move-task".into());
+    let assigned = fixture
+        .transport
+        .storage
+        .append_task_fenced_delivery(
+            &azami_storage::NewLedgerEvent {
+                event_id: "create-fenced-move-task".into(),
+                command_id: Some("create-fenced-move-task".into()),
+                occurred_at: 2,
+                source_at: None,
+                actor: azami_storage::LedgerActor {
+                    member: Some(member.clone()),
+                    role: Some(RoleId("lead".into())),
+                    session_id: Some(source.session_id.clone()),
+                    ..Default::default()
+                },
+                node_id: None,
+                causation_id: None,
+                event: RunEvent {
+                    run: team.clone(),
+                    transition: RunTransition::IssueTask {
+                        by: member.clone(),
+                        task: Task {
+                            id: task.clone(),
+                            member: member.clone(),
+                            summary: "Retain this Task through the Move".into(),
+                            touching: vec![],
+                            acceptance: vec![],
+                        },
+                    },
+                },
+            },
+            &source,
+            |_, _| Ok(("generation".into(), true)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        assigned.projection.delivery_recovery_proof(&predecessor),
+        Some(DeliveryRecoveryProof::BeforeAdmission)
+    );
+    assert_eq!(
+        assigned.projection.delivery_deferral_reason(&predecessor),
+        None
+    );
+
+    fixture
+        .transport
+        .connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: "generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "replacement-pane".into(),
+                            window_id: Some("replacement-window".into()),
+                            session: ObservedSession {
+                                session_id: "replacement-conversation".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let move_seat = async |lookup| {
+        fixture
+            .rpc("WorkerService/MoveCoordinator", "directory-worker")
+            .body(
+                encode_proto(&MoveCoordinatorRequest {
+                    team_id: team.0.clone(),
+                    member_id: member.0.clone(),
+                    pane_id: "replacement-pane".into(),
+                    session_id: "replacement-conversation".into(),
+                    command_id: "move-with-unadmitted-fence".into(),
+                    lookup,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let original = move_seat(false).await;
+    let status = original.status();
+    let body = original.bytes().await.unwrap();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::OK,
+        "the original Move must succeed: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let moved: MemberRebindResult = decode_proto(&body).unwrap();
+    assert_eq!(moved.restored.pane_id, "replacement-pane");
+    let [registered] = moved.registered_deliveries.as_slice() else {
+        panic!("the original Move must continue the fenced Task once");
+    };
+    assert_eq!(registered.task_id, task.0);
+    let rows = fixture
+        .transport
+        .storage
+        .read_run_events(&team)
+        .await
+        .unwrap();
+    let move_rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row.entry.command_id.as_deref() == Some("move-with-unadmitted-fence"))
+        .map(|row| &row.entry.event.transition)
+        .collect();
+    assert!(matches!(
+        move_rows.as_slice(),
+        [
+            RunTransition::MemberRebound { .. },
+            RunTransition::DeferDelivery {
+                delivery,
+                reason: DeliveryDeferralReason::BindingChanged,
+                ..
+            },
+            RunTransition::RegisterReboundDelivery {
+                predecessor: rebound_from,
+                before_admission: true,
+                ..
+            }
+        ] if delivery == &predecessor && rebound_from == &predecessor
+    ));
+
+    let recovered = move_seat(true).await;
+    let status = recovered.status();
+    let body = recovered.bytes().await.unwrap();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::OK,
+        "the existing Command must return the original Move: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(decode_proto::<MemberRebindResult>(&body).unwrap(), moved);
+    assert_eq!(
+        fixture
+            .transport
+            .storage
+            .read_run_events(&team)
+            .await
+            .unwrap(),
+        rows
+    );
 }

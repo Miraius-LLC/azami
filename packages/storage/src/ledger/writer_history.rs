@@ -242,7 +242,7 @@ impl WriterHistories {
             .await
     }
 
-    /// Delivery scans reuse committed history without taking a foreground replay permit.
+    /// Reuse committed history even when a scan or directory holds no foreground permit.
     pub(super) async fn snapshot_with_optional_replay_slot(
         &self,
         transaction: &mut LedgerTransaction,

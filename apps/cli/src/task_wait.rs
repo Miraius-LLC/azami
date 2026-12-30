@@ -1,5 +1,5 @@
 //! Read-only Task report observation and invocation-local resume cursors.
-use std::{collections::BTreeMap, io::Write};
+use std::{collections::BTreeMap, fmt::Write as _, io::Write};
 
 use azami_client::{ListAssignmentReportsResponse, ReportKind};
 use clap::Args;
@@ -27,7 +27,7 @@ pub struct TaskWaitArgs {
 
 impl TaskWaitArgs {
     pub fn open_wait_command(&self, cursor: Option<&str>, json: bool) -> String {
-        self.wait_command(std::iter::empty(), cursor, json)
+        self.wait_command(std::iter::empty(), cursor, json, cfg!(windows))
     }
 
     fn wait_command<'a>(
@@ -35,6 +35,7 @@ impl TaskWaitArgs {
         targets: impl Iterator<Item = &'a str>,
         cursor: Option<&str>,
         json: bool,
+        windows: bool,
     ) -> String {
         let mut command = if json {
             "azami --json task wait"
@@ -54,7 +55,8 @@ impl TaskWaitArgs {
             command.push_str(" --progress");
         }
         if let Some(cursor) = cursor {
-            command.push_str(&format!(" --after={}", quote_command_word(cursor)));
+            command.push(' ');
+            command.push_str(&after_argument(cursor, windows));
         }
         command
     }
@@ -225,6 +227,42 @@ struct OpenCursor {
     member: String,
     progress: bool,
     sequence: i64,
+}
+
+pub(crate) fn after_argument(cursor: &str, windows: bool) -> String {
+    if !windows || cursor == "0" {
+        return format!("--after={}", quote_command_word(cursor));
+    }
+
+    // Legacy native argument passing splits spaces and strips JSON quotes.
+    let mut argument = String::from("--after=");
+    let mut in_string = false;
+    let mut chars = cursor.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                in_string = !in_string;
+                argument.push(ch);
+            }
+            '\\' if in_string => match chars.next() {
+                Some('"') => argument.push_str(r"\u0022"),
+                Some('\\') => argument.push_str(r"\u005c"),
+                escaped => {
+                    argument.push('\\');
+                    argument.extend(escaped);
+                }
+            },
+            ch if in_string && ch.is_whitespace() => {
+                write!(argument, r"\u{:04x}", u32::from(ch)).expect("writing to String succeeds");
+            }
+            ' ' | '\t' | '\r' | '\n' => {}
+            ch => argument.push(ch),
+        }
+    }
+    format!(
+        r#"({}.Replace('"', $(if ($PSNativeCommandArgumentPassing -in 'Windows','Standard') {{'"'}} else {{'\"'}})))"#,
+        crate::quote_powershell_word(&argument)
+    )
 }
 
 fn wait_body<'a>(
@@ -435,6 +473,7 @@ impl TaskWaitState {
                 .filter(|id| Some(*id) != excluded),
             cursor.as_deref(),
             false,
+            cfg!(windows),
         )
     }
 
@@ -554,14 +593,14 @@ impl TaskWaitState {
         }
         writeln!(
             output,
-            "{}: {:?}\n--after={}",
+            "{}: {:?}\n{}",
             if language == Language::Japanese {
                 "未確認"
             } else {
                 "Unconfirmed"
             },
             unconfirmed,
-            quote_command_word(&self.cursor())
+            after_argument(&self.cursor(), cfg!(windows))
         )
         .map_err(Failure::OutputFailed)
     }
@@ -619,6 +658,40 @@ mod tests {
     use azami_client::AssignmentReport;
 
     #[test]
+    fn windows_wait_continuations_keep_names_in_one_native_argument() {
+        let mut args = state(false, None).args;
+        args.actor.run = "run:example".into();
+        for (name, encoded) in [
+            ("lead", "lead"),
+            ("A B", r"A\u0020B"),
+            ("A'B", "A''B"),
+            ("A\"B", r"A\u0022B"),
+            ("A\\B", r"A\u005cB"),
+            ("A%TEMP%$x", "A%TEMP%$x"),
+            ("A \"'\\%TEMP% $x", r"A\u0020\u0022''\u005c%TEMP%\u0020$x"),
+        ] {
+            args.actor.as_member = name.into();
+            let cursor = serde_json::to_string(&args.open_cursor(&args.actor, 10)).unwrap();
+            let command = args.wait_command(std::iter::empty(), Some(&cursor), false, true);
+            let lead = "azami task wait --team='run:example' --timeout=5 ('--after=";
+            let tail = r#"'.Replace('"', $(if ($PSNativeCommandArgumentPassing -in 'Windows','Standard') {'"'} else {'\"'})))"#;
+            let json = command
+                .strip_prefix(lead)
+                .unwrap()
+                .strip_suffix(tail)
+                .unwrap();
+            assert!(
+                json.contains(&format!(r#""member":"{encoded}""#)),
+                "{command}"
+            );
+            args.after = Some(json.replace("''", "'"));
+            assert_eq!(args.open_wait_after(&args.actor).unwrap(), 10);
+            println!("{command}");
+        }
+        assert_eq!(after_argument("0", true), "--after='0'");
+    }
+
+    #[test]
     fn open_wait_outputs_results_and_timeouts_in_both_languages() {
         let mut args = state(false, None).args;
         args.tasks.clear();
@@ -665,7 +738,7 @@ mod tests {
             let report = timeout.terminal_report(language);
             assert!(report.retry_safe);
             assert_eq!(report.next_cursor, Some(cursor));
-            assert!(report.next_commands[0].contains(cursor));
+            assert!(report.next_commands[0].ends_with(&after_argument(cursor, cfg!(windows))));
             assert_eq!(
                 report.next_commands[1],
                 "azami --json task list --team='run:test'"

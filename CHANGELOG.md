@@ -17,33 +17,54 @@
 
 ### Teams and windows
 
-- The next Worker heartbeat can recover a native window-closure notice after a temporary Ledger read failure.
+- The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
+- Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
+- Recover a Member at a new window address without moving its seat away from a live conversation.
+- Skip already seated windows when choosing the only available window for a Member addition.
+- Show retained Member observations as stale while the window cannot be checked.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
   an initial observation and keep verified windows during temporary gaps.
+- From a registered Node, Team summaries and lists open faster before you take a seat, even for Teams with long histories.
 - The Herdr Picker identifies already seated windows and directs you to the Team coordinator’s window to add Members.
+- The Herdr Picker can show available windows when the Team lookup times out.
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
   window ID for an explicit move across Nodes and the original Command ID
   to look up an uncertain move. See [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+- Looking up a saved Member move also recovers the result when the move deferred a pending Task offer.
 - **Open Codex for seating on macOS and Linux.** Use
   `azami agent create codex` to open or resume a managed conversation.
   An eligible Herdr window can receive its first Task or Message. Open
   Codex directly to use a named profile. See [seating](docs/getting-started.md#open-codex-for-seating).
+- Teams still receive window-closure notices when another Team's history is
+  unreadable or its mailbox is full. A later complete observation retries
+  notices that could not fit.
 
 ### Tasks and Messages
 
 - When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
-- A Report accepted into a running Codex turn stays pending while Azami checks that turn.
+- Team status JSON includes Task start Receipts after a seat move, including Receipts recorded after the Team ends.
+- Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
+- Retry a saved Result with its original Command ID after supplying the Task ID when seat verification failed.
+- Continue Task waits from the displayed cursor in both Windows PowerShell 5.1 and PowerShell 7.
+- Keep commands shown for PowerShell intact when a name or path contains a typographic quote.
+- An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
+- After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
+- `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
+- Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
+- A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads
   show the latest item by default.
+- Quote Member IDs in PowerShell reply guidance and keep seating examples from selecting the wrong Member or using shell-specific escapes.
 - **Send a private Message to one recipient.** Address a Member or, as
   coordinator, another Team's coordinator. Use `message list` to check
   delivery and `message write -c` to look up an uncertain send.
+- Message lookup shows when delivery is waiting for the recipient's Worker to reconnect.
 - **Recover delivery without duplicating input.** Codex delivery supports
   helper agents and `/side`. Queue acceptance can remain pending during
   an active turn. A pending Message can follow a verified move when there
@@ -58,8 +79,12 @@
 
 ### Setup and operations
 
+- Report a failed Worker restart when plugin removal or saving its settings also fails.
+- Closing input at the Worker name prompt cancels setup before saving or installing anything.
 - Linux setup can install agent integrations without a systemd user manager when no managed Worker is configured.
 - Setup preserves concurrent Worker configuration changes when saving the display name.
+- Keep Node revocation confirmed when Team recovery guidance cannot be read, and show where to check again.
+
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` now checks the Ledger URL, PostgreSQL CA file,
   and enrollment socket path without opening the Ledger.
@@ -78,6 +103,7 @@
   Suggested commands use PowerShell syntax. Windows x64 builds ship as a
   [release ZIP](docs/release.md#release-assets).
 - Update the D-Bus dependencies used by the Linux credential store.
+- Node revocation succeeds even when its Team recovery guidance cannot be read.
 
 ## 2026-12
 

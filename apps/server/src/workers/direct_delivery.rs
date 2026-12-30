@@ -143,14 +143,15 @@ impl WorkerTransport {
                 .storage
                 .record_window_task_notices(node, window, confirm(), render)
                 .await;
-            finish(result.is_err());
             match result {
-                Ok(recipients) => {
-                    for recipient in recipients {
+                Ok(batch) => {
+                    finish(batch.retry_needed);
+                    for recipient in batch.recipients {
                         self.push_direct_to(&recipient).await;
                     }
                 }
                 Err(error) => {
+                    finish(true);
                     tracing::warn!(%error, "Could not record a window loss notice");
                 }
             }
