@@ -300,20 +300,21 @@ fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<HistoryTail> {
         None => 0,
     };
     let offset = after.max(info.len().saturating_sub(LIMIT));
-    let mut previous = [b'\n'];
+    let mut previous = *b"\n";
     if offset != 0 {
         file.seek(SeekFrom::Start(offset - 1)).ok()?;
         file.read_exact(&mut previous).ok()?;
     }
     let mut bytes = Vec::new();
     file.take(LIMIT).read_to_end(&mut bytes).ok()?;
+    let at_line_boundary = previous[0] == b'\n';
     let complete = cursor.is_some()
         && offset == after
-        && previous == [b'\n']
+        && at_line_boundary
         && bytes.len() as u64 == info.len() - offset
         && bytes.last().is_none_or(|byte| *byte == b'\n');
     let mut lines = bytes.as_slice();
-    if previous != [b'\n'] {
+    if !at_line_boundary {
         lines = &lines[lines.iter().position(|byte| *byte == b'\n')? + 1..];
     }
     if !lines.is_empty() {
