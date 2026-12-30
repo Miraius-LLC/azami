@@ -178,6 +178,7 @@ struct Choice {
 impl Choice {
     fn pending(&self) -> Pane {
         let mut observation = self.observation.clone();
+        observation.alternate_target_id = None;
         observation.session = None;
         Pane {
             observation,
@@ -451,10 +452,30 @@ impl Windows {
             canonical, hidden, ..
         } = &mut *choices;
         for (terminal, choice) in canonical {
+            let address = &choice.observation;
+            if let Some(held) = current.get_mut(&address.target)
+                && held.continuity_only
+                && held.observation.window_id != address.window_id
+            {
+                // An incomplete read cannot transfer the pinned pane to a different window.
+                *held = choice.pending();
+                hidden.insert(address.target.clone());
+            }
+            if let Some(alternate) = address
+                .alternate_target_id
+                .as_ref()
+                .map(|id| TargetId(id.clone()))
+                && current
+                    .get(&alternate)
+                    .is_some_and(|pane| pane.continuity_only)
+            {
+                // The last verified counterpart does not become a separate window in a gap.
+                current.remove(&alternate);
+                hidden.insert(alternate);
+            }
             if native.contains_key(terminal) {
                 continue;
             }
-            let address = &choice.observation;
             if let Some(other) = choice
                 .process
                 .and_then(|process| counterparts.get(&process).copied().flatten())
@@ -473,9 +494,13 @@ impl Windows {
                 }
                 current.remove(&other.observation.target);
                 hidden.insert(other.observation.target.clone());
+                if address.target == *terminal {
+                    choice.observation.alternate_target_id =
+                        Some(other.observation.target.0.clone());
+                }
             }
             current
-                .entry(address.target.clone())
+                .entry(choice.observation.target.clone())
                 .or_insert_with(|| choice.pending());
         }
         for (target, local) in native {
@@ -629,6 +654,7 @@ impl Windows {
                     window_store_error(error);
                 }
                 choice.process = local.process;
+                choice.observation.alternate_target_id = None;
             }
             // Refresh conversation evidence at the adopted address. A restarted
             // adapter can confirm the same foreground without changing that address.
@@ -673,6 +699,11 @@ impl Windows {
                 pane.observation.session = None;
                 conflicting_conversation = true;
             }
+            if &choice.observation.target == target
+                && let Some(other) = counterpart.filter(|_| fresh_alias.is_some())
+            {
+                choice.observation.alternate_target_id = Some(other.observation.target.0.clone());
+            }
             let canonical = choice.observation.clone();
             let fallback_binding = choice
                 .alias
@@ -697,8 +728,7 @@ impl Windows {
                     current.remove(&other.observation.target);
                     choices.hidden.insert(other.observation.target.clone());
                     if fresh_alias.is_some() {
-                        local.observation.alternate_target_id =
-                            Some(other.observation.target.0.clone());
+                        local.observation.alternate_target_id = canonical.alternate_target_id;
                         local.observation.label.clone_from(&other.observation.label);
                         if let (Some(local_session), Some(adapter_session)) =
                             (&mut local.observation.session, &other.observation.session)
@@ -768,6 +798,7 @@ impl Windows {
                 }
             }
             if let Some(published) = current.get(source)
+                && !pane.continuity_only
                 && !choices.hidden.contains(source)
                 && !unverified.contains(source)
                 && (pane.process.is_none() || pane.observation.session.is_some())
@@ -2259,13 +2290,18 @@ mod tests {
         let view = Panes::from([(target.clone(), adapter.clone())]);
         let native = Panes::from([(tty.clone(), native)]);
         let evidence = |target: &TargetId| Some((leader, observed_terminal(target).unwrap().1));
-        let windows = Windows::default();
-        windows.restore_pins(vec![Pin {
-            terminal: tty.0.clone(),
-            leader,
-            process: adapter.process.unwrap(),
-            alias: None,
-        }]);
+        let process = adapter.process.unwrap();
+        let restore_pin = || {
+            let windows = Windows::default();
+            windows.restore_pins(vec![Pin {
+                terminal: tty.0.clone(),
+                leader,
+                process,
+                alias: None,
+            }]);
+            windows
+        };
+        let windows = restore_pin();
         let full = windows.merge(&native, &view, None, evidence);
         let request = Request {
             sources: vec![target.0.clone()],
@@ -2291,6 +2327,15 @@ mod tests {
         let recovered = windows.merge(&native, &view, None, evidence);
         assert_eq!(recovered, full);
         assert_eq!(windows.resolve(&request)[0].target, tty.0);
+
+        // The first complete adapter read can establish the correspondence
+        // before the native source publishes after a restart.
+        let restarted = restore_pin();
+        let pending = restarted.merge(&Panes::new(), &view, None, |_| None);
+        assert_eq!(pending, incomplete);
+        let gap = restarted.merge(&Panes::new(), &held, None, |_| None);
+        assert_eq!(gap, incomplete);
+        assert!(restarted.resolve(&request).is_empty());
     }
 
     #[test]
