@@ -424,7 +424,7 @@ pub(crate) async fn create_from_shell(
             &host,
             &picker,
             "--match",
-            "No agent is running in this window.",
+            "If the agent is already running, press R to refresh.",
         )
         .await?;
         select_candidate(&host, &picker, "formation-coordinator").await?;

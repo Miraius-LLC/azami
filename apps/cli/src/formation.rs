@@ -1707,7 +1707,7 @@ pub fn write_task_report_result(
 pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Task by name or eight-digit reference, or omit it when exactly one open Task has a current Result.
+    /// Select the Task by full ID or eight-digit reference, or omit it when exactly one open Task has a current Result.
     #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.

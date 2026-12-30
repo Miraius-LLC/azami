@@ -30,7 +30,7 @@ const OBJECTS: &[(&str, &[&str])] = &[
     ),
     ("message", &["write", "read", "list"]),
     ("pane", &["list"]),
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     ("agent", &["create"]),
     ("skills", &["read", "show"]),
 ];
@@ -43,7 +43,7 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("task"),
         PossibleValue::new("message"),
         PossibleValue::new("pane"),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         PossibleValue::new("agent"),
         PossibleValue::new("skills"),
         PossibleValue::new("server"),
@@ -364,6 +364,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn public_agent_command_is_discoverable_in_root_and_topic_help() {
+        for language in [Language::English, Language::Japanese] {
+            let mut cli = command(language);
+            if cli.find_subcommand("agent").is_some() {
+                let help = cli.render_long_help().to_string();
+                assert!(
+                    help.lines()
+                        .any(|line| line.split_whitespace().eq(["agent", "create"])),
+                    "{help}"
+                );
+                assert!(cli.try_get_matches_from(["azami", "help", "agent"]).is_ok());
+                assert!(topic(language, Some("agent")).contains("create"));
+            }
+        }
+    }
+
+    #[test]
+    fn setup_help_distinguishes_enrolled_and_new_machines() {
+        for (language, enrolled, missing) in [
+            (
+                Language::English,
+                "If this machine is enrolled",
+                "Otherwise",
+            ),
+            (Language::Japanese, "この機械が登録済みなら", "未登録なら"),
+        ] {
+            let help = topic(language, Some("setup"));
+            assert!(help.contains(enrolled), "{help}");
+            assert!(help.contains(missing), "{help}");
+            assert!(help.contains("azami node show"), "{help}");
+            assert!(help.contains("azami node add"), "{help}");
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn server_node_cancel_help_targets_enrollment_in_both_languages() {
@@ -411,7 +446,12 @@ mod tests {
             ),
             (
                 "task wait",
-                &["待機全体の期限", "未確認の Progress", "--after=0"],
+                &[
+                    "待機全体の期限",
+                    "未確認の Progress",
+                    "--after=0",
+                    "--progress の指定を変えない",
+                ],
             ),
             ("task read", &["台帳の記録順"]),
             ("member move", &["移動先の Role"]),
