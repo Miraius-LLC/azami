@@ -285,18 +285,31 @@ pub async fn take_response(
     if !Arc::ptr_eq(notices.get(conversation)?, &pending) {
         return None;
     }
-    let response = {
-        let mut response = pending.response.lock().ok()?;
-        if pending.deadline <= Instant::now() || *pending.cancelled.borrow() {
-            return None;
-        }
-        crate::hook_receipts::antigravity_hook_deadline(expires)?;
-        response.take()?
-    };
+    let response = take_live_response(
+        &pending.response,
+        pending.deadline,
+        &pending.cancelled,
+        expires,
+    )?;
     let body = Arc::<str>::from(response["injectSteps"][1]["userMessage"].as_str()?);
     drop(notices);
     tokio::spawn(confirm_history(pending, body, caller.generation.get()));
     Some(response)
+}
+
+fn take_live_response(
+    response: &Mutex<Option<serde_json::Value>>,
+    deadline: Instant,
+    cancelled: &watch::Receiver<bool>,
+    expires: Duration,
+) -> Option<serde_json::Value> {
+    let mut response = response.lock().ok()?;
+    let cancellation = cancelled.borrow();
+    crate::hook_receipts::antigravity_hook_deadline(expires)?;
+    if *cancellation || deadline <= Instant::now() {
+        return None;
+    }
+    response.take()
 }
 
 fn history_path(conversation: &str) -> Option<PathBuf> {
@@ -640,6 +653,39 @@ mod tests {
     use super::{HistoryCursor, inspect_history, tail};
     use serde_json::json;
     use std::{io::Write as _, os::unix::fs::MetadataExt as _};
+
+    #[test]
+    fn a_late_hook_cannot_take_an_expired_or_cancelled_response() {
+        use std::{sync::Mutex, time::Instant};
+
+        use tokio::sync::watch;
+
+        let body = json!({"injectSteps": [{"userMessage": "Reserved body"}]});
+        let response = Mutex::new(Some(body.clone()));
+        let (control, cancelled) = watch::channel(false);
+        let now = Instant::now();
+        let budget = crate::hook_receipts::HOOK_RECEIPT_BUDGET;
+        let live_hook = || azami_client::suspend_aware_now().unwrap() + budget;
+        let expired_hook = azami_client::suspend_aware_now().unwrap();
+        let deadline = now + budget;
+        let take =
+            |deadline, expires| super::take_live_response(&response, deadline, &cancelled, expires);
+
+        assert_eq!(take(now, live_hook()), None, "expired reservation");
+        assert_eq!(take(deadline, expired_hook), None, "expired hook");
+
+        // Cancellation leaves the reservation and its response present until
+        // cleanup. The authenticated handler still must return no body.
+        control.send_replace(true);
+        assert_eq!(take(deadline, live_hook()), None, "cancelled reservation");
+        assert_eq!(*response.lock().unwrap(), Some(body));
+
+        let (control, live) = watch::channel(false);
+        let deadline = Instant::now() + budget;
+        assert!(super::take_live_response(&response, deadline, &live, live_hook()).is_some());
+        assert!(super::take_live_response(&response, deadline, &live, live_hook()).is_none());
+        drop(control);
+    }
 
     #[test]
     fn a_notice_check_leaves_the_map_unlocked_and_preserves_a_new_reservation() {
