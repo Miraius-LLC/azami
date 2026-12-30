@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::OnceLock};
 
-use azami_cli::team_messages::{escape_body, render as render_message};
+use azami_cli::team_messages::{escape_body, render as render_message, try_render};
 use azami_i18n::{Catalog, Language, MessageValue};
 use azami_message::formation::{self, Activity, Seat};
 use azami_server::FormationNoticeCopy;
@@ -256,10 +256,9 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
             &[],
         ));
     }
-    let key = "formation-delivery-notice";
-    let body = render_message(
+    try_render(
         language,
-        key,
+        "formation-delivery-notice",
         &[
             ("kind", Text(&render_message(language, kind, &[]))),
             ("status", Text(&render_message(language, status, &[]))),
@@ -270,8 +269,7 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
             ("reason", Text(&render_message(language, reason, &[]))),
             ("action", Text(&action)),
         ],
-    );
-    (body != key).then_some(body)
+    )
 }
 
 #[cfg(test)]
