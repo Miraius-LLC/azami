@@ -4730,6 +4730,26 @@ mod tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn assert_unconfirmed_target_cannot_receive_input_or_a_seat(
+        pane: &PaneObservation,
+        updates: &dyn ObservationUpdates,
+    ) {
+        assert!(
+            pane.session.is_none() && updates.owned_launch(&pane.target).is_none(),
+            "ordinary input requires verified session or launch evidence",
+        );
+        assert_eq!(
+            pane.kind,
+            azami_plugin::worker::TargetKind::Adapter,
+            "an unconfirmed target cannot advertise window-only seating",
+        );
+        assert!(
+            pane.window_id.is_none() && pane.alternate_target_id.is_none(),
+            "FIRST_INPUT requires a verified window identity",
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
     async fn quiet_snapshot_timeouts_keep_verified_conversations_on_the_same_subscription() {
         use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider, PaneQualification};
@@ -4864,8 +4884,10 @@ mod tests {
             loop {
                 match updates.next().await.unwrap() {
                     ObservationChange::PaneUpdated(pane) if pane.window_id.is_none() => {
-                        assert!(pane.session.is_none());
-                        assert!(updates.owned_launch(&pane.target).is_none());
+                        assert_unconfirmed_target_cannot_receive_input_or_a_seat(
+                            &pane,
+                            updates.as_ref(),
+                        );
                         assert!(unconfirmed.insert(pane.target.0));
                         withdrawn.get_or_insert_with(Instant::now);
                     }
@@ -5027,7 +5049,7 @@ mod tests {
                 panic!("expected a held or unconfirmed pane");
             };
             if pane.window_id.is_none() {
-                assert!(pane.session.is_none());
+                assert_unconfirmed_target_cannot_receive_input_or_a_seat(&pane, &observation);
                 assert!(unconfirmed.insert(pane.target.0));
             } else {
                 assert!(held.replace(pane).is_none());
@@ -5054,7 +5076,7 @@ mod tests {
             panic!("the ended process must lose its continuity");
         };
         assert_eq!(expired.target, held.target);
-        assert!(expired.window_id.is_none() && expired.session.is_none());
+        assert_unconfirmed_target_cannot_receive_input_or_a_seat(&expired, &observation);
         assert!(!observation.continuity_only(&held.target));
         let Ok(ObservationChange::PaneUpdated(restored)) = observation.next().await else {
             panic!("expected refreshed managed Codex address");
