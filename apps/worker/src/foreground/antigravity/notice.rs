@@ -257,14 +257,14 @@ pub async fn take_response(
         return None;
     }
     let notices = PENDING.lock().ok()?;
-    if !Arc::ptr_eq(notices.get(conversation)?, &pending)
-        || pending.deadline <= Instant::now()
-        || *pending.cancelled.borrow()
-    {
+    if !Arc::ptr_eq(notices.get(conversation)?, &pending) {
         return None;
     }
     let response = {
         let mut response = pending.response.lock().ok()?;
+        if pending.deadline <= Instant::now() || *pending.cancelled.borrow() {
+            return None;
+        }
         crate::hook_receipts::antigravity_hook_deadline(expires)?;
         response.take()?
     };
