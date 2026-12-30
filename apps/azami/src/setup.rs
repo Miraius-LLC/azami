@@ -1378,7 +1378,7 @@ mod tests {
         Failure::SetupPluginFailed {
             path: "fixture".into(),
             inspect: false,
-            next: "azami plugin uninstall herdr".into(),
+            next: "azami plugin uninstall fixture".into(),
             reason_key: "cli-error-setup-plugin-exit",
             detail: "1".into(),
             source: Box::new(std::io::Error::other("plugin removal failed")),

@@ -1446,7 +1446,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_worker_waits_over_ten_minutes_then_observes_late_herdr() {
+    async fn same_worker_waits_over_ten_minutes_then_observes_a_late_adapter() {
         struct LateHost(Arc<Mutex<Option<ObservationSubscription>>>);
         impl WorkerHost for LateHost {
             fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {

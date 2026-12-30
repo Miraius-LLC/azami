@@ -1760,7 +1760,7 @@ mod tests {
         assert!(captured.open_matching().is_none());
     }
 
-    const CLAUDE_FIXTURE_CHILD: &str = "AZAMI_TEST_HERDR_CLAUDE_CHILD";
+    const CLAUDE_FIXTURE_CHILD: &str = "AZAMI_TEST_CLAUDE_CHILD";
 
     #[test]
     fn claude_fixture_child() {
