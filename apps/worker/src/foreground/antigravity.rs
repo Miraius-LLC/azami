@@ -8,18 +8,30 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
-use azami_agent_runtime::agy::StatusObservation;
+use azami_agent_runtime::{AgentDefinition, agy::StatusObservation, bundled_definitions};
 use azami_plugin::{
     PaneObservation, SessionId, SessionObservation, TargetId,
     claude_process::{process_arguments, process_ids},
     unix_process::{process_info, worker_effective_uid},
+    worker::NativeSessionIdentity,
 };
 
 use super::{process_terminal, shared};
 
-pub(crate) const RUNTIME: &str = "agy";
+fn shared_runtime() -> Option<&'static AgentDefinition> {
+    static RUNTIME: LazyLock<Option<AgentDefinition>> = LazyLock::new(|| {
+        let mut definitions = bundled_definitions()
+            .ok()?
+            .into_iter()
+            .filter(|definition| definition.shared_server_conversations);
+        let runtime = definitions.next()?;
+        definitions.next().is_none().then_some(runtime)
+    });
+    RUNTIME.as_ref()
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct SharedReceiver {
@@ -39,12 +51,23 @@ impl SharedReceiver {
     pub fn attached(&self) -> bool {
         self.connection.is_some()
     }
+
+    pub(crate) fn into_delivery_identity(self) -> Option<NativeSessionIdentity> {
+        self.connection?;
+        let id = self.conversation?;
+        Some(NativeSessionIdentity {
+            target: self.target,
+            binding: SessionId(id.clone()),
+            agent_label: shared_runtime()?.id.as_str().into(),
+            id,
+        })
+    }
 }
 
 fn role(pid: u32) -> Option<bool> {
     let arguments = process_arguments(pid)?;
     let (command, rest) = arguments.split_first()?;
-    if Path::new(command).file_name()? != RUNTIME {
+    if Path::new(command).file_name()? != shared_runtime()?.id.as_str() {
         return None;
     }
     Some(matches!(rest, [server, run, ..] if server == "server" && run == "run"))
@@ -54,6 +77,9 @@ fn role(pid: u32) -> Option<bool> {
 fn possible_daemon(pid: u32) -> bool {
     use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
 
+    let Some(runtime) = shared_runtime() else {
+        return false;
+    };
     proc_pidinfo::<ProcBSDInfo>(Pid(pid))
         .ok()
         .flatten()
@@ -62,13 +88,16 @@ fn possible_daemon(pid: u32) -> bool {
                 .iter()
                 .take_while(|unit| **unit != 0)
                 .map(|unit| unit.to_ne_bytes()[0])
-                .eq(RUNTIME.bytes())
+                .eq(runtime.id.as_str().bytes())
         })
 }
 
 #[cfg(target_os = "linux")]
 fn possible_daemon(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim_end() == RUNTIME)
+    shared_runtime().is_some_and(|runtime| {
+        fs::read_to_string(format!("/proc/{pid}/comm"))
+            .is_ok_and(|name| name.trim_end() == runtime.id.as_str())
+    })
 }
 
 fn foreground(pid: u32, uid: u32) -> bool {
@@ -326,6 +355,9 @@ pub(crate) async fn for_window(target: &TargetId) -> Option<SharedReceiver> {
 
 /// Publish verified terminal identities alongside the other native windows.
 pub(crate) async fn panes() -> Vec<PaneObservation> {
+    let Some(runtime) = shared_runtime() else {
+        return Vec::new();
+    };
     receivers()
         .await
         .into_iter()
@@ -339,14 +371,52 @@ pub(crate) async fn panes() -> Vec<PaneObservation> {
             window_id: Some(receiver.target.0.clone()),
             target: receiver.target,
             workspace_id: None,
-            label: Some(format!("Antigravity CLI ({})", receiver.receiver.pid)),
+            label: Some(format!(
+                "{} ({})",
+                runtime.display_name, receiver.receiver.pid
+            )),
             session: receiver.conversation.map(|session| SessionObservation {
                 id: SessionId(session),
-                agent_label: Some(RUNTIME.into()),
+                agent_label: Some(runtime.id.as_str().into()),
                 activity: None,
                 window_rebind_verified: false,
                 ended_predecessor: None,
             }),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_identity_requires_the_reopened_shared_conversation() {
+        let process = |pid, generation| shared::Process {
+            pid,
+            generation: NonZeroU64::new(generation).unwrap(),
+        };
+        let receiver = |attached: bool, conversation: Option<&str>| SharedReceiver {
+            target: TargetId("same-window".into()),
+            conversation: conversation.map(str::to_owned),
+            receiver: process(10, 200),
+            connection: attached.then(|| SharedAttachment {
+                daemon: process(11, 201),
+                peer: "127.0.0.1:1234".parse().unwrap(),
+            }),
+        };
+
+        assert!(
+            receiver(false, Some("previous-conversation"))
+                .into_delivery_identity()
+                .is_none()
+        );
+        assert!(receiver(true, None).into_delivery_identity().is_none());
+        let reopened = receiver(true, Some("previous-conversation"))
+            .into_delivery_identity()
+            .unwrap();
+        assert_eq!(reopened.target, TargetId("same-window".into()));
+        assert_eq!(reopened.binding, SessionId("previous-conversation".into()));
+        assert_eq!(reopened.id, "previous-conversation");
+    }
 }
