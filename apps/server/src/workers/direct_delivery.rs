@@ -727,6 +727,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) before_marking_direct_window: Mutex<Option<WaitingDirectRead>>,
+    #[cfg(test)]
     pub(super) before_missing_window_notice: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) missing_window_writes: std::sync::atomic::AtomicUsize,
@@ -1305,18 +1307,57 @@ impl DirectDispatcher {
             return (false, None, Vec::new());
         };
         let windows_by_id = index_windows(&windows);
+        #[cfg(test)]
+        {
+            let pause = self
+                .state
+                .before_marking_direct_window
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(pause) = pause {
+                let (resume, waiting) = tokio::sync::oneshot::channel();
+                pause.send(resume).unwrap();
+                waiting.await.unwrap();
+            }
+        }
         let mut failed = false;
         for (window, candidate) in &windows_by_id {
             if let Some((target, observation)) = *candidate
                 && pane.is_none_or(|pane| pane == target)
                 && let Some(session) = &observation.session
-                && let Err(error) = self
-                    .storage
-                    .remember_direct_window(node, target, session, window)
-                    .await
             {
-                tracing::debug!(%error, "Could not bind the direct delivery window");
-                failed = true;
+                // The dispatch snapshot can predate a seat change. Keep the live
+                // window check valid through the optional marker write.
+                let confirm = async {
+                    let guard = Arc::clone(&self.connections.create_observations)
+                        .try_read_owned()
+                        .ok()?;
+                    let binding = azami_formation::SeatBinding {
+                        node_id: node.to_owned(),
+                        pane_id: target.clone(),
+                        session_id: String::new(),
+                        window_id: Some((*window).to_owned()),
+                    };
+                    self.connections
+                        .window_session_is_current(&binding, generation, session)
+                        .then_some(guard)
+                };
+                if let Err(error) = self
+                    .storage
+                    .remember_verified_direct_window(
+                        node,
+                        target,
+                        session,
+                        window,
+                        false,
+                        Some(confirm),
+                    )
+                    .await
+                {
+                    tracing::debug!(%error, "Could not bind the direct delivery window");
+                    failed = true;
+                }
             }
         }
         let observed_window = pane

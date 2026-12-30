@@ -7571,11 +7571,32 @@ async fn postgres_reseat_waits_for_a_unique_window_id() {
         .await;
 }
 
+#[tokio::test]
+async fn sqlite_stale_dispatch_does_not_block_delivery_after_reseat() {
+    Fixture::sqlite(async |fixture| {
+        check_member_add_window_conflict(fixture, ReseatWindow::StaleDispatch).await
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_stale_dispatch_does_not_block_delivery_after_reseat() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| {
+            check_member_add_window_conflict(fixture, ReseatWindow::StaleDispatch).await
+        })
+        .await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReseatWindow {
     Unique,
     Missing,
     Duplicate,
+    StaleDispatch,
 }
 
 async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: ReseatWindow) {
@@ -7682,10 +7703,17 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
             match scenario {
                 ReseatWindow::Unique => {}
                 ReseatWindow::Missing => panes[1].window_id = None,
-                ReseatWindow::Duplicate => {
+                ReseatWindow::Duplicate | ReseatWindow::StaleDispatch => {
                     panes.push(pane("duplicate-pane", window, "alias-session"))
                 }
             }
+            panes.push(pane(
+                "old-pane",
+                "original-window",
+                "unrelated-conversation",
+            ));
+        }
+        if sequence == 3 && scenario == ReseatWindow::StaleDispatch {
             panes.push(pane(
                 "old-pane",
                 "original-window",
@@ -7786,7 +7814,28 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
         )
         .await
     };
+    let paused_dispatch = if scenario == ReseatWindow::StaleDispatch {
+        let (reached, wait) = tokio::sync::oneshot::channel();
+        *transport
+            .direct_dispatch
+            .before_marking_direct_window
+            .lock()
+            .unwrap() = Some(reached);
+        Some(wait)
+    } else {
+        None
+    };
     observe(1, "original-window", "old-conversation").await;
+    let paused_dispatch = if let Some(wait) = paused_dispatch {
+        Some(
+            tokio::time::timeout(Duration::from_secs(3), wait)
+                .await
+                .expect("dispatch must capture the original window before reseat")
+                .unwrap(),
+        )
+    } else {
+        None
+    };
     assert!(
         submit(
             "first",
@@ -7828,6 +7877,26 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
     .await
     .error_for_status()
     .unwrap();
+    if let Some(resume) = paused_dispatch {
+        let seats = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert_eq!(
+            seats[&original.0].2, None,
+            "reseat must leave the duplicate window unmarked"
+        );
+        let (reached, wait) = tokio::sync::oneshot::channel();
+        *transport
+            .direct_dispatch
+            .before_waiting_direct_read
+            .lock()
+            .unwrap() = Some(reached);
+        resume.send(()).unwrap();
+        let marked = tokio::time::timeout(Duration::from_secs(3), wait)
+            .await
+            .expect("old dispatch must finish processing its window markers")
+            .unwrap();
+        marked.send(()).unwrap();
+        observe(3, "same-window", "old-conversation").await;
+    }
     let body = "The next Message must reach the current window";
     let receipt = write_window_message(
         fixture,
@@ -7838,7 +7907,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
     )
     .await;
     let delivery_id = format!("delivery:{}", receipt.message_id);
-    if scenario != ReseatWindow::Unique {
+    if matches!(scenario, ReseatWindow::Missing | ReseatWindow::Duplicate) {
         transport.push_direct_node("node", None).await;
         while let Some(Some(delivery)) = deliveries.next().now_or_never() {
             let delivery = delivery.unwrap();
@@ -7855,6 +7924,9 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
         );
         observe(3, "same-window", "old-conversation").await;
     }
+    if scenario == ReseatWindow::StaleDispatch {
+        transport.push_direct_node("node", None).await;
+    }
     let offer = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while let Some(delivery) = deliveries.next().await {
             let delivery = delivery.unwrap();
@@ -7864,8 +7936,17 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
         }
         panic!("Worker delivery subscription ended");
     })
-    .await
-    .unwrap_or_else(|_| panic!("Message was not offered: {}", receipt.notice_state));
+    .await;
+    let offer = match offer {
+        Ok(offer) => offer,
+        Err(error) => {
+            let seats = transport.storage.direct_seats_for_team(&run).await.unwrap();
+            panic!(
+                "Message was not offered ({error}): {}, stored window {:?}",
+                receipt.notice_state, seats[&original.0].2
+            );
+        }
+    };
     assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
     assert_eq!(offer.pane_id, "shared-pane");
     assert_eq!(offer.window_id.as_deref(), Some("same-window"));
