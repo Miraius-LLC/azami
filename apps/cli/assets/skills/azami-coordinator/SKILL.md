@@ -13,8 +13,7 @@ From a verified unseated window, run `azami team create TEAM` to become
 predefined Roles and any initial `--seat`. Windows Codex seating needs Herdr.
 
 ```sh
-azami --json task create reviewer --summary 'Review the patch without edits.' \
-  --acceptance 'Report any defects with evidence, or report none.'
+azami --json task create reviewer --summary 'Review the patch without edits.' --acceptance 'Report defects with evidence, or none.'
 ```
 
 Use the recipient's Role or Member ID. Repeat `--touching` for each
