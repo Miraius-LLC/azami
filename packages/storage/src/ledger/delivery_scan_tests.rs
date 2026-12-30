@@ -176,7 +176,7 @@ async fn delivery_scans_on_other_nodes_finish(url: &str) {
         let (reoffers, cancellations, deferred, notices) = tokio::join!(
             timeout_at(
                 deadline,
-                storage.pending_delivery_reoffers(node, GENERATION, 0, &mut reoffer_skipped)
+                storage.scan_delivery_recovery(node, GENERATION, 0, &mut reoffer_skipped)
             ),
             timeout_at(
                 deadline,
@@ -212,7 +212,7 @@ async fn delivery_scans_on_other_nodes_finish(url: &str) {
             finished, [true; 4],
             "peer reoffer, cancellation, deferred delivery, and Message scans must finish"
         );
-        let [offer] = &reoffers.unwrap().unwrap().1[..] else {
+        let [offer] = &reoffers.unwrap().unwrap().reoffers[..] else {
             panic!("expected one pending reoffer");
         };
         assert_eq!(offer.delivery, reoffer);
@@ -2065,17 +2065,7 @@ async fn subscription_recovery_reads_no_extra_history(url: &str) {
         .await
         .unwrap()
         .unwrap();
-    let reoffer_reader = Storage::connect(url).await.unwrap();
     let combined_reader = Storage::connect(url).await.unwrap();
-    let (before, before_reads, before_rows) =
-        counted_rows(reoffer_reader.pending_delivery_reoffers(
-            &binding.node_id,
-            "replacement",
-            0,
-            &mut HashSet::new(),
-        ))
-        .await;
-    assert!(before.unwrap().1.is_empty());
     let (after, after_reads, after_rows) = counted_rows(combined_reader.scan_delivery_recovery(
         &binding.node_id,
         "replacement",
@@ -2086,8 +2076,6 @@ async fn subscription_recovery_reads_no_extra_history(url: &str) {
     let after = after.unwrap();
     assert!(after.reoffers.is_empty());
     assert_eq!(after.initial_observation_positions, [registration - 1]);
-    assert_eq!((after_reads, after_rows), (before_reads, before_rows));
-    eprintln!(
-        "Team history SELECTs: {before_reads} -> {after_reads}; rows: {before_rows} -> {after_rows}"
-    );
+    assert_eq!((after_reads, after_rows), (1, 5));
+    eprintln!("Team history SELECTs: {after_reads}; rows: {after_rows}");
 }

@@ -195,8 +195,8 @@ bursts. Change the observation after the first cancellation reservation
 commits, before it can be offered. The substitute reconnects with a new
 generation, resubscribes, and reports a fresh Snapshot. Measure the first
 cancellation offer and the time to each remaining Task offer. Require all
-eligible Tasks to be offered once and within five seconds. A reconnect
-does not reset the five-second deadline. Run a separate Worker replacement
+eligible Tasks to be offered once and within five seconds. Apply the
+original five-second deadline across reconnects. Run a separate Worker replacement
 and Server replacement with the same history size.
 
 ### Conditions
@@ -204,9 +204,9 @@ and Server replacement with the same history size.
 The recovery scan is `Storage::scan_delivery_recovery` in
 `packages/storage/src/ledger.rs`. The Server calls it from
 `DeliveryRecovery::next_offer` and uses the existing observation worklist
-to check the hinted positions. The substitute uses the actual Server and
-Ledger paths. A forced close does not simulate a network outage or agent
-input. These are descriptive measurements on an arm64 macOS 27.3
+to check the hinted positions. The in-process substitute uses the actual
+Server and Ledger paths and measures server-side offer timing. These are
+descriptive measurements on an arm64 macOS 27.3
 development host with an Apple M1 Max. The PostgreSQL 19 service runs in
 a disposable VM with one virtual CPU and 2 GiB RAM. CPU load and A/A spread
 were not measured. The locked Rust debug test fixture uses
@@ -256,6 +256,16 @@ were still pending at the 175-second cutoff. That control replaced the
 generation directly. An earlier attempt hit the harness's 120-second
 limit before any offer. The two harness setup errors preceding it did
 not reach the timed interval.
+
+A follow-up used one Task whose earlier read-only check recorded
+`ObservationUnavailable`. With 4,762 historical registrations,
+`f6322b60ff24d3efd23f913ee8f55117bd9fc035` had visited eight pages
+after 5.002 seconds without locating the waiting Task. The SQLite
+follow-up located it in 0.023 seconds and two page reads. Moving the
+fixture clock to 59 seconds left the check waiting. At the existing
+60-second deadline, the same subscription issued one new check and
+offered the Task after the Ready response. The 59- and 60-second checks
+used a simulated clock.
 
 | Original | SHA-256 |
 | --- | --- |

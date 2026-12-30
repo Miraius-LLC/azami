@@ -2602,28 +2602,8 @@ pub enum DeliveryReofferReservation {
 }
 
 impl Storage {
-    /// Find replacement candidates registered or re-reserved since the last scan.
-    ///
-    /// Pass zero for the first scan and reuse the returned ledger sequence for
-    /// the next one.
-    ///
-    /// # Errors
-    /// Returns an error when the ledger snapshot cannot be read.
-    pub async fn pending_delivery_reoffers(
-        &self,
-        node: &str,
-        generation: &str,
-        after: i64,
-        skipped: &mut HashSet<RunId>,
-    ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
-        let scan = self
-            .read_delivery_recovery(node, generation, after, false, skipped)
-            .await?;
-        Ok((scan.through, scan.reoffers))
-    }
-
-    /// Discover reoffers and use the first scan's existing Team snapshots to
-    /// locate Tasks still waiting for their initial observation.
+    /// Discover reoffers since the given watermark. Reuse the first scan's
+    /// Team snapshots to locate Tasks waiting for an observation check.
     ///
     /// # Errors
     /// Returns an error when the ledger snapshot cannot be read.
@@ -2632,18 +2612,6 @@ impl Storage {
         node: &str,
         generation: &str,
         after: i64,
-        skipped: &mut HashSet<RunId>,
-    ) -> Result<DeliveryRecoveryScan, LedgerError> {
-        self.read_delivery_recovery(node, generation, after, after == 0, skipped)
-            .await
-    }
-
-    async fn read_delivery_recovery(
-        &self,
-        node: &str,
-        generation: &str,
-        after: i64,
-        first_subscription_scan: bool,
         skipped: &mut HashSet<RunId>,
     ) -> Result<DeliveryRecoveryScan, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
@@ -2732,13 +2700,12 @@ impl Storage {
                                 return None;
                             }
                             if projection.is_cancellation_delivery(delivery) || projection.is_message_notice(delivery) { return None; }
-                            if first_subscription_scan
-                                && matches!(
-                                    projection.delivery_deferral_reason(delivery),
-                                    Some(DeliveryDeferralReason::ObservationUnavailable | DeliveryDeferralReason::WorkerQueueFull)
-                                )
-                                && projection.fenced_delivery_generation(delivery).is_none()
-                                && projection.delivery_recovery_outcome(delivery).is_none()
+                            if after == 0
+                                && (projection.delivery_recovery_outcome(delivery).is_some()
+                                    || (matches!(
+                                        projection.delivery_deferral_reason(delivery),
+                                        Some(DeliveryDeferralReason::ObservationUnavailable | DeliveryDeferralReason::WorkerQueueFull)
+                                    ) && projection.fenced_delivery_generation(delivery).is_none()))
                                 && projection.delivery_recovery_target(delivery).is_some_and(|destination| destination.node_id == node)
                             {
                                 scan.initial_observation_positions.push(row.sequence.saturating_sub(1));
@@ -8009,15 +7976,26 @@ async fn worker_delivery_fence_contract(url: &str) {
     warm.0.current_writer_history(&run).await.unwrap();
     warm.finish(Ok(())).await.unwrap();
     let mut skipped = HashSet::new();
-    let (scan, reads, rows) = member_discovery_tests::counted_rows(
-        storage.pending_delivery_reoffers(&binding.node_id, "replacement", 0, &mut skipped),
-    )
+    let (scan, reads, rows) = member_discovery_tests::counted_rows(storage.scan_delivery_recovery(
+        &binding.node_id,
+        "replacement",
+        0,
+        &mut skipped,
+    ))
     .await;
-    let (watermark, candidates) = scan.unwrap();
+    let DeliveryRecoveryScan {
+        through: watermark,
+        reoffers: candidates,
+        ..
+    } = scan.unwrap();
     assert!(skipped.is_empty());
     assert_eq!((reads, rows), (0, 0), "an exact cached Team needs no read");
-    let (same_watermark, subsequent) = storage
-        .pending_delivery_reoffers(&binding.node_id, "replacement", watermark, &mut skipped)
+    let DeliveryRecoveryScan {
+        through: same_watermark,
+        reoffers: subsequent,
+        ..
+    } = storage
+        .scan_delivery_recovery(&binding.node_id, "replacement", watermark, &mut skipped)
         .await
         .unwrap();
     assert_eq!(same_watermark, watermark);
@@ -8030,17 +8008,22 @@ async fn worker_delivery_fence_contract(url: &str) {
         1
     );
     assert!(candidates.iter().all(|offer| offer.run == run));
-    let (same_watermark, remaining) = storage
-        .pending_delivery_reoffers(&binding.node_id, "replacement", middle, &mut skipped)
+    let DeliveryRecoveryScan {
+        through: same_watermark,
+        reoffers: remaining,
+        ..
+    } = storage
+        .scan_delivery_recovery(&binding.node_id, "replacement", middle, &mut skipped)
         .await
         .unwrap();
     assert_eq!(same_watermark, watermark);
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].delivery, reoffer_id);
-    let (_, other_offers) = storage
-        .pending_delivery_reoffers(&other.node_id, "replacement", middle, &mut skipped)
+    let other_offers = storage
+        .scan_delivery_recovery(&other.node_id, "replacement", middle, &mut skipped)
         .await
-        .unwrap();
+        .unwrap()
+        .reoffers;
     assert_eq!(other_offers.len(), 1);
     assert_eq!(other_offers[0].delivery.0, "delivery:other");
     let candidate = candidates

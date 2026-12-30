@@ -3770,3 +3770,164 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn sqlite_resubscribe_keeps_a_previous_observation_refusals_due_time() {
+    Fixture::sqlite(async |fixture| verify_resubscribe_keeps_previous_due(fixture).await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_resubscribe_keeps_a_previous_observation_refusals_due_time() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| verify_resubscribe_keeps_previous_due(fixture).await)
+        .await;
+}
+
+async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture) {
+    seed_completed_registrations(fixture, 0, 4_762).await;
+    fixture.seed("a", "owner").await;
+    let run = RunId("a".into());
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let caps = [azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+    let credential = digest("directory-worker");
+    let delivery = "delivery:prior-observation-refusal";
+    connect(fixture, "prior-refusal", &caps).await;
+    let subscribe = |generation: &str| {
+        transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, credential),
+                NORMAL_WAIT,
+            )
+            .unwrap()
+    };
+    let mut original = subscribe("prior-refusal");
+    fixture
+        .observe_generation("prior-refusal", 2, "a", true)
+        .await;
+    crate::run_commands::create_task_with_authority(
+        &transport.lifecycle,
+        connections,
+        principal(&run),
+        CreateAssignmentRequest {
+            run_id: run.0.clone(),
+            command_id: "prior-observation-refusal".into(),
+            member_id: "leader".into(),
+            summary: "Retry after observing the original conversation".into(),
+            acceptance_criteria: vec!["One offer".into()],
+            ..Default::default()
+        },
+        None,
+        Some(transport),
+    )
+    .await
+    .unwrap();
+    fixture
+        .observe_generation("prior-refusal", 3, "a", false)
+        .await;
+    let check = timeout(NORMAL_WAIT, original.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(check.delivery_id, delivery);
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            ("prior-refusal", &check.recovery_check_id, delivery),
+            azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable,
+            (&fixture.origin, &credential),
+        )
+        .await
+        .unwrap();
+    drop(original);
+    assert_eq!(
+        transport
+            .lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .delivery_recovery_outcome(&DeliveryId(delivery.into())),
+        Some(azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable)
+    );
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+    let generation = "replacement-with-refusal";
+    connect(fixture, generation, &caps).await;
+    let mut replacement = subscribe(generation);
+    let started = Instant::now();
+    let reads = connections
+        .deferred_page_reads
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let due_for_new_subscription = now_ms().unwrap() + 55_000;
+    let scheduled = timeout(NORMAL_WAIT, async {
+        loop {
+            tokio::select! {
+                biased;
+                () = connections.recovery_scan_idle.notified() => {
+                    if connections.recovery_next_retry(delivery)
+                        .is_some_and(|retry| retry >= due_for_new_subscription)
+                    {
+                        return;
+                    }
+                }
+                offer = replacement.next() => panic!("offer before the retry was due: {offer:?}"),
+            }
+        }
+    })
+    .await;
+    eprintln!(
+        "prior outcome located: {}, {:.3}s, {} deferred pages",
+        scheduled.is_ok(),
+        started.elapsed().as_secs_f64(),
+        connections
+            .deferred_page_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+            - reads
+    );
+    scheduled.expect("the replacement subscription must locate the prior observation refusal");
+    let idle = connections.recovery_scan_idle.notified();
+    tokio::pin!(idle);
+    idle.as_mut().enable();
+    *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(59));
+    connections.wake_delivery_recovery("node", Some(generation));
+    tokio::select! {
+        frame = replacement.next() => panic!("check before the scheduled retry: {frame:?}"),
+        reached = timeout(NORMAL_WAIT, idle) => reached.unwrap(),
+    }
+    *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(60));
+    connections.wake_delivery_recovery("node", Some(generation));
+    let retry = timeout(NORMAL_WAIT, replacement.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(retry.delivery_id, delivery);
+    assert_ne!(retry.recovery_check_id, check.recovery_check_id);
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (generation, &retry.recovery_check_id, delivery),
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            (&fixture.origin, &credential),
+        )
+        .await
+        .unwrap();
+    let offer = timeout(NORMAL_WAIT, replacement.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+    assert_eq!(offer.assignment_id, "task:prior-observation-refusal");
+}

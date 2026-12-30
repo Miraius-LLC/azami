@@ -28,6 +28,7 @@ pub(super) struct DeferredRecovery {
     checks: u64,
     due: HashMap<DeliveryId, CheckSchedule>,
     next_first_check: Option<Instant>,
+    next_observation_retry: Option<Instant>,
 }
 
 struct CheckSchedule {
@@ -35,11 +36,36 @@ struct CheckSchedule {
     attempts: u32,
     early_revision: Option<BindingRevision>,
     require_original_window: bool,
+    observation_after_retry: Option<i64>,
 }
 
 impl DeferredRecovery {
     pub(super) fn next_first_check(&self) -> Option<Instant> {
         self.next_first_check
+            .into_iter()
+            .chain(self.next_observation_retry)
+            .min()
+    }
+
+    fn ready_observation_retries(&mut self, now: Instant) -> Vec<i64> {
+        let mut ready = Vec::new();
+        if self.next_observation_retry.is_some_and(|due| due <= now) {
+            self.next_observation_retry = None;
+            for schedule in self.due.values_mut() {
+                if let Some(after) = schedule.observation_after_retry {
+                    if schedule.at <= now {
+                        schedule.observation_after_retry = None;
+                        schedule.require_original_window = true;
+                        ready.push(after);
+                    } else {
+                        let next = self.next_observation_retry;
+                        self.next_observation_retry =
+                            Some(next.map_or(schedule.at, |due| due.min(schedule.at)));
+                    }
+                }
+            }
+        }
+        ready
     }
 }
 
@@ -458,9 +484,13 @@ impl DeliveryRecovery {
             });
             return Ok(Some(offer));
         }
+        let due_observations = self.deferred.ready_observation_retries(now);
         let (subscription_has_room, worker_capacity, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
+            connection
+                .observation_scan_positions
+                .extend(due_observations);
             if let Some(after) = retry_observation_after
                 && !stale_check
             {
@@ -697,6 +727,7 @@ impl DeliveryRecovery {
                     attempts: 0,
                     early_revision: None,
                     require_original_window: false,
+                    observation_after_retry: None,
                 });
             if capacity_triggered {
                 self.connections
@@ -759,6 +790,18 @@ impl DeliveryRecovery {
                     .filter(|revision| !early || Some(revision) != due.early_revision.as_ref())
             };
             let Some(revision) = revision else {
+                if candidate.last_outcome.is_some()
+                    && before_retry
+                    && matches!(scan, DeferredScan::Observation(_))
+                    && self.deferred.observation_scan_positions.contains(&after)
+                {
+                    // The start-up hint found the waiting Task before it was
+                    // due. Rejoin the observation queue at its existing deadline.
+                    due.observation_after_retry = Some(after);
+                    let next = self.deferred.next_observation_retry;
+                    self.deferred.next_observation_retry =
+                        Some(next.map_or(due.at, |retry| retry.min(due.at)));
+                }
                 if watch_observation && !waits_for_order {
                     self.connections.remember_observation_task_wait(
                         binding,
@@ -823,6 +866,7 @@ impl DeliveryRecovery {
             // An early check cannot renew its opportunity before the scheduled check.
             due.early_revision = (!early).then(|| revision.clone());
             due.require_original_window = false;
+            due.observation_after_retry = None;
             let capacity_destination = is_capacity_wait.then(|| candidate.destination.clone());
             if let Some(destination) = &capacity_destination {
                 let mut nodes = self.connections.nodes();

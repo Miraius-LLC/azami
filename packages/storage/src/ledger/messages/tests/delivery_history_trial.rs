@@ -124,7 +124,7 @@ async fn trial(url: &str) {
     issue(&seed, &seats[8], "trial-task-new").await;
     marker(&storage, "SELECT 'azami_d2_begin'").await;
     let started = Instant::now();
-    let (result, reads, rows) = counted_rows(storage.pending_delivery_reoffers(
+    let (result, reads, rows) = counted_rows(storage.scan_delivery_recovery(
         NODE,
         "replacement",
         0,
@@ -133,7 +133,7 @@ async fn trial(url: &str) {
     .await;
     let elapsed = started.elapsed().as_nanos();
     marker(&storage, "SELECT 'azami_d2_end'").await;
-    let (_, offers) = result.unwrap();
+    let offers = result.unwrap().reoffers;
     let expected: Vec<_> = (1..9)
         .map(|index| format!("delivery:trial-task-{index}"))
         .chain(["delivery:trial-task-new".into()])

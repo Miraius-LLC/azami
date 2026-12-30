@@ -94,3 +94,4 @@ the existing recovery and input admission rules.
 - **WHEN** a Worker starts a new subscription and reports a usable observation for a Task still awaiting its first offer
 - **THEN** the Server finds the Task's saved registration during the subscription's reoffer scan and resumes its observation check from that position
 - **AND** the check preserves the original destination and the order of earlier work
+- **AND** a Task with a previous observation outcome keeps its existing retry schedule

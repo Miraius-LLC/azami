@@ -1452,10 +1452,11 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
         record_handoff(command).await;
     }
     if case == ReconnectOrder::CanceledReplay {
-        let (_, pending) = storage
-            .pending_delivery_reoffers(node, "next-generation", 0, &mut Default::default())
+        let pending = storage
+            .scan_delivery_recovery(node, "next-generation", 0, &mut Default::default())
             .await
-            .unwrap();
+            .unwrap()
+            .reoffers;
         assert!(pending.is_empty());
     }
 }
