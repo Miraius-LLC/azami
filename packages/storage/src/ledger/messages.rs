@@ -533,7 +533,7 @@ async fn member_selector(
         return Ok(seat);
     }
     let mut seats = Vec::new();
-    for mut seat in current_team_seats(tx, team).await? {
+    for mut seat in super::enrolled_seats::current_team_seats_with_placement(tx, team).await? {
         seats.push((seat.role(tx).await?, seat));
     }
     let index = azami_formation::select_member(
