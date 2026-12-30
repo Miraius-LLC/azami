@@ -95,6 +95,7 @@ pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) session: Option<String>,
     pub(in crate::workers) permits_first_input: bool,
     pub(in crate::workers) native_claude: bool,
+    pub(in crate::workers) shared_receiver_busy: bool,
     pub(in crate::workers) owned_message_revision: Option<String>,
     foreground_launch: Option<String>,
 }
@@ -242,6 +243,7 @@ impl WorkerConnections {
             owned_message_revision,
             native_claude: session
                 .is_some_and(|session| session.agent_runtime_id.as_deref() == Some("claude-code")),
+            shared_receiver_busy: observation.shared_receiver_busy(),
             foreground_launch: session.and_then(|session| session.foreground_launch.clone()),
         }
     }

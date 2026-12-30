@@ -488,6 +488,7 @@ async fn recover_later_start(
     let receiver = super::receivers()
         .await
         .into_iter()
+        .map(|(receiver, _)| receiver)
         .find(|receiver| receiver.conversation.as_deref() == Some(conversation))?;
     let daemon = receiver.connection?.daemon;
     if !hook_from_daemon(caller, daemon) {

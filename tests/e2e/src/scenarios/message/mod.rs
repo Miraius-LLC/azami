@@ -410,6 +410,7 @@ async fn finish_agy_hook_world(mut world: World, managed: bool, outcome: Result<
 #[derive(Clone, Copy)]
 pub enum AgyWorkCase {
     Task,
+    FirstTurnTask,
     Report,
     LargeReport,
     LargeReportRestart,
@@ -425,19 +426,48 @@ pub async fn agy_work_response(
 
     let mut world = World::start(binary, peer).await?;
     let launcher = std::env::var_os("AZAMI_E2E_MANAGED_LAUNCHER");
+    let first_turn = matches!(case, AgyWorkCase::FirstTurnTask);
+    let is_task = first_turn || matches!(case, AgyWorkCase::Task);
     let outcome = async {
         start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
         world.stop_shared_agent_server().await?;
-        let session = uuid::Uuid::new_v4().to_string();
-        let agy = fixture::start_daemon_owner(&world, &session).await?;
+        let mut session = uuid::Uuid::new_v4().to_string();
+        let agy = if first_turn {
+            crate::scenarios::agy::enable_auto_start(&world)?;
+            crate::scenarios::agy::start_first_ordinary(&mut world, "agy-first-task", None).await?
+        } else {
+            fixture::start_daemon_owner(&world, &session).await?
+        };
         let other = other.start(&world, "agy-work-other").await?;
         let (mut lead, mut reviewer) = match case {
-            AgyWorkCase::Task => (other, agy),
+            AgyWorkCase::Task | AgyWorkCase::FirstTurnTask => (other, agy),
             AgyWorkCase::Report | AgyWorkCase::LargeReport | AgyWorkCase::LargeReportRestart => (agy, other),
         };
         let team = starts_team(&mut lead, "agy-work-hook").await?;
-        let member = seat_at(&world, &mut lead, &mut reviewer, &team, "reviewer").await?;
-        if !matches!(case, AgyWorkCase::Task) {
+        let member = if first_turn {
+            let label = format!("Antigravity CLI ({})", reviewer.provider_pid()?);
+            let target = crate::scenarios::agy::published_window(&world, &mut lead, |row| {
+                row["label"] == label && row["eligible"] == true
+            })
+            .await?;
+            let entry = format!("reviewer@{}", required_string(&target, "/target_id")?);
+            let response = lead
+                .invoke(&["member", "add", "--team", &team, "--new-role", &entry], None)
+                .await?;
+            let member = required_string(&response, "/result/added/0/member_id")?;
+            let status = reviewer.provider_event("first-local-turn-busy").await?;
+            session = required_string(&status, "/conversation_id")?;
+            let target_id = required_string(&target, "/target_id")?;
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert_eq!(
+                crate::scenarios::agy::seated_member(&mut reviewer, &team, &target_id, "reviewer").await?,
+                member
+            );
+            member
+        } else {
+            seat_at(&world, &mut lead, &mut reviewer, &team, "reviewer").await?
+        };
+        if !is_task {
             settle_formation_notices(&world, &mut lead, &team, &session).await?;
         }
         let summary = "Read the original Task through its provider hook.";
@@ -452,17 +482,36 @@ pub async fn agy_work_response(
             "--command-id",
             command,
         ];
-        if matches!(case, AgyWorkCase::Task) {
+        if is_task {
             let mut invalid = args;
             invalid[6] = "custom\nextra-input";
             lead.expect_failure(&invalid, "invalid_arguments").await?;
+            if !first_turn {
+                reviewer.provider_event("turn-busy").await?;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
         }
         let created = lead.invoke(&args, None).await?;
         let task = required_string(&created, "/result/task_id")?;
         assert_eq!(task, format!("task:{command}"));
+        if is_task {
+            assert_eq!(created["result"]["delivery"]["status"], "deferred", "{created}");
+            crate::scenarios::agy::assert_no_send(&world)?;
+            let busy_until = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+            while tokio::time::Instant::now() < busy_until {
+                let row = team::task_delivery_status(&mut lead, &team, &task).await?;
+                assert!(row["delivery_deferral"]["non_submission"].is_null(), "{row}");
+                assert!(row["delivery_recovery"].as_array().is_some_and(|items|
+                    items.iter().all(|item| item["reason_code"] == "observation_unavailable")), "{row}");
+                crate::scenarios::agy::assert_no_send(&world)?;
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
         team::check_teams(async {
             match case {
-                AgyWorkCase::Task => {
+                AgyWorkCase::Task | AgyWorkCase::FirstTurnTask => {
+                    let idle_at = tokio::time::Instant::now();
+                    reviewer.provider_event("turn-idle").await?;
                     let notice = agy_work_notice(&reviewer, "Azami Task (delivery ", ").").await?;
                     let response = fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
                     assert_eq!(response["response"]["injectSteps"][2]["systemMessage"]["systemMessage"],
@@ -473,6 +522,7 @@ pub async fn agy_work_response(
                             summary,
                         )
                         .await?;
+                    let body_elapsed = idle_at.elapsed();
                     team::wait_for_task_receipt(
                         &mut lead,
                         &team,
@@ -481,6 +531,12 @@ pub async fn agy_work_response(
                         team::TaskReceipt::STARTED,
                     )
                     .await?;
+                    println!(
+                        "agy {} Task idle to body: {:.3} s, to started: {:.3} s",
+                        if first_turn { "first" } else { "later" },
+                        body_elapsed.as_secs_f64(),
+                        idle_at.elapsed().as_secs_f64()
+                    );
                 }
                 AgyWorkCase::Report | AgyWorkCase::LargeReport | AgyWorkCase::LargeReportRestart => {
                     team::await_task_delivery(&mut lead, &reviewer, &team, &task, summary).await?;
@@ -495,12 +551,27 @@ pub async fn agy_work_response(
                     } else {
                         marker.into()
                     };
+                    if !oversized {
+                        lead.provider_event("turn-busy").await?;
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
                     reviewer
                         .invoke(
                             &["task", "write", &task, "-k", "progress", "-c", command],
                             Some(&body),
                         )
                         .await?;
+                    let idle_at = if !oversized {
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        assert!(!report_started(&world, command)?);
+                        assert!(!lead.has_input_line(marker)?);
+                        assert!(!lead.inputs()?.iter().any(|line| line.starts_with("Azami Report (delivery ")));
+                        let at = tokio::time::Instant::now();
+                        lead.provider_event("turn-idle").await?;
+                        Some(at)
+                    } else {
+                        None
+                    };
                     let notice = agy_work_notice(&lead, "Azami Report (delivery ", ").").await?;
                     let response =
                         fixture::invoke_notice_hook(&world, &session, &notice, !restart).await?;
@@ -550,7 +621,15 @@ pub async fn agy_work_response(
                         lead.await_input(|| lead.check_input_count(marker), marker)
                             .await?;
                     }
+                    let body_elapsed = idle_at.map(|at| (at, at.elapsed()));
                     await_report_start(&world, command).await?;
+                    if let Some((idle_at, body_elapsed)) = body_elapsed {
+                        println!(
+                            "agy Report idle to body: {:.3} s, to started: {:.3} s",
+                            body_elapsed.as_secs_f64(),
+                            idle_at.elapsed().as_secs_f64()
+                        );
+                    }
                     if oversized {
                         lead.provider_event("turn-idle").await?;
                         let next = reviewer

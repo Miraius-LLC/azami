@@ -255,6 +255,9 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 }
                 if matches!(selection, "task/create-agy-hook" | "task/write-agy-hook" | "task/write-agy-reference" | "task/write-agy-reference-restart") {
                     let peer_provider = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    if selection == "task/create-agy-hook" {
+                        message::agy_work_response(binary, &peer, peer_provider, message::AgyWorkCase::FirstTurnTask).await?;
+                    }
                     let case = match selection {
                         "task/create-agy-hook" => message::AgyWorkCase::Task,
                         "task/write-agy-reference" => message::AgyWorkCase::LargeReport,

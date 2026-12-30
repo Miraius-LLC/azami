@@ -1491,7 +1491,9 @@ impl DirectDispatcher {
                 {
                     continue;
                 }
-                if blocked {
+                // A shared receiver can publish its conversation while its first turn is
+                // still active. The idle observation wakes dispatch without using an offer.
+                if blocked || observation.shared_receiver_busy {
                     continue;
                 }
                 let released = self.connections.direct_offer_released(

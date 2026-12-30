@@ -89,6 +89,12 @@ pub struct WorkerConnections {
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
+enum InputBinding<'a> {
+    TaskOffer { window: Option<&'a str> },
+    TaskEvidence,
+    NativeEvidence,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SeatingBindingRejection {
     IdentityPending,
@@ -316,6 +322,20 @@ impl Connection {
     }
 
     fn task_offer_binding<'a>(
+        &self,
+        projection: &'a ObservationProjection,
+        destination: &SeatBinding,
+    ) -> Result<&'a BindingRevision, DeliveryDeferralReason> {
+        let revision = self.task_binding(projection, destination)?;
+        if matches!(projection.pane(&destination.pane_id), PaneView::Current(pane)
+            if pane.observation.shared_receiver_busy())
+        {
+            return Err(DeliveryDeferralReason::ObservationUnavailable);
+        }
+        Ok(revision)
+    }
+
+    fn task_binding<'a>(
         &self,
         projection: &'a ObservationProjection,
         destination: &SeatBinding,
@@ -1026,8 +1046,12 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Result<(), LedgerError> {
-        self.input_binding(destination, generation, true, None)
-            .map(|_| ())
+        self.input_binding(
+            destination,
+            generation,
+            InputBinding::TaskOffer { window: None },
+        )
+        .map(|_| ())
     }
 
     pub(super) fn verify_delivery_route(
@@ -1091,7 +1115,7 @@ impl WorkerConnections {
     ) -> Result<(), LedgerError> {
         use sha2::{Digest as _, Sha256};
 
-        let revision = self.input_binding(destination, generation, true, None)?;
+        let revision = self.input_binding(destination, generation, InputBinding::TaskEvidence)?;
         let token = owned_offer_revision(destination, &revision)
             .ok_or(LedgerError::TargetSessionIneligible)?;
         let digest: [u8; 32] = Sha256::digest(token).into();
@@ -1108,7 +1132,8 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Option<BindingRevision> {
-        self.input_binding(destination, generation, true, None).ok()
+        self.input_binding(destination, generation, InputBinding::TaskEvidence)
+            .ok()
     }
 
     #[cfg(test)]
@@ -1126,7 +1151,7 @@ impl WorkerConnections {
         destination: &SeatBinding,
         generation: &str,
     ) -> Option<BindingRevision> {
-        self.input_binding(destination, generation, false, None)
+        self.input_binding(destination, generation, InputBinding::NativeEvidence)
             .ok()
     }
 
@@ -1134,8 +1159,7 @@ impl WorkerConnections {
         &self,
         destination: &SeatBinding,
         generation: &str,
-        task_delivery: bool,
-        window: Option<&str>,
+        purpose: InputBinding<'_>,
     ) -> Result<BindingRevision, LedgerError> {
         let changed = || {
             LedgerError::DeliveryTransition(
@@ -1151,9 +1175,11 @@ impl WorkerConnections {
             .is_some_and(|pause| pause.active(Instant::now()));
         let node = nodes.get(&destination.node_id).ok_or_else(changed)?;
         let projection = &node.projection;
-        if window.is_some_and(|window| {
-            unique_seating_window(projection, &destination.pane_id).as_deref() != Some(window)
-        }) {
+        if let InputBinding::TaskOffer {
+            window: Some(window),
+        } = purpose
+            && unique_seating_window(projection, &destination.pane_id).as_deref() != Some(window)
+        {
             return Err(changed());
         }
         if !projection.is_current()
@@ -1162,18 +1188,33 @@ impl WorkerConnections {
         {
             return Err(LedgerError::DeliveryObservationUnavailable);
         }
-        let revision = if task_delivery {
-            node.connection
+        let revision = match purpose {
+            InputBinding::TaskOffer { .. } => match node
+                .connection
                 .as_ref()
-                .and_then(|connection| connection.task_offer_binding(projection, destination).ok())
-        } else if ExternalSession::classify(&destination.session_id).is_native() {
-            projection.current_input_binding_revision(
-                &destination.node_id,
-                &destination.pane_id,
-                &destination.session_id,
-            )
-        } else {
-            None
+                .ok_or_else(changed)?
+                .task_offer_binding(projection, destination)
+            {
+                Ok(revision) => Some(revision),
+                Err(DeliveryDeferralReason::ObservationUnavailable) => {
+                    return Err(LedgerError::DeliveryObservationUnavailable);
+                }
+                Err(_) => None,
+            },
+            InputBinding::TaskEvidence => node
+                .connection
+                .as_ref()
+                .and_then(|connection| connection.task_binding(projection, destination).ok()),
+            InputBinding::NativeEvidence
+                if ExternalSession::classify(&destination.session_id).is_native() =>
+            {
+                projection.current_input_binding_revision(
+                    &destination.node_id,
+                    &destination.pane_id,
+                    &destination.session_id,
+                )
+            }
+            InputBinding::NativeEvidence => None,
         }
         .ok_or_else(changed)?;
         if paused {
@@ -3227,7 +3268,12 @@ impl DeliveryRecovery {
                 let destination = &candidate.destination;
                 let Some(revision) = self
                     .connections
-                    .recovery_binding(destination, &self.generation)
+                    .input_binding(
+                        destination,
+                        &self.generation,
+                        InputBinding::TaskOffer { window: None },
+                    )
+                    .ok()
                 else {
                     self.candidates.push_back(candidate);
                     continue;
@@ -3596,6 +3642,70 @@ mod tests {
         panes[0].window_seatable = false;
         assert_eq!(report(2, panes), ReportOutcome::Accepted);
         assert!(connections.check_seating_bindings(&cold).is_err());
+    }
+
+    #[test]
+    fn busy_shared_receiver_defers_task_input_without_invalidating_recovery_evidence() {
+        let connections = WorkerConnections::new(Duration::from_secs(30));
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            session_id: "conversation".into(),
+        };
+        connections.connect("node", "generation", WorkerResources::default(), vec![]);
+        let report = |sequence, activity: Option<&str>| {
+            let pane = PaneObservation {
+                pane_id: binding.pane_id.clone(),
+                window_id: binding.window_id.clone(),
+                target_kind: azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal,
+                window_seatable: true,
+                alternate_target_id: None,
+                label: None,
+                workspace_id: None,
+                owned_launch: None,
+                session: Some(SessionObservation {
+                    session_id: binding.session_id.clone(),
+                    agent_runtime_id: Some("agy".into()),
+                    activity: activity.map(str::to_owned),
+                    foreground_launch: None,
+                    window_rebind_verified: false,
+                    ended_predecessor: None,
+                    continuity_only: false,
+                }),
+            };
+            let mut nodes = connections.nodes();
+            let projection = &mut nodes.get_mut("node").unwrap().projection;
+            assert_eq!(
+                projection.report(
+                    "node",
+                    "generation",
+                    sequence,
+                    ObservationReport::Snapshot(vec![pane])
+                ),
+                ReportOutcome::Accepted
+            );
+        };
+        report(1, None);
+        connections
+            .confirm_input_binding(&binding, "generation")
+            .unwrap();
+        let revision = connections
+            .recovery_binding(&binding, "generation")
+            .unwrap();
+        report(2, Some("working"));
+        assert!(matches!(
+            connections.confirm_input_binding(&binding, "generation"),
+            Err(LedgerError::DeliveryObservationUnavailable)
+        ));
+        assert_eq!(
+            connections.recovery_binding(&binding, "generation"),
+            Some(revision)
+        );
+        report(3, Some("idle"));
+        connections
+            .confirm_input_binding(&binding, "generation")
+            .unwrap();
     }
 
     #[test]

@@ -282,6 +282,7 @@ struct Window {
 struct Input {
     body: String,
     local_window: Option<PathBuf>,
+    hold_turn: bool,
 }
 
 impl Input {
@@ -289,6 +290,7 @@ impl Input {
         Self {
             body,
             local_window: None,
+            hold_turn: false,
         }
     }
 }
@@ -427,6 +429,7 @@ impl Sessions {
                     .push_back(Input {
                         body,
                         local_window: Some(path),
+                        hold_turn: request["hold_turn"] == true,
                     });
                 Ok(json!({"conversation_id":session}))
             }
@@ -562,7 +565,7 @@ impl Sessions {
             {
                 continue;
             }
-            while let Some(Input { body, local_window }) = session.pending.pop_front() {
+            while let Some(Input { body, local_window, hold_turn }) = session.pending.pop_front() {
                 session.turns += 1;
                 let end = body.floor_char_boundary(RECORDED_BYTES.min(body.len()));
                 let excerpt = &body[..end];
@@ -607,7 +610,7 @@ impl Sessions {
                                     .write_all(format!("{}\n", json!({"injected":body})).as_bytes())
                                     .await;
                             }
-                            if injected.is_some() {
+                            if injected.is_some() && !hold_turn {
                                 let _ = ui
                                     .write_all(format!("{}\n", json!({"finished":id})).as_bytes())
                                     .await;

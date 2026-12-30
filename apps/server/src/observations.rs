@@ -79,6 +79,14 @@ impl PaneObservation {
             .is_some_and(|session| !session.continuity_only)
     }
 
+    pub(crate) fn shared_receiver_busy(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            !session.continuity_only
+                && session.agent_runtime_id.as_deref() == Some("agy")
+                && session.activity.as_deref() == Some("working")
+        })
+    }
+
     fn is_independent_launch(&self) -> bool {
         self.target_kind == ObservedTargetKind::IndependentLaunch
     }

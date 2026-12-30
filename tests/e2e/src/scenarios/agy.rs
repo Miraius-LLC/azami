@@ -190,22 +190,76 @@ pub async fn first_turn_delivery(
     );
     assert!(!has_message_input(reviewer, waiting)?);
 
-    let started = reviewer.provider_event("first-local-turn").await?;
+    let started = reviewer.provider_event("first-local-turn-busy").await?;
     let conversation = started["conversation_id"]
         .as_str()
         .ok_or("missing first conversation ID")?;
     assert_ne!(started["conversation_id"], peer["conversation_id"]);
+    lead.await_seating_target(target).await?;
+    observe_busy_message(world, lead, team, id).await?;
+    let idle_at = Instant::now();
+    reviewer.provider_event("turn-idle").await?;
     receive_message(world, reviewer, conversation, id, waiting).await?;
+    let body_elapsed = idle_at.elapsed();
     assert_eq!(seated_member(reviewer, team, target, role).await?, member);
     input_once(waiting, reviewer, &[&neighbor])?;
     confirm_started(lead, team, member, id).await?;
-    reviewer.provider_event("turn-idle").await?;
+    println!(
+        "agy first Message idle to body: {:.3} s, to started: {:.3} s",
+        body_elapsed.as_secs_f64(),
+        idle_at.elapsed().as_secs_f64()
+    );
 
     let after = "Receive the next Message in the same verified Antigravity window.";
+    reviewer.provider_event("turn-busy").await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let id = lead.sends_to(&address, after).await?;
+    let neighbor_conversation = peer["conversation_id"]
+        .as_str()
+        .ok_or("missing neighbor conversation")?;
+    let neighbor_entry = format!("neighbor@{neighbor_target}");
+    let added = lead
+        .invoke(
+            &[
+                "member",
+                "add",
+                "--team",
+                team,
+                "--new-role",
+                &neighbor_entry,
+            ],
+            None,
+        )
+        .await?;
+    let neighbor_member = added["result"]["added"][0]["member_id"]
+        .as_str()
+        .ok_or("missing neighbor seat")?;
+    let separate = "Deliver this Message to the idle neighboring window.";
+    let separate_id = lead
+        .sends_to(&format!("id={neighbor_member}"), separate)
+        .await?;
+    receive_message(
+        world,
+        &neighbor,
+        neighbor_conversation,
+        &separate_id,
+        separate,
+    )
+    .await?;
+    input_once(separate, &neighbor, &[reviewer])?;
+    confirm_started(lead, team, neighbor_member, &separate_id).await?;
+    observe_busy_message(world, lead, team, &id).await?;
+    let idle_at = Instant::now();
+    reviewer.provider_event("turn-idle").await?;
     receive_message(world, reviewer, conversation, &id, after).await?;
+    let body_elapsed = idle_at.elapsed();
     input_once(after, reviewer, &[&neighbor])?;
     confirm_started(lead, team, member, &id).await?;
+    println!(
+        "agy later Message idle to body: {:.3} s, to started: {:.3} s",
+        body_elapsed.as_secs_f64(),
+        idle_at.elapsed().as_secs_f64()
+    );
     neighbor.stop().await?;
 
     let other = peer["conversation_id"]
@@ -224,6 +278,26 @@ pub async fn first_turn_delivery(
     );
     assert!(!has_message_input(reviewer, old_seat)?);
     assert_no_notice_for(world, &id)
+}
+
+async fn observe_busy_message(
+    world: &World,
+    lead: &mut Member,
+    team: &str,
+    id: &str,
+) -> Result<()> {
+    let busy_until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < busy_until {
+        let row = list::sent_message(lead, team, id).await?;
+        assert_eq!(row["delivery_stage"], "waiting", "{row}");
+        assert!(
+            row["reason"].is_null() || row["reason"] == "awaiting_first_turn",
+            "busy Antigravity was treated as a failed delivery: {row}"
+        );
+        assert_no_notice_for(world, id)?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(())
 }
 
 async fn receive_message(

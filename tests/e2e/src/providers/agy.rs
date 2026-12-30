@@ -436,7 +436,7 @@ async fn receive(
     let window = transcript.parent().ok_or_else(crate::peer::invalid)?;
     let hold = std::env::var("AZAMI_E2E_HOLD_TURN_INPUT").ok();
     let queued = std::env::var("AZAMI_E2E_QUEUED_SIGNAL").ok();
-    let observe = async |session: Option<&str>| {
+    let observe = async |session: Option<&str>, idle: bool| {
         let status = shared::request(
             socket,
             json!({
@@ -445,7 +445,11 @@ async fn receive(
             }),
         )
         .await?;
-        publish_status(session).await?;
+        publish_hook(
+            json!({"conversation_id":session,"agent_state":if idle { "idle" } else { "working" }}),
+            true,
+        )
+        .await?;
         println!("{status}");
         Ok::<Value, io::Error>(status)
     };
@@ -456,7 +460,7 @@ async fn receive(
         .as_ref()
         .map(|_| tokio::net::UnixListener::bind(window.join("turn.sock")))
         .transpose()?;
-    observe(session).await?;
+    observe(session, true).await?;
     crate::peer::record_provider_socket(socket)?;
     let mut current = session.map(str::to_owned);
     let control = crate::peer::cli_control_with(
@@ -467,25 +471,25 @@ async fn receive(
                     .strip_prefix("resume:")
                     .ok_or_else(crate::peer::invalid)?;
                 uuid::Uuid::parse_str(session).map_err(io::Error::other)?;
-                let status = observe(Some(session)).await?;
+                let status = observe(Some(session), true).await?;
                 current = Some(session.to_owned());
                 Ok(status)
             }
             "clear-session" => {
                 let next = uuid::Uuid::new_v4().to_string();
-                let status = observe(Some(&next)).await?;
+                let status = observe(Some(&next), true).await?;
                 current = Some(next);
                 Ok(status)
             }
-            "first-local-turn" => {
+            "first-local-turn" | "first-local-turn-busy" => {
                 if current.is_none() {
                     let id = uuid::Uuid::new_v4().to_string();
-                    observe(Some(&id)).await?;
+                    observe(Some(&id), event == "first-local-turn").await?;
                     current = Some(id);
                 }
                 shared::request(
                         socket,
-                        json!({"action":"local-input","window":window,"body":"Fixture first local input"}),
+                        json!({"action":"local-input","window":window,"body":"Fixture first local input","hold_turn":event == "first-local-turn-busy"}),
                     ).await
             }
             "window-status" => {
@@ -496,7 +500,7 @@ async fn receive(
                 Ok(json!({"reported":null}))
             }
             "turn-idle" | "turn-busy" => {
-                let state = if event == "turn-idle" { "idle" } else { "busy" };
+                let state = if event == "turn-idle" { "idle" } else { "working" };
                 publish_hook(
                     json!({"conversation_id":current, "agent_state":state}),
                     true,

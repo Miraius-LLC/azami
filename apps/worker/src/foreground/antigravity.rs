@@ -64,7 +64,7 @@ impl SharedReceiver {
         self.connection.is_some()
     }
 
-    fn observation(&self, runtime: &AgentDefinition) -> PaneObservation {
+    fn observation(&self, runtime: &AgentDefinition, idle: bool) -> PaneObservation {
         PaneObservation {
             alternate_target_id: None,
             kind: if !self.attached() {
@@ -84,7 +84,7 @@ impl SharedReceiver {
                 .map(|session| SessionObservation {
                     id: SessionId(session.clone()),
                     agent_label: Some(runtime.id.as_str().into()),
-                    activity: None,
+                    activity: Some(if idle { "idle" } else { "working" }.into()),
                     window_rebind_verified: false,
                     ended_predecessor: None,
                 }),
@@ -385,7 +385,7 @@ fn observed(
     directory: &Path,
     daemons: &[shared::Process],
     uid: u32,
-) -> Option<SharedReceiver> {
+) -> Option<(SharedReceiver, bool)> {
     let status = read_status(directory, receiver, uid)?;
     let (target, _) = crate::claude::native_foreground(receiver.pid)?;
     let connection = attachment(receiver, daemons, uid);
@@ -397,13 +397,16 @@ fn observed(
     {
         return None;
     }
-    Some(SharedReceiver {
-        target,
-        conversation: connection.as_ref().and(status.conversation_id),
-        receiver,
-        connection,
-        fresh_window: status.fresh_window == Some(true),
-    })
+    Some((
+        SharedReceiver {
+            target,
+            conversation: connection.as_ref().and(status.conversation_id),
+            receiver,
+            connection,
+            fresh_window: status.fresh_window == Some(true),
+        },
+        current.idle,
+    ))
 }
 
 /// Verify the current Antigravity conversation for a selected foreground PID.
@@ -418,6 +421,7 @@ pub(crate) fn conversation(pid: u32) -> Option<String> {
         &daemons(uid),
         uid,
     )?
+    .0
     .conversation
 }
 
@@ -425,21 +429,21 @@ pub(crate) fn conversation(pid: u32) -> Option<String> {
 pub fn caller() -> Option<SharedReceiver> {
     let uid = worker_effective_uid()?;
     let receiver = parent_receiver(std::process::id(), uid)?;
-    observed(receiver, &scope()?, &daemons(uid), uid)
+    observed(receiver, &scope()?, &daemons(uid), uid).map(|(receiver, _)| receiver)
 }
 
 fn status_directory() -> Option<PathBuf> {
     scope().filter(|directory| directory.is_dir())
 }
 
-async fn receivers() -> Vec<SharedReceiver> {
+async fn receivers() -> Vec<(SharedReceiver, bool)> {
     let Some(directory) = status_directory() else {
         return Vec::new();
     };
     scan_receivers(directory).await
 }
 
-async fn scan_receivers(directory: PathBuf) -> Vec<SharedReceiver> {
+async fn scan_receivers(directory: PathBuf) -> Vec<(SharedReceiver, bool)> {
     tokio::task::spawn_blocking(move || {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let Some((cache, uid)) = unix::open(&directory, flags, Mode::empty())
@@ -490,17 +494,17 @@ async fn scan_receivers(directory: PathBuf) -> Vec<SharedReceiver> {
             .filter_map(|receiver| observed(receiver, &directory, &daemons, uid))
             .collect();
         let mut windows = HashMap::new();
-        for receiver in &receivers {
+        for (receiver, _) in &receivers {
             *windows.entry(receiver.target.clone()).or_insert(0) += 1;
         }
-        receivers.retain(|receiver| windows.get(&receiver.target) == Some(&1));
+        receivers.retain(|(receiver, _)| windows.get(&receiver.target) == Some(&1));
         let mut counts = HashMap::new();
-        for receiver in &receivers {
+        for (receiver, _) in &receivers {
             if let Some(session) = &receiver.conversation {
                 *counts.entry(session.clone()).or_insert(0) += 1;
             }
         }
-        for receiver in &mut receivers {
+        for (receiver, _) in &mut receivers {
             if receiver
                 .conversation
                 .as_ref()
@@ -524,8 +528,8 @@ pub(crate) fn for_window(
         let mut matches = receivers()
             .await
             .into_iter()
-            .filter(|receiver| receiver.target == target);
-        let first = matches.next()?;
+            .filter(|(receiver, _)| receiver.target == target);
+        let (first, _) = matches.next()?;
         matches.next().is_none().then_some(first)
     }
 }
@@ -541,7 +545,7 @@ pub(crate) async fn panes() -> Vec<PaneObservation> {
     };
     receivers
         .iter()
-        .map(|receiver| receiver.observation(runtime))
+        .map(|(receiver, idle)| receiver.observation(runtime, *idle))
         .collect()
 }
 
@@ -585,13 +589,13 @@ pub(crate) async fn qualify_adapter_panes(
         else {
             continue;
         };
-        let mut matches = receivers.iter().filter(|receiver| {
+        let mut matches = receivers.iter().filter(|(receiver, _)| {
             processes
                 .iter()
                 .any(|process| process.pid == receiver.receiver.pid)
                 && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
         });
-        let (Some(receiver), None) = (matches.next(), matches.next()) else {
+        let (Some((receiver, idle)), None) = (matches.next(), matches.next()) else {
             continue;
         };
         let Ok(Ok(Some(current))) = timeout_at(deadline, terminal.pane_at(&pane.target)).await
@@ -604,7 +608,7 @@ pub(crate) async fn qualify_adapter_panes(
         {
             continue;
         }
-        let observed = receiver.observation(runtime);
+        let observed = receiver.observation(runtime, *idle);
         if !observed.kind.is_shared_terminal() {
             continue;
         }
@@ -662,11 +666,14 @@ mod tests {
         let runtime = shared_runtime().unwrap();
         let mut fresh = receiver(true, None);
         assert_eq!(
-            fresh.observation(runtime).kind,
+            fresh.observation(runtime, true).kind,
             TargetKind::AttachedSharedTerminal,
         );
         fresh.fresh_window = false;
-        assert_eq!(fresh.observation(runtime).kind, TargetKind::NativeTerminal);
+        assert_eq!(
+            fresh.observation(runtime, true).kind,
+            TargetKind::NativeTerminal
+        );
         let reopened = receiver(true, Some("previous-conversation"))
             .into_delivery_identity()
             .unwrap();
