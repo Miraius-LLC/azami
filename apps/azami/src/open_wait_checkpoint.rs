@@ -144,8 +144,15 @@ impl PendingCheckpoint {
         )?);
         check_private_file(&fs::fstat(&lock)?)?;
         let _lock = ExclusiveFileLock::try_acquire(lock)?;
-        if read_position(directory, &name)? != self.checkpoint.previous {
+        let current = read_position(directory, &name)?;
+        if current.as_ref() == Some(&self.position) {
             return Ok(());
+        }
+        if current != self.checkpoint.previous {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "another wait saved a different Report position",
+            ));
         }
 
         let temporary = format!(".{}.tmp", uuid::Uuid::new_v4());

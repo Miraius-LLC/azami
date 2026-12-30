@@ -828,7 +828,11 @@ pub(in crate::ledger) async fn state(
                 detail: (codex_queued
                     && matches!(stage, "handed_off" | "waiting" | "awaiting_confirmation"))
                 .then_some(CODEX_QUEUED),
-                unoffered: unoffered && stage == "waiting" && compatibility == "pending",
+                unoffered_node: if unoffered && stage == "waiting" && compatibility == "pending" {
+                    node.clone()
+                } else {
+                    None
+                },
                 awaiting_outcome: node
                     .filter(|_| {
                         unresolved && !expired && !started && !codex_queued && state == "waiting"
