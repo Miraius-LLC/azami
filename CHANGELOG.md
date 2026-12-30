@@ -46,6 +46,7 @@
 
 ### Tasks and Messages
 
+- A delayed window check keeps the Worker connected so a waiting Task can continue when its window is verified again.
 - Avoid sending an unavailable-window notice when the recipient's original conversation has already returned.
 - Reconnecting a Worker no longer reissues a Report failure notice after the Report's start or handoff is confirmed.
 - Delivery expiry checks for Teams with very long histories keep their progress after a timeout instead of starting over.

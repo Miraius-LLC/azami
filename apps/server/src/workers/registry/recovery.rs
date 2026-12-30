@@ -139,13 +139,18 @@ impl WorkerConnections {
         // Retire that generation before releasing its publication slot on cancellation.
         let completion = DropGuard::new((), |()| self.request_disconnect(node, generation));
         let confirm = || {
-            (self
-                .recovery_binding(&check.candidate.destination, generation)
-                .as_ref()
-                == Some(&check.revision)
-                && self.recovery_check(node, generation, id).is_some())
-            .then_some(())
-            .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
+            // A failed observation cannot authorize input. It can still settle
+            // the read-only check while the destination is unobservable.
+            let current = if outcome == DeliveryRecoveryOutcome::ObservationUnavailable {
+                self.confirm_delivery_generation(node, generation).is_ok()
+            } else {
+                self.recovery_binding(&check.candidate.destination, generation)
+                    .as_ref()
+                    == Some(&check.revision)
+            };
+            (current && self.recovery_check(node, generation, id).is_some())
+                .then_some(())
+                .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
         };
         let probe = self.task_order_probe();
         let (successor, notice) = match storage

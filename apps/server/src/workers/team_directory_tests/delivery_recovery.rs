@@ -728,12 +728,18 @@ async fn an_early_check_cannot_adopt_a_window_that_changed_after_selection() {
     task_recovery_after_returned_observation(Restoration::Replaced).await;
 }
 
+#[tokio::test]
+async fn a_delayed_observation_check_does_not_disconnect_the_worker() {
+    task_recovery_after_returned_observation(Restoration::DelayedCheck).await;
+}
+
 #[derive(Clone, Copy)]
 enum Restoration {
     Early,
     AtDeadline,
     Flapping,
     Replaced,
+    DelayedCheck,
 }
 
 async fn task_recovery_after_returned_observation(restoration: Restoration) {
@@ -819,7 +825,17 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                 )
                 .await
         };
-        report(&before, azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable).await.unwrap();
+        let delayed = matches!(restoration, Restoration::DelayedCheck);
+        if delayed {
+            // The Worker is still observing for the read-only check when the
+            // stream loses sight of the destination. The timeout arrives last.
+            set_clock(2);
+            observe(3, window, None, false).await;
+        }
+        report(&before, azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable)
+            .await
+            .expect("a timed-out observation check must leave the generation usable");
+        assert!(connections.capabilities("node", generation).is_ok());
 
         // Poll the stream to its next idle boundary without advancing its clock.
         let scan = async |stream: &mut ServiceStream<Delivery>| {
@@ -834,7 +850,9 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                 }
             }
         };
-        observe(3, window, None, false).await;
+        if !delayed {
+            observe(3, window, None, false).await;
+        }
         assert!(scan(&mut stream).await.is_none());
         if restore_at_due {
             set_clock(4);
@@ -871,6 +889,9 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
             .ok()
             .map(|offer| offer.unwrap().unwrap());
         let immediate_retry = immediate.is_some();
+        if delayed {
+            assert!(immediate_retry, "the returned observation must wake the original Task");
+        }
 
         let mut after = match immediate {
             Some(check) => check,
