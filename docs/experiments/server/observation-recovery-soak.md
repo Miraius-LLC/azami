@@ -261,11 +261,16 @@ A follow-up used one Task whose earlier read-only check recorded
 `ObservationUnavailable`. With 4,762 historical registrations,
 `f6322b60ff24d3efd23f913ee8f55117bd9fc035` had visited eight pages
 after 5.002 seconds without locating the waiting Task. The SQLite
-follow-up located it in 0.023 seconds and two page reads. Moving the
-fixture clock to 59 seconds left the check waiting. At the existing
-60-second deadline, the same subscription issued one new check and
-offered the Task after the Ready response. The 59- and 60-second checks
-used a simulated clock.
+follow-up located it in 0.023 seconds and two page reads. With the
+original window still unverified on the replacement subscription, the
+check stayed pending at 59 seconds. At its existing 60-second deadline,
+the fixture restored the original window, completed the read-only check
+and received one offer. These deadline checks used a simulated clock.
+A separate control verified the original window on the replacement
+subscription. The prior revision timed out at five seconds. The new
+check produced one Task offer in 0.028 seconds on SQLite and 0.054 seconds
+on PostgreSQL 19. Both Ledgers passed the initially unverified-window
+control at the unchanged retry deadline.
 
 | Original | SHA-256 |
 | --- | --- |
@@ -276,6 +281,9 @@ used a simulated clock.
 | Candidate SQLite forced disconnect | `df3f9bbb18fa0fd0589b451c71dce69310c92c7202ca18f6d78f00c66b5c1d61` |
 | Candidate PostgreSQL forced disconnect | `0392262f98845ab22c43563b88a7a65212575b094473c5875b34ca35f5162d7f` |
 | Candidate PostgreSQL replacement and ordering controls | `363a10cd46245cc124f85d331ad9d9d7c4a18a4df9fcea45781021f4b521c213` |
+| SQLite verified-window baseline | `76da3139479a0ecd1fee9162d0aec095223d89ff2515daeff3ea30f6e966f348` |
+| SQLite verified- and unverified-window controls | `a4a5cdcdddf07f71c2d785b9ed4d63bd65c3b7dc4e17d1358d3b159b97200520` |
+| PostgreSQL verified- and unverified-window controls | `8af6f21a9133463c23b530c0d9f7452843c09393dde1d03fe2d8865ca63c357f` |
 
 The full logs contain local paths. Authorized readers can obtain them
 from the project maintainers using these checksums.

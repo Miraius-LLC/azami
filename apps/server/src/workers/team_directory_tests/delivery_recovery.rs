@@ -3773,7 +3773,8 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
 
 #[tokio::test]
 async fn sqlite_resubscribe_keeps_a_previous_observation_refusals_due_time() {
-    Fixture::sqlite(async |fixture| verify_resubscribe_keeps_previous_due(fixture).await).await;
+    Fixture::sqlite(async |fixture| verify_resubscribe_keeps_previous_due(fixture, false).await)
+        .await;
 }
 
 #[tokio::test]
@@ -3782,19 +3783,66 @@ async fn postgres_resubscribe_keeps_a_previous_observation_refusals_due_time() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     Fixture::with_database(database.url())
         .await
-        .run(async |fixture| verify_resubscribe_keeps_previous_due(fixture).await)
+        .run(async |fixture| verify_resubscribe_keeps_previous_due(fixture, false).await)
         .await;
 }
 
-async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture) {
+#[tokio::test]
+async fn sqlite_resubscribe_checks_a_visible_conversation_after_a_previous_refusal() {
+    Fixture::sqlite(async |fixture| verify_resubscribe_keeps_previous_due(fixture, true).await)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_resubscribe_checks_a_visible_conversation_after_a_previous_refusal() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| verify_resubscribe_keeps_previous_due(fixture, true).await)
+        .await;
+}
+
+async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool) {
     seed_completed_registrations(fixture, 0, 4_762).await;
-    fixture.seed("a", "owner").await;
+    let window = "original-window";
+    fixture
+        .seed_team("a", "owner", "a", "node", Some(window), None)
+        .await;
     let run = RunId("a".into());
     let transport = &fixture.transport;
     let connections = &transport.connections;
     let caps = [azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
     let credential = digest("directory-worker");
     let delivery = "delivery:prior-observation-refusal";
+    let snapshot = |generation: &str, sequence, seen_window: &str, continuity_only| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some(seen_window.into()),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    continuity_only,
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
     connect(fixture, "prior-refusal", &caps).await;
     let subscribe = |generation: &str| {
         transport
@@ -3807,13 +3855,15 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture) {
             .unwrap()
     };
     let mut original = subscribe("prior-refusal");
-    fixture
-        .observe_generation("prior-refusal", 2, "a", true)
-        .await;
+    snapshot("prior-refusal", 2, window, true);
+    let mut caller = principal(&run);
+    if let RunPrincipal::Member { binding, .. } = &mut caller {
+        binding.window_id = Some(window.into());
+    }
     crate::run_commands::create_task_with_authority(
         &transport.lifecycle,
         connections,
-        principal(&run),
+        caller,
         CreateAssignmentRequest {
             run_id: run.0.clone(),
             command_id: "prior-observation-refusal".into(),
@@ -3827,9 +3877,7 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture) {
     )
     .await
     .unwrap();
-    fixture
-        .observe_generation("prior-refusal", 3, "a", false)
-        .await;
+    snapshot("prior-refusal", 3, window, false);
     let check = timeout(NORMAL_WAIT, original.next())
         .await
         .unwrap()
@@ -3862,13 +3910,24 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture) {
     *connections.recovery_clock.lock().unwrap() = Some(clock);
     let generation = "replacement-with-refusal";
     connect(fixture, generation, &caps).await;
+    snapshot(
+        generation,
+        2,
+        if visible {
+            window
+        } else {
+            "replacement-window"
+        },
+        false,
+    );
     let mut replacement = subscribe(generation);
     let started = Instant::now();
-    let reads = connections
-        .deferred_page_reads
-        .load(std::sync::atomic::Ordering::Relaxed);
-    let due_for_new_subscription = now_ms().unwrap() + 55_000;
-    let scheduled = timeout(NORMAL_WAIT, async {
+    if !visible {
+        let reads = connections
+            .deferred_page_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let due_for_new_subscription = now_ms().unwrap() + 55_000;
+        let scheduled = timeout(NORMAL_WAIT, async {
         loop {
             tokio::select! {
                 biased;
@@ -3884,28 +3943,35 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture) {
         }
     })
     .await;
-    eprintln!(
-        "prior outcome located: {}, {:.3}s, {} deferred pages",
-        scheduled.is_ok(),
-        started.elapsed().as_secs_f64(),
-        connections
-            .deferred_page_reads
-            .load(std::sync::atomic::Ordering::Relaxed)
-            - reads
-    );
-    scheduled.expect("the replacement subscription must locate the prior observation refusal");
-    let idle = connections.recovery_scan_idle.notified();
-    tokio::pin!(idle);
-    idle.as_mut().enable();
-    *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(59));
-    connections.wake_delivery_recovery("node", Some(generation));
-    tokio::select! {
-        frame = replacement.next() => panic!("check before the scheduled retry: {frame:?}"),
-        reached = timeout(NORMAL_WAIT, idle) => reached.unwrap(),
+        eprintln!(
+            "prior outcome located: {}, {:.3}s, {} deferred pages",
+            scheduled.is_ok(),
+            started.elapsed().as_secs_f64(),
+            connections
+                .deferred_page_reads
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - reads
+        );
+        scheduled.expect("the replacement subscription must locate the prior observation refusal");
+        let idle = connections.recovery_scan_idle.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(59));
+        connections.wake_delivery_recovery("node", Some(generation));
+        tokio::select! {
+            frame = replacement.next() => panic!("check before the scheduled retry: {frame:?}"),
+            reached = timeout(NORMAL_WAIT, idle) => reached.unwrap(),
+        }
+        *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(60));
+        connections.wake_delivery_recovery("node", Some(generation));
+        snapshot(generation, 3, window, false);
     }
-    *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(60));
-    connections.wake_delivery_recovery("node", Some(generation));
-    let retry = timeout(NORMAL_WAIT, replacement.next())
+    let deadline = if visible {
+        started + NORMAL_WAIT
+    } else {
+        Instant::now() + NORMAL_WAIT
+    };
+    let retry = tokio::time::timeout_at(deadline, replacement.next())
         .await
         .unwrap()
         .unwrap()
@@ -3923,11 +3989,37 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture) {
         )
         .await
         .unwrap();
-    let offer = timeout(NORMAL_WAIT, replacement.next())
+    let offer = tokio::time::timeout_at(deadline, replacement.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
     assert_eq!(offer.assignment_id, "task:prior-observation-refusal");
+    if visible {
+        eprintln!(
+            "verified conversation offered in {:.3}s",
+            started.elapsed().as_secs_f64()
+        );
+    }
+    let offered = DeliveryId(offer.delivery_id);
+    transport
+        .lifecycle
+        .record_delivery_receipt(
+            "node",
+            &DeliveryCommand {
+                delivery: &offered,
+                command_id: "receipt:prior-observation-refusal",
+                occurred_at: now_ms().unwrap(),
+            },
+            None,
+            DeliveryReceiptEvidence::PaneHandoff,
+        )
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_millis(1100), replacement.next())
+            .await
+            .is_err()
+    );
 }

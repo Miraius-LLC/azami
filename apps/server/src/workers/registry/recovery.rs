@@ -415,6 +415,7 @@ impl DeliveryRecovery {
                         && check.candidate.deferral
                             == Some(DeliveryDeferralReason::ObservationUnavailable)
                         && !check.candidate.has_fenced_offer
+                        && check.candidate.last_outcome.is_none()
                     {
                         // This read-only check supplied no outcome. The next
                         // matching observation still earns an initial check.
@@ -710,6 +711,12 @@ impl DeliveryRecovery {
             if subscription_full && !subscription_has_room {
                 continue;
             }
+            let first_observed_retry = candidate.last_outcome
+                == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
+                && !is_capacity_wait
+                && !self.deferred.due.contains_key(&candidate.delivery)
+                && matches!(scan, DeferredScan::Observation(_))
+                && self.deferred.observation_scan_positions.contains(&after);
             let due = self
                 .deferred
                 .due
@@ -776,19 +783,21 @@ impl DeliveryRecovery {
             let binding = &candidate.destination;
             let window = binding.window_id.as_deref().filter(|_| {
                 watch_observation
+                    || first_observed_retry
                     || (early
                         && due.early_revision.is_some()
                         && candidate.last_outcome
                             == Some(DeliveryRecoveryOutcome::ObservationUnavailable))
             });
-            let revision = if waits_for_order || (early && window.is_none()) {
-                None
-            } else {
-                self.connections
-                    .input_binding(binding, &self.generation, true, window)
-                    .ok()
-                    .filter(|revision| !early || Some(revision) != due.early_revision.as_ref())
-            };
+            let revision =
+                if waits_for_order || (early && window.is_none() && !first_observed_retry) {
+                    None
+                } else {
+                    self.connections
+                        .input_binding(binding, &self.generation, true, window)
+                        .ok()
+                        .filter(|revision| !early || Some(revision) != due.early_revision.as_ref())
+                };
             let Some(revision) = revision else {
                 if candidate.last_outcome.is_some()
                     && before_retry
