@@ -1115,8 +1115,11 @@ pub(super) async fn create_task_with_authority(
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
     let order_probe = workers.task_order_probe();
     let fence_commit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancellation_order =
+        |destination: &SeatBinding| workers.can_order_cancellation(destination, None);
     let checks = TaskOfferChecks {
         order_probe: Some(&order_probe),
+        cancellation_order: Some(&cancellation_order),
         fence_commit: Some(&fence_commit),
     };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {

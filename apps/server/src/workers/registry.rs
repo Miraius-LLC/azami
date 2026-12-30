@@ -1116,10 +1116,49 @@ impl WorkerConnections {
 
     pub(crate) fn task_order_probe(
         &self,
-    ) -> impl Fn(&str, &DeliveryId, &SeatBinding, bool) -> bool + Send + Sync + '_ {
-        |generation, delivery, destination, waiting| {
-            self.task_precedes_in_window(generation, delivery, destination, waiting)
+    ) -> impl Fn(&str, &DeliveryId, &SeatBinding, azami_formation::WindowTaskProbeKind) -> bool
+    + Send
+    + Sync
+    + '_ {
+        use azami_formation::WindowTaskProbeKind;
+        |generation, delivery, destination, kind| {
+            if matches!(kind, WindowTaskProbeKind::Cancellation) {
+                return self.can_order_cancellation(destination, Some(generation));
+            }
+            self.task_precedes_in_window(
+                generation,
+                delivery,
+                destination,
+                matches!(kind, WindowTaskProbeKind::NeedsReservation),
+            )
         }
+    }
+
+    pub(crate) fn can_order_cancellation(
+        &self,
+        destination: &SeatBinding,
+        generation: Option<&str>,
+    ) -> bool {
+        let Some((actual, true)) =
+            self.with_active_projection(&destination.node_id, |current, _| {
+                (
+                    current.to_owned(),
+                    generation.is_none_or(|expected| expected == current),
+                )
+            })
+        else {
+            return false;
+        };
+        self.capabilities(&destination.node_id, &actual)
+            .is_ok_and(|capabilities| {
+                [
+                    azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
+                    azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+                ]
+                .iter()
+                .all(|required| capabilities.iter().any(|capability| capability == required))
+            })
+            && self.native_recovery_binding(destination, &actual).is_some()
     }
 
     fn task_precedes_in_window(

@@ -90,15 +90,13 @@ impl QualifiedHost {
     }
 
     pub(super) async fn refresh_session_start(&self, target: &TargetId, session: &str) {
-        if !self.launches.observes(target, session)
-            && self
-                .context
-                .terminal
-                .wait_for_session(target, "claude-code", session)
-                .await
-        {
-            self.launches.refresh();
-        }
+        self.launches
+            .refresh_session_start(target, session, || {
+                self.context
+                    .terminal
+                    .wait_for_session(target, "claude-code", session)
+            })
+            .await;
     }
 }
 
