@@ -6469,6 +6469,153 @@ async fn idle_message_notice_replays(url: &str) {
 }
 
 #[tokio::test]
+async fn sqlite_window_notices_isolate_unreadable_teams() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    window_notices_isolate_teams(fixture.url(), false).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_window_notices_isolate_unreadable_teams() {
+    let fixture = crate::PostgresDatabase::create().await.unwrap();
+    window_notices_isolate_teams(fixture.url(), false).await;
+}
+
+#[tokio::test]
+async fn sqlite_window_notices_isolate_full_team_mailboxes() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    window_notices_isolate_teams(fixture.url(), true).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_window_notices_isolate_full_team_mailboxes() {
+    let fixture = crate::PostgresDatabase::create().await.unwrap();
+    window_notices_isolate_teams(fixture.url(), true).await;
+}
+
+async fn window_notices_isolate_teams(url: &str, full_mailbox: bool) {
+    use crate::ledger::delivery_scan_tests::append_events;
+    use azami_formation::{Task, TaskId};
+
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    let node = "window-notice-node";
+    let bad = "run:first-team";
+    let good = "run:healthy-team";
+    let lost = "shared-lost-window";
+    worker(&storage, node, 18).await;
+    for team in [bad, good] {
+        let [lead, member] = seed_team_with_roles(
+            &storage,
+            team,
+            "operator",
+            None,
+            [("lead", node, 18), ("worker", node, 18)],
+        )
+        .await;
+        let task_id = format!("task:{team}");
+        append_events(
+            &storage,
+            team,
+            &lead.binding,
+            [(
+                task_id.clone(),
+                RunTransition::IssueTask {
+                    by: lead.placement.seat.member.clone(),
+                    task: Task {
+                        id: TaskId(task_id.clone()),
+                        member: member.placement.seat.member.clone(),
+                        summary: "Keep open work".into(),
+                        touching: vec![],
+                        acceptance: vec![],
+                    },
+                },
+            )],
+        )
+        .await;
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut tx, |conn| {
+            sqlx::query("UPDATE azami_delivery_seats SET window_id = $1 WHERE team_id = $2 AND member_id = 'worker'")
+                .bind(lost)
+                .bind(team)
+                .execute(conn)
+        })
+        .unwrap();
+        let now = database_time_ms(&mut tx).await.unwrap();
+        execute!(&mut tx, |conn| {
+            sqlx::query(
+                "INSERT INTO azami_pending_window_notices
+                (command_id, team_id, member_id, observed_ms, task_count, task_ids, reason)
+                VALUES ($1, $2, 'worker', $3, 1, $4, 'waiting_for_coordinator')",
+            )
+            .bind(format!("window-task-notice:pending-{team}"))
+            .bind(team)
+            .bind(now)
+            .bind(serde_json::to_string(&[task_id]).unwrap())
+            .execute(conn)
+        })
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+    }
+
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    if full_mailbox {
+        execute!(&mut tx, |conn| {
+            sqlx::query("INSERT INTO azami_message_body_usage (team, member, bytes) VALUES ($1, 'lead', 67108864)")
+                .bind(bad)
+                .execute(conn)
+        })
+        .unwrap();
+    } else {
+        execute!(&mut tx, |conn| {
+            sqlx::query("UPDATE azami_ledger_events SET transition = '{' WHERE event_id = $1")
+                .bind(format!("{bad}-start"))
+                .execute(conn)
+        })
+        .unwrap();
+    }
+    tx.finish(Ok(())).await.unwrap();
+    let storage = Storage::from_pool(match &storage.pool {
+        Pool::Sqlite(pool) => Pool::Sqlite(pool.clone()),
+        Pool::Postgres(pool) => Pool::Postgres(pool.clone()),
+    });
+    let render: WindowTaskNoticeRenderer = |_, _, _, _, _| Some("Window closed".into());
+
+    let recorded = storage
+        .record_window_task_notices(node, lost, std::future::ready(Some(())), render)
+        .await;
+    let addressed = storage
+        .address_pending_window_notices(node, None, render)
+        .await;
+    let healthy = MessageEndpoint {
+        team: RunId(good.into()),
+        member: MemberId("lead".into()),
+    };
+    assert_eq!(
+        (recorded, addressed),
+        (Ok(vec![healthy.clone()]), Ok(vec![healthy]))
+    );
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    let (pending, bytes) = query!(&mut tx, |conn| {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT COUNT(*) FROM azami_pending_window_notices),
+                (SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = '')",
+        )
+        .fetch_one(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(pending, 1);
+    assert_eq!(bytes, 2 * i64::try_from("Window closed".len()).unwrap());
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+}
+
+#[tokio::test]
 async fn sqlite_window_loss_notices_read_only_the_warm_team_suffix() {
     let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     window_loss_notices_read_only_the_warm_team_suffix(fixture.url()).await;

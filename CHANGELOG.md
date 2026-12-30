@@ -33,6 +33,7 @@
   `azami agent create codex` to open or resume a managed conversation.
   An eligible Herdr window can receive its first Task or Message. Open
   Codex directly to use a named profile. See [seating](docs/getting-started.md#open-codex-for-seating).
+- Teams still receive window-closure notices when another Team's history is unreadable or its mailbox is full.
 
 ### Tasks and Messages
 

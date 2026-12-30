@@ -24,6 +24,20 @@ struct PendingNotice {
     task_ids: String,
 }
 
+fn readable_history<T>(
+    team: &RunId,
+    history: Result<T, LedgerError>,
+) -> Result<Option<T>, LedgerError> {
+    match history {
+        Ok(history) => Ok(Some(history)),
+        Err(error @ (LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_))) => {
+            tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during window notice delivery");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn address(
     tx: &mut LedgerWriteTx,
     run: &Run,
@@ -75,7 +89,8 @@ async fn address(
     let actor = SeatingActor::Operator {
         operator_id: owner.into(),
     };
-    let sequence = record_message(
+    message_savepoint(tx, "SAVEPOINT window_notice").await?;
+    let recorded = record_message(
         tx,
         &event,
         Some(&actor),
@@ -92,7 +107,15 @@ async fn address(
             body: body.as_bytes(),
         },
     )
-    .await?;
+    .await;
+    if recorded == Err(MessageError::Capacity) {
+        // The shared body budget may have been charged before the mailbox filled.
+        message_savepoint(tx, "ROLLBACK TO SAVEPOINT window_notice").await?;
+        message_savepoint(tx, "RELEASE SAVEPOINT window_notice").await?;
+        return Ok(None);
+    }
+    let sequence = recorded?;
+    message_savepoint(tx, "RELEASE SAVEPOINT window_notice").await?;
     register(tx, sequence, command, &recipient).await?;
     if notice.observed_ms < now {
         execute!(tx, |conn| {
@@ -140,7 +163,10 @@ impl Storage {
             for (team, member, placement) in seats {
                 let team = RunId(team);
                 let member = MemberId(member);
-                let history = tx.0.current_writer_history(&team).await?;
+                let Some(history) = readable_history(&team, tx.0.current_writer_history(&team).await)?
+                else {
+                    continue;
+                };
                 let Some(run) = history.run.as_deref() else {
                     continue;
                 };
@@ -269,11 +295,10 @@ impl Storage {
         // the writer. Ordinary Member seats on this Node do not prove eligibility.
         let mut ready = Vec::new();
         for team in teams.into_iter().map(RunId) {
-            if self
+            let eligible = self
                 .with_run_history(&team, |run, _| coordinator_at(run, node, pane).is_some())
-                .await?
-                == Some(true)
-            {
+                .await;
+            if readable_history(&team, eligible)?.flatten() == Some(true) {
                 ready.push(team);
             }
         }
@@ -285,14 +310,13 @@ impl Storage {
             let now = database_time_ms(&mut tx).await?;
             let mut recipients = Vec::new();
             for team in ready {
-                let Some(history) = self
-                    .writer_histories
-                    .snapshot(&mut tx.0, &team, None)
-                    .await?
-                else {
+                let history = self.writer_histories.snapshot(&mut tx.0, &team, None).await;
+                let Some(history) = readable_history(&team, history)?.flatten() else {
                     continue;
                 };
-                let run = history.projection()?;
+                let Some(run) = readable_history(&team, history.projection())? else {
+                    continue;
+                };
                 let Some(coordinator) = coordinator_at(run, node, pane) else {
                     continue;
                 };
