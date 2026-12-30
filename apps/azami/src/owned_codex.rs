@@ -620,12 +620,28 @@ struct AdmittedDelivery {
 
 impl AdmittedDelivery {
     fn refuse_before_write(self, admissions: &mut BTreeMap<String, Duration>) {
-        // A Task permit stays consumed even if nothing was written.
-        if self.message.is_some() {
-            admissions.remove(&self.id);
-        }
-        let _ = self.outcome.send(DeliveryOutcome::NotSubmitted);
+        finish_admitted_delivery(
+            self.outcome,
+            DeliveryOutcome::NotSubmitted,
+            self.message.as_ref().map(|_| self.id.as_str()),
+            admissions,
+        );
     }
+}
+
+fn finish_admitted_delivery(
+    reply: oneshot::Sender<DeliveryOutcome>,
+    outcome: DeliveryOutcome,
+    message_reference: Option<&str>,
+    admissions: &mut BTreeMap<String, Duration>,
+) {
+    // A Task permit stays consumed even if nothing was submitted.
+    if outcome == DeliveryOutcome::NotSubmitted
+        && let Some(reference) = message_reference
+    {
+        admissions.remove(reference);
+    }
+    let _ = reply.send(outcome);
 }
 
 enum DeliveryOffer {
@@ -949,7 +965,12 @@ impl SteerEvidence {
         }
         if message["id"].as_u64() == Some(self.request) && message["method"].is_null() {
             if azami_worker::codex_steer_refusal(Some(message), &self.turn).is_some() {
-                return Some(DeliveryOutcome::NotSubmitted);
+                // Contradictory evidence does not authorize another input attempt.
+                return Some(if self.acknowledged || self.consumed {
+                    DeliveryOutcome::Unknown
+                } else {
+                    DeliveryOutcome::NotSubmitted
+                });
             }
             if message["result"]["turnId"].as_str() != Some(&self.turn) {
                 return Some(DeliveryOutcome::Unknown);
@@ -1264,10 +1285,13 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 if let Some(outcome) = steering.as_mut().and_then(|steer| steer.observe(thread, &message))
                     && let Some(steer) = steering.take()
                 {
-                    if matches!(outcome, DeliveryOutcome::MessageReceived) {
+                    let received = outcome == DeliveryOutcome::MessageReceived;
+                    finish_admitted_delivery(
+                        steer.outcome, outcome, Some(&steer.reference), &mut admissions,
+                    );
+                    if received {
                         remember_owned_message(&mut confirmed_messages, steer.reference);
                     }
-                    let _ = steer.outcome.send(outcome);
                 }
                 let signal = TurnSignal::parse(thread, &message);
                 let auto_request = automatic.as_ref().map(|start| start.request);
@@ -1573,6 +1597,162 @@ mod tests {
             },
             receive,
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_proven_steer_refusal_releases_the_message_reference() {
+        for (explicit_refusal, prior_evidence) in [
+            (true, None),
+            (false, None),
+            (true, Some("consumed")),
+            (true, Some("acknowledged")),
+        ] {
+            check_steer_retry(explicit_refusal, prior_evidence).await;
+        }
+    }
+
+    async fn check_steer_retry(explicit_refusal: bool, prior_evidence: Option<&str>) {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let mut display = Vec::new();
+        let clock = Instant::now();
+        let reference = "12345678";
+        let body = azami_message::DeliveryFrame::append_reference("fixture Message", reference);
+        let retryable = explicit_refusal && prior_evidence.is_none();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(DeliveryOffers::Owner(deliveries)),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let offer_message = async || {
+                    let (mut delivery, outcome) = offer(reference, Duration::from_secs(30));
+                    delivery.message = Some(body.clone());
+                    offers.send(DeliveryOffer::Submit(delivery)).await.unwrap();
+                    outcome
+                };
+                let consumed = json!({
+                    "method": "item/started",
+                    "params": {
+                        "threadId": THREAD, "turnId": "manual-turn",
+                        "item": {"type": "userMessage", "content": [{"type": "text", "text": body}]}
+                    }
+                });
+                let acknowledge =
+                    |id: &Value| json!({"id": id, "result": {"turnId": "manual-turn"}});
+                terminal.send(Ok("manual prompt".into())).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                let started = json!({"id": start["id"], "result": {"turn": {"id": "manual-turn"}}});
+                provider
+                    .write_all(format!("{started}\n").as_bytes())
+                    .await
+                    .unwrap();
+
+                let first_result = offer_message().await;
+                let steer = provider_frame(&mut frames).await;
+                assert_eq!(steer["method"], "turn/steer");
+                assert_eq!(steer["params"]["input"][0]["text"], body);
+                if let Some(evidence) = prior_evidence {
+                    let event = if evidence == "consumed" {
+                        consumed.clone()
+                    } else {
+                        acknowledge(&steer["id"])
+                    };
+                    provider
+                        .write_all(format!("{event}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+                let error = if explicit_refusal {
+                    "no active turn to steer"
+                } else {
+                    "could not handle request"
+                };
+                let refusal =
+                    json!({"id": steer["id"], "error": {"code": -32600, "message": error}});
+                provider
+                    .write_all(format!("{refusal}\n").as_bytes())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    first_result.await.unwrap(),
+                    if retryable {
+                        DeliveryOutcome::NotSubmitted
+                    } else {
+                        DeliveryOutcome::Unknown
+                    }
+                );
+                let completed = |turn: &str| {
+                    json!({
+                        "method": "turn/completed",
+                        "params": {"threadId": THREAD, "turn": {"id": turn}}
+                    })
+                };
+                provider
+                    .write_all(format!("{}\n", completed("manual-turn")).as_bytes())
+                    .await
+                    .unwrap();
+                let wait_for_idle = async || {
+                    let (ready, checked) = oneshot::channel();
+                    offers.send(DeliveryOffer::Ready(ready)).await.unwrap();
+                    assert!(checked.await.unwrap());
+                };
+                wait_for_idle().await;
+                tokio::time::advance(Duration::from_millis(250)).await;
+
+                let mut next_result = offer_message().await;
+                if retryable {
+                    let retry = tokio::select! {
+                        result = &mut next_result => panic!("proven refusal did not release the reference: {:?}", result.unwrap()),
+                        frame = provider_frame(&mut frames) => frame,
+                    };
+                    assert_eq!(retry["method"], "turn/start");
+                    assert_eq!(retry["params"]["input"][0]["text"], body);
+                    let mut consumed = consumed.clone();
+                    consumed["params"]["turnId"] = "retry-turn".into();
+                    for event in [
+                        json!({"id": retry["id"], "result": {"turn": {"id": "retry-turn"}}}),
+                        json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "retry-turn"}}}),
+                        consumed,
+                        completed("retry-turn"),
+                    ] {
+                        provider
+                            .write_all(format!("{event}\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                    assert_eq!(
+                        next_result.await.unwrap(),
+                        DeliveryOutcome::TurnStarted("retry-turn".into())
+                    );
+                    wait_for_idle().await;
+                    next_result = offer_message().await;
+                }
+                tokio::select! {
+                    result = next_result => assert_eq!(result.unwrap(), DeliveryOutcome::Ignored),
+                    frame = provider_frame(&mut frames) => panic!("unverified duplicate entered the provider: {frame:?}"),
+                }
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
     }
 
     #[tokio::test(start_paused = true)]
