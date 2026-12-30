@@ -79,6 +79,12 @@ submission, crash and reconciliation.
 - **WHEN** the outstanding notice is resolved and the same receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
 
+#### Scenario: The notice expires before its hook arrives
+
+- **WHEN** the same receiver reports idle after the deadline and the complete history since submission has no matching notice
+- **THEN** Azami leaves its start unconfirmed and invalidates its hook response before admitting another notice
+- **AND** a late hook cannot retrieve the expired body or establish start
+
 #### Scenario: The hook result is lost
 
 - **WHEN** the hook result might have been returned but there is no matching body in the conversation history

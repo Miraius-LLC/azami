@@ -14,6 +14,7 @@ use std::{
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     sync::LazyLock,
+    time::Duration,
 };
 
 use azami_agent_runtime::{AgentDefinition, agy::StatusObservation, bundled_definitions};
@@ -231,6 +232,8 @@ fn status_name(process: shared::Process) -> String {
 #[derive(serde::Deserialize, serde::Serialize)]
 struct StoredStatus {
     callback_started: NonZeroU64,
+    #[serde(default)]
+    observed_at: Option<Duration>,
     conversation_id: Option<String>,
     #[serde(default)]
     idle: bool,
@@ -238,6 +241,12 @@ struct StoredStatus {
     // has reported a conversation. Invalid callbacks cannot prove either.
     #[serde(default)]
     fresh_window: Option<bool>,
+}
+
+fn observation_time() -> Option<Duration> {
+    use rustix::time::{ClockId, clock_gettime};
+
+    clock_gettime(ClockId::Monotonic).try_into().ok()
 }
 
 fn read_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option<StoredStatus> {
@@ -267,6 +276,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
     let uid = worker_effective_uid()?;
     let callback = shared::Process::read(std::process::id(), uid)?;
     let receiver = parent_receiver(callback.pid, uid)?;
+    let observed_at = observation_time();
     let observation = StatusObservation::read(input).ok();
     let directory = scope()?;
     if let Err(error) = DirBuilder::new().mode(0o700).create(&directory)
@@ -318,6 +328,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
         &mut temporary,
         &StoredStatus {
             callback_started: callback.generation,
+            observed_at,
             conversation_id,
             idle,
             fresh_window,

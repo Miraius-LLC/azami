@@ -7,27 +7,31 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use azami_agent_runtime::agy::NoticeInvocation;
 use tokio::{io::AsyncWriteExt as _, net::UnixStream, sync::watch};
 
-use super::{SharedReceiver, for_window, process_info, role, shared, worker_effective_uid};
+use super::{
+    SharedReceiver, for_window, observation_time, process_info, role, shared, worker_effective_uid,
+};
 
 struct PendingNotice {
     receiver: SharedReceiver,
     notice: String,
     response: Mutex<Option<NoticeResponse>>,
     deadline: Instant,
+    observed_deadline: Option<Duration>,
     cancelled: watch::Receiver<bool>,
     reference: String,
     history: PathBuf,
     history_cursor: Option<HistoryCursor>,
     previous_status: u64,
     worker: azami_client::ConnectedWorker,
+    hook_consumed: AtomicBool,
     releasable_invocation: AtomicU64,
 }
 
@@ -63,6 +67,8 @@ pub(crate) fn reserve_notice(
     cancelled: watch::Receiver<bool>,
     worker: &azami_client::ConnectedWorker,
 ) -> Option<NoticeReservation> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
     let conversation = receiver.conversation.clone()?;
     let history = history_path(&conversation)?;
     let marker = azami_message::DeliveryFrame::append_reference("", reference);
@@ -104,20 +110,32 @@ pub(crate) fn reserve_notice(
         if id != &conversation {
             return true;
         }
-        let idle =
-            super::read_status(&status_directory, receiver.receiver, uid).is_some_and(|status| {
-                status.idle
-                    && status.callback_started.get() > invocation.max(pending.previous_status)
-                    && status.conversation_id.as_deref() == Some(id.as_str())
-            });
-        if !idle || invocation != 0 {
-            return !idle;
+        let idle = super::read_status(&status_directory, receiver.receiver, uid).filter(|status| {
+            status.idle
+                && status.callback_started.get() > invocation.max(pending.previous_status)
+                && status.conversation_id.as_deref() == Some(id.as_str())
+        });
+        let Some(idle) = idle else {
+            return true;
+        };
+        if invocation != 0 {
+            return false;
         }
-        // If the hook never ran, completed history can unblock the next
-        // notice after expiry. It cannot confirm the missing injection.
+        // A missing hook can leave either a completed turn or no notice at
+        // all. Absence needs a fresh idle callback and the complete suffix.
         !expired
             || !tail(&pending.history, pending.history_cursor).is_some_and(|history| {
-                inspect_history(&history, &pending.notice, &pending.reference, None).finished
+                let proof =
+                    inspect_history(&history.text, &pending.notice, &pending.reference, None);
+                proof.finished
+                    || (!pending.hook_consumed.load(Ordering::Acquire)
+                        && idle
+                            .observed_at
+                            .zip(pending.observed_deadline)
+                            .is_some_and(|(idle, deadline)| idle > deadline)
+                        && history.complete
+                        && !proof.invalid
+                        && !proof.started)
             })
     });
     let Entry::Vacant(entry) = notices.entry(conversation) else {
@@ -142,12 +160,14 @@ pub(crate) fn reserve_notice(
             NoticeResponse::ReferenceOnly
         })),
         deadline,
+        observed_deadline,
         cancelled,
         reference: reference.to_owned(),
         history,
         history_cursor,
         previous_status,
         worker: worker.clone(),
+        hook_consumed: AtomicBool::new(false),
         releasable_invocation: AtomicU64::new(0),
     });
     entry.insert(Arc::clone(&pending));
@@ -217,6 +237,7 @@ pub async fn take_response(invocation: NoticeInvocation, pid: u32) -> Option<ser
         }
         NoticeResponse::ReferenceOnly => (None, None),
     };
+    pending.hook_consumed.store(true, Ordering::Release);
     drop(notices);
     tokio::spawn(confirm_history(pending, body, caller.generation.get()));
     response
@@ -258,7 +279,12 @@ fn open_history(path: &Path) -> Option<std::fs::File> {
     Some(file)
 }
 
-fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<String> {
+struct HistoryTail {
+    text: String,
+    complete: bool,
+}
+
+fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<HistoryTail> {
     const LIMIT: u64 = 256 * 1024;
     let mut file = open_history(path)?;
     let info = file.metadata().ok()?;
@@ -281,12 +307,22 @@ fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<String> {
     }
     let mut bytes = Vec::new();
     file.take(LIMIT).read_to_end(&mut bytes).ok()?;
+    let complete = cursor.is_some()
+        && offset == after
+        && previous == [b'\n']
+        && bytes.len() as u64 == info.len() - offset
+        && bytes.last().is_none_or(|byte| *byte == b'\n');
     let mut lines = bytes.as_slice();
     if previous != [b'\n'] {
         lines = &lines[lines.iter().position(|byte| *byte == b'\n')? + 1..];
     }
-    let end = lines.iter().rposition(|byte| *byte == b'\n')?;
-    String::from_utf8(lines[..end].to_vec()).ok()
+    if !lines.is_empty() {
+        lines = &lines[..lines.iter().rposition(|byte| *byte == b'\n')?];
+    }
+    Some(HistoryTail {
+        text: String::from_utf8(lines.to_vec()).ok()?,
+        complete,
+    })
 }
 
 async fn confirm_history(pending: Arc<PendingNotice>, body: Option<Arc<str>>, invocation: u64) {
@@ -308,7 +344,7 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Option<Arc<str>>, in
         let proof = tokio::task::spawn_blocking(move || {
             tail(&observation.history, observation.history_cursor).map(|history| {
                 inspect_history(
-                    &history,
+                    &history.text,
                     &observation.notice,
                     &observation.reference,
                     body.as_deref(),
@@ -370,6 +406,7 @@ fn hook_from_daemon(caller: shared::Process, daemon: shared::Process) -> bool {
 struct HistoryProof {
     started: bool,
     finished: bool,
+    invalid: bool,
 }
 
 /// Inspect only the exact notice in the independently verified conversation.
@@ -385,15 +422,27 @@ fn inspect_history(
     let mut annotated = false;
     for line in history.lines() {
         let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+            proof.invalid = true;
+            selected = false;
+            annotated = false;
+            continue;
+        };
+        let Some(kind) = row["type"].as_str().filter(|kind| !kind.is_empty()) else {
+            proof.invalid = true;
             selected = false;
             annotated = false;
             continue;
         };
         let Some(content) = row["content"].as_str() else {
+            if kind == "USER_INPUT" {
+                proof.invalid = true;
+                selected = false;
+                annotated = false;
+            }
             continue;
         };
-        match row["type"].as_str() {
-            Some("USER_INPUT") => {
+        match kind {
+            "USER_INPUT" => {
                 let input = content
                     .strip_prefix("<USER_REQUEST>\n")
                     .and_then(|wrapped| wrapped.strip_suffix("\n</USER_REQUEST>"))
@@ -406,10 +455,10 @@ fn inspect_history(
                 }
                 annotated = false;
             }
-            Some("SYSTEM_MESSAGE") if selected && content == marker.trim_start() => {
+            "SYSTEM_MESSAGE" if selected && content == marker.trim_start() => {
                 annotated = true;
             }
-            Some("PLANNER_RESPONSE") => {
+            "PLANNER_RESPONSE" => {
                 proof.finished |= selected;
                 selected = false;
                 annotated = false;
@@ -443,8 +492,9 @@ fn matches_body(observed: &str, expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::inspect_history;
+    use super::{HistoryCursor, inspect_history, tail};
     use serde_json::json;
+    use std::{io::Write as _, os::unix::fs::MetadataExt as _};
 
     #[test]
     fn a_reference_only_turn_uses_its_exact_notice_as_start_evidence() {
@@ -489,5 +539,40 @@ mod tests {
         assert!(recorded_in_history(&format!(
             "{input}\n{marker}\n{clipped}"
         )));
+    }
+
+    #[test]
+    fn absence_requires_the_complete_suffix_after_the_original_position() {
+        let mut history = tempfile::NamedTempFile::new().unwrap();
+        let old_line = "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"An earlier turn.\"}\n";
+        let earlier = old_line.repeat(100_000);
+        history.write_all(earlier.as_bytes()).unwrap();
+        let metadata = history.as_file().metadata().unwrap();
+        let cursor = HistoryCursor {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            offset: metadata.len(),
+        };
+
+        let empty = tail(history.path(), Some(cursor)).unwrap();
+        assert!(empty.complete && empty.text.is_empty());
+        history.write_all(old_line.as_bytes()).unwrap();
+        let suffix = tail(history.path(), Some(cursor)).unwrap();
+        assert!(suffix.complete);
+        assert_eq!(suffix.text, old_line.trim_end());
+        println!(
+            "history before cursor: {} bytes; suffix read: {} bytes",
+            cursor.offset,
+            old_line.len()
+        );
+
+        history.write_all(b"invalid json\n").unwrap();
+        let broken = tail(history.path(), Some(cursor)).unwrap();
+        assert!(inspect_history(&broken.text, "notice", "abcd1234", None).invalid);
+        history.write_all(b"{\"type\":\"USER_IN").unwrap();
+        assert!(!tail(history.path(), Some(cursor)).unwrap().complete);
+        history.write_all(b"PUT\"}\n").unwrap();
+        history.write_all(earlier.as_bytes()).unwrap();
+        assert!(!tail(history.path(), Some(cursor)).unwrap().complete);
     }
 }

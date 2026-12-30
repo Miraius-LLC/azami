@@ -27,6 +27,7 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-hook-loss",
     "message/write-agy-hook-absent-review",
     "message/write-agy-hook",
+    "message/write-agy-hook-no-trace",
     "task/create-agy-hook",
     "task/write-agy-hook",
     "task/write-agy-reference",
@@ -79,6 +80,7 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-loss"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "message/write-agy-hook-no-trace"
                     | "task/create-agy-hook"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
@@ -122,6 +124,7 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-loss"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "message/write-agy-hook-no-trace"
                     | "task/create-agy-hook"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
@@ -187,6 +190,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         _ => message::AgyHookCase::Recorded,
                     };
                     message::agy_hook_response(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection == "message/write-agy-hook-no-trace" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_missing_trace::run(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if matches!(selection, "task/create-agy-hook" | "task/write-agy-hook" | "task/write-agy-reference") {
