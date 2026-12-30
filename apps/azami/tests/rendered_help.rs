@@ -26,15 +26,15 @@ fn task_wait_help_covers_direct_delivery_and_explicit_resume() {
             "en",
             "If Reports arrive in your conversation, end your turn while waiting.",
             "without direct delivery, or to wait in a script",
-            "Resume a Result or Progress wait from next_cursor",
-            "already returned Results are skipped",
+            "Resume with next_cursor and keep the same --progress setting",
+            "the wait skips Results it already returned",
         ),
         (
             "ja",
             "会話に報告が届く席では、待つ間はターンを終えてください。",
             "直接届かないコーディネーターの席やスクリプトでは azami task wait -p",
-            "通常の待機と --progress のどちらでも next_cursor から続けます",
-            "受け取り済みの Result も飛ばします",
+            "next_cursor から続けるときは、--progress の指定を変えないでください",
+            "すでに受け取った Result を飛ばします",
         ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))

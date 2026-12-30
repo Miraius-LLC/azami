@@ -375,7 +375,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami member show --help",
-            "Run it again from the intended agent window",
+            "Retry the command from the intended agent window",
             "使うエージェントの窓から実行し直してください",
         ),
         (
