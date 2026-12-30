@@ -35,7 +35,23 @@ pub(crate) async fn pause_blocked_task_replay() {
 
 tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
+    static WRITER_ACQUISITIONS: std::cell::Cell<usize>;
     static COLD_SNAPSHOT_REPLAYS: std::cell::Cell<(usize, usize)>;
+}
+
+/// Count Ledger writer acquisition attempts made by this future.
+pub async fn count_writer_acquisitions<T>(operation: impl Future<Output = T>) -> (T, usize) {
+    WRITER_ACQUISITIONS
+        .scope(std::cell::Cell::new(0), async {
+            let result = operation.await;
+            (result, WRITER_ACQUISITIONS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+#[cfg(feature = "test-fixtures")]
+pub(crate) fn record_writer_acquisition() {
+    let _ = WRITER_ACQUISITIONS.try_with(|count| count.set(count.get() + 1));
 }
 
 /// Count complete Run history reads and Event rows returned in this future.
