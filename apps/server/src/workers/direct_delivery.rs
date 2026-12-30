@@ -2192,7 +2192,7 @@ impl DirectDeliveryService for WorkerTransport {
         let (recorded, pending, withdraw_notice) = match outcome {
             Ok((false, None, false))
             | Err(azami_storage::messages::MessageError::CommitUnknown)
-                if message && !failed =>
+                if (message || report) && !failed =>
             {
                 // The Worker may leave after an unknown commit. Check while
                 // the original offer is still under this dispatch gate.
