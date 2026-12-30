@@ -1,0 +1,56 @@
+diff --git a/apps/server/src/workers/registry/direct.rs b/apps/server/src/workers/registry/direct.rs
+index dcf13d032..9c53b72df 100644
+--- a/apps/server/src/workers/registry/direct.rs
++++ b/apps/server/src/workers/registry/direct.rs
+@@ -1139,4 +1139,51 @@ mod selected_window_tests {
+         );
+         assert!(connections.direct_window("node", "window-0").is_none());
+     }
++
++    #[test]
++    fn j28_single_window_samples() {
++        use std::{hint::black_box, time::Instant};
++
++        for count in [1, 32, 128] {
++            let connections = observed_windows(count, false);
++            let baseline = || {
++                let mut matching = connections
++                    .direct_windows("node")?
++                    .into_values()
++                    .filter(|pane| pane.window_id.as_deref() == Some("window-0"));
++                let pane = matching.next()?;
++                matching.next().is_none().then_some(pane)
++            };
++            let subject = || connections.direct_window("node", "window-0");
++            assert!(baseline().is_some());
++            assert!(baseline() == subject());
++            for _ in 0..10 {
++                black_box(baseline());
++                black_box(subject());
++            }
++            for comparison in ["aa", "ab"] {
++                for pair in 0..100 {
++                    let sides = if pair % 2 == 0 { [0, 1] } else { [1, 0] };
++                    for side in sides {
++                        DIRECT_WINDOW_PROJECTIONS.set(0);
++                        let start = Instant::now();
++                        if comparison == "ab" && side == 1 {
++                            for _ in 0..50 {
++                                black_box(subject());
++                            }
++                        } else {
++                            for _ in 0..50 {
++                                black_box(baseline());
++                            }
++                        }
++                        let elapsed = start.elapsed().as_nanos();
++                        let projections = DIRECT_WINDOW_PROJECTIONS.get();
++                        println!(
++                            "J28_DIRECT\t{count}\t{comparison}\t{pair}\t{side}\t{elapsed}\t{projections}"
++                        );
++                    }
++                }
++            }
++        }
++    }
+ }

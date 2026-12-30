@@ -3,6 +3,11 @@ use super::*;
 use crate::workers::direct_delivery::{DirectOfferOutcome, DirectRetry};
 use azami_protocol::{WORKER_DIRECT_DELIVERY_CAPABILITY, azami::v1::DeliveryAction};
 
+#[cfg(test)]
+thread_local! {
+    static DIRECT_WINDOW_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct DirectSubscription {
     sender: mpsc::UnboundedSender<Delivery>,
     // Each entry identifies an offer the current connection actually received.
@@ -164,6 +169,25 @@ impl WorkerConnections {
         node_id: &str,
         node: &Node,
     ) -> Option<HashMap<String, DirectWindow>> {
+        let (panes, owned_messages) = Self::observed_direct_panes(node)?;
+        Some(
+            panes
+                .map(|pane| {
+                    (
+                        pane.observation.pane_id.clone(),
+                        Self::project_direct_window(node_id, pane, owned_messages),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn observed_direct_panes(
+        node: &Node,
+    ) -> Option<(
+        impl Iterator<Item = &crate::observations::ProjectedPane>,
+        bool,
+    )> {
         let connection = node.connection.as_ref()?;
         if !connection.supports_direct() || !node.projection.is_current() {
             return None;
@@ -172,59 +196,56 @@ impl WorkerConnections {
             .capabilities
             .iter()
             .any(|capability| capability == azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY);
-        Some(
-            node.projection
-                .panes()
-                .map(|pane| {
-                    let observation = &pane.observation;
-                    let session = observation
-                        .session
-                        .as_ref()
-                        .filter(|session| !session.continuity_only);
-                    let owned = observation
-                        .owned_codex()
-                        .filter(|launch| owned_messages && launch.message_delivery_supported)
-                        .and_then(|launch| {
-                            let binding = SeatBinding {
-                                node_id: node_id.to_owned(),
-                                pane_id: observation.pane_id.clone(),
-                                session_id: launch.session(),
-                                window_id: observation.window_id.clone(),
-                            };
-                            let revision = super::owned_offer_revision(&binding, &pane.revision)?;
-                            Some((binding.session_id, revision))
-                        });
-                    let (session_id, owned_message_revision) = match owned {
-                        Some((session, revision)) => (Some(session), Some(revision)),
-                        None => (session.map(|session| session.session_id.clone()), None),
-                    };
+        Some((node.projection.panes(), owned_messages))
+    }
+
+    fn project_direct_window(
+        node_id: &str,
+        pane: &crate::observations::ProjectedPane,
+        owned_messages: bool,
+    ) -> DirectWindow {
+        #[cfg(test)]
+        DIRECT_WINDOW_PROJECTIONS.set(DIRECT_WINDOW_PROJECTIONS.get() + 1);
+        let observation = &pane.observation;
+        let session = observation
+            .session
+            .as_ref()
+            .filter(|session| !session.continuity_only);
+        let owned = observation
+            .owned_codex()
+            .filter(|launch| owned_messages && launch.message_delivery_supported)
+            .and_then(|launch| {
+                let binding = SeatBinding {
+                    node_id: node_id.to_owned(),
+                    pane_id: observation.pane_id.clone(),
+                    session_id: launch.session(),
+                    window_id: observation.window_id.clone(),
+                };
+                let revision = super::owned_offer_revision(&binding, &pane.revision)?;
+                Some((binding.session_id, revision))
+            });
+        let (session_id, owned_message_revision) = match owned {
+            Some((session, revision)) => (Some(session), Some(revision)),
+            None => (session.map(|session| session.session_id.clone()), None),
+        };
+        DirectWindow {
+            follow: session
+                .map(|seen| {
                     (
-                        observation.pane_id.clone(),
-                        DirectWindow {
-                            follow: session
-                                .map(|seen| {
-                                    (
-                                        seen.window_rebind_verified,
-                                        seen.ended_predecessor.as_deref().cloned(),
-                                    )
-                                })
-                                .unwrap_or_default(),
-                            target_kind: observation.target_kind,
-                            window_id: observation.window_id.clone(),
-                            session: session_id,
-                            has_session: observation.session.is_some()
-                                || observation.owned_launch.is_some(),
-                            owned_message_revision,
-                            native_claude: session.is_some_and(|session| {
-                                session.agent_runtime_id.as_deref() == Some("claude-code")
-                            }),
-                            foreground_launch: session
-                                .and_then(|session| session.foreground_launch.clone()),
-                        },
+                        seen.window_rebind_verified,
+                        seen.ended_predecessor.as_deref().cloned(),
                     )
                 })
-                .collect(),
-        )
+                .unwrap_or_default(),
+            target_kind: observation.target_kind,
+            window_id: observation.window_id.clone(),
+            session: session_id,
+            has_session: observation.session.is_some() || observation.owned_launch.is_some(),
+            owned_message_revision,
+            native_claude: session
+                .is_some_and(|session| session.agent_runtime_id.as_deref() == Some("claude-code")),
+            foreground_launch: session.and_then(|session| session.foreground_launch.clone()),
+        }
     }
 
     pub(in crate::workers) fn direct_gate(
@@ -378,12 +399,16 @@ impl WorkerConnections {
         node: &str,
         window: &str,
     ) -> Option<DirectWindow> {
-        let mut matching = self
-            .direct_windows(node)?
-            .into_values()
-            .filter(|pane| pane.window_id.as_deref() == Some(window));
+        let nodes = self.nodes();
+        let (panes, owned_messages) = Self::observed_direct_panes(nodes.get(node)?)?;
+        // Prove the window is unique before building its owned projection.
+        let mut matching =
+            panes.filter(|pane| pane.observation.window_id.as_deref() == Some(window));
         let pane = matching.next()?;
-        matching.next().is_none().then_some(pane)
+        matching
+            .next()
+            .is_none()
+            .then(|| Self::project_direct_window(node, pane, owned_messages))
     }
 
     pub(in crate::workers) fn retry_direct_window(&self, node: &str, generation: &str, pane: &str) {
@@ -1027,5 +1052,91 @@ pub(super) async fn receive(
     match receiver {
         Some(receiver) => receiver.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod selected_window_tests {
+    use super::*;
+    use azami_protocol::azami::v1::{ObservationSnapshot, ObservedSession};
+
+    fn observed_windows(count: usize, duplicate: bool) -> WorkerConnections {
+        let connections = WorkerConnections::new(Duration::from_secs(10));
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        let panes = (0..count)
+            .map(|index| {
+                let window = if index == 1 && duplicate { 0 } else { index };
+                ObservedPane {
+                    pane_id: format!("pane-{index}"),
+                    window_id: Some(format!("window-{window}")),
+                    session: ObservedSession {
+                        session_id: format!("session-{index}"),
+                        agent_runtime_id: Some("claude-code".into()),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        connections
+    }
+
+    #[test]
+    fn selected_direct_window_projects_only_the_unique_match() {
+        let connections = observed_windows(32, false);
+        let bulk = connections.direct_windows("node").unwrap();
+        DIRECT_WINDOW_PROJECTIONS.set(0);
+        let selected = connections.direct_window("node", "window-0");
+        assert!(selected.as_ref() == bulk.get("pane-0"));
+        assert_eq!(
+            DIRECT_WINDOW_PROJECTIONS.get(),
+            1,
+            "only the selected window should be projected"
+        );
+
+        DIRECT_WINDOW_PROJECTIONS.set(0);
+        assert!(connections.direct_window("node", "missing").is_none());
+        assert!(
+            observed_windows(2, true)
+                .direct_window("node", "window-0")
+                .is_none()
+        );
+        assert_eq!(DIRECT_WINDOW_PROJECTIONS.get(), 0);
+
+        connections.connect(
+            "node",
+            "new-generation",
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        assert!(connections.direct_window("node", "window-0").is_none());
     }
 }
