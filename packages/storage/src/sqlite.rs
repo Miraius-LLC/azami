@@ -16,13 +16,10 @@ tokio::task_local! {
     static EXPIRE_BEFORE_SCHEMA_WRITE: bool;
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The SQLite adapter owns its pool."
-)]
-pub(super) async fn connect(url: &str) -> Result<SqlitePool, StorageError> {
-    let failed = |error| StorageError::Connect(Backend::Sqlite, connection_failure(error));
-    let mut options: SqliteConnectOptions = url.parse().map_err(failed)?;
+pub(super) fn connect_options(url: &str) -> Result<SqliteConnectOptions, StorageError> {
+    let mut options: SqliteConnectOptions = url
+        .parse()
+        .map_err(|error| StorageError::Connect(Backend::Sqlite, connection_failure(error)))?;
     let location = url
         .trim_start_matches("sqlite://")
         .trim_start_matches("sqlite:");
@@ -33,6 +30,15 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool, StorageError> {
     if !memory {
         options = options.shared_cache(false);
     }
+    Ok(options)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The SQLite adapter owns its pool."
+)]
+pub(super) async fn connect(url: &str) -> Result<SqlitePool, StorageError> {
+    let options = connect_options(url)?;
     SqlitePool::connect_with(options).await.map_err(|error| {
         if not_a_database(&error) {
             StorageError::Migrate(Backend::Sqlite, MigrationFailure::UnrecognizedLedger)

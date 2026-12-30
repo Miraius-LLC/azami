@@ -733,8 +733,10 @@ async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
 pub async fn check_config(mut config: Config) -> io::Result<()> {
     let (addresses, _) = startup_configuration(&mut config).await?;
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
-    database_url(&mut config, remote)?;
-    Ok(())
+    let database_url = database_url(&mut config, remote)?;
+    Storage::check_connection_settings(database_url.expose_secret())
+        .await
+        .map_err(io::Error::other)
 }
 
 async fn startup_configuration(

@@ -841,11 +841,12 @@ docker exec "$container_name" azami server show
    Run `show config --bind-address 0.0.0.0` from the
    [Compose procedure](#docker-compose-reference) or the
    [local image procedure](#build-and-run-from-source). Correct every
-   reported issue before stopping the old Server. Preflight checks
-   listeners' settings, the API PEM files, and the enrollment runtime
-   directory. Verify the effective database URL, database CA and required
-   free ports separately. Preflight makes no database connection.
-   Use `azami server show` after startup to check the live Server.
+   reported issue before stopping the old Server. Preflight checks the
+   listener settings, API PEM files, enrollment runtime directory and
+   socket path, and Ledger connection settings. It reads any explicit
+   PostgreSQL CA file used for certificate verification. Check port
+   availability separately. Preflight leaves the Ledger unopened. Use
+   `azami server show` after startup to confirm connectivity and readiness.
 
    Choose the applicable replacement procedure:
    - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client

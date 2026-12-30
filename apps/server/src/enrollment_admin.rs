@@ -423,6 +423,7 @@ pub(crate) fn verify_directory(path: &Path, uid: u32) -> Result<(), Error> {
     {
         return Err(Error::UnsafeEndpoint);
     }
+    std::os::unix::net::SocketAddr::from_pathname(path.join(SOCKET)).map_err(Error::Connection)?;
     Ok(())
 }
 
