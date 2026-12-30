@@ -46,12 +46,21 @@ fn parse(input: &str) -> Option<(Kind, &str)> {
 }
 
 pub(super) fn is_assignment_notice(input: &str) -> bool {
-    matches!(parse(input.trim()), Some((Kind::Message | Kind::Task, _)))
+    matches!(notice(input.trim()), Some((Kind::Message | Kind::Task, _)))
 }
 
 pub(crate) fn names_item(input: &str, kind: Kind, id: &str) -> bool {
-    parse(input.trim()).is_some_and(|(actual, reference)| {
+    notice(input.trim()).is_some_and(|(actual, reference)| {
         actual == kind && matches_reference(kind, reference, id)
+    })
+}
+
+fn notice(input: &str) -> Option<(Kind, &str)> {
+    parse(input).or_else(|| {
+        let reference = input.strip_prefix("Azami Message ")?.strip_suffix('.')?;
+        let suffix = reference.strip_prefix("message:message-write-")?;
+        (suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some((Kind::Message, reference))
     })
 }
 

@@ -914,6 +914,13 @@ pub mod native_input {
 
     mod codex;
     mod input_write;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod startup_notice;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) use startup_notice::SENDER as STARTUP_NOTICE_SENDER;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub use startup_notice::startup_notice_child;
 
     use input_write::{InputDeadline, InputWriteOutcome, InputWriter};
 
@@ -1397,9 +1404,49 @@ pub mod native_input {
         if identity.agent_label.is_empty() {
             return Ok(unobserved());
         }
-        let route = agents
-            .resolve(&identity.agent_label)
-            .and_then(|agent| agent.native_routes.first());
+        let agent = agents.resolve(&identity.agent_label);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if agent.is_some_and(|agent| agent.shared_server_conversations) {
+            if reconciliation != CodexReconciliation::None || notice_recheck || codex_unconfirmed {
+                return Ok(DirectInput::SocketInputUnconfirmed);
+            }
+            let Some(message) = offer.message.as_option() else {
+                return Ok(DirectInput::Unobserved);
+            };
+            let Some(notice) = startup_notice::message_notice(&message.message_id) else {
+                return Ok(DirectInput::Unobserved);
+            };
+            if target.0 != expected_window || offer.expected_session_id != identity.binding.0 {
+                return Err(DirectWindowError::Changed);
+            }
+            check_receipt().await?;
+            let Some(receiver) = until(deadline, crate::antigravity::for_window(target))
+                .await
+                .flatten()
+                .filter(|receiver| receiver.conversation.as_deref() == Some(identity.id.as_str()))
+            else {
+                return Ok(DirectInput::Unobserved);
+            };
+            let outcome = match until(deadline, receiver.sender_location()).await.flatten() {
+                Some((executable, directory))
+                    if until(deadline, crate::antigravity::for_window(target))
+                        .await
+                        .flatten()
+                        .as_ref()
+                        == Some(&receiver)
+                        && Instant::now() < deadline
+                        && watch(&identity.id, Route::SessionSocket) =>
+                {
+                    match startup_notice::launch(&executable, &directory, &identity.id, &notice) {
+                        Ok(()) => SubmissionOutcome::Uncertain,
+                        Err(_) => SubmissionOutcome::Unavailable,
+                    }
+                }
+                _ => SubmissionOutcome::Unavailable,
+            };
+            return Ok(DirectInput::Native(Route::SessionSocket, outcome));
+        }
+        let route = agent.and_then(|agent| agent.native_routes.first());
         if !offer.recovery_check_id.is_empty() && !matches!(route, Some(NativeRoute::SessionQueue))
         {
             return Err(DirectWindowError::Changed);

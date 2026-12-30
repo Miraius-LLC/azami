@@ -115,6 +115,10 @@ fn main() -> ExitCode {
     if managed_worker::probe_invocation() {
         return ExitCode::SUCCESS;
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(code) = azami_worker::native_input::startup_notice_child() {
+        return code;
+    }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if matches!(_hook, azami_cli::HookReceiptInvocation::Environment)

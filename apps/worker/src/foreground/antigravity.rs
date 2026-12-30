@@ -62,6 +62,56 @@ impl SharedReceiver {
             id,
         })
     }
+
+    pub(crate) async fn sender_location(&self) -> Option<(PathBuf, PathBuf)> {
+        let receiver = self.receiver;
+        tokio::task::spawn_blocking(move || {
+            let uid = worker_effective_uid()?;
+            if shared::Process::read(receiver.pid, uid) != Some(receiver) {
+                return None;
+            }
+            let program = process_arguments(receiver.pid)?.into_iter().next()?;
+            let program = PathBuf::from(program);
+            let executable = if program.is_absolute() && program.is_file() {
+                program
+            } else {
+                let path = std::env::var_os("PATH")?;
+                let runtime = shared_runtime()?.id.as_str();
+                std::env::split_paths(&path)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join(runtime))
+                    .find(|path| path.is_file())?
+            };
+            let directory = receiver_directory(receiver.pid)?;
+            Some((executable, directory))
+        })
+        .await
+        .ok()?
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn receiver_directory(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn receiver_directory(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let output = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-b", "-w", "-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"n"))?;
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(path));
+    path.is_absolute().then_some(path)
 }
 
 fn role(pid: u32) -> Option<bool> {
@@ -170,6 +220,9 @@ fn read_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option<
 /// Record only the conversation from a status callback invoked by the receiver.
 /// An observation is not a seating or delivery authorization.
 pub fn record_status(input: impl io::Read) -> Option<()> {
+    if std::env::var_os(crate::native_input::STARTUP_NOTICE_SENDER).is_some() {
+        return None;
+    }
     let uid = worker_effective_uid()?;
     let callback = shared::Process::read(std::process::id(), uid)?;
     let receiver = parent_receiver(callback.pid, uid)?;

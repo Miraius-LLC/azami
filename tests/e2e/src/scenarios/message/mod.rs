@@ -205,7 +205,20 @@ async fn reopen_after_shared_server_loss(
         pane
     );
     Signal::begin("shared receiver reopened").seen("same pane and Member seat");
-    await_message_input(&reopened, body).await?;
+    let notice = Signal::begin("one startup notice for the original waiting Message");
+    reopened
+        .await_input(
+            || reopened.has_delivery_notice(NoticeKind::Message, &message),
+            &message,
+        )
+        .await
+        .inspect_err(|_| notice.missing())?;
+    assert_eq!(startup_count()?, 1);
+    notice.seen("original reference reached the reopened conversation");
+    let input = await_message_input(&reopened, body).await;
+    assert_eq!(startup_count()?, 1);
+    assert!(reopened.has_delivery_notice(NoticeKind::Message, &message)?);
+    input?;
     crate::world::departure::confirm_delivery(&mut lead, &team, &original, &message).await?;
     assert_eq!(startup_count()?, 1);
     Signal::begin("original waiting Message read").seen("one notice sender launch and one read");
