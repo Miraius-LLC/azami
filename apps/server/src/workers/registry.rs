@@ -84,6 +84,9 @@ pub struct WorkerConnections {
     #[cfg(test)]
     pub(super) recovery_selection_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
+    pub(super) cancellation_reservation_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -499,6 +502,8 @@ impl WorkerConnections {
             recovery_scan_idle: tokio::sync::Notify::new(),
             #[cfg(test)]
             recovery_selection_pause: Mutex::default(),
+            #[cfg(test)]
+            cancellation_reservation_pause: Mutex::default(),
         }
     }
 
@@ -777,10 +782,20 @@ impl WorkerConnections {
         Box::pin(futures_util::stream::try_unfold(
             recovery,
             |mut recovery| async move {
-                recovery
-                    .next_offer()
-                    .await
-                    .map(|offer| offer.map(|item| (item, recovery)))
+                let next = recovery.next_offer().await.inspect_err(|error| {
+                    let kind = error
+                        .source_arc()
+                        .and_then(|source| {
+                            source.downcast_ref::<LedgerError>().map(LedgerError::code)
+                        })
+                        .unwrap_or_else(|| error.code.as_str());
+                    tracing::warn!(
+                        node = %recovery.node,
+                        error_kind = kind,
+                        "Delivery recovery subscription ended"
+                    );
+                })?;
+                Ok(next.map(|item| (item, recovery)))
             },
         ))
     }
@@ -898,6 +913,21 @@ impl WorkerConnections {
             connection.observation_scan_positions.insert(after);
             connection.observations_changed.send_replace(());
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn observation_recovery_waits_at(
+        &self,
+        node: &str,
+        generation: &str,
+        sequence: i64,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
+            connection
+                .observation_task_waits
+                .values()
+                .any(|positions| positions.contains(&sequence.saturating_sub(1)))
+        })
     }
 
     fn release_capacity_offer(&self, node: &str, generation: &str, delivery: &DeliveryId) {
@@ -3362,14 +3392,13 @@ impl DeliveryRecovery {
 }
 
 fn recovery_error(error: LedgerError) -> ConnectError {
-    #[cfg(test)]
-    eprintln!("Recovery ledger error: {error:?}");
-    match error {
-        LedgerError::WorkerCredentialRejected => {
-            delivery_receipt_error(DeliveryReceiptError::Ledger(error))
-        }
+    let response = match error {
+        LedgerError::WorkerCredentialRejected => delivery_receipt_error(
+            DeliveryReceiptError::Ledger(LedgerError::WorkerCredentialRejected),
+        ),
         _ => ConnectError::unavailable("Could not recover pending Deliveries"),
-    }
+    };
+    response.with_source(error)
 }
 
 struct Subscription {

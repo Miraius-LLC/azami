@@ -318,6 +318,7 @@ impl DeliveryRecovery {
             }
         };
         let completed = completed.filter(|check| check.generation == self.generation);
+        let mut retry_observation_after = None;
         if let Some(check) = &completed
             && !matches!(check.result, Some(Some(_)))
         {
@@ -331,7 +332,7 @@ impl DeliveryRecovery {
                         // matching observation still earns an initial check.
                         self.deferred.due.remove(&check.candidate.delivery);
                     }
-                    self.deferred.observation_scan_positions.insert(after);
+                    retry_observation_after = Some(after);
                 }
                 // A missing read-only reply does not consume the capacity wake.
                 if check.capacity_destination.is_some()
@@ -395,13 +396,20 @@ impl DeliveryRecovery {
         let (subscription_has_room, worker_capacity, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
+            if let Some(after) = retry_observation_after {
+                // Let this batch and the ordinary scan advance before retrying.
+                connection.observation_scan_positions.insert(after);
+                connection.observations_changed.send_replace(());
+            }
             let room = connection
                 .deliveries
                 .as_ref()
                 .is_some_and(|sender| sender.capacity() > 0);
             let after = if room {
                 // Finish this batch before admitting newer observation wakes.
-                if self.deferred.observation_scan_positions.is_empty() {
+                if self.deferred.observation_scan_positions.is_empty()
+                    && retry_observation_after.is_none()
+                {
                     self.deferred.observation_scan_positions =
                         std::mem::take(&mut connection.observation_scan_positions);
                 }
@@ -427,6 +435,7 @@ impl DeliveryRecovery {
                         true,
                         worker_capacity,
                         DeferredScan::Observation(after),
+                        retry_observation_after,
                     )
                     .await?
                 {
@@ -439,8 +448,14 @@ impl DeliveryRecovery {
         } else {
             DeferredScan::Regular
         };
-        self.scan_deferred_page(now, subscription_has_room, worker_capacity, scan)
-            .await
+        self.scan_deferred_page(
+            now,
+            subscription_has_room,
+            worker_capacity,
+            scan,
+            retry_observation_after,
+        )
+        .await
     }
 
     async fn scan_deferred_page(
@@ -449,6 +464,7 @@ impl DeliveryRecovery {
         subscription_has_room: bool,
         worker_capacity: WorkerCapacity,
         scan: DeferredScan,
+        retry_observation_after: Option<i64>,
     ) -> Result<Option<Delivery>, ConnectError> {
         let first_check_due = !matches!(scan, DeferredScan::Observation(_))
             && self
@@ -513,16 +529,31 @@ impl DeliveryRecovery {
         };
         let mut next_cursor = cursor;
         for mut candidate in candidates {
+            if retry_observation_after == Some(candidate.registration_sequence.saturating_sub(1)) {
+                continue;
+            }
             if matches!(scan, DeferredScan::Observation(_))
                 && let Some(notice) = candidate.blocking_cancellation.take()
             {
                 let capabilities = self
                     .connections
                     .capabilities(&self.node, &self.generation)?;
-                if let Some(offer) = self.offer_cancellation(notice, &capabilities, true).await? {
-                    // The parked Task still needs this scan position after the
-                    // cancellation is published. The ordinary scan can stay put.
-                    return Ok(Some(offer));
+                match self.offer_cancellation(notice, &capabilities, true).await {
+                    Ok(Some(offer)) => {
+                        // The parked Task still needs this scan position after the
+                        // cancellation is published. The ordinary scan can stay put.
+                        return Ok(Some(offer));
+                    }
+                    Ok(None) => {}
+                    Err(LedgerError::DeliveryObservationUnavailable) => {
+                        self.connections.remember_observation_task_wait(
+                            &candidate.destination,
+                            candidate.registration_sequence,
+                            Some(&self.generation),
+                        );
+                        continue;
+                    }
+                    Err(error) => return Err(recovery_error(error)),
                 }
             }
             let unchecked_on_connection = self
