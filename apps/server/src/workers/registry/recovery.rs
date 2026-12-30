@@ -336,7 +336,7 @@ impl DeliveryRecovery {
             });
             return Ok(Some(offer));
         }
-        let (subscription_has_room, worker_released, queued_task_scan_after) = {
+        let (subscription_has_room, worker_idle, worker_released, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
             let room = connection
@@ -350,6 +350,7 @@ impl DeliveryRecovery {
             };
             (
                 room,
+                connection.worker_capacity == WorkerCapacity::Idle,
                 connection.worker_capacity == WorkerCapacity::Released,
                 after,
             )
@@ -399,12 +400,12 @@ impl DeliveryRecovery {
         }
         let mut next_cursor = cursor;
         for candidate in candidates {
-            let first_check = candidate.last_outcome.is_none()
-                && self
-                    .deferred
-                    .due
-                    .get(&candidate.delivery)
-                    .is_none_or(|(_, attempts, _)| *attempts == 0);
+            let unchecked_on_connection = self
+                .deferred
+                .due
+                .get(&candidate.delivery)
+                .is_none_or(|(_, attempts, _)| *attempts == 0);
+            let first_check = candidate.last_outcome.is_none() && unchecked_on_connection;
             let subscription_full =
                 first_check && candidate.deferral == Some(DeliveryDeferralReason::WorkerQueueFull);
             let still_at_capacity =
@@ -412,13 +413,16 @@ impl DeliveryRecovery {
             let worker_full = still_at_capacity
                 || (first_check
                     && candidate.deferral == Some(DeliveryDeferralReason::WorkerAtCapacity));
-            let released_worker_slot = worker_full && worker_released;
-            if worker_full && !worker_released && !candidate.waiting_for_earlier_work {
+            // A new connection cannot receive a capacity release from its
+            // predecessor. Check a persisted capacity wait once on this stream.
+            let check_worker_capacity = (worker_full && worker_released)
+                || (still_at_capacity && unchecked_on_connection && worker_idle);
+            if worker_full && !check_worker_capacity && !candidate.waiting_for_earlier_work {
                 // Do not skip an earlier Worker wait while scanning newer Server overflow.
                 next_cursor = next_cursor.min(candidate.registration_sequence - 1);
             }
             let capacity_triggered =
-                (subscription_full && subscription_has_room) || released_worker_slot;
+                (subscription_full && subscription_has_room) || check_worker_capacity;
             let is_capacity_wait = still_at_capacity
                 || matches!(
                     candidate.deferral,
@@ -531,7 +535,7 @@ impl DeliveryRecovery {
                 due.0 = now + RECOVERY_RETRY_MAX;
                 continue;
             }
-            if released_worker_slot {
+            if check_worker_capacity {
                 current(&mut self.connections.nodes(), &self.node, &self.generation)?
                     .worker_capacity = WorkerCapacity::Waiting;
             }

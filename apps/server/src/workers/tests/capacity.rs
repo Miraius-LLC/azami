@@ -10,50 +10,93 @@ use std::collections::VecDeque;
 
 #[tokio::test]
 async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
-    capacity_burst(8, false, false, false, false, None).await;
+    capacity_burst(8, false, false, false, BurstFault::None, None).await;
 }
 
 #[tokio::test]
 async fn subscription_capacity_drains_waiting_tasks_without_a_scheduled_retry() {
-    capacity_burst(12, true, false, false, false, None).await;
+    capacity_burst(12, true, false, false, BurstFault::None, None).await;
 }
 
 #[tokio::test]
 async fn worker_capacity_drains_waiting_tasks_after_a_handoff() {
-    capacity_burst(12, true, true, false, false, None).await;
+    capacity_burst(12, true, true, false, BurstFault::None, None).await;
 }
 
 #[tokio::test]
 async fn worker_capacity_release_rechecks_a_task_that_was_still_at_capacity() {
-    capacity_burst(12, true, false, false, true, None).await;
-    capacity_burst(12, true, true, false, true, None).await;
+    capacity_burst(12, true, false, false, BurstFault::CapacityRefusal, None).await;
+    capacity_burst(12, true, true, false, BurstFault::CapacityRefusal, None).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_capacity_release_rechecks_a_task_that_was_still_at_capacity() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    capacity_burst(12, true, true, false, true, Some(database.url())).await;
+    capacity_burst(
+        12,
+        true,
+        true,
+        false,
+        BurstFault::CapacityRefusal,
+        Some(database.url()),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn shared_subscription_does_not_let_new_tasks_overtake_capacity_waiters() {
-    capacity_burst(10, true, false, true, false, None).await;
+    capacity_burst(10, true, false, true, BurstFault::None, None).await;
 }
 
 #[tokio::test]
 async fn mixed_capacity_waits_keep_the_earlier_tasks_place_across_teams() {
-    capacity_burst(10, true, true, true, false, None).await;
+    capacity_burst(10, true, true, true, BurstFault::None, None).await;
 }
 
 pub(super) async fn verify_postgres_capacity_order(url: &str) {
-    capacity_burst(10, true, true, true, false, Some(url)).await;
+    capacity_burst(10, true, true, true, BurstFault::None, Some(url)).await;
 }
 
 #[tokio::test]
 #[ignore = "manual matched burst measurement"]
 async fn twelve_task_capacity_burst_trial() {
-    capacity_burst(12, false, false, false, false, None).await;
+    capacity_burst(12, false, false, false, BurstFault::None, None).await;
+}
+
+#[tokio::test]
+async fn a_reconnected_worker_rechecks_the_tasks_left_waiting_for_capacity() {
+    capacity_burst(
+        12,
+        true,
+        true,
+        false,
+        BurstFault::ReconnectAfterRefusal,
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_reconnect_rechecks_tasks_left_waiting_for_capacity() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    capacity_burst(
+        12,
+        true,
+        true,
+        false,
+        BurstFault::ReconnectAfterRefusal,
+        Some(database.url()),
+    )
+    .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BurstFault {
+    None,
+    CapacityRefusal,
+    ReconnectAfterRefusal,
 }
 
 async fn capacity_burst(
@@ -61,7 +104,7 @@ async fn capacity_burst(
     no_scheduled_retry: bool,
     worker_overflow: bool,
     same_window: bool,
-    reject_first_check: bool,
+    fault: BurstFault,
     postgres: Option<&str>,
 ) {
     let sqlite_fixture = match postgres {
@@ -93,7 +136,7 @@ async fn capacity_burst(
         crate::config::TokenHashes::default(),
     );
     let run = RunId("run:burst".into());
-    let generation = "burst-generation";
+    let mut generation = "burst-generation";
     let mixed = worker_overflow && same_window;
     let earlier_run = RunId("run:earlier-burst".into());
     let roles: Vec<_> = std::iter::once("lead".into())
@@ -158,19 +201,44 @@ async fn capacity_burst(
             .unwrap();
     }
     let connections = &transport.connections;
-    connections.connect(
-        node,
-        generation,
-        WorkerResources::default(),
-        azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
-            .into_iter()
-            .chain([
-                WORKER_OBSERVATIONS_CAPABILITY,
-                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
-            ])
-            .map(str::to_owned)
-            .collect(),
-    );
+    let connect = |generation| {
+        connections.connect(
+            node,
+            generation,
+            WorkerResources::default(),
+            azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+                .into_iter()
+                .chain([
+                    WORKER_OBSERVATIONS_CAPABILITY,
+                    azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+                ])
+                .map(str::to_owned)
+                .collect(),
+        );
+    };
+    let observe = |generation: &str, sequence, missing: Option<&str>| {
+        connections
+            .report_observations(
+                node,
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        azami_protocol::azami::v1::ObservationSnapshot {
+                            panes: panes
+                                .iter()
+                                .filter(|pane| missing != Some(pane.pane_id.as_str()))
+                                .cloned()
+                                .collect(),
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    connect(generation);
     let mut subscription = if same_window {
         transport
             .subscribe_node_deliveries(
@@ -183,22 +251,7 @@ async fn capacity_burst(
     } else {
         connections.subscribe(node, generation).unwrap()
     };
-    connections
-        .report_observations(
-            node,
-            ReportObservationsRequest {
-                connection_generation: generation.into(),
-                sequence: 1,
-                report: Some(report_observations_request::Report::Snapshot(Box::new(
-                    azami_protocol::azami::v1::ObservationSnapshot {
-                        panes,
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+    observe(generation, 1, None);
 
     let create = async |team: &RunId, role: &str, command_id: String| {
         crate::run_commands::create_task_with_authority(
@@ -353,12 +406,14 @@ async fn capacity_burst(
     let mut delivered = std::collections::HashSet::new();
     let mut scheduled = 0;
     let mut shared_window = Vec::new();
-    let mut report_capacity = reject_first_check;
+    let mut next_fault = fault;
     let mut last_handoff = DeliveryId(String::new());
-    if reject_first_check {
-        *connections.recovery_clock.lock().unwrap() = Some(Instant::now());
-    }
-    let wait = Duration::from_secs(if reject_first_check { 3 } else { 15 });
+    let mut recheck_after_reconnect = None;
+    let event_only = matches!(
+        fault,
+        BurstFault::CapacityRefusal | BurstFault::ReconnectAfterRefusal
+    );
+    let wait = Duration::from_secs(if event_only { 3 } else { 15 });
     for index in 0..count {
         let offer = tokio::time::timeout(wait, async {
             if !mixed && index < initial.len() {
@@ -386,31 +441,67 @@ async fn capacity_burst(
                 if offer.action.as_known() != Some(DeliveryAction::CheckRecovery) {
                     return offer;
                 }
-                let at_capacity = std::mem::take(&mut report_capacity);
+                if let Some(delivery) = recheck_after_reconnect.take() {
+                    assert_eq!(offer.delivery_id, delivery);
+                }
+                let fault = std::mem::replace(&mut next_fault, BurstFault::None);
+                let outcome = match fault {
+                    BurstFault::None => DeliveryRecoveryOutcome::Ready,
+                    BurstFault::CapacityRefusal | BurstFault::ReconnectAfterRefusal => {
+                        DeliveryRecoveryOutcome::AtCapacity
+                    }
+                };
                 connections
                     .complete_recovery_check(
                         &storage,
                         node,
                         (generation, &offer.recovery_check_id, &offer.delivery_id),
-                        if at_capacity {
-                            DeliveryRecoveryOutcome::AtCapacity
-                        } else {
-                            DeliveryRecoveryOutcome::Ready
-                        },
+                        outcome,
                         (origin, &credential),
                     )
                     .await
-                    .unwrap();
-                if at_capacity {
-                    // Report capacity released by a previously handed-off Task.
-                    // Keep the recovery clock fixed to distinguish an event wake
-                    // from a later attempt driven by the scheduled deadline.
-                    connections.delivery_capacity_progress(node, generation, &last_handoff, false);
+                    .expect("the recovery outcome must leave the Worker connected");
+                match fault {
+                    BurstFault::CapacityRefusal => {
+                        // The previously handed-off Task released capacity. The clock
+                        // stays fixed, so only the notification can resume this Task.
+                        connections.delivery_capacity_progress(
+                            node,
+                            generation,
+                            &last_handoff,
+                            false,
+                        );
+                    }
+                    BurstFault::ReconnectAfterRefusal => {
+                        let old = generation;
+                        observe(old, 2, Some(&offer.pane_id));
+                        connections.delivery_capacity_progress(node, old, &last_handoff, false);
+                        recheck_after_reconnect = Some(offer.delivery_id);
+                        connections.request_disconnect(node, old);
+                        generation = "replacement-burst-generation";
+                        connect(generation);
+                        assert!(connections.capabilities(node, old).is_err());
+                        subscription = connections.subscribe(node, generation).unwrap();
+                        observe(generation, 1, None);
+                        recovered = connections.recover_deliveries(
+                            Arc::clone(&storage),
+                            Arc::clone(&transport.lifecycle),
+                            node.into(),
+                            generation.into(),
+                            (origin.into(), credential),
+                            Duration::from_millis(100),
+                        );
+                        // This notification belongs to the retired generation.
+                        connections.delivery_capacity_progress(node, old, &last_handoff, false);
+                    }
+                    BurstFault::None => {}
                 }
             }
         })
         .await
-        .expect("waiting Tasks must resume when capacity is released");
+        .unwrap_or_else(|_| {
+            panic!("waiting Tasks must resume when capacity is released; handed off {delivered:?}")
+        });
         if same_window && !mixed && index == 0 {
             let response = create(&run, "member-1", roles[count].clone()).await;
             assert_eq!(
@@ -423,7 +514,7 @@ async fn capacity_burst(
         if mixed && offer.pane_id == "pane-member-1" {
             shared_window.push(offer.assignment_id.clone());
         }
-        if no_scheduled_retry && !mixed && !reject_first_check {
+        if no_scheduled_retry && !mixed && fault == BurstFault::None {
             assert_eq!(offer.assignment_id, format!("task:member-{}", index + 1));
         }
         assert!(
