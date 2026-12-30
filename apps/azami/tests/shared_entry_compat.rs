@@ -10577,14 +10577,14 @@ async fn check_member_rebind(database: Option<&str>) {
     let (original, _) = original.split_once('\'').unwrap();
     assert!(original.starts_with("report-"), "{refusal}");
     assert_eq!(report_id, format!("report:{original}"));
-    let history = successful_member(&fixture, binary, SUCCESSOR_PANE, READ, None).await;
+    let retry_history = successful_member(&fixture, binary, SUCCESSOR_PANE, READ, None).await;
     assert!(
-        history["result"]["reports"]
+        retry_history["result"]["reports"]
             .as_array()
             .unwrap()
             .iter()
             .any(|row| { row["report_id"] == report_id && row["body"] == REPORT }),
-        "{history}"
+        "{retry_history}"
     );
     assert_eq!(retry_count(), 0);
 
