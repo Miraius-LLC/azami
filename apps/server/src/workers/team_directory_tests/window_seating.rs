@@ -4150,13 +4150,12 @@ async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: boo
         azami_storage::test_fixtures::hide_fixture_seated_windows(storage, false).await;
         assert_eq!(pending().await.len(), 1, "only the Herdr notice exists");
         panes.retain(|pane| pane.pane_id != native);
-        let heartbeat = async || {
-            use azami_protocol::azami::v1::WorkerHeartbeatRequest;
+        let heartbeat = async |bearer: &str, generation: &str| {
             fixture
-                .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                .rpc("WorkerService/WorkerHeartbeat", bearer)
                 .body(
                     encode_proto(&WorkerHeartbeatRequest {
-                        connection_generation: "replacement".into(),
+                        connection_generation: generation.into(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -4168,7 +4167,53 @@ async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: boo
                 .unwrap();
         };
         if heartbeat_only {
-            heartbeat().await;
+            azami_storage::test_fixtures::seed_enrolled_worker(
+                storage,
+                "other-node",
+                &fixture.origin,
+                &digest("other-worker"),
+            )
+            .await
+            .unwrap();
+            fixture.transport.connections.connect(
+                "other-node",
+                "other-generation",
+                WorkerResources::default(),
+                Default::default(),
+            );
+            let (pause, mut reads) = tokio::sync::mpsc::unbounded_channel();
+            *fixture.transport.before_window_notice_read.lock().unwrap() = Some(pause);
+            let heartbeat_returned = tokio::sync::Notify::new();
+            tokio::join!(
+                async {
+                    heartbeat("directory-worker", "replacement").await;
+                    heartbeat_returned.notify_one();
+                },
+                async {
+                    let (node, release) =
+                        tokio::time::timeout(Duration::from_secs(5), reads.recv())
+                            .await
+                            .expect("the native loss retry must reach the seat read")
+                            .unwrap();
+                    assert_eq!(node, "node");
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        heartbeat("other-worker", "other-generation"),
+                    )
+                    .await
+                    .expect("another Node's heartbeat must pass while the seat read is paused");
+                    tokio::time::timeout(Duration::from_secs(2), heartbeat_returned.notified())
+                        .await
+                        .expect("the original heartbeat must reply while the seat read is paused");
+                    assert_eq!(
+                        pending().await.len(),
+                        1,
+                        "the native notice is still pending"
+                    );
+                    *fixture.transport.before_window_notice_read.lock().unwrap() = None;
+                    release.send(()).unwrap();
+                },
+            );
         } else {
             observe("replacement", 423, snapshot(panes.clone())).await;
         }
@@ -4183,7 +4228,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: boo
         assert_ne!(native_offer.delivery_id, offer.delivery_id);
         assert_eq!(native_offer.member_id, "lead");
         if heartbeat_only {
-            heartbeat().await;
+            heartbeat("directory-worker", "replacement").await;
             assert_eq!(pending().await.len(), 2, "one notice per lost window");
             return;
         }
