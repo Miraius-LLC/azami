@@ -562,7 +562,7 @@ cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
 cli-service-path-next-start = 新しい PATH を保存しました。次に Worker を起動したときに反映します。
 cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami node add SERVER を実行してください。
-cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami node add SERVER を実行してください。
+cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられます。普段どおりに開いた Codex の窓へは届きません。Mac と Linux では、azami agent create codex で開いた窓には届きます。codex と必要な実行ファイルを PATH で使えるようにして、azami node add SERVER を実行してください。
 cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami node add SERVER を実行してください。
 
 cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
@@ -587,7 +587,7 @@ cli-error-team-has-open-tasks = { cli-error-run-has-open-tasks }
 
 cli-run-members-self = 以下は自分の分だけ（集計の公開範囲は従来どおり）
 cli-run-members-all = 以下はこのTeamのMember全員
-cli-run-members-unavailable = Memberの概要は利用できません
+cli-run-members-unavailable = Member の詳しい様子は、ここでは表示しません。
 cli-run-members-role = Role
 cli-run-members-unnamed-node = 名前のない Node
 cli-run-members-window = 窓

@@ -562,7 +562,7 @@ cli-service-codex = Codex executable (saved service environment)
 cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
 cli-service-path-next-start = Saved the new PATH. It will apply the next time the Worker starts.
 cli-service-saved-path = Uses the saved PATH. To change it, run azami node add SERVER from the intended terminal.
-cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami node add SERVER.
+cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Registration can continue. Codex windows opened as usual will not receive deliveries. On macOS and Linux, windows opened with azami agent create codex still will. Make codex and its dependencies available on PATH, then run azami node add SERVER.
 cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami node add SERVER from the intended terminal.
 
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
@@ -587,7 +587,7 @@ cli-error-team-has-open-tasks = { cli-error-run-has-open-tasks }
 
 cli-run-members-self = Below: your own details only (summary scope is unchanged)
 cli-run-members-all = Below: all seated Members in this Team
-cli-run-members-unavailable = Member overview unavailable
+cli-run-members-unavailable = Member details are not shown here.
 cli-run-members-role = Role
 cli-run-members-unnamed-node = unnamed Node
 cli-run-members-window = Window

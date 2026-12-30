@@ -299,11 +299,14 @@ async fn missing_codex_is_json_diagnostic_not_registration_failure() {
         json["codex_repair_commands"],
         serde_json::json!(["azami node add SERVER"])
     );
-    for language in [Language::English, Language::Japanese] {
-        let message = azami_cli::service_message(language, "codex-unavailable");
-        assert!(message.contains("azami node add SERVER"));
-        assert!(message.contains("azami node add SERVER"));
-    }
+    let english = azami_cli::service_message(Language::English, "codex-unavailable");
+    let japanese = azami_cli::service_message(Language::Japanese, "codex-unavailable");
+    assert!(english.contains("Registration can continue. Codex windows opened as usual will not receive deliveries. On macOS and Linux, windows opened with azami agent create codex still will."));
+    assert!(japanese.contains("登録は続けられます。普段どおりに開いた Codex の窓へは届きません。Mac と Linux では、azami agent create codex で開いた窓には届きます。"));
+    assert!(english.ends_with(
+        "Make codex and its dependencies available on PATH, then run azami node add SERVER."
+    ));
+    assert!(japanese.ends_with("codex と必要な実行ファイルを PATH で使えるようにして、azami node add SERVER を実行してください。"));
 }
 
 struct ExistingJob(Job);
