@@ -44,6 +44,9 @@ checks. The [acceptance evidence](v0-0-3-acceptance-evidence.md) and
 | Window names disappear in a narrow Picker | Keep window names visible at about 40 columns. An automated frame test passed with ASCII names. A native terminal check remains outstanding (`0d22a0368`). |
 | Setup hides Worker recovery failure after plugin removal | Report the removal failure and the unconfirmed Worker restart together. Focused tests cover both errors and the single-failure output (`d2650ec79`). |
 | Team status misses start Receipts after a seat move | Include the rebound Delivery when computing JSON status. Regression cases cover rebound start Receipts on SQLite and PostgreSQL 19 (`2efc40327`). |
+| Window-closure notices lost while seats are checked | Keep a retry candidate until a current seating read confirms its state. Three SQLite regressions reproduced a closure added after the read, a snapshot that skipped the read, and a failed write under the same observation number. Each affected recipient received one notice after recovery (`288fa936d`, `bb17553d6`, `b79512987`, `34d9154f2`). The combined change still needs its PostgreSQL 19 run in the final platform checks. |
+| A full mailbox or unreadable Team blocks other Teams' closure notices | Record each Team independently and retry after mailbox capacity returns. The initial isolation fix passed on SQLite and PostgreSQL 19. The later capacity and seating changes passed on SQLite (`e33ac700b`, `34d9154f2`) and await the final PostgreSQL 19 run. |
+| Node revocation rolls back after a recovery-guidance read fails | Commit the revocation before reading guidance, and distinguish unavailable guidance from an empty list. Revocation survived the failed read on SQLite and PostgreSQL 19. Output checks cover both languages and JSON (`36847ae99`, `8b44dd8ff`). |
 
 ### Measurements supporting adopted changes
 
@@ -63,9 +66,6 @@ checks. The [acceptance evidence](v0-0-3-acceptance-evidence.md) and
 
 | Finding | Evidence to add |
 | --- | --- |
-| Window-closure notice lost after a transient read failure | An initial heartbeat recovery fix is integrated (`288fa936d`, `bb17553d6`, `b79512987`). **TBD** — record the final combined commit and prove that a later heartbeat delivers one notice after the failed read. |
-| A full mailbox or unreadable Team blocks other Teams' closure notices | **TBD** — record the final commit and the SQLite and PostgreSQL 19 checks for independent progress and retry after capacity returns. |
-| Node revocation rolls back after a recovery-guidance read fails | **TBD** — record the final commit and checks on both backends. Verify durable revocation and explicit guidance when the follow-up read fails. |
 | A Claude Code Result can be shown twice after a Worker interruption | **TBD** — record the final commit and the recovery check for the same conversation. Verify a single recorded Result and no second input when prior delivery remains uncertain. |
 
 ## Declined changes
