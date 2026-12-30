@@ -174,3 +174,13 @@ untouched.
 - **WHEN** a user supplies Codex `-c` or `--config` overrides to a managed resume
 - **THEN** the dedicated App Server and TUI SHALL receive the explicit overrides in order
 - **AND** trailing positional text after the Codex argument separator SHALL remain positional
+
+### Requirement: Preserve native window evidence during a conversation probe failure
+
+A temporary failure to verify the conversation SHALL leave the previously verified native window visible as unverified while its terminal and process instance still match. Input SHALL require fresh conversation verification.
+
+#### Scenario: A native listener stops answering temporarily
+
+- **GIVEN** a native window was verified and its terminal and process instance remain live
+- **WHEN** its conversation probe does not return in time
+- **THEN** the Worker retains the window without advertising it as verified for input
