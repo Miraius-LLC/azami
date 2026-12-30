@@ -17,6 +17,7 @@
 
 ### Teams and windows
 
+- The next Worker heartbeat can recover a native window-closure notice after a temporary Ledger read failure.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for

@@ -1028,6 +1028,37 @@ impl WorkerService for WorkerTransport {
         let node = self.authenticate_credential(origin, &digest).await?;
         let generation = request.to_owned_message().connection_generation;
         self.connections.renew(&node, &generation)?;
+        let notice_transport = ctx
+            .extensions()
+            .get::<Arc<WorkerTransport>>()
+            .filter(|transport| {
+                transport.window_task_notice_renderer.is_some()
+                    && self
+                        .connections
+                        .with_active_projection(&node, |current, projection| {
+                            current == generation && projection.has_pending_native_loss()
+                        })
+                        == Some(true)
+            });
+        if let Some(transport) = notice_transport {
+            match self.storage.seated_window_ids(&node).await {
+                Ok(seated) => {
+                    if let Some((sequence, windows)) =
+                        self.connections
+                            .retry_native_window_losses(&node, &generation, &seated)
+                    {
+                        let (transport, node, generation) =
+                            (Arc::clone(transport), node.clone(), generation.clone());
+                        tokio::spawn(async move {
+                            transport
+                                .notice_lost_windows(&node, &generation, sequence, windows)
+                                .await;
+                        });
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "Could not retry seated window loss checks"),
+            }
+        }
         drop(admission);
         // A ReportObservations RPC can be dropped after publishing the view
         // but before its seat writes finish. Check the current view even when

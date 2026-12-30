@@ -3761,15 +3761,38 @@ async fn team_start_records_a_verified_window_without_a_delivery_subscription() 
 
 #[tokio::test]
 async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
+    sqlite_worker_replacement_and_window_loss(false).await;
+}
+
+#[tokio::test]
+async fn native_window_loss_retries_on_heartbeat() {
+    sqlite_worker_replacement_and_window_loss(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_native_window_loss_retries_on_heartbeat() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_worker_replacement_and_window_loss(database.url(), true).await;
+}
+
+async fn sqlite_worker_replacement_and_window_loss(heartbeat_only: bool) {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
+    check_worker_replacement_and_window_loss(sqlite_fixture.url(), heartbeat_only).await;
+    sqlite_fixture
+        .close()
+        .expect("remove the closed SQLite fixture");
+}
+
+async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: bool) {
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::DeliveryAction;
 
     Fixture::with_notice_renderer(
-        sqlite_fixture.url(),
+        url,
         Some(|tag, _, member, _, tasks| {
             assert_eq!(tag, Some("ja"));
             Some(format!(
@@ -4127,7 +4150,28 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         azami_storage::test_fixtures::hide_fixture_seated_windows(storage, false).await;
         assert_eq!(pending().await.len(), 1, "only the Herdr notice exists");
         panes.retain(|pane| pane.pane_id != native);
-        observe("replacement", 423, snapshot(panes.clone())).await;
+        let heartbeat = async || {
+            use azami_protocol::azami::v1::WorkerHeartbeatRequest;
+            fixture
+                .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: "replacement".into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        if heartbeat_only {
+            heartbeat().await;
+        } else {
+            observe("replacement", 423, snapshot(panes.clone())).await;
+        }
         let native_offer = tokio::time::timeout(
             Duration::from_secs(5),
             futures_util::StreamExt::next(&mut replacement),
@@ -4138,6 +4182,11 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         .unwrap();
         assert_ne!(native_offer.delivery_id, offer.delivery_id);
         assert_eq!(native_offer.member_id, "lead");
+        if heartbeat_only {
+            heartbeat().await;
+            assert_eq!(pending().await.len(), 2, "one notice per lost window");
+            return;
+        }
         let author = RunPrincipal::Member {
             run: run.clone(),
             role: RoleId("work-5".into()),
@@ -4205,9 +4254,6 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         );
     })
     .await;
-    sqlite_fixture
-        .close()
-        .expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
