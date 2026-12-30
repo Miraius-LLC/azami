@@ -42,6 +42,7 @@
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads
   show the latest item by default.
+- Quote apostrophes in Member IDs in Message reply guidance for PowerShell.
 - **Send a private Message to one recipient.** Address a Member or, as
   coordinator, another Team's coordinator. Use `message list` to check
   delivery and `message write -c` to look up an uncertain send.

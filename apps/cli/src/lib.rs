@@ -78,10 +78,7 @@ pub fn quote_shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Quote a literal for PowerShell.
-pub fn quote_powershell_word(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
+pub use azami_message::formation::quote_powershell_word;
 
 /// Quote an argument in guidance meant to run in the current platform's shell.
 pub fn quote_command_word(value: &str) -> String {

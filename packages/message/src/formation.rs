@@ -161,8 +161,16 @@ pub fn message_reply_command(
         source_member,
         recipient_team,
         recipient_member,
-        shell_word,
+        |value| reply_shell_word(value, cfg!(windows)),
     )
+}
+
+fn reply_shell_word(value: &str, windows: bool) -> String {
+    if windows {
+        quote_powershell_word(value)
+    } else {
+        shell_word(value)
+    }
 }
 
 /// Format the same reply guidance using the caller's command argument quoting.
@@ -191,6 +199,33 @@ pub fn message_reply_command_with_quote(
     ))
 }
 
+/// Quote a literal for PowerShell.
+pub fn quote_powershell_word(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 fn shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    #[test]
+    fn reply_guidance_quotes_for_the_receiving_shell() {
+        let reply = |windows| {
+            message_reply_command_with_quote(
+                "run:team",
+                "O'Brien",
+                "run:team",
+                "reviewer",
+                |value| reply_shell_word(value, windows),
+            )
+            .unwrap()
+        };
+
+        assert_eq!(reply(false), r"azami message write member id='O'\''Brien'");
+        assert_eq!(reply(true), "azami message write member id='O''Brien'");
+    }
 }
