@@ -36,6 +36,7 @@
 
 ### Tasks and Messages
 
+- Team status JSON includes Task start Receipts after a seat move, including Receipts recorded after the Team ends.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
