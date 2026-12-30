@@ -438,6 +438,14 @@ async fn receive(
                 publish_status(None).await?;
                 Ok(json!({"reported":null}))
             }
+            "turn-idle" => {
+                publish_hook(
+                    json!({"conversation_id":current, "agent_state":"idle"}),
+                    true,
+                )
+                .await?;
+                Ok(json!({"idle":true}))
+            }
             "approval-pending" | "hold-before-approval" | "receiver-allow" | "receiver-deny" => {
                 shared::request(
                     socket,

@@ -20,13 +20,20 @@ use super::{SharedReceiver, for_window, process_info, role, shared, worker_effec
 struct PendingNotice {
     receiver: SharedReceiver,
     notice: String,
-    response: Mutex<Option<serde_json::Value>>,
+    response: Mutex<Option<NoticeResponse>>,
     deadline: Instant,
     cancelled: watch::Receiver<bool>,
     reference: String,
     history: PathBuf,
+    history_cursor: Option<HistoryCursor>,
+    previous_status: u64,
     worker: azami_client::ConnectedWorker,
     releasable_invocation: AtomicU64,
+}
+
+enum NoticeResponse {
+    Inject(serde_json::Value),
+    ReferenceOnly,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Arc<PendingNotice>>>> =
@@ -85,7 +92,8 @@ pub(crate) fn reserve_notice(
         if !daemon_live || !receiver_live {
             return false;
         }
-        if pending.deadline <= Instant::now() || *pending.cancelled.borrow() {
+        let expired = pending.deadline <= Instant::now() || *pending.cancelled.borrow();
+        if expired {
             pending
                 .response
                 .lock()
@@ -93,26 +101,52 @@ pub(crate) fn reserve_notice(
                 .take();
         }
         let invocation = pending.releasable_invocation.load(Ordering::Acquire);
-        if id != &conversation || invocation == 0 {
+        if id != &conversation {
             return true;
         }
-        !super::read_status(&status_directory, receiver.receiver, uid).is_some_and(|status| {
-            status.idle
-                && status.callback_started.get() > invocation
-                && status.conversation_id.as_deref() == Some(id.as_str())
-        })
+        let idle =
+            super::read_status(&status_directory, receiver.receiver, uid).is_some_and(|status| {
+                status.idle
+                    && status.callback_started.get() > invocation.max(pending.previous_status)
+                    && status.conversation_id.as_deref() == Some(id.as_str())
+            });
+        if !idle || invocation != 0 {
+            return !idle;
+        }
+        // If the hook never ran, completed history can unblock the next
+        // notice after expiry. It cannot confirm the missing injection.
+        !expired
+            || !tail(&pending.history, pending.history_cursor).is_some_and(|history| {
+                inspect_history(&history, &pending.notice, &pending.reference, None).finished
+            })
     });
     let Entry::Vacant(entry) = notices.entry(conversation) else {
         return None;
     };
+    let previous_status = super::read_status(&status_directory, receiver.receiver, uid)?
+        .callback_started
+        .get();
+    let history_cursor = open_history(&history)
+        .and_then(|file| file.metadata().ok())
+        .map(|info| HistoryCursor {
+            device: info.dev(),
+            inode: info.ino(),
+            offset: info.len(),
+        });
     let pending = Arc::new(PendingNotice {
         receiver,
         notice,
-        response: Mutex::new(fits.then_some(response)),
+        response: Mutex::new(Some(if fits {
+            NoticeResponse::Inject(response)
+        } else {
+            NoticeResponse::ReferenceOnly
+        })),
         deadline,
         cancelled,
         reference: reference.to_owned(),
         history,
+        history_cursor,
+        previous_status,
         worker: worker.clone(),
         releasable_invocation: AtomicU64::new(0),
     });
@@ -176,11 +210,16 @@ pub async fn take_response(invocation: NoticeInvocation, pid: u32) -> Option<ser
     {
         return None;
     }
-    let response = pending.response.lock().ok()?.take()?;
-    let body: Arc<str> = response["injectSteps"][1]["userMessage"].as_str()?.into();
+    let (response, body) = match pending.response.lock().ok()?.take()? {
+        NoticeResponse::Inject(response) => {
+            let body = Arc::<str>::from(response["injectSteps"][1]["userMessage"].as_str()?);
+            (Some(response), Some(body))
+        }
+        NoticeResponse::ReferenceOnly => (None, None),
+    };
     drop(notices);
     tokio::spawn(confirm_history(pending, body, caller.generation.get()));
-    Some(response)
+    response
 }
 
 fn history_path(conversation: &str) -> Option<PathBuf> {
@@ -199,9 +238,15 @@ fn history_path(conversation: &str) -> Option<PathBuf> {
     })
 }
 
-fn tail(path: &Path) -> Option<String> {
-    const LIMIT: u64 = 256 * 1024;
-    let mut file = std::fs::OpenOptions::new()
+#[derive(Clone, Copy)]
+struct HistoryCursor {
+    device: u64,
+    inode: u64,
+    offset: u64,
+}
+
+fn open_history(path: &Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path)
@@ -210,19 +255,41 @@ fn tail(path: &Path) -> Option<String> {
     if !info.is_file() || info.uid() != worker_effective_uid()? {
         return None;
     }
-    let offset = info.len().saturating_sub(LIMIT);
-    file.seek(SeekFrom::Start(offset)).ok()?;
+    Some(file)
+}
+
+fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<String> {
+    const LIMIT: u64 = 256 * 1024;
+    let mut file = open_history(path)?;
+    let info = file.metadata().ok()?;
+    let after = match cursor {
+        Some(cursor)
+            if cursor.device == info.dev()
+                && cursor.inode == info.ino()
+                && cursor.offset <= info.len() =>
+        {
+            cursor.offset
+        }
+        Some(_) => return None,
+        None => 0,
+    };
+    let offset = after.max(info.len().saturating_sub(LIMIT));
+    let mut previous = [b'\n'];
+    if offset != 0 {
+        file.seek(SeekFrom::Start(offset - 1)).ok()?;
+        file.read_exact(&mut previous).ok()?;
+    }
     let mut bytes = Vec::new();
     file.take(LIMIT).read_to_end(&mut bytes).ok()?;
     let mut lines = bytes.as_slice();
-    if offset != 0 {
+    if previous != [b'\n'] {
         lines = &lines[lines.iter().position(|byte| *byte == b'\n')? + 1..];
     }
     let end = lines.iter().rposition(|byte| *byte == b'\n')?;
     String::from_utf8(lines[..end].to_vec()).ok()
 }
 
-async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation: u64) {
+async fn confirm_history(pending: Arc<PendingNotice>, body: Option<Arc<str>>, invocation: u64) {
     let Some(conversation) = pending.receiver.conversation.as_deref() else {
         return;
     };
@@ -237,10 +304,15 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
             .is_ok()
     {
         let observation = Arc::clone(&pending);
-        let body = Arc::clone(&body);
+        let body = body.clone();
         let proof = tokio::task::spawn_blocking(move || {
-            tail(&observation.history).map(|history| {
-                inspect_history(&history, &observation.notice, &observation.reference, &body)
+            tail(&observation.history, observation.history_cursor).map(|history| {
+                inspect_history(
+                    &history,
+                    &observation.notice,
+                    &observation.reference,
+                    body.as_deref(),
+                )
             })
         })
         .await;
@@ -254,7 +326,7 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
                 .releasable_invocation
                 .store(invocation, Ordering::Release);
         }
-        if proof.delivered
+        if proof.started
             && for_window(&pending.receiver.target).await.as_ref() == Some(&pending.receiver)
             && !*pending.cancelled.borrow()
             && pending
@@ -296,12 +368,17 @@ fn hook_from_daemon(caller: shared::Process, daemon: shared::Process) -> bool {
 
 #[derive(Default)]
 struct HistoryProof {
-    delivered: bool,
+    started: bool,
     finished: bool,
 }
 
 /// Inspect only the exact notice in the independently verified conversation.
-fn inspect_history(history: &str, notice: &str, reference: &str, body: &str) -> HistoryProof {
+fn inspect_history(
+    history: &str,
+    notice: &str,
+    reference: &str,
+    body: Option<&str>,
+) -> HistoryProof {
     let marker = azami_message::DeliveryFrame::append_reference("", reference);
     let mut proof = HistoryProof::default();
     let mut selected = false;
@@ -321,10 +398,11 @@ fn inspect_history(history: &str, notice: &str, reference: &str, body: &str) -> 
                     .strip_prefix("<USER_REQUEST>\n")
                     .and_then(|wrapped| wrapped.strip_suffix("\n</USER_REQUEST>"))
                     .unwrap_or(content);
-                if annotated && matches_body(input, body) {
-                    proof.delivered = true;
+                if annotated && body.is_some_and(|body| matches_body(input, body)) {
+                    proof.started = true;
                 } else {
                     selected = input == notice;
+                    proof.started |= selected && body.is_none();
                 }
                 annotated = false;
             }
@@ -369,6 +447,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_reference_only_turn_uses_its_exact_notice_as_start_evidence() {
+        let notice = "Azami Message 1234abcd. Read it with `azami message read 1234abcd`.";
+        let input = json!({"type":"USER_INPUT","content":notice});
+        let reply = json!({"type":"PLANNER_RESPONSE","content":"Read the notice."});
+        let started = inspect_history(&input.to_string(), notice, "abcd1234", None);
+        assert!(started.started);
+        assert!(!started.finished);
+        let finished = inspect_history(&format!("{input}\n{reply}"), notice, "abcd1234", None);
+        assert!(finished.started && finished.finished);
+        let unrelated = inspect_history(
+            &format!("{input}\n{reply}"),
+            "Different notice",
+            "abcd1234",
+            None,
+        );
+        assert!(!unrelated.started && !unrelated.finished);
+    }
+
+    #[test]
     fn a_notice_and_annotation_alone_do_not_confirm_delivery() {
         let notice = "Azami Message 1234abcd.";
         let reference = "1bcdef12";
@@ -380,12 +477,12 @@ mod tests {
         let clipped = json!({"type":"USER_INPUT","content":"Beginning. <truncated 15 bytes> End."});
         let intervening = json!({"type":"PLANNER_RESPONSE","content":"A separate turn"});
         let recorded_in_history =
-            |history: &str| inspect_history(history, notice, reference, body).delivered;
+            |history: &str| inspect_history(history, notice, reference, Some(body)).started;
         assert!(!recorded_in_history(&format!("{input}\n{marker}")));
         assert!(!recorded_in_history(&format!("{input}\n{delivered}")));
         let lost = format!("{input}\n{marker}\n{intervening}\n{delivered}");
         assert!(!recorded_in_history(&lost));
-        assert!(inspect_history(&lost, notice, reference, body).finished);
+        assert!(inspect_history(&lost, notice, reference, Some(body)).finished);
         assert!(recorded_in_history(&format!(
             "{input}\n{marker}\n{delivered}"
         )));

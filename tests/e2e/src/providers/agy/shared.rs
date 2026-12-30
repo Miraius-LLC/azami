@@ -162,7 +162,7 @@ async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
         Value::Null
     };
     if request["record"] == true
-        && let (Some(notice), Some(steps)) = (notice, response["injectSteps"].as_array())
+        && let Some(notice) = notice
     {
         let home = crate::peer::variable("HOME")?;
         let directory = Path::new(&home)
@@ -172,7 +172,7 @@ async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
         fs::create_dir_all(&directory)?;
         let history = directory.join("transcript.jsonl");
         append(&history, &json!({"type":"USER_INPUT","content":notice}))?;
-        for step in steps {
+        for step in response["injectSteps"].as_array().into_iter().flatten() {
             if let Some(body) = step["userMessage"].as_str() {
                 append(&history, &json!({"type":"USER_INPUT","content":body}))?;
                 let receiver = crate::peer::variable("AZAMI_E2E_TRANSCRIPT")?;

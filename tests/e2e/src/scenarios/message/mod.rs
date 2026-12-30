@@ -225,25 +225,26 @@ async fn reopen_after_shared_server_loss(
     Ok(())
 }
 
-/// Record or drop the provider's first injection response before checking its Receipt.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum AgyHookCase {
+    Recorded,
+    Dropped,
+    Missing,
+}
+
+/// Exercise the provider response and the original notice's Receipt.
 pub async fn agy_hook_response(
     binary: &std::path::Path,
     peer: &std::path::Path,
     coordinator: &Provider,
-    record: bool,
+    case: AgyHookCase,
 ) -> Result<()> {
     use crate::{providers::agy as fixture, team::NoticeKind};
 
     let mut world = World::start(binary, peer).await?;
     let launcher = std::env::var_os("AZAMI_E2E_MANAGED_LAUNCHER");
     let outcome = async {
-        if let Some(launcher) = &launcher {
-            world.spawn_managed_worker(std::path::Path::new(launcher))?;
-            world.wait_for_worker().await?;
-            println!("Antigravity hook E2E is using the managed Worker");
-        } else {
-            world.start_worker().await?;
-        }
+        start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
         world.stop_shared_agent_server().await?;
         let mut lead = coordinator.start(&world, "agy-hook-loss-lead").await?;
         let session = uuid::Uuid::new_v4().to_string();
@@ -264,6 +265,27 @@ pub async fn agy_hook_response(
             .find(|input| fixture::notice::names_item(input, NoticeKind::Message, &message))
             .ok_or("missing original notice")?;
         crate::team::check_teams(async {
+            if case == AgyHookCase::Missing {
+                let history = world.root().join("home/.gemini/antigravity-cli/brain")
+                    .join(&session).join(".system_generated/logs/transcript.jsonl");
+                std::fs::create_dir_all(history.parent().ok_or("missing history directory")?)?;
+                std::fs::write(&history, format!("{}\n{}\n",
+                    serde_json::json!({"type": "USER_INPUT", "content": notice}),
+                    serde_json::json!({"type": "PLANNER_RESPONSE", "content": "Turn finished."}),
+                ))?;
+                receiver.provider_event("turn-idle").await?;
+                list::unknown(&mut lead, &team, &message, world.deadline.at()).await?;
+                lead.await_input(|| lead.check_input_count(body), body).await?;
+                let next = lead.sends_to(&format!("id={member}"), "The next Message after the lost hook.").await?;
+                receiver.await_input(
+                    || receiver.has_delivery_notice(NoticeKind::Message, &next),
+                    "new Message notice after the unconfirmed one",
+                ).await?;
+                assert!(!has_message_input(&receiver, body)?);
+                assert_eq!(receiver.inputs()?.iter().filter(|input| fixture::notice::names_item(input, NoticeKind::Message, &message)).count(), 1);
+                return Ok(());
+            }
+            let record = case == AgyHookCase::Recorded;
             let foreign = uuid::Uuid::new_v4().to_string();
             for (conversation, input) in [
                 (foreign.as_str(), notice.as_str()),
@@ -325,7 +347,25 @@ pub async fn agy_hook_response(
         lead.stop().await
     }
     .await;
-    let outcome = if launcher.is_some() {
+    finish_agy_hook_world(world, launcher.is_some(), outcome).await
+}
+
+async fn start_agy_hook_worker(
+    world: &mut World,
+    launcher: Option<&std::ffi::OsStr>,
+) -> Result<()> {
+    if let Some(launcher) = launcher {
+        world.spawn_managed_worker(std::path::Path::new(launcher))?;
+        world.wait_for_worker().await?;
+        println!("Antigravity hook E2E is using the managed Worker");
+        Ok(())
+    } else {
+        world.start_worker().await
+    }
+}
+
+async fn finish_agy_hook_world(mut world: World, managed: bool, outcome: Result<()>) -> Result<()> {
+    let outcome = if managed {
         let stopped = world.stop_worker_for_restart().await;
         outcome.and(stopped)
     } else {

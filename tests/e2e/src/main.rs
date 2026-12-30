@@ -25,6 +25,7 @@ const SCENARIOS: &[&str] = &[
     "message/read",
     "message/write",
     "message/write-agy-hook-loss",
+    "message/write-agy-hook-absent-review",
     "message/write-agy-hook",
     "message/write-steer-receipt",
     "message/write-reconnect-before-commit",
@@ -73,6 +74,7 @@ fn main() -> ExitCode {
                     | "member/add-embedded-agy"
                     | "member/agy-hook-ancestry"
                     | "message/write-agy-hook-loss"
+                    | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
             ) {
                 print!("\t@fixture\t@fixture-recipient\t@substitute");
@@ -104,6 +106,7 @@ fn main() -> ExitCode {
                     | "member/add-embedded-agy"
                     | "member/agy-hook-ancestry"
                     | "message/write-agy-hook-loss"
+                    | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
             ) {
                 print!("\t@distinct");
@@ -159,9 +162,14 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     agy::preserve_seats_across_daemon_hook(binary, &peer, agy::coordinator(&available)?).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
-                if matches!(selection, "message/write-agy-hook" | "message/write-agy-hook-loss") {
+                if matches!(selection, "message/write-agy-hook" | "message/write-agy-hook-loss" | "message/write-agy-hook-absent-review") {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
-                    message::agy_hook_response(binary, &peer, coordinator, selection == "message/write-agy-hook").await?;
+                    let case = match selection {
+                        "message/write-agy-hook-loss" => message::AgyHookCase::Dropped,
+                        "message/write-agy-hook-absent-review" => message::AgyHookCase::Missing,
+                        _ => message::AgyHookCase::Recorded,
+                    };
+                    message::agy_hook_response(binary, &peer, coordinator, case).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if matches!(selection, "member/add-ordinary-agy" | "member/add-resumed-agy" | "member/add-embedded-agy") {
