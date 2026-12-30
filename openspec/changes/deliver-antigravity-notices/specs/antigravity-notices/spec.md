@@ -12,7 +12,6 @@ and shared servers running under the user's control.
 
 - **WHEN** a user agrees to enable an absent shared server setting
 - **THEN** setup writes `sharedServer: "auto-start"` and explains how to reopen with `agy`
-- **AND** an ordinary attached terminal is eligible by the same checks as an Antigravity terminal opened by `azami agent create agy`
 
 #### Scenario: Existing user settings
 

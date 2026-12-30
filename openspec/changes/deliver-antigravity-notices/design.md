@@ -2,8 +2,7 @@
 
 An ordinary `agy` process retains ownership of its interaction. The local
 shared server is a transport, not the identity of a specific receiving
-window. The same route is available when `azami agent create agy` launches
-the foreground process.
+window.
 
 ## Configuration and discovery
 
