@@ -927,6 +927,7 @@ async fn sqlite_reconnect_queue_records_persistent_window_loss_once() {
         Storage::connect(database.url()).await.unwrap(),
     )
     .await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -1037,4 +1038,5 @@ async fn reconnect_queue_records_persistent_window_loss_once(storage: Storage) {
     tx.finish(Ok(())).await.unwrap();
     assert_eq!(started, "handed_off");
     assert_eq!(notice_route.as_deref(), Some("suppressed"));
+    crate::test_fixtures::close_pool(&storage).await;
 }

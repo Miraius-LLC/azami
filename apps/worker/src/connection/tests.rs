@@ -1,5 +1,143 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn a_short_delivery_stall_recovers_but_a_long_stall_stops_renewals() {
+    let started = Instant::now();
+    let (polled, delivery_poll) = tokio::sync::watch::channel(started);
+    let (sent, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+    let heartbeat = Duration::from_secs(5);
+    let mut renewal = tokio::spawn(renew_worker(heartbeat, delivery_poll, move || {
+        sent.send(Instant::now()).unwrap();
+        std::future::ready(Ok(()))
+    }));
+
+    for seconds in [5, 10, 15, 20] {
+        assert_eq!(
+            ticks.recv().await.unwrap() - started,
+            Duration::from_secs(seconds)
+        );
+    }
+    // After a shorter stall, an idle but pollable loop can renew again.
+    let resumed = Instant::now();
+    polled.send_replace(resumed);
+    for seconds in [5, 10, 15, 20] {
+        assert_eq!(
+            ticks.recv().await.unwrap() - resumed,
+            Duration::from_secs(seconds)
+        );
+    }
+    tokio::select! {
+        Some(at) = ticks.recv() => panic!("renewed {} seconds after the last delivery poll", (at - resumed).as_secs()),
+        result = &mut renewal => assert_eq!(result.unwrap(), ClientError::Unavailable),
+    }
+    assert_eq!(resumed.elapsed(), Duration::from_secs(25));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn heartbeat_continues_while_observation_storage_is_blocked() {
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
+    };
+    use std::{num::NonZeroU64, sync::mpsc};
+
+    struct BlockedObservation {
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl WorkerHost for BlockedObservation {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            Box::pin(async {
+                self.entered.send(()).unwrap();
+                // Stand in for a synchronous window-pin write while the observation
+                // future is polled by the connected delivery loop.
+                self.release.lock().unwrap().recv().unwrap();
+                Err(HostUnavailable)
+            })
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("the heartbeat fixture never submits input")
+        }
+    }
+
+    const HEARTBEAT: &str = "/azami.v1.WorkerService/WorkerHeartbeat";
+    let (heartbeat, heartbeats) = mpsc::channel();
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_reply_gate(
+        vec![(HEARTBEAT, "200 OK", "application/proto", Vec::new()); 2],
+        crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+        |_| Duration::ZERO,
+        "fixture-generation",
+        move |index| {
+            let heartbeat = heartbeat.clone();
+            async move {
+                if index > 0 {
+                    heartbeat.send(()).unwrap();
+                }
+            }
+        },
+        3_000,
+    )
+    .await;
+    let (entered, wait_for_write) = mpsc::channel();
+    let (release, wait_for_release) = mpsc::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let controller = tokio::task::spawn_blocking(move || {
+        let budget = Duration::from_secs(2);
+        wait_for_write.recv_timeout(budget).unwrap();
+        let deadline = std::time::Instant::now() + budget;
+        let count = (0..2)
+            .take_while(|_| {
+                heartbeats
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .is_ok()
+            })
+            .count();
+        stop.send(()).unwrap();
+        release.send(()).unwrap();
+        count
+    });
+    let mut reports = ObservationReports::for_sources(
+        Some(Box::new(BlockedObservation {
+            entered,
+            release: Mutex::new(wait_for_release),
+        })),
+        None,
+        worker.generation().into(),
+        Arc::new(AgentCatalog::bundled().unwrap()),
+    );
+    let timing = azami_config::WorkerDeployment {
+        heartbeat_interval_ms: NonZeroU64::new(25),
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    let mut shutdown = std::pin::pin!(async { stopped.await.unwrap() });
+    let result = serve_connection(
+        &worker,
+        None,
+        timing,
+        shutdown.as_mut(),
+        &mut false,
+        ConnectionDelivery {
+            deliver: &mut async |_, _, _| panic!("no offers in the fixture"),
+            receipt_slot: &HookReceiptQueue::default(),
+            #[cfg(unix)]
+            worker_receipt: &Arc::default(),
+            control: None,
+        },
+        (Some(&mut reports), &|_| {}, Arc::default(), None),
+    )
+    .await;
+    let count = controller.await.unwrap();
+    if count == 2 {
+        assert_eq!(server.await.unwrap().len(), 2);
+    } else {
+        server.abort();
+    }
+    assert!(matches!(result, ConnectionEnd::Stopped(Ok(()))));
+    assert_eq!(count, 2, "heartbeats received during the blocked write");
+}
+
 #[test]
 fn transient_connection_loss_reconnects_but_retirement_refusal_does_not() {
     use azami_client::MemberBindingFailure as Binding;

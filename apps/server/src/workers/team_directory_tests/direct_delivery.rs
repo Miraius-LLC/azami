@@ -8544,11 +8544,207 @@ async fn postgres_message_write_replies_with_an_offline_destination() {
         .await;
 }
 
+#[tokio::test]
+async fn heartbeat_without_delivery_polling_keeps_unstarted_work_waiting() {
+    use azami_protocol::azami::v1::{
+        CreateAssignmentRequest, TaskCreateDeliveryStatus, TeamMessageRequest,
+        WorkerHeartbeatRequest, team_message_request::Action,
+    };
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+    use azami_storage::test_fixtures::{
+        direct_delivery_row_counts, fixture_direct_message_notice_count,
+    };
+
+    // Shorten only the Worker lease so clock advances do not expire the
+    // independent Ledger reader lease used by the fixture's HTTP router.
+    Fixture::sqlite_with_worker_lease(Duration::from_secs(2), async |fixture| {
+        // Keep the subscription connected without polling any of its offers.
+        let _offers = message_reply_nodes_with_capabilities(
+            fixture,
+            true,
+            &[
+                azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES.as_slice(),
+                &[azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY],
+            ]
+            .concat(),
+        )
+        .await;
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let receiver = RunId(MESSAGE_REPLY_RECIPIENT.into());
+        let (message, request) = prepare_message_write(fixture, "Waiting for input").await;
+        let receipt = recorded_message_reply(request.send().await.unwrap()).await;
+        assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
+        let delivery = format!("delivery:{}", receipt.message_id);
+
+        let task = CreateAssignmentRequest {
+            command_id: "unpolled-task".into(),
+            run_id: receiver.0.clone(),
+            member_id: "leader".into(),
+            summary: "Waiting for the worker".into(),
+            acceptance_criteria: vec!["Record progress".into()],
+            ..Default::default()
+        };
+        let task_delivery = DeliveryId(format!("delivery:{}", task.command_id));
+        let coordinator = MemberId("leader".into());
+        let run = transport
+            .lifecycle
+            .load_run(&receiver)
+            .await
+            .unwrap()
+            .unwrap();
+        let created = crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            &transport.connections,
+            RunPrincipal::Member {
+                run: receiver.clone(),
+                role: RoleId("lead".into()),
+                binding: run.seat_binding(&coordinator).unwrap().clone(),
+                member: coordinator,
+                placement_event: None,
+            },
+            task,
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap()
+        .body;
+        assert_eq!(
+            created.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Queued)
+        );
+
+        let credential = digest("directory-worker");
+        let sender = RunId(MESSAGE_REPLY_SENDER.into());
+        let author = MemberId("leader".into());
+        let message_stage = async || {
+            let run = transport
+                .lifecycle
+                .load_run(&sender)
+                .await
+                .unwrap()
+                .unwrap();
+            let source = MessageScope {
+                team: &sender,
+                member: &author,
+                binding: run.seat_binding(&author).unwrap(),
+                credential: (&fixture.origin, &credential),
+                confirm_live: &|_| Ok(()),
+                commit_gate: None,
+            };
+            let MessageOutcome::Recorded(entry) =
+                storage.lookup_message(source, &message).await.unwrap()
+            else {
+                panic!("the original Message must remain visible");
+            };
+            let MessageNotice::Direct { stage, .. } = entry.notice else {
+                panic!("the Message uses direct delivery");
+            };
+            (stage, entry.notice)
+        };
+        let task_outcome = async || {
+            let run = transport
+                .lifecycle
+                .load_run(&receiver)
+                .await
+                .unwrap()
+                .unwrap();
+            (
+                run.delivery_receipts(&task_delivery).len(),
+                run.has_unresolved_delivery_input(&task_delivery),
+                run.delivery_is_pending(&task_delivery),
+                run.delivery_deferral_reason(&task_delivery),
+            )
+        };
+        let lease = transport.connections.lease_timeout;
+        let before = direct_delivery_row_counts(storage).await.unwrap().0;
+        let original_task = task_outcome().await;
+        assert_eq!(original_task, (0, false, true, None));
+
+        // Advance two lease periods with only the heartbeat renewed. Keep
+        // the real HTTP and SQLite operations outside the paused clock.
+        for _ in 0..4 {
+            tokio::time::pause();
+            tokio::time::advance(lease / 2).await;
+            tokio::time::resume();
+            fixture
+                .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: "generation".into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        let last_heartbeat = Instant::now();
+        let mut expiry = crate::workers::InputExpirySweep::default();
+        expiry.sweep(transport, last_heartbeat).await;
+        transport.sweep_disconnected_messages(last_heartbeat).await;
+        let lookup = TeamMessageRequest {
+            action: Some(Action::Lookup(Box::new(LookupTeamMessage {
+                command_id: message.clone(),
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let (proof, _) = prepare_message_reply(fixture, Intent::MessageRead(&lookup), None).await;
+        let live = recorded_message_reply(
+            execute_message_reply(fixture, proof, Command::ReadMessage(Box::new(lookup)))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(live.delivery_stage.as_deref(), Some("waiting"));
+        assert_eq!(task_outcome().await, original_task);
+        assert_eq!(direct_delivery_row_counts(storage).await.unwrap().0, before);
+
+        // Stop heartbeats as the Worker now does after a prolonged stall.
+        tokio::time::pause();
+        tokio::time::advance(lease).await;
+        let expired_at = Instant::now();
+        tokio::time::resume();
+        for _ in 0..2 {
+            expiry.sweep(transport, expired_at).await;
+            transport.sweep_disconnected_messages(expired_at).await;
+            assert_eq!(
+                fixture_direct_message_notice_count(storage, &delivery)
+                    .await
+                    .unwrap(),
+                1
+            );
+        }
+        let (stage, notice) = message_stage().await;
+        assert_eq!(stage, "unknown", "{notice:?}");
+        assert_eq!(task_outcome().await, original_task);
+        assert_eq!(
+            direct_delivery_row_counts(storage).await.unwrap().0,
+            before + 1
+        );
+    })
+    .await;
+}
+
 const MESSAGE_REPLY_SENDER: &str = "run:sender";
 const MESSAGE_REPLY_RECIPIENT: &str = "run:recipient";
 const MESSAGE_REPLY_BUDGET: Duration = Duration::from_secs(10);
 
 async fn message_reply_nodes(fixture: &Fixture, online: bool) -> ServiceStream<Delivery> {
+    message_reply_nodes_with_capabilities(fixture, online, &[]).await
+}
+
+async fn message_reply_nodes_with_capabilities(
+    fixture: &Fixture,
+    online: bool,
+    additional: &[&str],
+) -> ServiceStream<Delivery> {
     fixture.seed(MESSAGE_REPLY_SENDER, "owner").await;
     let node = if online { "node" } else { "offline-node" };
     if !online {
@@ -8579,7 +8775,10 @@ async fn message_reply_nodes(fixture: &Fixture, online: bool) -> ServiceStream<D
         vec![
             WORKER_OBSERVATIONS_CAPABILITY.into(),
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-        ],
+        ]
+        .into_iter()
+        .chain(additional.iter().map(|capability| (*capability).into()))
+        .collect(),
     );
     let offers = connections.subscribe("node", "generation").unwrap();
     let panes = [
