@@ -25,7 +25,7 @@ editable path and keep concurrent edits in separate paths. Leave stdin empty. Ke
 End the turn when waiting for automatic Reports. In a script in your seat, use
 `azami --json task wait -p`. Read the Result with `azami task read TASK`
 and its history with `--history`. Check evidence, including failures and
-skips, then run `azami task close TASK` with the Task ID.
+skips. Once the current assignment has a Result, run `azami task close TASK`.
 
 Read Messages with `azami --json message read`. To reply on the same Team,
 pipe the body to `azami message write member 'id=SENDER_ID'` using
@@ -37,7 +37,9 @@ Message write, look up the original IDs without a destination:
 (PowerShell: `@() | azami message write --team TEAM -c COMMAND`).
 
 Inspect cancellations with `azami task list --all`. Close a finished Team
-with `azami team close TEAM`. Keep original IDs for retries.
+with `azami team close TEAM`. To verify closure, use `azami team show TEAM-ID`
+with the immutable Team ID from the same Node and coordinator conversation. Keep
+original IDs for retries.
 
 If your coordinator seat is lost, run `azami member move MEMBER --team TEAM`
 from the verified replacement window. Use your Member ID and immutable Team

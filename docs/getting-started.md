@@ -11,8 +11,7 @@
    and run `azami setup` to choose agent integrations. The local SQLite
    walkthrough includes these steps.
 4. [Open Codex for seating](#open-codex-for-seating). In the conversation,
-   ask Codex to run `azami --json pane list` and check that its own row has
-   `is_self: true` and `seating.status: ready`.
+   ask Codex to run `azami --json pane list` to check available seating targets.
 5. To join a Team, ask its coordinator to give your conversation a seat.
    To make a Team and read your first Result, follow the
    [CLI walkthrough](#create-a-team-and-finish-a-task) on macOS or Linux or
@@ -169,7 +168,8 @@ too.
    missing window or a stalled delivery, see
    [Check a stalled Worker or missing delivery](worker-service.md#check-a-stalled-worker-or-missing-delivery).
 
-Run the same command to resume an interrupted request. If Azami reports
+Run the same command to resume an interrupted request or finish local
+service setup after approval. If Azami reports
 that the saved registration was rejected and directs you to `azami node delete`,
 remove that local registration before running `azami node add SERVER` again.
 Use `azami node add SERVER --replace` to request replacement of a credential
@@ -347,6 +347,7 @@ For a Codex window you open yourself and seat as a Member, consider setting
 to avoid a model-switch prompt near a usage limit that can cover the input box
 and wait for your response. On macOS and Linux, `azami agent create codex`
 supplies this default, honors explicit `-c` overrides, and leaves your file unchanged.
+For a named profile, [open Codex directly](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
 
 To return to an earlier seated Codex conversation on macOS or Linux, see
 [Resume managed Codex](seated-run-commands.md#resume-managed-codex-in-another-window).
@@ -357,11 +358,11 @@ It uses an enrolled Windows Worker and a coordinator window on macOS or Linux.
 
 ## Create a Team and finish a Task
 
-On Linux or macOS, [open Codex for seating](#open-codex-for-seating) in
-two terminals in the same working directory, one for the lead and one
-for the reviewer. From the lead conversation, ask Codex to run
-`azami --json pane list`. Check that both windows have `seating.status` set
-to `ready`. Use the window label to find the reviewer's `target_id`.
+On Linux or macOS, [open Codex for seating](#open-codex-for-seating) for
+the lead. Ask Codex to run `azami --json pane list` and note the targets
+with `seating.status: ready`. Open Codex for the reviewer in a second
+terminal in the same working directory. Run the same list again from the
+lead conversation and use the newly ready `target_id` for the reviewer.
 
 From the verified, unseated lead window, run the following. Replace
 `REVIEWER_WINDOW` with the reviewer's eligible `target_id` from the list.
@@ -400,7 +401,16 @@ for waiting without delivery to the current conversation.
 azami task read TASK_ID
 ```
 
-After checking the Result, run `azami task close TASK_ID`.
+After checking the Result, close the Task and then close the Team from the
+lead seat:
+
+```sh
+azami task close TASK_ID &&
+  azami team close first-review
+```
+
+If Azami reports work or input that still needs attention, follow the
+[closure and recovery instructions](seated-run-commands.md#close-and-recover).
 
 ## Uninstall Azami
 
