@@ -162,7 +162,7 @@ pub(super) fn write(
         width,
     )?;
     if scope == "none" {
-        return line(&mut output, text(&value["reason"]), width);
+        return Ok(());
     }
     for row in value["members"].as_array().into_iter().flatten() {
         line(&mut output, "", width)?;
@@ -629,6 +629,34 @@ mod tests {
             json!(["AZAMI_SERVER_URL='http://127.0.0.1:9999' azami pane list"])
         );
     }
+    #[test]
+    fn restricted_member_details_have_a_plain_text_message_and_a_json_reason() {
+        let context = Context {
+            run: "run:ended",
+            member: Some("member-1"),
+            origin: "http://127.0.0.1:9999",
+        };
+        let value = overview(
+            Some(&RunMemberOverview {
+                scope: "none".into(),
+                ..Default::default()
+            }),
+            &context,
+        );
+        assert_eq!(value["reason"], "scope_restricted");
+        for (language, expected) in [
+            (Language::English, "Member details are not shown here.\n"),
+            (
+                Language::Japanese,
+                "Member の詳しい様子は、ここでは表示しません。\n",
+            ),
+        ] {
+            let mut output = Vec::new();
+            write(&value, None, &mut output, language, 80).unwrap();
+            assert_eq!(String::from_utf8(output).unwrap(), expected);
+        }
+    }
+
     #[test]
     fn windows_status_commands_preserve_origin_scope_and_quoting() {
         let context = Context {
