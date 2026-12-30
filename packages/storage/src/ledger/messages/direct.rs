@@ -1334,7 +1334,7 @@ impl Storage {
                        AND (delivery_id NOT LIKE 'start-unconfirmed:%' OR outcome_ms > $13)
                        AND (kind <> 'non_delivery' OR NOT EXISTS (
                            SELECT 1 FROM azami_direct_deliveries original
-                           WHERE original.delivery_id = substr($1, $12) AND original.kind = 'message'
+                           WHERE original.delivery_id = substr($1, $12) AND original.kind IN ('message', 'report')
                              AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)))
                        AND (offer_route = 'direct' OR (offer_route IS NULL
                          AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
@@ -2811,7 +2811,7 @@ fn waiting_statement(postgres: bool) -> String {
                  WHERE (s.pinned_delivery IS NULL OR s.pinned_delivery = d.delivery_id)
                    AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
                    AND d.state = 'waiting' AND s.session_id <> ''
-                   AND NOT COALESCE(original.kind = 'message'
+                   AND NOT COALESCE(original.kind IN ('message', 'report')
                        AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL), FALSE)
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
                      OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)

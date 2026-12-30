@@ -5004,6 +5004,7 @@ enum DirectReportCase<'a> {
     ChangedWindow(&'a str),
     CodexPickup,
     ClaudeSocketStart,
+    NoticeAfterReconnect,
     UnsentClaim,
 }
 
@@ -5021,6 +5022,22 @@ async fn reconnect_reoffers_unsent_direct_claim() {
 async fn postgres_reconnect_reoffers_unsent_direct_claim() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     exercise_direct_reports(database.url(), DirectReportCase::UnsentClaim).await;
+}
+
+#[tokio::test]
+async fn report_notice_is_not_reoffered_after_start_confirmation() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::NoticeAfterReconnect).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_report_notice_is_not_reoffered_after_start_confirmation() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::NoticeAfterReconnect).await;
 }
 
 #[tokio::test]
@@ -5353,6 +5370,98 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 .send().await.unwrap().error_for_status().unwrap();
         }
         assert!(incorrect_reoffers.is_empty(), "offers for input never sent became read-only: {incorrect_reoffers:?}");
+        return;
+    }
+
+    if matches!(case, DirectReportCase::NoticeAfterReconnect) {
+        let storage = &transport.storage;
+        let outcome = async |generation: &str, offer: &Delivery, outcome: DirectDeliveryOutcome| {
+            fixture.rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: generation.into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: outcome.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                    reason: if outcome == DirectDeliveryOutcome::InputUnknown {
+                        "Claude may have accepted the Report.".into()
+                    } else {
+                        String::new()
+                    },
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                }).unwrap()).send().await.unwrap().error_for_status().unwrap();
+        };
+
+        let id = "delivery:report:report-without-receipt";
+        submit("report-without-receipt", body).await.unwrap().error_for_status().unwrap();
+        let offer = next_for(&mut subscription, id).await;
+        outcome("reports", &offer, DirectDeliveryOutcome::InputUnknown).await;
+        let notice = next_for(&mut subscription, &format!("non-delivery:{id}")).await;
+        assert_eq!(notice.member_id, "author");
+        outcome("reports", &notice, DirectDeliveryOutcome::HandedOff).await;
+        assert_eq!(azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, id).await.unwrap(), 1);
+
+        let id = "delivery:report:report-with-late-receipt";
+        submit("report-with-late-receipt", body).await.unwrap().error_for_status().unwrap();
+        let offer = next_for(&mut subscription, id).await;
+        outcome("reports", &offer, DirectDeliveryOutcome::InputUnknown).await;
+        let notice_id = format!("non-delivery:{id}");
+        let notice = next_for(&mut subscription, &notice_id).await;
+        assert_eq!(notice.member_id, "author");
+        // Receiving the offer proves its claim committed. Hold its outcome while the
+        // original Report's start Receipt commits, then replace the subscription.
+        let started = fixture.rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+            .body(encode_proto(&RecordDeliveryReceiptRequest {
+                command_id: format!("hook-turn-started:{}", offer.short_reference),
+                connection_generation: Some("reports".into()),
+                receipt: azami_protocol::azami::v1::DeliveryReceipt {
+                    delivery_id: offer.short_reference.clone(),
+                    stage: azami_protocol::azami::v1::ReceiptStage::TurnStarted.into(),
+                    source: azami_protocol::azami::v1::ReceiptSource::AgentHook.into(),
+                    ..Default::default()
+                }.into(),
+                hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                    session_id: offer.expected_session_id.clone(),
+                    token_digest: Sha256::digest(offer.short_reference.as_bytes()).to_vec(),
+                    ..Default::default()
+                }.into(),
+                require_input_admission: true,
+                ..Default::default()
+            }).unwrap()).send().await.unwrap().error_for_status().unwrap();
+        let receipt: azami_protocol::azami::v1::RecordDeliveryReceiptResponse =
+            decode_proto(&started.bytes().await.unwrap()).unwrap();
+        assert_eq!(receipt.event_id, format!("direct-started:{id}"));
+        drop(subscription);
+        let mut replacement = connect("author-reconnected");
+        fixture.observe_and_wait_for_direct_dispatch(async {
+            fixture.rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(encode_proto(&ReportObservationsRequest {
+                    connection_generation: "author-reconnected".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(snapshot.clone()))),
+                    ..Default::default()
+                }).unwrap()).send().await.unwrap().error_for_status().unwrap();
+        }).await;
+        use futures_util::FutureExt as _;
+        let mut reoffered = false;
+        while let Some(frame) = replacement.next().now_or_never() {
+            let frame = frame.unwrap().unwrap();
+            reoffered |= frame.delivery_id == notice_id
+                && frame.action.as_known() == Some(DeliveryAction::DirectHandOff);
+        }
+        let waiting = storage.waiting_direct_messages("node", Some("author")).await.unwrap();
+        let still_waiting = waiting.iter().any(|row| row.delivery_id == notice_id);
+        let claimable = storage.claim_direct_offer(
+            &notice_id, "node", notice.window_id.as_deref().unwrap(), "author",
+            &MemberId("author".into()), &notice.short_reference,
+        ).await.unwrap().is_some();
+        assert_eq!(
+            (reoffered, still_waiting, claimable),
+            (false, false, false),
+            "started Report notice reappeared after reconnect (offer, waiting, claim)",
+        );
         return;
     }
     if matches!(case, DirectReportCase::ClaudeSocketStart) {
