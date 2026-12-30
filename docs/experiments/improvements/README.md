@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | server | Reuse Ledger history for conflicting window Heartbeats | Adopted | With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-30 | storage | Limit enrolled Team reads to selected histories | Adopted | Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. The follow-up kept both foreground replay slots available and brought short-read p95 under Node directory contention from 1389.205 to 12.491 ms on SQLite and 705.605 to 594.416 ms on PostgreSQL 19. | [Record](../storage/enrolled-team-reads.md) |
 | 2026-12-29 | herdr | Rotate dedicated Codex observation after the shared deadline | Adopted | A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells. In the 2 s mixed trial, readiness returned after one missed sweep. | [Record](../herdr/dedicated-codex-refresh-order.md) |
 | 2026-12-29 | server | Exclude legacy Task input notices from delivery sweeps | Adopted | The high-load sweep went from 898 empty write transactions to zero and the narrow build had no requests above five seconds. | [Record](../server/worker-dispatch-admission.md#natural-dispatch) |
@@ -155,6 +156,8 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-30 | check | Run disposable PTY tests in the macOS workspace check | Declined | One of 20 consecutive macOS runs failed when its PTY peer exited. | [Record](../check/macos-disposable-pty-tests.md) |
+| 2026-12-30 | server | Reuse immutable Run handles for Team list | Declined | Removing 29 deep copies improved paired median CLI time by 3.41 and 3.48 ms. The improvement stayed within control variation. | [Record](../server/initial-observation-and-formation-reads.md#immutable-run-handles) |
+| 2026-12-30 | server | Seek Task pages after the cursor | Declined | Warm page projection improved by about 1 to 2 ms and delayed continuation p95 rose from 66.56 to 83.82 ms. | [Record](../server/initial-observation-and-formation-reads.md#task-page-seek) |
 | 2026-12-30 | worker | Reuse the macOS process table for foreground verification | Declined | At about 1,400 PIDs, retaining the table raised warm enumeration p95 from 16.07 to 17.65 ms and concurrent p95 from 20.22 to 38.52 ms. | [Record](../worker/macos-pid-enumeration.md) |
 | 2026-12-29 | herdr | Compare concurrent dedicated Codex probe limits | Declined | With the sustained CPU contention fixture at 45 ms, four probes reduced median ready windows from seven to four. The later churn improvement did not remove this regression. | [Record](../herdr/codex-probe-concurrency.md) |
 | 2026-12-29 | server | Skip empty writes for deliveries whose recipient moved | Declined | Fencing the sweep to the original conversation failed four delivery checks, including two that lost a notice. Both commits were reverted before release. | [Record](../server/worker-dispatch-admission.md#moved-recipient-writes) |
@@ -192,7 +195,10 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | server | Measure CLI contention during conflicting window Heartbeats | On hold | The three-window writer hold p95 fell from 340–364 ms to 39–80 ms. The share of deployment tail latency remains unmeasured. | [Record](../server/conflicting-window-heartbeat-cli.md#decision) |
 | 2026-12-30 | server | Compare everyday Server CPU around the delivery history rollout | On hold | Server VM CPU fell from 81% to 3.8–4.1% of one core with 167–186 delivery starts per hour after the rollout and 145 before. Other fixes shipped together and their shares are unmeasured. | [Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout) |
+| 2026-12-30 | server | Attribute Formation read latency by phase on PostgreSQL | On hold | Warm p95 stayed below 150 ms; status projection dominates absolute show latency, while the CLI remainder and Prepare can dominate individual tails. | [Record](../server/initial-observation-and-formation-reads.md#formation-cli) |
+| 2026-12-30 | server | First observation Snapshot with 25 and 50 panes | On hold | Deferred to the next release cycle. All 80 requests were accepted, and the largest used 26.93% of the five-second RPC budget on this fixture. | [Record](../server/initial-observation-and-formation-reads.md#initial-snapshot) |
 | 2026-12-29 | herdr | Measure lifecycle events within the snapshot budget | On hold | The passive sample had events in 0 of 300 intervals. A separate live projection withdrawal had no recorded trigger. | [Record](../herdr/lifecycle-event-density.md) |
 | 2026-12-29 | server | Measure Member Show through a managed Worker during delivery sweeps | On hold | The old build delayed four calls before Prepare by 8.43 to 8.80 seconds. The narrow Server removed that wait in the tested workload. No call reached the deadline. | [Record](../server/managed-member-show-dispatch-delay.md#managed-member-show) |
 | 2026-12-29 | server | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute in about 0.344 seconds or less and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
@@ -372,6 +378,13 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | server | Compile the concurrent writer fixture | Stopped | The fixture moved two identifiers that were needed for the subsequent probe. Cargo exited 101 before any measurement. | [Record](../server/conflicting-window-heartbeat.md#setup) |
+| 2026-12-30 | server | Seed the concurrent writer fixture in a long transaction | Stopped | Reader renewal expired during synthetic history setup under host load. The test exited 101 before recording a pair. | [Record](../server/conflicting-window-heartbeat.md#setup) |
+| 2026-12-30 | server | Compile the instrumented fixture | Stopped | The test crate did not depend on the URL type; cargo exited 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | server | Connect the initial disposable PostgreSQL pilot | Stopped | Administrative login returned SQLSTATE 28P01 and exit 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | server | Pilot paired command output | Stopped | The pilot compared a changing observation age and exited 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | server | Launch the queued instrumented script | Stopped | The shell file lacked an executable bit and the runner exited 126. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | server | Start the earlier disposable PostgreSQL latency survey | Stopped | The shell rejected a quoted readiness counter and exited 1 before recording samples. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
 | 2026-12-28 | storage | Stop the delivery page trial with duplicate executable digests | Stopped | The shared Cargo target supplied the baseline executable to both arms. | [Record](../storage/delivery-terminal-page-cost.md#stopped-attempt) |
 | 2026-12-27 | cli | Qualify the everyday read diagnosis fixture | Stopped | Early runs lacked a verified Team-list caller or a valid connection-control sample, or failed before starting PostgreSQL-backed reads. | [Record](../cli/read-tail-attribution.md#earlier-fixture-attempts) |
 | 2026-12-25 | distribution | First native Rust compiler image build attempt | Stopped | APT rejected the misspelled Debian cross-compiler package name. | [Record](../distribution/server-image-cross-compilation.md#first-attempt) |
@@ -419,6 +432,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | server | Skip Receipt history when the Task page has no Receipt targets | Unmeasurable | Both instrumented page shapes had Receipt targets, so zero samples used the empty-target branch. | [Record](../server/initial-observation-and-formation-reads.md#empty-receipt-targets) |
 | 2026-12-29 | server | Set up the managed Member Show fixture | Unmeasurable | Initial attempts failed before a complete matched sample. Their exclusions and the repaired comparison are recorded. | [Record](../server/managed-member-show-dispatch-delay.md#setup-attempts) |
 | 2026-12-29 | server | Start the legacy notice fixture | Unmeasurable | Three setup attempts exited 101 before producing a complete comparable sample. The corrected attempts are recorded separately. | [Record](../server/worker-dispatch-admission.md#setup-attempts) |
 | 2026-12-27 | herdr | Selected-window measurement before fixture authentication was corrected | Unmeasurable | The fixture used an obsolete credential for the seating view and made no task-list calls. | [Record](../herdr/selected-window-read-budget.md#fixture-setup) |
@@ -435,7 +449,19 @@ for the source format.
 ## Revisit conditions
 
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
+- **Measure CLI contention during conflicting window Heartbeats** — Repeat the 0-, 1-, and 3-window comparison at the deployment's Heartbeat cadence and traffic, and examine writer hold and CLI p95 against the zero-window control. ([Record](../server/conflicting-window-heartbeat-cli.md#decision))
+- **Compile the concurrent writer fixture** — Retain the Team and Member identifiers and rerun the 30,000-Event fixture in disposable PostgreSQL 19. ([Record](../server/conflicting-window-heartbeat.md#setup))
+- **Seed the concurrent writer fixture in a long transaction** — Seed the same Events in batches of 256 and repeat both arms on PostgreSQL 19 without changing the timing probes. ([Record](../server/conflicting-window-heartbeat.md#setup))
 - **Compare everyday Server CPU around the delivery history rollout** — Repeat the same counters after at least one week of uptime on the same build, and compare CPU and rows returned against the three samples taken after the rollout. ([Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout))
+- **Attribute Formation read latency by phase on PostgreSQL** — Repeat with a real terminal host, concurrent work, and stage-specific timers before assigning production tail latency. ([Record](../server/initial-observation-and-formation-reads.md#formation-cli))
+- **First observation Snapshot with 25 and 50 panes** — Repeat with changed observations, real host enumeration, and varied link delay if p95 approaches 2.5 s. ([Record](../server/initial-observation-and-formation-reads.md#initial-snapshot))
+- **Reuse immutable Run handles for Team list** — Repeat the paired Team list benchmark at a larger active-Team population. Measure allocations as well as warm p95 against the 100 ms release criterion. ([Record](../server/initial-observation-and-formation-reads.md#immutable-run-handles))
+- **Seek Task pages after the cursor** — Repeat first and continuation pages on deeply paginated histories. Check identical output and cursor, and compare warm p95 and A/A spread against the 100 ms release criterion. ([Record](../server/initial-observation-and-formation-reads.md#task-page-seek))
+- **Compile the instrumented fixture** — Use the standard library for rewriting the loopback-only fixture URL, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Connect the initial disposable PostgreSQL pilot** — Use an explicitly selected free loopback port, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Pilot paired command output** — Compare both arms within the same round, excluding only elapsed age and its source timestamp, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Launch the queued instrumented script** — Invoke the script through an explicit POSIX shell, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Start the earlier disposable PostgreSQL latency survey** — Correct the readiness counter, verify PostgreSQL 19 accepts a local probe, and rerun the intended survey. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
 - **Reuse the macOS process table for foreground verification** — Reopen after a PID-only enumeration is available through an approved safe API. Compare paired foreground behavior, including a stopped job in a different group on the same TTY. ([Record](../worker/macos-pid-enumeration.md))
 - **Compare concurrent dedicated Codex probe limits** — Repeat the matched 16-window sweep under both load patterns after changing scheduling. Require no median readiness loss at 45 ms under either load pattern. ([Record](../herdr/codex-probe-concurrency.md))
 - **Measure lifecycle events within the snapshot budget** — Repeat the same six-filter passive sample during active work and compare 300 two-second intervals with the greater-than-10% threshold. ([Record](../herdr/lifecycle-event-density.md))

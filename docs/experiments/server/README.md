@@ -6,6 +6,9 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Records
 
+- [Conflicting conversations and concurrent CLI requests](conflicting-window-heartbeat-cli.md)
+- [Initial observations and Formation reads on PostgreSQL](initial-observation-and-formation-reads.md)
+- [Conflicting window Heartbeat contention](conflicting-window-heartbeat.md)
 - [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
 - [Fixed waits in Server delivery and report reads](fixed-wait-survey.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
@@ -25,6 +28,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Reuse Ledger history for conflicting window Heartbeats | Adopted | With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-29 | Latency | Exclude legacy Task input notices from delivery sweeps | Adopted | The high-load sweep went from 898 empty write transactions to zero and the narrow build had no requests above five seconds. | [Record](../server/worker-dispatch-admission.md#natural-dispatch) |
 | 2026-12-28 | Latency | Bound the recorded Message write reply wait | Adopted | With a 250 ms reply budget, uncontended dispatch peaked at 3.812 ms on SQLite and 12.530 ms on PostgreSQL 19. The blocked reply returned a recorded receipt and both committed bodies were offered once in order. | [Record](../server/message-dispatch-reply-budget.md) |
 | 2026-12-28 | Latency | Coalesce Message wakeups behind a held destination gate | Adopted | An unrelated Team could write while one Node gate was held, and an unknown COMMIT returned its existing error. Uncontended p95 rose to 2.489 ms on SQLite and 10.765 ms on PostgreSQL 19, within the 250 ms budget. | [Record](../server/message-dispatch-reply-budget.md#coalesced-dispatch-follow-up) |
@@ -50,6 +54,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Reuse immutable Run handles for Team list | Declined | Removing 29 deep copies improved paired median CLI time by 3.41 and 3.48 ms. The improvement stayed within control variation. | [Record](../server/initial-observation-and-formation-reads.md#immutable-run-handles) |
+| 2026-12-30 | Latency | Seek Task pages after the cursor | Declined | Warm page projection improved by about 1 to 2 ms and delayed continuation p95 rose from 66.56 to 83.82 ms. | [Record](../server/initial-observation-and-formation-reads.md#task-page-seek) |
 | 2026-12-29 | I/O | Skip empty writes for deliveries whose recipient moved | Declined | Fencing the sweep to the original conversation failed four delivery checks, including two that lost a notice. Both commits were reverted before release. | [Record](../server/worker-dispatch-admission.md#moved-recipient-writes) |
 | 2026-12-27 | I/O | Measure the heartbeat recovery cutoff and concurrent Message input | Declined | The cutoff stopped writes, but prevented recovery when only the recipient socket returned after five minutes. | [Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff) |
 | 2026-12-27 | Latency | Return only placements needing heartbeat recovery | Declined | At 200 seats PostgreSQL gained at most 0.070 ms while SQLite slowed. At 10 seats both backends slowed, and the baseline median stayed below 2.4 ms. | [Record](../server/heartbeat-recovery-rows.md) |
@@ -67,7 +73,10 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Measure CLI contention during conflicting window Heartbeats | On hold | The three-window writer hold p95 fell from 340–364 ms to 39–80 ms. The share of deployment tail latency remains unmeasured. | [Record](../server/conflicting-window-heartbeat-cli.md#decision) |
 | 2026-12-30 | CPU | Compare everyday Server CPU around the delivery history rollout | On hold | Server VM CPU fell from 81% to 3.8–4.1% of one core with 167–186 delivery starts per hour after the rollout and 145 before. Other fixes shipped together and their shares are unmeasured. | [Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout) |
+| 2026-12-30 | Latency | Attribute Formation read latency by phase on PostgreSQL | On hold | Warm p95 stayed below 150 ms; status projection dominates absolute show latency, while the CLI remainder and Prepare can dominate individual tails. | [Record](../server/initial-observation-and-formation-reads.md#formation-cli) |
+| 2026-12-30 | Latency | First observation Snapshot with 25 and 50 panes | On hold | Deferred to the next release cycle. All 80 requests were accepted, and the largest used 26.93% of the five-second RPC budget on this fixture. | [Record](../server/initial-observation-and-formation-reads.md#initial-snapshot) |
 | 2026-12-29 | Latency | Measure Member Show through a managed Worker during delivery sweeps | On hold | The old build delayed four calls before Prepare by 8.43 to 8.80 seconds. The narrow Server removed that wait in the tested workload. No call reached the deadline. | [Record](../server/managed-member-show-dispatch-delay.md#managed-member-show) |
 | 2026-12-29 | Latency | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute in about 0.344 seconds or less and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
 | 2026-12-28 | I/O | Reproduce idle full-history reads with settled deliveries | On hold | Settled registrations drove 63 full-history reads in 20 seconds on a 30,000-Event Team and none ran without them. Only the baseline was measured. | [Record](../server/delivery-scan-rollout-cpu.md#isolated-idle-census) |
@@ -114,6 +123,13 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Compile the concurrent writer fixture | Stopped | The fixture moved two identifiers that were needed for the subsequent probe. Cargo exited 101 before any measurement. | [Record](../server/conflicting-window-heartbeat.md#setup) |
+| 2026-12-30 | Latency | Seed the concurrent writer fixture in a long transaction | Stopped | Reader renewal expired during synthetic history setup under host load. The test exited 101 before recording a pair. | [Record](../server/conflicting-window-heartbeat.md#setup) |
+| 2026-12-30 | Latency | Compile the instrumented fixture | Stopped | The test crate did not depend on the URL type; cargo exited 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | Latency | Connect the initial disposable PostgreSQL pilot | Stopped | Administrative login returned SQLSTATE 28P01 and exit 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | Latency | Pilot paired command output | Stopped | The pilot compared a changing observation age and exited 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | Latency | Launch the queued instrumented script | Stopped | The shell file lacked an executable bit and the runner exited 126. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
+| 2026-12-30 | Latency | Start the earlier disposable PostgreSQL latency survey | Stopped | The shell rejected a quoted readiness counter and exited 1 before recording samples. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
 | 2026-12-24 | Diagnosis | Start a local PostgreSQL cancellation-index cohort | Stopped | Client tooling lacked the PostgreSQL server executable. No sample was collected, and the paired PostgreSQL cohort ran on a different Linux host. | [Record](../server/current-recovery-contention.md#stopped) |
 | 2026-12-21 | Latency | Compare recovery wakes using a shared Cargo build target | Stopped | Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts. | [Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt) |
 | 2026-12-21 | Latency | Warm the recovery wake comparison on macOS | Stopped | The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up. | [Record](../server/fixed-wait-survey.md#stopped-macos-warm-up) |
@@ -128,6 +144,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Skip Receipt history when the Task page has no Receipt targets | Unmeasurable | Both instrumented page shapes had Receipt targets, so zero samples used the empty-target branch. | [Record](../server/initial-observation-and-formation-reads.md#empty-receipt-targets) |
 | 2026-12-29 | Latency | Set up the managed Member Show fixture | Unmeasurable | Initial attempts failed before a complete matched sample. Their exclusions and the repaired comparison are recorded. | [Record](../server/managed-member-show-dispatch-delay.md#setup-attempts) |
 | 2026-12-29 | Latency | Start the legacy notice fixture | Unmeasurable | Three setup attempts exited 101 before producing a complete comparable sample. The corrected attempts are recorded separately. | [Record](../server/worker-dispatch-admission.md#setup-attempts) |
 | 2026-12-12 | CPU | Initial six-second idle SQLite collection | Unmeasurable | An observation without a matched output marker could not enter the comparison. | [Record](../server/idle-delivery-recovery-cost.md#trial-initial-collection) |
@@ -135,7 +152,19 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Measure CLI contention during conflicting window Heartbeats** — Repeat the 0-, 1-, and 3-window comparison at the deployment's Heartbeat cadence and traffic, and examine writer hold and CLI p95 against the zero-window control. ([Record](../server/conflicting-window-heartbeat-cli.md#decision))
+- **Compile the concurrent writer fixture** — Retain the Team and Member identifiers and rerun the 30,000-Event fixture in disposable PostgreSQL 19. ([Record](../server/conflicting-window-heartbeat.md#setup))
+- **Seed the concurrent writer fixture in a long transaction** — Seed the same Events in batches of 256 and repeat both arms on PostgreSQL 19 without changing the timing probes. ([Record](../server/conflicting-window-heartbeat.md#setup))
 - **Compare everyday Server CPU around the delivery history rollout** — Repeat the same counters after at least one week of uptime on the same build, and compare CPU and rows returned against the three samples taken after the rollout. ([Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout))
+- **Attribute Formation read latency by phase on PostgreSQL** — Repeat with a real terminal host, concurrent work, and stage-specific timers before assigning production tail latency. ([Record](../server/initial-observation-and-formation-reads.md#formation-cli))
+- **First observation Snapshot with 25 and 50 panes** — Repeat with changed observations, real host enumeration, and varied link delay if p95 approaches 2.5 s. ([Record](../server/initial-observation-and-formation-reads.md#initial-snapshot))
+- **Reuse immutable Run handles for Team list** — Repeat the paired Team list benchmark at a larger active-Team population. Measure allocations as well as warm p95 against the 100 ms release criterion. ([Record](../server/initial-observation-and-formation-reads.md#immutable-run-handles))
+- **Seek Task pages after the cursor** — Repeat first and continuation pages on deeply paginated histories. Check identical output and cursor, and compare warm p95 and A/A spread against the 100 ms release criterion. ([Record](../server/initial-observation-and-formation-reads.md#task-page-seek))
+- **Compile the instrumented fixture** — Use the standard library for rewriting the loopback-only fixture URL, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Connect the initial disposable PostgreSQL pilot** — Use an explicitly selected free loopback port, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Pilot paired command output** — Compare both arms within the same round, excluding only elapsed age and its source timestamp, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Launch the queued instrumented script** — Invoke the script through an explicit POSIX shell, as in the completed trial. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
+- **Start the earlier disposable PostgreSQL latency survey** — Correct the readiness counter, verify PostgreSQL 19 accepts a local probe, and rerun the intended survey. ([Record](../server/initial-observation-and-formation-reads.md#setup-attempts))
 - **Measure Member Show through a managed Worker during delivery sweeps** — Use the same CLI and managed Worker with a connected generation, recording local lookup failures and each Prepare request when the ten-second deadline is reached. ([Record](../server/managed-member-show-dispatch-delay.md#managed-member-show))
 - **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))
 - **Skip empty writes for deliveries whose recipient moved** — Run all Storage and Server tests on both databases with the follow-up candidate, and require zero empty writes for the nine moved-recipient cases without losing a sender notice. ([Record](../server/worker-dispatch-admission.md#moved-recipient-writes))
