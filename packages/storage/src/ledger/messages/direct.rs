@@ -2286,12 +2286,15 @@ fn unsettled_messages(postgres: bool) -> String {
          WHERE d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
            AND d.started_ms IS NULL AND d.input_unknown = 2
            AND d.reason = $5 AND d.outcome_ms <= $6
-           AND m.source_member IS NOT NULL AND m.expires_ms > $4"
+           AND m.source_member IS NOT NULL AND m.expires_ms > $4
+         UNION ALL
+         {first_input}",
+        first_input = first_input::UNCONFIRMED_MESSAGES,
     )
 }
 
 impl Storage {
-    /// Settle direct Messages after a lost Worker lease or a rebind deadline.
+    /// Settle unconfirmed Messages after a lost Worker lease, rebind deadline, or first attachment.
     ///
     /// # Errors
     /// Returns a storage error if the bounded batch cannot be committed.
@@ -2333,7 +2336,7 @@ impl Storage {
             let sql = format!(
                 "WITH due AS ({candidates} ORDER BY message_sequence LIMIT $7)
                  UPDATE azami_direct_deliveries
-                 SET reason = CASE WHEN reason = $5 THEN $9 ELSE $8 END,
+                 SET reason = CASE WHEN reason = $5 OR offer_route = 'first_input' THEN $9 ELSE $8 END,
                      outcome_ms = $4, input_unknown = 1
                  WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id, reason"
             );
@@ -2374,23 +2377,26 @@ pub(super) async fn notice_expired_messages(
 ) -> Result<(), MessageError> {
     let sql = format!(
         "WITH batch AS ({}) SELECT d.delivery_id, d.team_id, d.member_id,
-              COALESCE(d.reason = $3, FALSE), COALESCE(d.offer_route = 'direct', FALSE)
+              COALESCE(d.reason = $3, FALSE), COALESCE(d.offer_route IN ('direct', 'first_input'), FALSE),
+              COALESCE(d.offer_route = 'first_input', FALSE)
          FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
          JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
          WHERE d.state = 'waiting' AND d.started_ms IS NULL AND m.source_member IS NOT NULL
-           AND (d.offer_route = 'direct' OR (d.offer_route IS NULL AND d.input_unknown = 0))
+           AND (d.offer_route IN ('direct', 'first_input') OR (d.offer_route IS NULL AND d.input_unknown = 0))
            AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                            WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')",
         super::MESSAGE_SWEEP_BATCH,
     );
     let expired = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, String, String, bool, bool)>(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(now)
-            .bind(limit)
-            .bind(CODEX_THREAD_MISSING)
-            .fetch_all(conn)
+        sqlx::query_as::<_, (String, String, String, bool, bool, bool)>(sqlx::AssertSqlSafe(
+            sql.as_str(),
+        ))
+        .bind(now)
+        .bind(limit)
+        .bind(CODEX_THREAD_MISSING)
+        .fetch_all(conn)
     })?;
-    for (delivery, team, member, held_codex, direct) in expired {
+    for (delivery, team, member, held_codex, offered, first_input) in expired {
         if !delivery
             .strip_prefix("delivery:message:")
             .is_some_and(|command| command.starts_with(window_notices::PREFIX))
@@ -2406,7 +2412,7 @@ pub(super) async fn notice_expired_messages(
                                 WHEN $3 THEN $4 || $5
                                 WHEN d.reason = $9 THEN $6 || $10
                                 ELSE $6 || $7 ||
-                                    CASE WHEN d.offer_route = 'direct' AND d.input_unknown <> 2
+                                    CASE WHEN d.offer_route IN ('direct', 'first_input') AND d.input_unknown <> 2
                                          THEN ' Input could not be confirmed.' ELSE '' END
                                 END
                      FROM azami_direct_deliveries d
@@ -2425,7 +2431,7 @@ pub(super) async fn notice_expired_messages(
                 .bind(CODEX_HOLD_EXPIRED)
                 .bind(NON_DELIVERY_EXPIRED)
                 .bind(DELIVERY_BODY_EXPIRED)
-                .bind(direct)
+                .bind(offered)
                 .bind(CODEX_QUEUED)
                 .bind(CODEX_PICKUP_UNCONFIRMED)
                 .fetch_optional(conn)
@@ -2437,7 +2443,7 @@ pub(super) async fn notice_expired_messages(
                 });
             }
         }
-        if held_codex {
+        if held_codex || first_input {
             // An expired head no longer blocks the following Messages.
             wake.push(MessageEndpoint {
                 team: RunId(team),

@@ -802,6 +802,64 @@ async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
 }
 
 #[tokio::test]
+async fn sqlite_lost_first_message_rejection_queues_one_notice() {
+    for settlement in [
+        LostFirstMessageSettlement::Notify,
+        LostFirstMessageSettlement::LateReceipt,
+    ] {
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        exercise(
+            database.url(),
+            Arrival::LostFirstMessageRejection(settlement),
+        )
+        .await;
+        database.close().unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_lost_first_message_rejection_queues_one_notice() {
+    for settlement in [
+        LostFirstMessageSettlement::Notify,
+        LostFirstMessageSettlement::LateReceipt,
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        exercise(
+            database.url(),
+            Arrival::LostFirstMessageRejection(settlement),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_lost_first_message_rejection_stops_blocking_at_body_expiry() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(
+        database.url(),
+        Arrival::LostFirstMessageRejection(LostFirstMessageSettlement::ExpiresBeforeAttachment),
+    )
+    .await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_lost_first_message_rejection_stops_blocking_at_body_expiry() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise(
+        database.url(),
+        Arrival::LostFirstMessageRejection(LostFirstMessageSettlement::ExpiresBeforeAttachment),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_first_input_reservation_blocks_task_recovery() {
     for settlement in FirstInputSettlement::CASES {
         let database = azami_storage::test_fixtures::SqliteFixture::new()
@@ -5179,6 +5237,13 @@ impl FirstInputSettlement {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum LostFirstMessageSettlement {
+    Notify,
+    LateReceipt,
+    ExpiresBeforeAttachment,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Arrival {
     Immediate,
     WithdrawnFirstInput { message_first: bool },
@@ -5186,6 +5251,7 @@ enum Arrival {
     HeldFirstInput,
     AfterFirstInputClaim(bool, FirstInputChange),
     FirstInputDisconnected,
+    LostFirstMessageRejection(LostFirstMessageSettlement),
     FirstInputRecovery(FirstInputSettlement),
     FirstInputReformed { confirmed: bool },
     HeartbeatRetry,
@@ -5215,6 +5281,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 if matches!(
                     arrival,
                     Arrival::FirstInputDisconnected
+                        | Arrival::LostFirstMessageRejection(_)
                         | Arrival::FirstInputRecovery(_)
                         | Arrival::FirstInputReformed { .. }
                         | Arrival::WithdrawnFirstInput { .. }
@@ -5491,6 +5558,266 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .unwrap()
                     .awaiting_session()
             );
+            if let Arrival::LostFirstMessageRejection(settlement) = arrival {
+                use azami_protocol::azami::v1::{
+                    DeliveryHookEvidence, DeliveryReceipt, DirectDeliveryOutcome,
+                    DirectDeliveryRoute, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+                    ReportDirectDeliveryOutcomeRequest,
+                };
+                use sha2::{Digest as _, Sha256};
+
+                let sweep_at = tokio::time::Instant::now() + connections.lease_timeout;
+                let original = waiting_message(fixture, &run, &original_reader).await;
+                let first = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                    .await
+                    .expect("the first Message must be offered")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(first.action.as_known(), Some(DeliveryAction::FirstInput));
+                assert_eq!(first.delivery_id, format!("delivery:{original}"));
+
+                // The first offer has a durable reservation. Replace the Worker before the
+                // refusal arrives so the obsolete generation cannot release that reservation.
+                drop(subscription);
+                connect("replacement");
+                let mut replacement = connections.subscribe("node", "replacement").unwrap();
+                report_observation("replacement", 1, snapshot(fresh())).await;
+                fixture
+                    .rpc(
+                        "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                        "directory-worker",
+                    )
+                    .body(
+                        encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                            delivery_id: first.delivery_id.clone(),
+                            connection_generation: "fresh".into(),
+                            window_id: first.window_id.clone(),
+                            direct_offer_reference: first.direct_offer_reference.clone(),
+                            outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                            route: DirectDeliveryRoute::FirstInput.into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                let evidence = azami_storage::test_fixtures::direct_input_evidence;
+                assert_eq!(
+                    evidence(store, &first.delivery_id).await.unwrap(),
+                    (1, true, Some("first_input".into())),
+                    "a replaced Worker cannot clear the original reservation"
+                );
+                let next = write_window_message(
+                    fixture,
+                    &run,
+                    &original_reader,
+                    ("lead", "lead-session"),
+                    "The next Message",
+                )
+                .await;
+                let recipient = azami_formation::message::MessageEndpoint {
+                    team: run.clone(),
+                    member: original_reader.clone(),
+                };
+                fixture.transport.push_direct_to(&recipient).await;
+                assert!(replacement.next().now_or_never().is_none());
+
+                if settlement == LostFirstMessageSettlement::ExpiresBeforeAttachment {
+                    azami_storage::test_fixtures::expire_fixture_message(store, &first.delivery_id)
+                        .await
+                        .unwrap();
+                    let ((_, expired), wakes) = store.sweep_messages_with_notices().await.unwrap();
+                    assert_eq!(expired, 1);
+                    assert!(
+                        wakes.contains(&recipient),
+                        "the expired first reservation must wake the next Message"
+                    );
+                    let sender = azami_formation::message::MessageEndpoint {
+                        team: run.clone(),
+                        member: MemberId("lead-member".into()),
+                    };
+                    assert_eq!(wakes.iter().filter(|wake| **wake == sender).count(), 1);
+                    assert!(
+                        store
+                            .sweep_messages_with_notices()
+                            .await
+                            .unwrap()
+                            .1
+                            .is_empty()
+                    );
+                    for wake in &wakes {
+                        fixture.transport.push_direct_to(wake).await;
+                    }
+                    let mut ids = Vec::new();
+                    for _ in 0..2 {
+                        let offer =
+                            tokio::time::timeout(Duration::from_secs(2), replacement.next())
+                                .await
+                                .expect("the next Message and the expiry notice must be offered")
+                                .unwrap()
+                                .unwrap();
+                        match offer.action.as_known() {
+                            Some(DeliveryAction::FirstInput) => {
+                                assert_eq!(
+                                    offer.delivery_id,
+                                    format!("delivery:{}", next.message_id)
+                                );
+                                assert_eq!(offer.message.body, "The next Message");
+                            }
+                            Some(DeliveryAction::DirectHandOff) => {
+                                assert_eq!(
+                                    offer.delivery_id,
+                                    format!("non-delivery:{}", first.delivery_id)
+                                );
+                                assert!(
+                                    offer.message.body.contains("Input could not be confirmed.")
+                                );
+                            }
+                            _ => panic!("unexpected action: {:?}", offer.action),
+                        }
+                        assert!(!ids.contains(&offer.delivery_id));
+                        ids.push(offer.delivery_id);
+                    }
+                    return;
+                }
+                let mut panes = fresh();
+                panes[1] = pane("reader", "w-reader", Some("first-conversation"));
+                report_observation("replacement", 2, snapshot(panes)).await;
+                let following = tokio::time::timeout(Duration::from_secs(2), replacement.next())
+                    .await
+                    .expect("the next Message must be offered after attachment")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    following.delivery_id,
+                    format!("delivery:{}", next.message_id)
+                );
+                assert_eq!(
+                    following.action.as_known(),
+                    Some(DeliveryAction::DirectHandOff)
+                );
+                assert_eq!(following.message.body, "The next Message");
+                let sweep = || async {
+                    let protected = vec!["node".to_owned()];
+                    store
+                        .notice_disconnected_messages(
+                            &protected,
+                            30_000,
+                            std::future::ready(Some(((), protected.clone()))),
+                        )
+                        .await
+                        .unwrap()
+                };
+                assert!(
+                    sweep().await.is_empty(),
+                    "attachment starts the notice deadline"
+                );
+                azami_storage::test_fixtures::age_fixture_session_attachment(
+                    store,
+                    &run,
+                    &original_reader,
+                )
+                .await
+                .unwrap();
+                let sender = azami_formation::message::MessageEndpoint {
+                    team: run.clone(),
+                    member: MemberId("lead-member".into()),
+                };
+                if settlement == LostFirstMessageSettlement::Notify {
+                    assert_eq!(
+                        connections.workers_with_direct_lease(sweep_at),
+                        Some(vec!["node".into()])
+                    );
+                    fixture
+                        .transport
+                        .sweep_disconnected_messages(sweep_at)
+                        .await;
+                } else {
+                    // Hold dispatch after the committed notice to order it against the late Receipt.
+                    assert_eq!(sweep().await.as_slice(), std::slice::from_ref(&sender));
+                }
+                let notice_id = format!("non-delivery:{}", first.delivery_id);
+                let notice_count =
+                    azami_storage::test_fixtures::fixture_direct_message_notice_count;
+                assert_eq!(
+                    notice_count(store, &first.delivery_id).await.unwrap(),
+                    1,
+                    "the unresolved first Message needs one notice"
+                );
+                assert!(
+                    sweep().await.is_empty(),
+                    "the next sweep must not queue another notice"
+                );
+
+                if settlement == LostFirstMessageSettlement::LateReceipt {
+                    let receipt = RecordDeliveryReceiptRequest {
+                        command_id: "late-first-message-receipt".into(),
+                        connection_generation: Some("replacement".into()),
+                        receipt: DeliveryReceipt {
+                            delivery_id: first.short_reference.clone(),
+                            stage: ReceiptStage::TurnStarted.into(),
+                            source: ReceiptSource::AgentHook.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        hook_evidence: DeliveryHookEvidence {
+                            session_id: "first-conversation".into(),
+                            token_digest: Sha256::digest(first.short_reference.as_bytes()).to_vec(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    };
+                    fixture
+                        .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+                        .body(encode_proto(&receipt).unwrap())
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    assert_eq!(
+                        azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                            store,
+                            &first.delivery_id,
+                        )
+                        .await
+                        .unwrap(),
+                        1
+                    );
+                    assert_eq!(
+                        evidence(store, &notice_id).await.unwrap().2.as_deref(),
+                        Some("suppressed")
+                    );
+                }
+                fixture.transport.push_direct_to(&sender).await;
+
+                if settlement == LostFirstMessageSettlement::Notify {
+                    let notice = tokio::time::timeout(Duration::from_secs(2), replacement.next())
+                        .await
+                        .expect("the notice must reach the sender")
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(notice.delivery_id, notice_id);
+                    assert_eq!(
+                        notice.action.as_known(),
+                        Some(DeliveryAction::DirectHandOff)
+                    );
+                    assert_eq!(notice.pane_id, "lead");
+                    assert!(!notice.message.body.contains("Wait with the original body"));
+                }
+                fixture.transport.push_direct_to(&sender).await;
+                while let Some(Some(Ok(delivery))) = replacement.next().now_or_never() {
+                    assert_eq!(
+                        delivery.action.as_known(),
+                        Some(DeliveryAction::WithdrawDirect)
+                    );
+                }
+                return;
+            }
             if let Arrival::FirstInputReformed { confirmed } = arrival {
                 let old = waiting_message(fixture, &run, &original_reader).await;
                 let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
