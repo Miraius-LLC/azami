@@ -20,8 +20,9 @@ use azami_storage::{
     },
 };
 use sha2::{Digest as _, Sha256};
+use std::collections::HashMap;
 
-use super::{formation_entry::PreparedEntry, *};
+use super::{formation_entry::PreparedEntry, registry::DirectWindow, *};
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
@@ -157,6 +158,7 @@ impl WorkerTransport {
                     .sent_messages(scope, request.undelivered)
                     .await
                     .map_err(message_error)?;
+                let mut windows = HashMap::new();
                 WireResult::Sent(Box::new(SentTeamMessagePage {
                     remaining: page.remaining,
                     messages: page
@@ -180,6 +182,13 @@ impl WorkerTransport {
                                             || reason == azami_storage::messages::CODEX_QUEUED
                                     })
                                 });
+                            let reason = reason.or_else(|| {
+                                self.unobserved_reason(
+                                    &mut windows,
+                                    item.unoffered_node?,
+                                    item.unoffered_window.as_deref()?,
+                                )
+                            });
                             SentTeamMessage {
                                 receipt: TeamMessageReceipt {
                                     message_id: item.message_id,
@@ -330,6 +339,25 @@ impl WorkerTransport {
             .with_active_projection(node, |_, _| ())
             .is_none()
             .then(|| "worker_offline".into())
+    }
+
+    // Dispatch skips these windows without recording why.
+    fn unobserved_reason(
+        &self,
+        windows: &mut HashMap<String, Option<HashMap<String, DirectWindow>>>,
+        node: String,
+        window: &str,
+    ) -> Option<String> {
+        let observed = windows
+            .entry(node)
+            .or_insert_with_key(|node| self.connections.direct_windows(node))
+            .as_ref()?;
+        let mut panes = observed
+            .values()
+            .filter(|pane| pane.window_id.as_deref() == Some(window));
+        let first = panes.next()?;
+        (first.session.is_none() || panes.next().is_some())
+            .then(|| "observation_unavailable".into())
     }
 
     fn wire_write_receipt(

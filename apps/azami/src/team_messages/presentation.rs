@@ -95,6 +95,9 @@ pub(super) fn write_sent(
                         "cli-message-notice-short-awaiting-first-turn",
                         &[],
                     ),
+                    "observation_unavailable" => {
+                        render(language, "cli-message-notice-observation-unavailable", &[])
+                    }
                     "legacy_pending" => render(language, "cli-message-notice-short-pending", &[]),
                     "unconfirmed" => render(language, "cli-message-sent-unconfirmed", &[]),
                     "skipped_capacity" | "suppressed" => {
@@ -487,6 +490,44 @@ fn sent_list_explains_an_unavailable_agent_without_changing_json() {
     let list: Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(list["messages"][0]["delivery_stage"], "waiting");
     assert_eq!(list["messages"][0]["reason"], DIRECT_AGENT_UNAVAILABLE);
+}
+
+#[cfg(test)]
+#[test]
+fn sent_list_explains_an_unobserved_recipient_without_changing_json() {
+    let page = SentTeamMessagePage {
+        messages: vec![azami_protocol::azami::v1::SentTeamMessage {
+            receipt: TeamMessageReceipt {
+                delivery_stage: Some("waiting".into()),
+                notice_reason: Some("observation_unavailable".into()),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (language, reason) in [
+        (
+            Language::Japanese,
+            "保留中です。宛先の窓とセッションを観測できません。",
+        ),
+        (
+            Language::English,
+            "Held while the recipient’s pane and session observation is unavailable.",
+        ),
+    ] {
+        let mut text = Vec::new();
+        write_sent(&mut text, &page, false, language).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains(reason), "{text}");
+        assert!(!text.contains("/exit"), "{text}");
+    }
+
+    let mut json = Vec::new();
+    write_sent(&mut json, &page, true, Language::Japanese).unwrap();
+    let list: Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(list["messages"][0]["reason"], "observation_unavailable");
 }
 
 #[cfg(any(test, unix, windows))]
