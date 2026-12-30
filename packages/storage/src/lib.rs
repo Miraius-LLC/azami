@@ -106,6 +106,7 @@ pub struct Storage {
     notice_history: ledger::NoticeHistory,
     writer_histories: ledger::writer_history::WriterHistories,
     writer_diagnostics: writer_diagnostics::WriterDiagnostics,
+    postgres_writer_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-fixtures")]
@@ -188,6 +189,7 @@ impl Storage {
             notice_history: ledger::NoticeHistory::default(),
             writer_histories: ledger::writer_history::WriterHistories::default(),
             writer_diagnostics,
+            postgres_writer_gate: std::sync::Arc::default(),
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-fixtures")]

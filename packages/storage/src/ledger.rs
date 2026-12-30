@@ -105,6 +105,7 @@ struct LedgerTransaction {
     writer_history: Option<writer_history::WriterHistory>,
     committed_histories: writer_history::WriterHistories,
     replay_slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    postgres_writer: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl LedgerTransaction {
@@ -128,6 +129,7 @@ impl LedgerTransaction {
             writer_history,
             committed_histories: _,
             replay_slot: _replay_slot,
+            postgres_writer: _postgres_writer,
         } = self;
         let finish = async move {
             match (database, commit) {
@@ -229,6 +231,7 @@ impl Storage {
             writer_history: None,
             committed_histories: self.writer_histories.clone(),
             replay_slot,
+            postgres_writer: None,
         }))
     }
 
@@ -250,6 +253,14 @@ impl Storage {
         entry: &'static str,
         mut acquire_error: impl FnMut(&sqlx::Error, WriterAcquisitionFailure) -> LedgerError + Send,
     ) -> Result<LedgerWriteTx, LedgerError> {
+        let postgres_writer = match &self.pool {
+            Pool::Postgres(_) => {
+                // Keep waiting writers out of the pool. The database lock still
+                // coordinates with writers using another Storage instance.
+                Some(Arc::clone(&self.postgres_writer_gate).lock_owned().await)
+            }
+            Pool::Sqlite(_) => None,
+        };
         let (database, writer) = match &self.pool {
             Pool::Sqlite(pool) => {
                 // As with Pool::begin_with, the transaction owns the checked-out connection.
@@ -299,6 +310,7 @@ impl Storage {
             writer: Some(writer),
             committed_histories: self.writer_histories.clone(),
             replay_slot: None,
+            postgres_writer,
             writer_history: Some(writer_history::WriterHistory::new(
                 self.writer_histories.clone(),
             )),
@@ -6164,6 +6176,74 @@ async fn ledger_transaction_boundary_reads_and_rolls_back_on_the_same_connection
     .unwrap();
     assert!(!table_exists);
     read.finish(Ok(())).await.unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL cluster"]
+async fn postgres_queued_writers_leave_a_connection_for_reads() {
+    use std::time::{Duration, Instant};
+    use tokio::{
+        sync::Barrier,
+        task::JoinSet,
+        time::{sleep, timeout},
+    };
+
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let storage = Arc::new(
+        Storage::open_ledger(database.url(), crate::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let Pool::Postgres(pool) = &storage.pool else {
+        panic!("expected a PostgreSQL pool");
+    };
+    let waiters = pool.options().get_max_connections() as usize - 1;
+    let read = || async {
+        let mut read = storage.begin_ledger_read().await.unwrap();
+        assert!(read.database_time_ms().await.unwrap() > 0);
+        read.finish(Ok(())).await.unwrap();
+    };
+    let mut timed_out = 0;
+    for run in 1..=7 {
+        let start = Instant::now();
+        read().await;
+        let idle_us = start.elapsed().as_micros();
+        let owner = storage.begin_ledger_write().await.unwrap();
+        let ready = Arc::new(Barrier::new(waiters + 1));
+        let mut writers = JoinSet::new();
+        for _ in 0..waiters {
+            let storage = Arc::clone(&storage);
+            let ready = Arc::clone(&ready);
+            writers.spawn(async move {
+                ready.wait().await;
+                storage
+                    .begin_ledger_write()
+                    .await
+                    .unwrap()
+                    .finish(Ok(()))
+                    .await
+                    .unwrap();
+            });
+        }
+        ready.wait().await;
+        sleep(Duration::from_millis(200)).await;
+        let checked_out = pool.size() as usize - pool.num_idle();
+        let start = Instant::now();
+        let reached = timeout(Duration::from_millis(500), read()).await.is_ok();
+        let waited_us = start.elapsed().as_micros();
+        println!(
+            "sample={run} idle_us={idle_us} read_us={waited_us} checked_out={checked_out} waiters={waiters} timed_out={}",
+            !reached
+        );
+        timed_out += usize::from(!reached);
+        owner.finish(Ok(())).await.unwrap();
+        while let Some(writer) = writers.join_next().await {
+            writer.unwrap();
+        }
+    }
+    pool.close().await;
+    assert_eq!(timed_out, 0, "queued writers starved an independent read");
 }
 
 #[cfg(test)]
