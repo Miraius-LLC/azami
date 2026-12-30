@@ -449,13 +449,31 @@ impl Windows {
         // A matching adapter can use the original address directly. Other
         // addresses remain hidden until the native route proves continuity.
         let Choices {
-            canonical, hidden, ..
+            canonical,
+            hidden,
+            resolved_adapters,
+            ..
         } = &mut *choices;
+        let resolved_at_adapter_address = |pane: &Pane| {
+            resolved_adapters
+                .get(&pane.observation.target)
+                .is_some_and(|prior| {
+                    prior.source == prior.target
+                        && prior.source_window.is_some()
+                        && prior.source_window == prior.window
+                        && prior.source_session == prior.session
+                        && prior.source_window == pane.observation.window_id
+                        && pane.observation.session.as_ref().is_some_and(|session| {
+                            prior.source_session.as_ref() == Some(&session.id.0)
+                        })
+                })
+        };
         for (terminal, choice) in canonical {
             let address = &choice.observation;
             if let Some(held) = current.get_mut(&address.target)
                 && held.continuity_only
                 && held.observation.window_id != address.window_id
+                && !resolved_at_adapter_address(held)
             {
                 // An incomplete read cannot transfer the pinned pane to a different window.
                 *held = choice.pending();
@@ -467,7 +485,7 @@ impl Windows {
                 .map(|id| TargetId(id.clone()))
                 && current
                     .get(&alternate)
-                    .is_some_and(|pane| pane.continuity_only)
+                    .is_some_and(|pane| pane.continuity_only && !resolved_at_adapter_address(pane))
             {
                 // The last verified counterpart does not become a separate window in a gap.
                 current.remove(&alternate);
@@ -798,7 +816,6 @@ impl Windows {
                 }
             }
             if let Some(published) = current.get(source)
-                && !pane.continuity_only
                 && !choices.hidden.contains(source)
                 && !unverified.contains(source)
                 && (pane.process.is_none() || pane.observation.session.is_some())
@@ -2258,7 +2275,7 @@ mod tests {
         let session = replacement.observation.session.as_ref().unwrap().id.clone();
         let result = windows.merge(
             &native,
-            &Panes::from([(target.clone(), replacement)]),
+            &Panes::from([(target.clone(), replacement.clone())]),
             None,
             evidence,
         );
@@ -2272,7 +2289,20 @@ mod tests {
         );
         assert_ne!(session, saved);
         assert!(windows.alias(&target).is_none());
-        assert_eq!(windows.resolve(&request)[0].session, Some(session.0));
+        let fresh = windows.resolve(&request);
+        assert_eq!(fresh[0].session, Some(session.0));
+
+        replacement.continuity_only = true;
+        replacement.process = None;
+        replacement.conversation = None;
+        let held = windows.merge(
+            &native,
+            &Panes::from([(target.clone(), replacement)]),
+            None,
+            evidence,
+        );
+        assert!(held[&target].continuity_only);
+        assert_eq!(windows.resolve(&request), fresh);
     }
 
     #[test]
@@ -2336,6 +2366,50 @@ mod tests {
         let gap = restarted.merge(&Panes::new(), &held, None, |_| None);
         assert_eq!(gap, incomplete);
         assert!(restarted.resolve(&request).is_empty());
+    }
+
+    #[test]
+    fn a_verified_herdr_window_remains_resolvable_during_a_read_gap() {
+        let (target, mut adapter) = pane("w9:p1", "herdr-window", SYNTHETIC_PID);
+        let pid = std::process::id();
+        let leader = Leader(
+            pid,
+            process_stamp(pid, worker_effective_uid().unwrap())
+                .unwrap()
+                .0,
+        );
+        let windows = Windows::default();
+        windows.restore_pins(vec![Pin {
+            terminal: "tty:unrelated".into(),
+            leader,
+            process: (OTHER_SYNTHETIC_PID, NonZeroU64::MIN),
+            alias: None,
+        }]);
+        let request = Request {
+            sources: vec![target.0.clone()],
+        };
+        let ready = windows.merge(
+            &Panes::new(),
+            &Panes::from([(target.clone(), adapter.clone())]),
+            None,
+            |_| None,
+        );
+        let before = windows.resolve(&request);
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].target, target.0);
+
+        adapter.continuity_only = true;
+        adapter.process = None;
+        adapter.conversation = None;
+        let held = windows.merge(
+            &Panes::new(),
+            &Panes::from([(target.clone(), adapter)]),
+            None,
+            |_| None,
+        );
+        assert!(held[&target].continuity_only);
+        assert_eq!(held[&target].observation, ready[&target].observation);
+        assert_eq!(windows.resolve(&request), before);
     }
 
     #[test]
