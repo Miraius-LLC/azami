@@ -348,6 +348,7 @@ impl Activity {
 pub enum PickerAgent {
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl PickerAgent {
@@ -357,6 +358,7 @@ impl PickerAgent {
         match id {
             "claude-code" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "agy" => Some(Self::Antigravity),
             _ => None,
         }
     }

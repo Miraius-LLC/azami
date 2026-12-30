@@ -976,6 +976,7 @@ fn picker(
                 let (agent, color) = match pane.agent {
                     Some(PickerAgent::Claude) => ("◆ Claude Code".to_owned(), Ink::Orange),
                     Some(PickerAgent::Codex) => ("◇ Codex".to_owned(), Ink::Blue),
+                    Some(PickerAgent::Antigravity) => ("Antigravity CLI".to_owned(), Ink::Text),
                     None => (t("herdr-picker-activity-unknown"), Ink::Muted),
                 };
                 canvas.badge(agent_x, y, &agent, color)?;

@@ -217,6 +217,24 @@ pub struct PaneData {
     pub node: Option<String>,
 }
 
+#[cfg(test)]
+#[test]
+fn antigravity_window_display_does_not_grant_seating_authority() {
+    let observed = ObservedPane {
+        node: "node".into(),
+        pane: "pane".into(),
+        window: Some("window".into()),
+        runtime: Some("agy".into()),
+        freshness: ObservationFreshness::Current,
+        has_seating_issue: true,
+        ..Default::default()
+    };
+    let row = observed.into_row(true);
+    assert!(matches!(row.agent, Some(PickerAgent::Antigravity)));
+    assert!(matches!(row.state, PaneState::Unavailable));
+    assert!(row.vacancy().is_none());
+}
+
 pub struct UnobservedSeat<'a, Details> {
     pub member: &'a str,
     pub node: &'a str,
