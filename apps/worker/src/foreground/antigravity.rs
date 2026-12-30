@@ -45,7 +45,7 @@ pub struct SharedReceiver {
     pub conversation: Option<String>,
     receiver: shared::Process,
     connection: Option<SharedAttachment>,
-    ambiguous_conversation: bool,
+    fresh_window: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,10 +64,10 @@ impl SharedReceiver {
             alternate_target_id: None,
             kind: if !self.attached() {
                 TargetKind::DisconnectedSharedTerminal
-            } else if self.ambiguous_conversation {
-                TargetKind::NativeTerminal
-            } else {
+            } else if self.conversation.is_some() || self.fresh_window {
                 TargetKind::AttachedSharedTerminal
+            } else {
+                TargetKind::NativeTerminal
             },
             window_id: Some(self.target.0.clone()),
             target: self.target.clone(),
@@ -233,6 +233,10 @@ struct StoredStatus {
     conversation_id: Option<String>,
     #[serde(default)]
     idle: bool,
+    // A valid empty callback proves a fresh window only until this receiver
+    // has reported a conversation. Invalid callbacks cannot prove either.
+    #[serde(default)]
+    fresh_window: Option<bool>,
 }
 
 fn read_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option<StoredStatus> {
@@ -287,10 +291,16 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
     }
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).ok()?;
     let mut idle = observation.as_ref().is_some_and(|status| status.idle);
+    let mut fresh_window = observation
+        .as_ref()
+        .map(|status| status.conversation_id.is_none());
     let mut conversation_id = observation.and_then(|status| status.conversation_id);
     if let Some(previous) = read_status(&directory, receiver, uid) {
         if previous.callback_started > callback.generation {
             return Some(());
+        }
+        if previous.conversation_id.is_some() || previous.fresh_window == Some(false) {
+            fresh_window = Some(false);
         }
         // On Linux two different callbacks can start in the same clock tick.
         // A conflict at that granularity does not prove the current selection.
@@ -299,6 +309,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
         {
             conversation_id = None;
             idle = false;
+            fresh_window = Some(false);
         }
     }
     let mut temporary = tempfile::NamedTempFile::new_in(&directory).ok()?;
@@ -308,6 +319,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
             callback_started: callback.generation,
             conversation_id,
             idle,
+            fresh_window,
         },
     )
     .ok()?;
@@ -349,9 +361,11 @@ fn observed(
     let status = read_status(directory, receiver, uid)?;
     let (target, _) = crate::claude::native_foreground(receiver.pid)?;
     let connection = attachment(receiver, daemons, uid);
+    let current = read_status(directory, receiver, uid)?;
     if shared::Process::read(receiver.pid, uid) != Some(receiver)
         || !foreground(receiver.pid, uid)
-        || read_status(directory, receiver, uid)?.conversation_id != status.conversation_id
+        || current.conversation_id != status.conversation_id
+        || current.fresh_window != status.fresh_window
     {
         return None;
     }
@@ -360,7 +374,7 @@ fn observed(
         conversation: connection.as_ref().and(status.conversation_id),
         receiver,
         connection,
-        ambiguous_conversation: false,
+        fresh_window: status.fresh_window == Some(true),
     })
 }
 
@@ -434,7 +448,7 @@ async fn receivers() -> Vec<SharedReceiver> {
                 .is_some_and(|id| counts.get(id) != Some(&1))
             {
                 receiver.conversation = None;
-                receiver.ambiguous_conversation = true;
+                receiver.fresh_window = false;
             }
         }
         receivers
@@ -499,10 +513,9 @@ pub(crate) async fn qualify_adapter_panes(
             continue;
         };
         let mut matches = receivers.iter().filter(|receiver| {
-            !receiver.ambiguous_conversation
-                && processes
-                    .iter()
-                    .any(|process| process.pid == receiver.receiver.pid)
+            processes
+                .iter()
+                .any(|process| process.pid == receiver.receiver.pid)
                 && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
         });
         let (Some(receiver), None) = (matches.next(), matches.next()) else {
@@ -519,6 +532,9 @@ pub(crate) async fn qualify_adapter_panes(
             continue;
         }
         let observed = receiver.observation(runtime);
+        if !observed.kind.is_shared_terminal() {
+            continue;
+        }
         pane.alternate_target_id = Some(observed.target.0);
         pane.kind = observed.kind;
         pane.session = observed.session;
@@ -543,7 +559,7 @@ mod tests {
                 daemon: process(11, 201),
                 peer: "127.0.0.1:1234".parse().unwrap(),
             }),
-            ambiguous_conversation: false,
+            fresh_window: conversation.is_none(),
         };
 
         assert!(
@@ -558,7 +574,7 @@ mod tests {
             fresh.observation(runtime).kind,
             TargetKind::AttachedSharedTerminal,
         );
-        fresh.ambiguous_conversation = true;
+        fresh.fresh_window = false;
         assert_eq!(fresh.observation(runtime).kind, TargetKind::NativeTerminal);
         let reopened = receiver(true, Some("previous-conversation"))
             .into_delivery_identity()
