@@ -213,11 +213,6 @@ impl Failure {
             Self::InvalidTaskReportPageToken { restart } => {
                 ("invalid_task_report_page_token", false, restart.as_str(), 2)
             }
-            Self::InboxRead { error, command } => {
-                client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami task list --help")
-                })
-            }
             Self::SeatingWindowOccupied { move_command, .. } => {
                 ("seating_window_occupied", false, move_command.as_str(), 5)
             }
@@ -284,9 +279,6 @@ impl Failure {
                 check_command.as_str(),
                 78,
             ),
-            Self::OperatorCreateOriginRequired { command } => {
-                ("invalid_configuration", false, command.as_str(), 78)
-            }
             Self::ServerFailed | Self::ServerListener { .. } => {
                 ("server_failed", false, "azami server --help", 1)
             }
@@ -533,16 +525,6 @@ impl Failure {
                 error.code(),
                 error.retry_safe(),
                 retry_command.as_str(),
-                error.exit_code(),
-            ),
-            Self::ResultSeatBindingChanged {
-                error,
-                inspect_command,
-                ..
-            } => (
-                error.code(),
-                false,
-                inspect_command.as_str(),
                 error.exit_code(),
             ),
             Self::ReportTooLarge { retry_command, .. } => {

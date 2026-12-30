@@ -56,7 +56,7 @@ pub use formation::{
     team_close_failure, team_inspection_command, team_receipt_inspection_command,
     team_rename_command_id, team_rename_failure, write_member_panes, write_member_status,
     write_prepared_member_status, write_run_end_notice_result, write_run_end_result,
-    write_run_status, write_task_create_result, write_task_report_result, write_task_reports,
+    write_task_create_result, write_task_report_result, write_task_reports,
     write_team_rename_result,
 };
 pub use hook_settings::HookSettingsResult;

@@ -1093,12 +1093,7 @@ mod tests {
                 outcome.await.unwrap(),
                 azami_worker::OwnedTaskSubmission::Retained
             ));
-            assert!(
-                spool
-                    .claim_supported(&child, true, false)
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(spool.claim_supported(&child, false).unwrap().is_none());
             let claim = spool.claim(&child).unwrap().unwrap();
             assert_eq!(
                 claim.request().command_id,

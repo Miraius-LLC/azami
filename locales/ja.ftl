@@ -976,7 +976,6 @@ cli-error-team-name-ambiguous-candidates = 参照可能な Team が複数あり�
 cli-error-team-target-id-required = 書き込みは送信されていません。以前の試行を確認するには、その試行の Team ID と Command ID を使ってください。元の Team が分からなければ記録を確認してください。
 cli-error-team-rename-authority-lost = 元の司令塔の席は認可されなくなりました。現在の司令塔の窓から確かめてください。
 cli-error-team-rename-unknown = Command ID { $command } の結果は未確認です。元の Team ID、Command ID、新しい名前で照合してください。現在の名前だけでは確定を判断できません。
-cli-error-operator-create-origin-required = 接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。
 cli-run-renamed = Team { $run } の名前を変更しました（Command ID { $command }）。
 cli-named-team-recorded = Team { $name }（{ $run }）を Command ID { $command } で記録しました。
 cli-team-created = Team { $name } を作成しました。
@@ -1323,12 +1322,6 @@ cli-member-observation-stage =
     }
 
 cli-error-command-outcome-unknown = Command ID "{ $command }"。再送前に結果を照合してください。
-
-cli-error-result-seat-binding-changed =
-    この依頼に使った Member の席を Server が確認できなくなったため、Result は拒否されました。
-    Task の Report 履歴を最後のページまで確認し、report:{ $command } を探してください。
-    未記録と確認できたら、{ $retry } を実行し、元と同じ Result 本文を標準入力で渡してください。
-    履歴で確認できない場合は、再提出する前に司令塔へ Command ID { $command } の確認を頼んでください。
 
 
 cli-option-agent-create-team = この Codex の会話で使う Team を ID で選びます。
