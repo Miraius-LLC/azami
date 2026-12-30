@@ -429,11 +429,6 @@ async fn receive(
             "window-status" => {
                 shared::request(socket, json!({"action":"window-status","window":window})).await
             }
-            "turn-idle" => {
-                publish_hook(json!({"conversation_id":current,"agent_state":"idle"}), true)
-                    .await?;
-                Ok(Value::Null)
-            }
             "lose-conversation-status" => {
                 publish_status(None).await?;
                 Ok(json!({"reported":null}))
