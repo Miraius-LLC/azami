@@ -52,7 +52,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-31 | Latency | Compare Claude and Codex delivery after resuming | On hold | The Codex sample locates the remaining delay before the Worker observation. The Claude samples do not reproduce a five-second wait. | [Record](../worker/agent-resume-timing-comparison.md) |
+| 2026-12-31 | Latency | Compare Claude and Codex delivery after resuming | On hold | The single-run Codex phases locate a wait before the Worker observation. Unequal load and an unrecorded companion slot exclude all samples from build comparisons. | [Record](../worker/agent-resume-timing-comparison.md) |
 | 2026-12-30 | Latency | Measure Message arrival after Claude resumes in another terminal | On hold | One pair measured end-to-end arrival without establishing the order of observation and the SessionStart hook. | [Record](../worker/claude-resume-message-latency.md) |
 | 2026-12-30 | Latency | Compare active-turn Message delivery across Codex launch modes | On hold | A profiled embedded resume queued for the next turn. The managed App Server delivered in the original turn at the next model step. | [Record](../worker/codex-active-turn-launch-modes.md) |
 | 2026-12-29 | Latency | Measure a pending Task after a Worker replacement | On hold | All six Tasks arrived once. Three took 60.64–60.75 seconds because their earlier recovery check had found no observation, which follows the current recovery schedule. | [Record](../worker/busy-codex-message-timing.md#worker-replacement) |
