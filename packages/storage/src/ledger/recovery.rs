@@ -139,6 +139,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
 pub struct DeliveryRecoveryCandidate {
     pub registration_sequence: i64,
     pub waiting_for_earlier_work: bool,
+    pub has_fenced_offer: bool,
     pub deferral: Option<azami_formation::DeliveryDeferralReason>,
     pub run: RunId,
     pub team_name: Option<String>,
@@ -348,6 +349,7 @@ impl Storage {
                         waiting_for_earlier_work: projection.has_earlier_window_task(
                             destination, Some(&delivery), WindowTaskOrder::Recovery(generation, order_probe),
                         ),
+                        has_fenced_offer: projection.fenced_delivery_generation(&delivery).is_some(),
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),

@@ -385,7 +385,13 @@ impl DeliveryRecovery {
             )
             .await
             .map_err(recovery_error)?;
-        if first_check_due && cursor == 0 && start != 0 && !scanning_capacity {
+        if (first_check_due || self.deferred.next_first_check.is_some())
+            && cursor == 0
+            && start != 0
+            && !scanning_capacity
+        {
+            // A pending first check may now have a usable observation. Finish
+            // wrapping the scan on this wake when there are no later pages.
             (cursor, candidates) = self
                 .storage
                 .deferred_delivery_candidates(
@@ -488,7 +494,11 @@ impl DeliveryRecovery {
                     ),
                 );
             }
-            let early = !capacity_triggered && now < due.0;
+            let initial_observation_wait = first_check
+                && !candidate.has_fenced_offer
+                && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
+            let before_retry = !capacity_triggered && now < due.0;
+            let early = before_retry && !initial_observation_wait;
             let binding = &candidate.destination;
             let window = binding.window_id.as_deref().filter(|_| {
                 early
@@ -496,20 +506,20 @@ impl DeliveryRecovery {
                     && candidate.last_outcome
                         == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
             });
-            if waits_for_order || (early && window.is_none()) {
-                if first_check && early {
+            let revision = if waits_for_order || (early && window.is_none()) {
+                None
+            } else {
+                self.connections
+                    .input_binding(binding, &self.generation, true, window)
+                    .ok()
+                    .filter(|revision| !early || Some(revision) != due.2.as_ref())
+            };
+            let Some(revision) = revision else {
+                if first_check && before_retry {
                     let wake = self.deferred.next_first_check;
                     self.deferred.next_first_check =
                         Some(wake.map_or(due.0, |wake| wake.min(due.0)));
                 }
-                continue;
-            }
-            let Some(revision) = self
-                .connections
-                .input_binding(binding, &self.generation, true, window)
-                .ok()
-                .filter(|revision| !early || Some(revision) != due.2.as_ref())
-            else {
                 continue;
             };
             #[cfg(test)]
@@ -539,7 +549,8 @@ impl DeliveryRecovery {
                 current(&mut self.connections.nodes(), &self.node, &self.generation)?
                     .worker_capacity = WorkerCapacity::Waiting;
             }
-            if capacity_triggered {
+            if capacity_triggered || initial_observation_wait {
+                // Resume with the remaining Tasks in this page after the offer settles.
                 next_cursor = next_cursor.min(candidate.registration_sequence);
             }
             self.deferred.checks += 1;
