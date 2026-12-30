@@ -401,14 +401,14 @@ async fn named_report_prepare_history_contract(
     )
     .await;
     let mut skipped = HashSet::new();
-    let (scanned, statements, rows) = counted_rows(storage.pending_delivery_reoffers(
+    let (scanned, statements, rows) = counted_rows(storage.scan_delivery_recovery(
         &binding.node_id,
         "replacement",
         0,
         &mut skipped,
     ))
     .await;
-    let (_, candidates) = scanned.unwrap();
+    let candidates = scanned.unwrap().reoffers;
     assert!(skipped.is_empty());
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].delivery, delivery);

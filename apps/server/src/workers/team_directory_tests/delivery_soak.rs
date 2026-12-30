@@ -4,11 +4,11 @@ use super::*;
 use azami_application::{InitialSeating, SeatingCommand};
 use azami_formation::{FormationDefinition, RunStart, SeatingActor, SeatingChange};
 use azami_protocol::azami::v1::{DeliveryDeferralReason, DeliveryPurpose};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::Ordering;
 use tokio::time::{sleep_until, timeout_at};
 
-const GENERATION: &str = "soak";
 const NODE: &str = "node";
 const HISTORICAL_REGISTRATIONS: usize = 4_762;
 const WINDOWS: usize = 12;
@@ -136,45 +136,9 @@ async fn measure(fixture: &Fixture, duration: Duration) {
         .await
         .unwrap();
 
-    connect(
-        fixture,
-        GENERATION,
-        &[
-            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
-            azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
-        ],
-    )
-    .await;
-    let credential = digest("directory-worker");
-    let mut stream = transport
-        .subscribe_node_deliveries(NODE, GENERATION, (&fixture.origin, credential), NORMAL_WAIT)
-        .unwrap();
-    let mut sequence = 1;
-    let mut observe = |missing: &[usize]| {
-        sequence += 1;
-        connections
-            .report_observations(
-                NODE,
-                ReportObservationsRequest {
-                    connection_generation: GENERATION.into(),
-                    sequence,
-                    report: Some(report_observations_request::Report::Snapshot(Box::new(
-                        ObservationSnapshot {
-                            panes: panes
-                                .iter()
-                                .enumerate()
-                                .filter(|(index, _)| !missing.contains(index))
-                                .map(|(_, pane)| pane.clone())
-                                .collect(),
-                            ..Default::default()
-                        },
-                    ))),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-    };
-    observe(&[]);
+    let mut worker = SoakWorker::start(fixture, &panes).await;
+    let inject_disconnect = std::env::var_os("AZAMI_RECOVERY_SOAK_INJECT_DISCONNECT").is_some();
+    let mut cancellation_receipts = HashSet::new();
 
     let cancel = async |assignment: &str| {
         lifecycle
@@ -191,7 +155,7 @@ async fn measure(fixture: &Fixture, duration: Duration) {
             .await
             .unwrap();
     };
-    let receipt = async |offer: &Delivery| {
+    let receipt = async |offer: &Delivery, generation: &str| {
         let delivery = DeliveryId(offer.delivery_id.clone());
         lifecycle
             .record_delivery_receipt(
@@ -206,7 +170,7 @@ async fn measure(fixture: &Fixture, duration: Duration) {
             )
             .await
             .unwrap();
-        connections.delivery_capacity_progress(NODE, GENERATION, &delivery, false);
+        connections.delivery_capacity_progress(NODE, generation, &delivery, false);
         let window = panes
             .iter()
             .find(|pane| pane.pane_id == offer.pane_id)
@@ -235,11 +199,11 @@ async fn measure(fixture: &Fixture, duration: Duration) {
     while Instant::now() < end {
         let round_started = Instant::now();
         let page_reads = connections.deferred_page_reads.load(Ordering::Relaxed);
-        connections.renew(NODE, GENERATION).unwrap();
+        worker.renew().await;
         let targets = (0..BURST)
             .map(|index| (rounds * BURST + index) % (WINDOWS - 1) + 1)
             .collect::<Vec<_>>();
-        observe(&targets);
+        worker.observe(&targets);
         let mut pending = HashMap::new();
         let mut ordered = Vec::new();
         for (position, index) in targets.iter().enumerate() {
@@ -285,26 +249,20 @@ async fn measure(fixture: &Fixture, duration: Duration) {
             println!("cancel-before\t{rounds}\t{early}");
         }
         sleep_until(Instant::now() + GAP).await;
-        observe(&[]);
+        worker.observe(&[]);
+        if inject_disconnect && rounds == 0 {
+            worker.interrupt_cancellation_after_commit(targets[0]);
+        }
         let restored = Instant::now();
         println!(
             "restored\t{rounds}\t{}",
             connections.deferred_page_reads.load(Ordering::Relaxed)
         );
         let mut delivery_deadline = (restored + NORMAL_WAIT).min(end);
-        let mut renew_at = round_started + PERIOD;
         while !pending.is_empty() {
-            let next = tokio::select! {
-                response = timeout_at(delivery_deadline, stream.next()) => response,
-                () = sleep_until(renew_at) => {
-                    connections.renew(NODE, GENERATION).unwrap();
-                    renew_at = Instant::now() + PERIOD;
-                    continue;
-                }
-            };
-            let response = match next {
-                Ok(response) => response,
-                Err(_) => {
+            let offer = match worker.receive(delivery_deadline).await {
+                Some(offer) => offer,
+                None => {
                     let reads = connections.deferred_page_reads.load(Ordering::Relaxed);
                     let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
                     for assignment in ordered.iter().filter(|id| pending.contains_key(*id)) {
@@ -320,7 +278,7 @@ async fn measure(fixture: &Fixture, duration: Duration) {
                             .storage
                             .deferred_delivery_candidates(
                                 NODE,
-                                GENERATION,
+                                &worker.generation,
                                 Some(&connections.task_order_probe()),
                                 position - 1,
                                 &mut HashSet::new(),
@@ -356,9 +314,9 @@ async fn measure(fixture: &Fixture, duration: Duration) {
                     continue;
                 }
             };
-            let offer = response.unwrap().unwrap();
             if offer.purpose.as_known() == Some(DeliveryPurpose::TaskCancellation) {
-                receipt(&offer).await;
+                assert!(cancellation_receipts.insert(DeliveryId(offer.delivery_id.clone())));
+                receipt(&offer, &worker.generation).await;
                 continue;
             }
             assert_eq!(offer.purpose.as_known(), Some(DeliveryPurpose::Work));
@@ -370,16 +328,7 @@ async fn measure(fixture: &Fixture, duration: Duration) {
                     restored.elapsed().as_micros(),
                     connections.deferred_page_reads.load(Ordering::Relaxed) - page_reads
                 );
-                connections
-                    .complete_recovery_check(
-                        &transport.storage,
-                        NODE,
-                        (GENERATION, &offer.recovery_check_id, &offer.delivery_id),
-                        azami_formation::DeliveryRecoveryOutcome::Ready,
-                        (&fixture.origin, &credential),
-                    )
-                    .await
-                    .unwrap();
+                worker.complete(&offer).await;
                 continue;
             }
             assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
@@ -394,7 +343,10 @@ async fn measure(fixture: &Fixture, duration: Duration) {
             let body = &offer.message.as_option().unwrap().body;
             assert_eq!(body, &offer.assignment_id);
             let arrived = Instant::now();
-            receipt(&offer).await;
+            if arrived.saturating_duration_since(restored) > NORMAL_WAIT {
+                overdue.insert(offer.assignment_id.clone());
+            }
+            receipt(&offer, &worker.generation).await;
             println!(
                 "handoff\t{rounds}\t{}\t{}\t{}\t{}",
                 offer.assignment_id,
@@ -412,18 +364,41 @@ async fn measure(fixture: &Fixture, duration: Duration) {
             cancel(&assignment).await;
             println!("cancel-after\t{rounds}\t{assignment}");
         }
-        while let Ok(response) = timeout_at((round_started + PERIOD).min(end), stream.next()).await
-        {
-            let offer = response.unwrap().unwrap();
+        while let Some(offer) = worker.receive((round_started + PERIOD).min(end)).await {
             assert_eq!(
                 offer.purpose.as_known(),
                 Some(DeliveryPurpose::TaskCancellation),
                 "unexpected Task after draining the burst: {}",
                 offer.assignment_id
             );
-            receipt(&offer).await;
+            assert!(cancellation_receipts.insert(DeliveryId(offer.delivery_id.clone())));
+            receipt(&offer, &worker.generation).await;
         }
         rounds += 1;
+    }
+    let events = transport.storage.read_run_events(&run).await.unwrap();
+    let expected_cancellations: HashSet<_> = events
+        .iter()
+        .filter_map(|event| match &event.entry.event.transition {
+            RunTransition::RegisterCancellationNotice {
+                delivery,
+                destination: Some(_),
+                ..
+            } => Some(delivery.clone()),
+            _ => None,
+        })
+        .collect();
+    let settle_until = Instant::now() + NORMAL_WAIT;
+    while !expected_cancellations.is_subset(&cancellation_receipts) {
+        let Some(offer) = worker.receive(settle_until).await else {
+            break;
+        };
+        assert_eq!(
+            offer.purpose.as_known(),
+            Some(DeliveryPurpose::TaskCancellation)
+        );
+        assert!(cancellation_receipts.insert(DeliveryId(offer.delivery_id.clone())));
+        receipt(&offer, &worker.generation).await;
     }
     let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
     for (assignment, successor) in &received {
@@ -436,7 +411,6 @@ async fn measure(fixture: &Fixture, duration: Duration) {
         assert!(projection.delivery_successor(&original).is_none());
         assert!(projection.delivery_receipts(&original).is_empty());
     }
-    let events = transport.storage.read_run_events(&run).await.unwrap();
     let cancellations = events
         .iter()
         .filter(|event| {
@@ -457,9 +431,268 @@ async fn measure(fixture: &Fixture, duration: Duration) {
         cancelled_before_offer.len(),
         started.elapsed().as_millis()
     );
+    println!("disconnects\t{:?}", worker.disconnects);
+    for loss in &worker.waiting_after_disconnect {
+        if !loss.offered {
+            println!("disconnect-to-offer\t{}\t{}\tnone", loss.phase, loss.kind);
+        }
+        println!("disconnect-to-task\t{}\t{}\tnone", loss.phase, loss.kind);
+    }
+    if inject_disconnect {
+        assert_eq!(
+            worker.disconnects.get(&(
+                "cancellation_after_commit",
+                LedgerError::WorkerDeliveryConnectionExpired.code(),
+            )),
+            Some(&1)
+        );
+    }
+    assert_eq!(cancellation_receipts, expected_cancellations);
+    for delivery in cancellation_receipts {
+        assert_eq!(projection.delivery_receipts(&delivery).len(), 1);
+    }
     assert_eq!(missing, 0, "Task offers missing at the end of the exercise");
     assert!(
         overdue.is_empty(),
         "Task offers missed the five-second recovery bound: {overdue:?}"
     );
+}
+
+struct SoakWorker<'a> {
+    fixture: &'a Fixture,
+    panes: &'a [ObservedPane],
+    generation: String,
+    sequence: u64,
+    stream: connectrpc::ServiceStream<Delivery>,
+    renew_at: Instant,
+    renewed: bool,
+    disconnects: BTreeMap<(&'static str, &'static str), usize>,
+    waiting_after_disconnect: Vec<Disconnect>,
+}
+
+struct Disconnect {
+    at: Instant,
+    phase: &'static str,
+    kind: &'static str,
+    offered: bool,
+}
+
+impl<'a> SoakWorker<'a> {
+    async fn start(fixture: &'a Fixture, panes: &'a [ObservedPane]) -> Self {
+        let mut worker = Self {
+            fixture,
+            panes,
+            generation: String::new(),
+            sequence: 0,
+            stream: Box::pin(futures_util::stream::empty()),
+            renew_at: Instant::now(),
+            renewed: false,
+            disconnects: BTreeMap::new(),
+            waiting_after_disconnect: Vec::new(),
+        };
+        worker.open().await;
+        worker
+    }
+
+    async fn open(&mut self) {
+        self.generation = format!("soak-{}", 1 + self.disconnects.values().sum::<usize>());
+        connect(
+            self.fixture,
+            &self.generation,
+            &[
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+                azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
+            ],
+        )
+        .await;
+        self.stream = self
+            .fixture
+            .transport
+            .subscribe_node_deliveries(
+                NODE,
+                &self.generation,
+                (&self.fixture.origin, digest("directory-worker")),
+                NORMAL_WAIT,
+            )
+            .unwrap();
+        self.sequence = 1;
+        self.renew_at = Instant::now() + PERIOD;
+        self.renewed = false;
+        self.observe(&[]);
+    }
+
+    fn observe(&mut self, missing: &[usize]) {
+        self.sequence += 1;
+        report_snapshot(
+            &self.fixture.transport.connections,
+            &self.generation,
+            self.sequence,
+            self.panes
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !missing.contains(index))
+                .map(|(_, pane)| pane.clone())
+                .collect(),
+        );
+    }
+
+    fn interrupt_cancellation_after_commit(&mut self, missing: usize) {
+        let connections = Arc::clone(&self.fixture.transport.connections);
+        let committed = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *connections.recovery_commit_pause.lock().unwrap() =
+            Some((Arc::clone(&committed), Arc::clone(&release)));
+        let generation = self.generation.clone();
+        self.sequence += 1;
+        let sequence = self.sequence;
+        let panes = self
+            .panes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != missing)
+            .map(|(_, pane)| pane.clone())
+            .collect();
+        tokio::spawn(async move {
+            committed.notified().await;
+            report_snapshot(&connections, &generation, sequence, panes);
+            release.notify_one();
+        });
+    }
+
+    async fn renew(&mut self) {
+        let result = self
+            .fixture
+            .transport
+            .connections
+            .renew(NODE, &self.generation);
+        if let Err(error) = result {
+            self.reconnect(Some(&error)).await;
+        } else {
+            self.renewed = true;
+            self.renew_at = Instant::now() + PERIOD;
+        }
+    }
+
+    async fn receive(&mut self, deadline: Instant) -> Option<Delivery> {
+        while Instant::now() < deadline {
+            let response = tokio::select! {
+                response = timeout_at(deadline, self.stream.next()) => response.ok()?,
+                () = sleep_until(self.renew_at) => {
+                    self.renew().await;
+                    continue;
+                }
+            };
+            match response {
+                Some(Ok(offer)) => {
+                    self.record_offer_after_disconnect(&offer);
+                    return Some(offer);
+                }
+                Some(Err(error)) => self.reconnect(Some(&error)).await,
+                None => self.reconnect(None).await,
+            }
+        }
+        None
+    }
+
+    fn record_offer_after_disconnect(&mut self, offer: &Delivery) {
+        if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
+            return;
+        }
+        let task = offer.purpose.as_known() == Some(DeliveryPurpose::Work);
+        for loss in &mut self.waiting_after_disconnect {
+            let elapsed = loss.at.elapsed().as_secs_f64();
+            if !loss.offered {
+                println!(
+                    "disconnect-to-offer\t{}\t{}\t{elapsed:.6}",
+                    loss.phase, loss.kind
+                );
+                loss.offered = true;
+            }
+            if task {
+                println!(
+                    "disconnect-to-task\t{}\t{}\t{elapsed:.6}",
+                    loss.phase, loss.kind
+                );
+            }
+        }
+        if task {
+            self.waiting_after_disconnect.clear();
+        }
+    }
+
+    async fn complete(&mut self, offer: &Delivery) {
+        let transport = &self.fixture.transport;
+        if let Err(error) = transport
+            .connections
+            .complete_recovery_check(
+                &transport.storage,
+                NODE,
+                (
+                    &self.generation,
+                    &offer.recovery_check_id,
+                    &offer.delivery_id,
+                ),
+                azami_formation::DeliveryRecoveryOutcome::Ready,
+                (&self.fixture.origin, &digest("directory-worker")),
+            )
+            .await
+        {
+            self.reconnect(Some(&error)).await;
+        }
+    }
+
+    async fn reconnect(&mut self, error: Option<&connectrpc::ConnectError>) {
+        if let Some(error) = error {
+            assert!(
+                matches!(
+                    error.code,
+                    connectrpc::ErrorCode::Unavailable | connectrpc::ErrorCode::FailedPrecondition
+                ),
+                "{error:?}"
+            );
+        }
+        let (phase, kind) = error.map_or(("stream", "eof"), registry::recovery_failure_details);
+        *self.disconnects.entry((phase, kind)).or_default() += 1;
+        self.waiting_after_disconnect.push(Disconnect {
+            at: Instant::now(),
+            phase,
+            kind,
+            offered: false,
+        });
+        println!("disconnect\t{phase}\t{kind}");
+        self.stream = Box::pin(futures_util::stream::empty());
+        // The fixture listener stays available, so the first reconnect should
+        // succeed. Use the Worker's backoff and early probe after a heartbeat.
+        let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+        let initial = timing.reconnect_initial_delay;
+        let room = (timing.reconnect_max_delay - initial).min(initial);
+        let jitter_ms = RandomState::new().hash_one(()) % (room.as_millis() as u64 + 1);
+        let wait = initial + Duration::from_millis(jitter_ms);
+        tokio::time::sleep(if self.renewed { wait / 3 } else { wait }).await;
+        self.open().await;
+    }
+}
+
+fn report_snapshot(
+    connections: &WorkerConnections,
+    generation: &str,
+    sequence: u64,
+    panes: Vec<ObservedPane>,
+) {
+    connections
+        .report_observations(
+            NODE,
+            ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes,
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 }

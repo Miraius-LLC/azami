@@ -67,6 +67,15 @@ the existing recovery and input admission rules.
 - **THEN** the Server can reserve that notice directly using the same generation, destination, and ordering checks
 - **AND** the Server waits for publication before offering the Task
 
+#### Scenario: Cancellation history precedes a pending notice
+
+- **WHEN** a subscription has a verified destination with pending cancellation notices
+- **THEN** discovery can advance across multiple pages of settled registrations in one bounded pass
+- **AND** publication preserves the scan position on the subscription
+- **AND** notices for the same window retain their order
+- **AND** already discovered notices can follow publication of the preceding notice without waiting for another scan interval
+- **AND** a notice skipped while its window is unverified remains eligible when the window is verified again
+
 #### Scenario: A read-only recovery reply is lost
 
 - **WHEN** a recovery check expires without a Worker response
@@ -81,3 +90,18 @@ the existing recovery and input admission rules.
 - **AND** the Worker generation remains current
 - **THEN** the Server skips the stale reservation and preserves the restored Task's recovery position
 - **AND** the Server rechecks the pending cancellation and Task when usable evidence becomes available
+
+#### Scenario: The window observation changes before Task recovery commits
+
+- **WHEN** the Server detects changed window evidence before committing a Task reoffer or the result of a read-only recovery check
+- **AND** the Worker generation remains current
+- **THEN** the Server leaves the subscription open and discards only the work based on that observation
+- **AND** the Server retains the candidate or check position and checks the Task again when usable evidence returns
+
+#### Scenario: A replacement subscription restores pending first observation checks
+
+- **WHEN** a Worker starts a new subscription and reports a usable observation for a Task still awaiting its first offer
+- **THEN** the Server finds the Task's saved registration during the subscription's reoffer scan and resumes its observation check from that position
+- **AND** the check preserves the original destination and the order of earlier work
+- **AND** a Task whose previous check lacked an observation can be checked again immediately when the replacement subscription verifies the same destination
+- **AND** an unverified destination and a capacity wait retain their existing retry policies

@@ -64,6 +64,9 @@ pub struct WorkerConnections {
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
     #[cfg(test)]
+    pub(super) task_recovery_reservation_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
     pub(super) recovery_commit_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
@@ -83,6 +86,9 @@ pub struct WorkerConnections {
     pub(super) recovery_scan_idle: tokio::sync::Notify,
     #[cfg(test)]
     pub(super) recovery_selection_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
+    pub(super) recovery_initial_scan_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     #[cfg(test)]
     pub(super) cancellation_reservation_pause:
@@ -484,6 +490,8 @@ impl WorkerConnections {
             recovery_checks: Mutex::default(),
             #[cfg(test)]
             recovery_commit_pause: Mutex::default(),
+            #[cfg(test)]
+            task_recovery_reservation_pause: Mutex::default(),
             recovery_schedule: Mutex::default(),
             recovery_unavailable: Mutex::default(),
             owned_delivery_events_active: AtomicBool::new(false),
@@ -502,6 +510,8 @@ impl WorkerConnections {
             recovery_scan_idle: tokio::sync::Notify::new(),
             #[cfg(test)]
             recovery_selection_pause: Mutex::default(),
+            #[cfg(test)]
+            recovery_initial_scan_pause: Mutex::default(),
             #[cfg(test)]
             cancellation_reservation_pause: Mutex::default(),
         }
@@ -776,6 +786,7 @@ impl WorkerConnections {
             publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
+            pending_cancellations: Vec::new(),
             next_cancellation_scan: Instant::now(),
             next_message_scan: Instant::now(),
         };
@@ -783,17 +794,7 @@ impl WorkerConnections {
             recovery,
             |mut recovery| async move {
                 let next = recovery.next_offer().await.inspect_err(|error| {
-                    let kind = error
-                        .source_arc()
-                        .and_then(|source| {
-                            source.downcast_ref::<LedgerError>().map(LedgerError::code)
-                        })
-                        .unwrap_or_else(|| error.code.as_str());
-                    tracing::warn!(
-                        node = %recovery.node,
-                        error_kind = kind,
-                        "Delivery recovery subscription ended"
-                    );
+                    warn_recovery_failure(&recovery.node, error);
                 })?;
                 Ok(next.map(|item| (item, recovery)))
             },
@@ -826,6 +827,7 @@ impl WorkerConnections {
             publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
+            pending_cancellations: Vec::new(),
             next_cancellation_scan: now,
             next_message_scan: now,
         };
@@ -1187,6 +1189,15 @@ impl WorkerConnections {
         let pause = self.recovery_commit_pause.lock().unwrap().take();
         if let Some((committed, resume)) = pause {
             committed.notify_one();
+            resume.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    async fn pause_before_task_recovery_reservation(&self) {
+        let pause = self.task_recovery_reservation_pause.lock().unwrap().take();
+        if let Some((selected, resume)) = pause {
+            selected.notify_one();
             resume.notified().await;
         }
     }
@@ -3067,6 +3078,7 @@ struct DeliveryRecovery {
     publication: Option<Arc<TaskPublication>>,
     deferred: DeferredRecovery,
     cancellation_cursor: i64,
+    pending_cancellations: Vec<azami_storage::CancellationOffer>,
     next_cancellation_scan: Instant,
     next_message_scan: Instant,
 }
@@ -3108,9 +3120,9 @@ impl DeliveryRecovery {
                 .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
             if Instant::now() >= self.next_scan {
                 if supports_task_recovery {
-                    let (through, candidates) = self
+                    let scan = self
                         .storage
-                        .pending_delivery_reoffers(
+                        .scan_delivery_recovery(
                             &self.node,
                             &self.generation,
                             self.scanned_through,
@@ -3118,7 +3130,26 @@ impl DeliveryRecovery {
                         )
                         .await
                         .map_err(recovery_error)?;
-                    self.scanned_through = through;
+                    self.scanned_through = scan.through;
+                    if !scan.initial_observation_positions.is_empty() {
+                        #[cfg(test)]
+                        {
+                            let pause = self
+                                .connections
+                                .recovery_initial_scan_pause
+                                .lock()
+                                .unwrap()
+                                .take();
+                            if let Some((scanned, resume)) = pause {
+                                scanned.notify_one();
+                                resume.notified().await;
+                            }
+                        }
+                        current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                            .observation_scan_positions
+                            .extend(scan.initial_observation_positions);
+                    }
+                    let candidates = scan.reoffers;
                     if !candidates.is_empty() {
                         let refreshed: HashSet<_> = candidates
                             .iter()
@@ -3233,6 +3264,10 @@ impl DeliveryRecovery {
                 };
                 let probe = self.connections.task_order_probe();
                 let mut publication = None;
+                #[cfg(test)]
+                self.connections
+                    .pause_before_task_recovery_reservation()
+                    .await;
                 let result = self
                     .storage
                     .reserve_delivery_reoffer(
@@ -3241,7 +3276,11 @@ impl DeliveryRecovery {
                         (&self.credential.0, &self.credential.1),
                         Some(&probe),
                         || {
-                            confirm()?;
+                            if confirm().is_err() {
+                                self.connections
+                                    .confirm_delivery_generation(&self.node, &self.generation)?;
+                                return Err(LedgerError::DeliveryObservationUnavailable);
+                            }
                             publication = self.connections.track_task_publication(
                                 &candidate.delivery,
                                 destination,
@@ -3270,7 +3309,9 @@ impl DeliveryRecovery {
                         // The write has committed. If the binding changed in
                         // the meantime, close this stream so the replacement
                         // generation can recover again from the ledger.
-                        confirm().map_err(recovery_error)?;
+                        confirm().map_err(|error| {
+                            recovery_error_at("task_reoffer_after_commit", error)
+                        })?;
                         let command_id = candidate
                             .delivery
                             .0
@@ -3327,7 +3368,8 @@ impl DeliveryRecovery {
                         });
                         return Ok(Some(offer));
                     }
-                    Ok(DeliveryReofferReservation::WaitingForEarlierTask) => {
+                    Ok(DeliveryReofferReservation::WaitingForEarlierTask)
+                    | Err(LedgerError::DeliveryObservationUnavailable) => {
                         self.candidates.push_back(candidate);
                     }
                     Ok(DeliveryReofferReservation::Obsolete) => {}
@@ -3336,7 +3378,7 @@ impl DeliveryRecovery {
                         self.gate_retry = Some(RECOVERY_RETRY_INITIAL);
                         break;
                     }
-                    Err(error) => return Err(recovery_error(error)),
+                    Err(error) => return Err(recovery_error_at("task_reoffer_reservation", error)),
                 }
             }
             if let Some(offer) = self.next_message_notice().await? {
@@ -3371,14 +3413,42 @@ impl DeliveryRecovery {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{phase}: {error}")]
+struct RecoveryFailure {
+    phase: &'static str,
+    #[source]
+    error: LedgerError,
+}
+
 fn recovery_error(error: LedgerError) -> ConnectError {
+    recovery_error_at("scan", error)
+}
+
+fn recovery_error_at(phase: &'static str, error: LedgerError) -> ConnectError {
     let response = match error {
         LedgerError::WorkerCredentialRejected => delivery_receipt_error(
             DeliveryReceiptError::Ledger(LedgerError::WorkerCredentialRejected),
         ),
         _ => ConnectError::unavailable("Could not recover pending Deliveries"),
     };
-    response.with_source(error)
+    response.with_source(RecoveryFailure { phase, error })
+}
+
+pub(super) fn recovery_failure_details(error: &ConnectError) -> (&'static str, &'static str) {
+    error
+        .source_arc()
+        .and_then(|source| {
+            source
+                .downcast_ref::<RecoveryFailure>()
+                .map(|failure| (failure.phase, failure.error.code()))
+        })
+        .unwrap_or_else(|| ("stream", error.code.as_str()))
+}
+
+pub(super) fn warn_recovery_failure(node: &str, error: &ConnectError) {
+    let (phase, kind) = recovery_failure_details(error);
+    tracing::warn!(%node, phase, error_kind = kind, "Delivery recovery subscription ended");
 }
 
 struct Subscription {
@@ -3467,6 +3537,7 @@ mod tests {
             publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
+            pending_cancellations: Vec::new(),
             next_cancellation_scan: now + Duration::from_secs(2),
             next_message_scan: now + Duration::from_secs(1),
         };

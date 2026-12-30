@@ -3385,15 +3385,16 @@ id = 'lead'
 
     // The open subscription already scanned this Delivery. A different
     // connection can replace its fence before the subscription uses it.
-    let (_, candidates) = storage
-        .pending_delivery_reoffers(
+    let candidates = storage
+        .scan_delivery_recovery(
             node,
             "competing-generation",
             0,
             &mut std::collections::HashSet::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .reoffers;
     let candidate = candidates
         .iter()
         .find(|item| item.delivery == rereserved)
@@ -3464,15 +3465,16 @@ id = 'lead'
         "recovery must stay open without repeating an offer"
     );
 
-    let (_, candidates) = storage
-        .pending_delivery_reoffers(
+    let candidates = storage
+        .scan_delivery_recovery(
             node,
             "next-generation",
             0,
             &mut std::collections::HashSet::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .reoffers;
     let candidate = candidates
         .iter()
         .find(|item| item.delivery == late)
@@ -3504,15 +3506,16 @@ id = 'lead'
         DeliveryReofferReservation::Obsolete,
         "a stale scan must not overwrite a newer reservation"
     );
-    let (_, candidates) = storage
-        .pending_delivery_reoffers(
+    let candidates = storage
+        .scan_delivery_recovery(
             node,
             "new-generation",
             0,
             &mut std::collections::HashSet::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .reoffers;
     assert!(
         candidates.iter().all(|item| item.delivery != late),
         "a generation that already reserved a Delivery is ineligible"
@@ -6821,15 +6824,16 @@ id = 'other'
         "elapsed time creates neither proof nor another attempt"
     );
     if leave_first_unresolved {
-        let (_, candidates) = storage
-            .pending_delivery_reoffers(
+        let candidates = storage
+            .scan_delivery_recovery(
                 node,
                 "replacement-generation",
                 0,
                 &mut std::collections::HashSet::new(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .reoffers;
         assert_eq!(candidates.len(), 1);
         let candidate = &candidates[0];
         assert!(handed_off.contains(&candidate.delivery.0));

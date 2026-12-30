@@ -14,6 +14,7 @@ pub(super) struct RecoveryCheck {
     pub deadline: Instant,
     pub result: Option<Option<Delivery>>,
     pub processing: bool,
+    retry_after_observation_change: bool,
     pub capacity_destination: Option<SeatBinding>,
     observation_position: Option<i64>,
     pub(super) publication: Option<Arc<TaskPublication>>,
@@ -25,13 +26,46 @@ pub(super) struct DeferredRecovery {
     queued_scan_after: Option<i64>,
     observation_scan_positions: BTreeSet<i64>,
     checks: u64,
-    due: HashMap<DeliveryId, (Instant, u32, Option<BindingRevision>)>,
+    due: HashMap<DeliveryId, CheckSchedule>,
     next_first_check: Option<Instant>,
+    next_observation_retry: Option<Instant>,
+}
+
+struct CheckSchedule {
+    at: Instant,
+    attempts: u32,
+    early_revision: Option<BindingRevision>,
+    require_original_window: bool,
+    observation_after_retry: Option<i64>,
 }
 
 impl DeferredRecovery {
     pub(super) fn next_first_check(&self) -> Option<Instant> {
         self.next_first_check
+            .into_iter()
+            .chain(self.next_observation_retry)
+            .min()
+    }
+
+    fn ready_observation_retries(&mut self, now: Instant) -> Vec<i64> {
+        let mut ready = Vec::new();
+        if self.next_observation_retry.is_some_and(|due| due <= now) {
+            self.next_observation_retry = None;
+            for schedule in self.due.values_mut() {
+                if let Some(after) = schedule.observation_after_retry {
+                    if schedule.at <= now {
+                        schedule.observation_after_retry = None;
+                        schedule.require_original_window = true;
+                        ready.push(after);
+                    } else {
+                        let next = self.next_observation_retry;
+                        self.next_observation_retry =
+                            Some(next.map_or(schedule.at, |due| due.min(schedule.at)));
+                    }
+                }
+            }
+        }
+        ready
     }
 }
 
@@ -156,18 +190,23 @@ impl WorkerConnections {
         // Retire that generation before releasing its publication slot on cancellation.
         let completion = DropGuard::new((), |()| self.request_disconnect(node, generation));
         let confirm = || {
+            if self.recovery_check(node, generation, id).is_none() {
+                return Err(LedgerError::WorkerDeliveryConnectionExpired);
+            }
             // A failed observation cannot authorize input. It can still settle
             // the read-only check while the destination is unobservable.
-            let current = if outcome == DeliveryRecoveryOutcome::ObservationUnavailable {
-                self.confirm_delivery_generation(node, generation).is_ok()
-            } else {
-                self.recovery_binding(&check.candidate.destination, generation)
-                    .as_ref()
-                    == Some(&check.revision)
-            };
-            (current && self.recovery_check(node, generation, id).is_some())
-                .then_some(())
-                .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
+            if outcome == DeliveryRecoveryOutcome::ObservationUnavailable {
+                return self.confirm_delivery_generation(node, generation);
+            }
+            if self
+                .recovery_binding(&check.candidate.destination, generation)
+                .as_ref()
+                == Some(&check.revision)
+            {
+                return Ok(());
+            }
+            self.confirm_delivery_generation(node, generation)?;
+            Err(LedgerError::DeliveryObservationUnavailable)
         };
         let probe = self.task_order_probe();
         let (successor, notice) = match storage
@@ -208,7 +247,28 @@ impl WorkerConnections {
                     .insert(check.candidate.delivery.clone());
                 (None, None)
             }
-            Err(error) => return Err(recovery_error(error)),
+            Err(LedgerError::DeliveryObservationUnavailable) => {
+                // The Ledger has rolled back. Retire the read-only check on the
+                // stream, leaving its claim set so late replies cannot settle it.
+                self.confirm_delivery_generation(node, generation)
+                    .map_err(|error| recovery_error_at("recovery_reply_reservation", error))?;
+                self.recovery_checks
+                    .lock()
+                    .unwrap()
+                    .get_mut(node)
+                    .filter(|current| current.generation == generation && current.id == id)
+                    .ok_or_else(|| {
+                        recovery_error_at(
+                            "recovery_reply_reservation",
+                            LedgerError::WorkerDeliveryConnectionExpired,
+                        )
+                    })?
+                    .retry_after_observation_change = true;
+                self.wake_delivery_recovery(node, Some(generation));
+                DropGuard::dismiss(completion);
+                return Ok(None);
+            }
+            Err(error) => return Err(recovery_error_at("recovery_reply_reservation", error)),
         };
         #[cfg(test)]
         self.pause_after_recovery_commit().await;
@@ -227,7 +287,12 @@ impl WorkerConnections {
         } else {
             String::new()
         };
-        let capabilities = self.capabilities(node, generation)?;
+        let capabilities = self.capabilities(node, generation).map_err(|_| {
+            recovery_error_at(
+                "recovery_reply_after_commit",
+                LedgerError::WorkerDeliveryConnectionExpired,
+            )
+        })?;
         let offer = successor.map(|delivery| {
             let mut offer = recovery_offer(&check.candidate);
             offer.delivery_id = delivery.0;
@@ -307,26 +372,50 @@ impl DeliveryRecovery {
                 }
                 Some(check)
                     if check.generation == self.generation
+                        && !check.retry_after_observation_change
                         && (check.processing || now < check.deadline) =>
                 {
                     return Ok(None);
                 }
-                // Losing a read-only response does not prove anything about
-                // input. Retry only this non-submitting check.
+                // A lost or stale read-only reply cannot prove input.
+                // Retry only the check.
                 Some(_) => checks.remove(&self.node),
                 None => None,
             }
         };
         let completed = completed.filter(|check| check.generation == self.generation);
+        let stale_check = completed
+            .as_ref()
+            .is_some_and(|check| check.retry_after_observation_change);
         let mut retry_observation_after = None;
         if let Some(check) = &completed
             && !matches!(check.result, Some(Some(_)))
         {
             if check.result.is_none() {
+                if stale_check {
+                    retry_observation_after =
+                        Some(check.candidate.registration_sequence.saturating_sub(1));
+                    self.connections.remember_observation_task_wait(
+                        &check.candidate.destination,
+                        check.candidate.registration_sequence,
+                        Some(&self.generation),
+                    );
+                    if let Some(due) = self.deferred.due.get_mut(&check.candidate.delivery) {
+                        due.at = now;
+                        due.require_original_window = true;
+                        if check.candidate.last_outcome.is_none()
+                            || check.capacity_destination.is_some()
+                        {
+                            due.attempts = 0;
+                        }
+                    }
+                }
                 if let Some(after) = check.observation_position {
-                    if check.candidate.deferral
-                        == Some(DeliveryDeferralReason::ObservationUnavailable)
+                    if !stale_check
+                        && check.candidate.deferral
+                            == Some(DeliveryDeferralReason::ObservationUnavailable)
                         && !check.candidate.has_fenced_offer
+                        && check.candidate.last_outcome.is_none()
                     {
                         // This read-only check supplied no outcome. The next
                         // matching observation still earns an initial check.
@@ -334,7 +423,7 @@ impl DeliveryRecovery {
                     }
                     retry_observation_after = Some(after);
                 }
-                // A missing read-only reply does not consume the capacity wake.
+                // An unsettled read-only check does not consume the capacity wake.
                 if check.capacity_destination.is_some()
                     && let Ok(connection) =
                         current(&mut self.connections.nodes(), &self.node, &self.generation)
@@ -368,7 +457,10 @@ impl DeliveryRecovery {
                     &self.generation,
                     &check.candidate.delivery,
                 );
-                return Err(recovery_error(LedgerError::WorkerDeliveryConnectionExpired));
+                return Err(recovery_error_at(
+                    "successor_after_commit",
+                    LedgerError::WorkerDeliveryConnectionExpired,
+                ));
             }
             self.connections
                 .recovery_schedule
@@ -393,10 +485,16 @@ impl DeliveryRecovery {
             });
             return Ok(Some(offer));
         }
+        let due_observations = self.deferred.ready_observation_retries(now);
         let (subscription_has_room, worker_capacity, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
-            if let Some(after) = retry_observation_after {
+            connection
+                .observation_scan_positions
+                .extend(due_observations);
+            if let Some(after) = retry_observation_after
+                && !stale_check
+            {
                 // Let this batch and the ordinary scan advance before retrying.
                 connection.observation_scan_positions.insert(after);
                 connection.observations_changed.send_replace(());
@@ -529,7 +627,8 @@ impl DeliveryRecovery {
         };
         let mut next_cursor = cursor;
         for mut candidate in candidates {
-            if retry_observation_after == Some(candidate.registration_sequence.saturating_sub(1)) {
+            let after = candidate.registration_sequence.saturating_sub(1);
+            if retry_observation_after == Some(after) {
                 continue;
             }
             if matches!(scan, DeferredScan::Observation(_))
@@ -544,8 +643,8 @@ impl DeliveryRecovery {
                         // cancellation is published. The ordinary scan can stay put.
                         return Ok(Some(offer));
                     }
-                    Ok(None) => {}
-                    Err(LedgerError::DeliveryObservationUnavailable) => {
+                    Ok(None) | Err((_, LedgerError::EventKindUnavailable)) => {}
+                    Err((_, LedgerError::DeliveryObservationUnavailable)) => {
                         self.connections.remember_observation_task_wait(
                             &candidate.destination,
                             candidate.registration_sequence,
@@ -553,14 +652,14 @@ impl DeliveryRecovery {
                         );
                         continue;
                     }
-                    Err(error) => return Err(recovery_error(error)),
+                    Err((phase, error)) => return Err(recovery_error_at(phase, error)),
                 }
             }
             let unchecked_on_connection = self
                 .deferred
                 .due
                 .get(&candidate.delivery)
-                .is_none_or(|(_, attempts, _)| *attempts == 0);
+                .is_none_or(|schedule| schedule.attempts == 0);
             let first_check = candidate.last_outcome.is_none() && unchecked_on_connection;
             let subscription_full =
                 first_check && candidate.deferral == Some(DeliveryDeferralReason::WorkerQueueFull);
@@ -612,12 +711,18 @@ impl DeliveryRecovery {
             if subscription_full && !subscription_has_room {
                 continue;
             }
+            let first_observed_retry = candidate.last_outcome
+                == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
+                && !is_capacity_wait
+                && !self.deferred.due.contains_key(&candidate.delivery)
+                && matches!(scan, DeferredScan::Observation(_))
+                && self.deferred.observation_scan_positions.contains(&after);
             let due = self
                 .deferred
                 .due
                 .entry(candidate.delivery.clone())
-                .or_insert((
-                    if capacity_triggered {
+                .or_insert(CheckSchedule {
+                    at: if capacity_triggered {
                         now
                     } else {
                         now + Duration::from_secs(if candidate.last_outcome.is_some() {
@@ -626,9 +731,11 @@ impl DeliveryRecovery {
                             1
                         })
                     },
-                    0,
-                    None,
-                ));
+                    attempts: 0,
+                    early_revision: None,
+                    require_original_window: false,
+                    observation_after_retry: None,
+                });
             if capacity_triggered {
                 self.connections
                     .recovery_schedule
@@ -642,7 +749,7 @@ impl DeliveryRecovery {
                 schedule.insert(
                     candidate.delivery.clone(),
                     as_of.saturating_add(
-                        i64::try_from(due.0.saturating_duration_since(now).as_millis())
+                        i64::try_from(due.at.saturating_duration_since(now).as_millis())
                             .unwrap_or(i64::MAX),
                     ),
                 );
@@ -650,13 +757,15 @@ impl DeliveryRecovery {
             let initial_observation_wait = first_check
                 && !candidate.has_fenced_offer
                 && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
-            if initial_observation_wait
+            let before_retry = !capacity_triggered && now < due.at;
+            let early = before_retry && !initial_observation_wait;
+            let watch_observation = initial_observation_wait || due.require_original_window;
+            if watch_observation
                 && waits_for_order
                 && let Some(revision) = order_revision
             {
                 let mut nodes = self.connections.nodes();
                 let connection = current(&mut nodes, &self.node, &self.generation)?;
-                let after = candidate.registration_sequence.saturating_sub(1);
                 if connection.observation_order_revision == revision {
                     // Park outside this batch. Timer and observation wakes do not
                     // retry the position until earlier work makes progress.
@@ -671,26 +780,38 @@ impl DeliveryRecovery {
                     connection.observations_changed.send_replace(());
                 }
             }
-            let before_retry = !capacity_triggered && now < due.0;
-            let early = before_retry && !initial_observation_wait;
             let binding = &candidate.destination;
             let window = binding.window_id.as_deref().filter(|_| {
-                initial_observation_wait
+                watch_observation
+                    || first_observed_retry
                     || (early
-                        && due.2.is_some()
+                        && due.early_revision.is_some()
                         && candidate.last_outcome
                             == Some(DeliveryRecoveryOutcome::ObservationUnavailable))
             });
-            let revision = if waits_for_order || (early && window.is_none()) {
-                None
-            } else {
-                self.connections
-                    .input_binding(binding, &self.generation, true, window)
-                    .ok()
-                    .filter(|revision| !early || Some(revision) != due.2.as_ref())
-            };
+            let revision =
+                if waits_for_order || (early && window.is_none() && !first_observed_retry) {
+                    None
+                } else {
+                    self.connections
+                        .input_binding(binding, &self.generation, true, window)
+                        .ok()
+                        .filter(|revision| !early || Some(revision) != due.early_revision.as_ref())
+                };
             let Some(revision) = revision else {
-                if initial_observation_wait && !waits_for_order {
+                if candidate.last_outcome.is_some()
+                    && before_retry
+                    && matches!(scan, DeferredScan::Observation(_))
+                    && self.deferred.observation_scan_positions.contains(&after)
+                {
+                    // The start-up hint found the waiting Task before it was
+                    // due. Rejoin the observation queue at its existing deadline.
+                    due.observation_after_retry = Some(after);
+                    let next = self.deferred.next_observation_retry;
+                    self.deferred.next_observation_retry =
+                        Some(next.map_or(due.at, |retry| retry.min(due.at)));
+                }
+                if watch_observation && !waits_for_order {
                     self.connections.remember_observation_task_wait(
                         binding,
                         candidate.registration_sequence,
@@ -700,7 +821,7 @@ impl DeliveryRecovery {
                 if first_check && before_retry {
                     let wake = self.deferred.next_first_check;
                     self.deferred.next_first_check =
-                        Some(wake.map_or(due.0, |wake| wake.min(due.0)));
+                        Some(wake.map_or(due.at, |wake| wake.min(due.at)));
                 }
                 continue;
             };
@@ -724,7 +845,7 @@ impl DeliveryRecovery {
                     .await
                     .map_err(recovery_error)?
             {
-                due.0 = now + RECOVERY_RETRY_MAX;
+                due.at = now + RECOVERY_RETRY_MAX;
                 continue;
             }
             // The response settles one registration. Resume with the remaining page.
@@ -746,12 +867,15 @@ impl DeliveryRecovery {
             offer.action = DeliveryAction::CheckRecovery.into();
             offer.recovery_check_id = id.clone();
             if !early {
-                due.1 = due.1.saturating_add(1);
-                due.0 =
-                    now + Duration::from_secs(1_u64 << due.1.min(6)).min(Duration::from_secs(60));
+                due.attempts = due.attempts.saturating_add(1);
+                due.at = now
+                    + Duration::from_secs(1_u64 << due.attempts.min(6))
+                        .min(Duration::from_secs(60));
             }
             // An early check cannot renew its opportunity before the scheduled check.
-            due.2 = (!early).then(|| revision.clone());
+            due.early_revision = (!early).then(|| revision.clone());
+            due.require_original_window = false;
+            due.observation_after_retry = None;
             let capacity_destination = is_capacity_wait.then(|| candidate.destination.clone());
             if let Some(destination) = &capacity_destination {
                 let mut nodes = self.connections.nodes();
@@ -785,6 +909,7 @@ impl DeliveryRecovery {
                     deadline: now + self.admission_wait,
                     result: None,
                     processing: false,
+                    retry_after_observation_change: false,
                     capacity_destination,
                     observation_position,
                     publication: None,

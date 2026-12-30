@@ -1931,7 +1931,15 @@ impl WorkerService for WorkerTransport {
                 outcome,
                 (origin, &digest),
             )
-            .await?;
+            .await
+            .inspect_err(|error| {
+                if registry::recovery_failure_details(error)
+                    .0
+                    .starts_with("recovery_reply_")
+                {
+                    registry::warn_recovery_failure(&node, error);
+                }
+            })?;
         drop(_admission);
         if let Some(notice) = notice {
             self.push_direct_to(&notice).await;

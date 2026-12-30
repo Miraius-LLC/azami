@@ -1049,16 +1049,17 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
-    let (_, offers) = f
+    let offers = f
         .storage
-        .pending_delivery_reoffers(
+        .scan_delivery_recovery(
             "node",
             "replacement",
             0,
             &mut std::collections::HashSet::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .reoffers;
     assert_eq!(offers.len(), 1);
     assert_eq!(offers[0].delivery, delivery);
     let candidate = &offers[0];
@@ -1113,16 +1114,17 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         Err(LedgerError::DeliveryTransition(TransitionError::TaskClosed))
     );
 
-    let (_, offers) = f
+    let offers = f
         .storage
-        .pending_delivery_reoffers(
+        .scan_delivery_recovery(
             "node",
             "replacement",
             0,
             &mut std::collections::HashSet::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .reoffers;
     assert!(offers.is_empty());
     assert_eq!(
         f.storage

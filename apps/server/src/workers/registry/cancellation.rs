@@ -5,6 +5,8 @@ use azami_protocol::{
     azami::v1::{DeliveryPurpose, Message},
 };
 
+const CANCELLATION_DISCOVERY_PAGES: usize = 16;
+
 impl DeliveryRecovery {
     pub(super) async fn next_cancellation_offer(
         &mut self,
@@ -16,18 +18,29 @@ impl DeliveryRecovery {
         if !requested && Instant::now() < self.next_cancellation_scan {
             return Ok(None);
         }
-        let (cursor, candidates) = self
-            .storage
-            .cancellation_offer_candidates(
-                &self.node,
-                &self.generation,
-                self.cancellation_cursor,
-                &mut self.unreadable_teams,
-            )
-            .await
-            .map_err(recovery_error)?;
-        // Revisit skipped/unavailable candidates on the next bounded sweep.
-        self.cancellation_cursor = cursor;
+        // Cross settled history in bounded batches. Retain pending notices in
+        // registration order so a skipped destination never rewinds the scan.
+        for _ in 0..CANCELLATION_DISCOVERY_PAGES {
+            let (cursor, candidates) = self
+                .storage
+                .cancellation_offer_candidates(
+                    &self.node,
+                    &self.generation,
+                    self.cancellation_cursor,
+                    &mut self.unreadable_teams,
+                )
+                .await
+                .map_err(recovery_error)?;
+            if cursor == 0 {
+                break;
+            }
+            self.cancellation_cursor = cursor;
+            let found_pending = !candidates.is_empty();
+            self.pending_cancellations.extend(candidates);
+            if found_pending {
+                break;
+            }
+        }
         self.next_cancellation_scan = Instant::now() + RECOVERY_SCAN_INTERVAL;
         let capabilities = self
             .connections
@@ -35,19 +48,38 @@ impl DeliveryRecovery {
         let supported = capabilities
             .iter()
             .any(|c| c == WORKER_CANCELLATION_NOTICE_CAPABILITY);
-        for candidate in candidates {
+        let mut blocked: Vec<SeatBinding> = Vec::new();
+        let mut index = 0;
+        while let Some(candidate) = self.pending_cancellations.get(index) {
+            if blocked.iter().any(|seat| {
+                seat.session_id == candidate.destination.session_id
+                    && seat.same_delivery_window(&candidate.destination)
+            }) {
+                index += 1;
+                continue;
+            }
+            let candidate = candidate.clone();
+            let destination = candidate.destination.clone();
             match self
                 .offer_cancellation(candidate, &capabilities, supported)
                 .await
             {
                 Ok(Some(offer)) => {
-                    // Earlier rejected candidates and the unread remainder still get
-                    // their usual bounded sweep.
-                    self.cancellation_cursor = 0;
+                    self.pending_cancellations.remove(index);
+                    if !self.pending_cancellations.is_empty() {
+                        self.next_cancellation_scan = Instant::now();
+                    }
                     return Ok(Some(offer));
                 }
-                Ok(None) | Err(LedgerError::DeliveryObservationUnavailable) => {}
-                Err(error) => return Err(recovery_error(error)),
+                Ok(None) => {
+                    self.pending_cancellations.remove(index);
+                }
+                Err((_, LedgerError::DeliveryObservationUnavailable)) => {
+                    blocked.push(destination);
+                    index += 1;
+                }
+                Err((_, LedgerError::EventKindUnavailable)) => break,
+                Err((phase, error)) => return Err(recovery_error_at(phase, error)),
             }
         }
         Ok(None)
@@ -58,12 +90,15 @@ impl DeliveryRecovery {
         candidate: azami_storage::CancellationOffer,
         capabilities: &[String],
         supported: bool,
-    ) -> Result<Option<Delivery>, LedgerError> {
+    ) -> Result<Option<Delivery>, (&'static str, LedgerError)> {
         let Some(revision) = self
             .connections
             .native_recovery_binding(&candidate.destination, &self.generation)
         else {
-            return Ok(None);
+            return Err((
+                "cancellation_observation",
+                LedgerError::DeliveryObservationUnavailable,
+            ));
         };
         let confirm = || {
             (self
@@ -118,8 +153,7 @@ impl DeliveryRecovery {
             .await
         {
             Ok(value) => value,
-            Err(LedgerError::EventKindUnavailable) => return Ok(None),
-            Err(error) => return Err(error),
+            Err(error) => return Err(("cancellation_reservation", error)),
         };
         if !reserved {
             #[cfg(test)]
@@ -129,7 +163,7 @@ impl DeliveryRecovery {
         #[cfg(test)]
         self.connections.pause_after_recovery_commit().await;
         // The committed reservation cannot be issued again on this generation.
-        confirm()?;
+        confirm().map_err(|error| ("cancellation_after_commit", error))?;
         self.publication = publication.map(Arc::new);
         // The next Task depends on publication, not on a reply to this notice.
         self.next_scan = Instant::now();
