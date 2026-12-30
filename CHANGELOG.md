@@ -34,6 +34,7 @@
 ### Tasks and Messages
 
 - After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
+- `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads

@@ -1553,7 +1553,7 @@ pub(super) async fn dispatch_single_task(
                         .or(configured_origin);
                     preserve_report_retry(error, origin, team, request, retry)
                 };
-            let body = azami_cli::read_report_input(io::stdin().lock())?;
+            let body = args.read_input(io::stdin().lock())?;
             let bytes = body.len();
             let mut request = args.prepare_request(body);
             let kind = request.kind.as_known().ok_or(Failure::InvalidArguments)?;
@@ -1632,7 +1632,7 @@ pub(super) async fn dispatch_single_task(
                         preserve_result(error, binding, &selected.run, &request, retry)
                     }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
-                        bytes,
+                        bytes: Some(bytes),
                         retry_command: retry,
                     },
                     ClientError::DeadlineExceeded

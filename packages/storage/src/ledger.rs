@@ -677,7 +677,7 @@ impl std::fmt::Display for LedgerError {
             Self::ReportBodyTooLarge => write!(
                 f,
                 "Shorten the report body to {} KiB or less.",
-                report_content::MAX_BODY_BYTES / 1024,
+                azami_formation::REPORT_BODY_LIMIT / 1024,
             ),
             Self::Read => f.write_str("Could not read lifecycle events from the ledger."),
             Self::Write => f.write_str("Could not append the lifecycle event to the ledger."),
