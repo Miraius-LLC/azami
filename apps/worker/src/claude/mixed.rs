@@ -2454,6 +2454,32 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_store_does_not_adopt_either_duplicate_adapter_window() {
+        let root = tempfile::tempdir().unwrap();
+        let windows = Windows::persistent(root.path().join("pins"), true);
+        let pins = windows.pins.as_deref().unwrap();
+        pins.prepare().unwrap();
+        let (tty, native) = pane("tty:plain", "tty:plain", SYNTHETIC_PID);
+        let adapter = Panes::from([
+            pane("first", "first-window", SYNTHETIC_PID),
+            pane("second", "second-window", SYNTHETIC_PID),
+        ]);
+        let published = windows.merge(
+            &Panes::from([(tty.clone(), native)]),
+            &adapter,
+            Some(pins),
+            observed_terminal,
+        );
+        assert_eq!(published.len(), 1);
+        assert!(published[&tty].observation.session.is_some());
+        let (leader, owner) = observed_terminal(&tty).unwrap();
+        assert_eq!(
+            pins.load(&tty.0, leader).unwrap(),
+            Some(((owner.pid, owner.generation), None))
+        );
+    }
+
+    #[test]
     fn preserves_plugin_window_while_its_native_terminal_remains_live() {
         let windows = Windows::default();
         let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);

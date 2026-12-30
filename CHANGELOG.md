@@ -12,6 +12,7 @@
 ### Teams and windows
 
 - Make suggested commands from the CLI usable in PowerShell on Windows.
+- **Keep Claude seats after temporary-file cleanup.** The Worker keeps window identities in its data directory.
 - **Create and find named Teams.** Seat Members from the CLI or Herdr Picker, even when opening the Picker from a shell. Use a window ID or an unambiguous label, and omit selectors when the CLI can infer them. Team lists show authorized active Teams across Nodes. Team status prioritizes seats, open Tasks, and unresolved delivery.
 - **Recover verified seats and choose where Members move.** Seats can follow Claude Code `/clear`, a verified resume after the old window closes, reopening the same conversation in its own terminal, or a Herdr restart. Use an unambiguous window name on the original Node or a full window ID for an explicit move. Look up an uncertain move by its original Command ID. See [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Keep Herdr window discovery responsive.** The CLI can wait for the first observation during Worker startup. Picker explains its initial load and preserves focus. During a quiet snapshot timeout, Herdr can retain verified existing Claude seats and live managed Codex windows. Dedicated Codex probes rotate after the shared deadline so later windows get a turn.

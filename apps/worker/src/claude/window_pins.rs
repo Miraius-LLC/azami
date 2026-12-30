@@ -70,6 +70,7 @@ impl WindowPins {
 
     pub(super) fn prepare(&self) -> io::Result<Vec<Pin>> {
         let uid = Self::uid()?;
+        fs::create_dir_all(self.0.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         ensure_private_directory(&self.0, uid)?;
         let mut pins = Vec::new();
         for entry in fs::read_dir(&self.0)? {
@@ -80,7 +81,20 @@ impl WindowPins {
             if self.path(&pin.terminal) != path {
                 continue;
             }
-            if !pin.leader.ended() {
+            #[cfg(target_os = "linux")]
+            let old_boot = match pin
+                .terminal
+                .strip_prefix("tty:")
+                .and_then(|terminal| terminal.split_once(':'))
+            {
+                Some((boot, _)) => {
+                    super::terminal::linux_boot_id().ok_or(io::ErrorKind::InvalidData)? != boot
+                }
+                None => false,
+            };
+            #[cfg(not(target_os = "linux"))]
+            let old_boot = false;
+            if !old_boot && !pin.leader.ended() {
                 pins.push(pin);
             } else {
                 match fs::remove_file(path) {
@@ -145,5 +159,90 @@ impl WindowPins {
             pending.persist_noclobber(path)?;
         }
         File::open(&self.0)?.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live_leader() -> Leader {
+        let pid = std::process::id();
+        Leader(
+            pid,
+            process_stamp(pid, WindowPins::uid().unwrap()).unwrap().0,
+        )
+    }
+
+    #[test]
+    fn reads_a_pin_copied_unchanged_to_the_data_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let old = WindowPins(root.path().join("runtime"));
+        let saved = WindowPins(root.path().join("data/claude-windows"));
+        let leader = live_leader();
+        let process = (leader.0, leader.1);
+        let alias = Alias {
+            target: "adapter-pane".into(),
+            window: "adapter-window".into(),
+            binding: "adapter-session".into(),
+            process,
+            verified_conversation: Some("conversation".into()),
+        };
+        old.prepare().unwrap();
+        old.save("tty:native", leader, process, None).unwrap();
+        old.save("tty:adapter", leader, process, Some(&alias))
+            .unwrap();
+        fs::create_dir_all(saved.0.parent().unwrap()).unwrap();
+        ensure_private_directory(&saved.0, WindowPins::uid().unwrap()).unwrap();
+        assert_eq!(
+            fs::metadata(&saved.0).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        for (terminal, alias) in [("tty:native", None), ("tty:adapter", Some(alias))] {
+            let source = old.path(terminal);
+            let destination = saved.0.join(source.file_name().unwrap());
+            fs::copy(&source, &destination).unwrap();
+            assert_eq!(fs::read(source).unwrap(), fs::read(&destination).unwrap());
+            assert_eq!(
+                fs::metadata(destination).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                saved.load(terminal, leader).unwrap(),
+                Some((process, alias))
+            );
+        }
+        assert_eq!(saved.prepare().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn removes_a_pin_for_a_reused_leader_pid() {
+        let root = tempfile::tempdir().unwrap();
+        let pins = WindowPins(root.path().join("data"));
+        let current = live_leader();
+        let previous = Leader(current.0, current.1.checked_add(1).unwrap());
+        pins.prepare().unwrap();
+        pins.save("tty:reused", previous, (previous.0, previous.1), None)
+            .unwrap();
+        assert!(pins.prepare().unwrap().is_empty());
+        assert!(!pins.path("tty:reused").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pin_from_a_previous_boot_cannot_claim_the_same_linux_process_stamp() {
+        let root = tempfile::tempdir().unwrap();
+        let pins = WindowPins(root.path().join("pins"));
+        let leader = live_leader();
+        let terminal = format!(
+            "tty:00000000-0000-0000-0000-000000000000:1:{:x}:{:x}",
+            leader.0, leader.1
+        );
+        pins.prepare().unwrap();
+        pins.save(&terminal, leader, (leader.0, leader.1), None)
+            .unwrap();
+        assert!(pins.prepare().unwrap().is_empty());
     }
 }
