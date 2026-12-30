@@ -889,7 +889,7 @@ const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {
     None
 };
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn input_failure(error: io::Error, next: Option<String>) -> Failure {
     let closed = error.kind() == io::ErrorKind::UnexpectedEof;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -958,13 +958,25 @@ fn name_machine(
             |name| format!("[{name}]"),
         );
         eprintln!("{} {hint}", setup_message(language, "name-prompt"));
-        let read = io::stdin()
-            .read_line(&mut input)
-            .map_err(|error| input_failure(error, Some(resume.to_owned())))?;
-        if read == 0 {
-            return Err(Failure::SetupInputClosed {
-                next: Some(resume.to_owned()),
-            });
+        #[cfg(windows)]
+        {
+            let Some(name) = windows_setup_line(io::stdin().lock(), resume)? else {
+                return Err(Failure::SetupInputClosed {
+                    next: Some(resume.to_owned()),
+                });
+            };
+            input = name;
+        }
+        #[cfg(not(windows))]
+        {
+            let read = io::stdin()
+                .read_line(&mut input)
+                .map_err(|error| input_failure(error, Some(resume.to_owned())))?;
+            if read == 0 {
+                return Err(Failure::SetupInputClosed {
+                    next: Some(resume.to_owned()),
+                });
+            }
         }
     }
     let input = input.trim_end_matches(['\r', '\n']);
@@ -994,6 +1006,97 @@ fn name_machine(
         }
     })?;
     Ok((Some(name.into()), managed))
+}
+
+#[cfg(any(windows, test))]
+fn windows_setup_line(
+    mut input: impl io::BufRead,
+    resume: &str,
+) -> Result<Option<String>, Failure> {
+    let closed = || Failure::SetupInputClosed {
+        next: Some(resume.to_owned()),
+    };
+    let mut line = String::new();
+    match input.read_line(&mut line) {
+        Ok(_) if !line.ends_with('\n') || line.trim() == "\u{1a}" => Err(closed()),
+        Ok(_) if matches!(line.trim(), "\u{3}" | "\u{1b}") => Ok(None),
+        Ok(_) => Ok(Some(line)),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Err(closed()),
+        Err(error) => Err(Failure::OutputFailed(error)),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_setup_choice(
+    input: &mut impl io::BufRead,
+    output: &mut impl Write,
+    label: &str,
+    default: bool,
+    resume: &str,
+) -> Result<Option<bool>, Failure> {
+    let choices = if default { "[Y/n/q]" } else { "[y/N/q]" };
+    loop {
+        write!(output, "{label} {choices} ")
+            .and_then(|()| output.flush())
+            .map_err(Failure::OutputFailed)?;
+        match windows_setup_line(&mut *input, resume)?
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("") => return Ok(Some(default)),
+            Some("y" | "Y") => return Ok(Some(true)),
+            Some("n" | "N") => return Ok(Some(false)),
+            Some("q" | "Q") | None => return Ok(None),
+            Some(_) => {}
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn select_windows(
+    steps: &[Step],
+    mut input: impl io::BufRead,
+    mut output: impl Write,
+    language: Language,
+    resume: &str,
+) -> Result<Option<Vec<bool>>, Failure> {
+    writeln!(output, "{}", setup_message(language, "choose")).map_err(Failure::OutputFailed)?;
+    let mut selected = Vec::with_capacity(steps.len());
+    for step in steps {
+        let label = step.review_label(language);
+        if !step.available() {
+            let reason = step.reason(language).unwrap_or_default();
+            writeln!(output, "  [-] {label}: {reason}").map_err(Failure::OutputFailed)?;
+            selected.push(false);
+            continue;
+        }
+        let Some(include) = windows_setup_choice(
+            &mut input,
+            &mut output,
+            &label,
+            step.initially_selected(),
+            resume,
+        )?
+        else {
+            return Ok(None);
+        };
+        selected.push(include);
+    }
+    let title = setup_message(language, "review-title");
+    writeln!(output, "\n{title}").map_err(Failure::OutputFailed)?;
+    if !selected.contains(&true) {
+        writeln!(output, "  {}", setup_message(language, "review-none"))
+            .map_err(Failure::OutputFailed)?;
+    }
+    for (step, &include) in steps.iter().zip(&selected) {
+        if include {
+            writeln!(output, "  {}", step.review_label(language)).map_err(Failure::OutputFailed)?;
+        }
+    }
+    let confirm = setup_message(language, "review-install");
+    let apply = windows_setup_choice(&mut input, &mut output, &confirm, false, resume)?;
+    Ok((apply == Some(true)).then_some(selected))
 }
 
 pub(super) async fn run(
@@ -1149,7 +1252,22 @@ pub(super) async fn run(
             *selected_language = language;
             selected
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        {
+            show_detection(&report, language);
+            let Some(selected) = select_windows(
+                &report.steps,
+                io::stdin().lock(),
+                io::stderr().lock(),
+                language,
+                &resume,
+            )?
+            else {
+                return Ok(());
+            };
+            selected
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         return Err(terminal_required);
     };
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -1489,6 +1607,69 @@ mod tests {
             assert!(String::from_utf8(text).unwrap().contains(&format!(
                 "loaded={loaded}, state={state}, readiness=unknown"
             )));
+        }
+    }
+}
+
+#[cfg(test)]
+mod windows_setup_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    const RESUME: &str = "azami --lang ja setup --agent claude";
+
+    #[test]
+    fn windows_setup_selects_available_steps_and_confirms_the_review() {
+        let mut hook = Step::new(Component::Hooks(Agent::Claude));
+        hook.fail(Operation::Detect, Failure::HookInstallUnsupported);
+        let steps = [Step::new(Component::Skills(Agent::Claude)), hook];
+        let mut output = Vec::new();
+        let run = |input, output| {
+            select_windows(
+                &steps,
+                Cursor::new(input),
+                output,
+                Language::Japanese,
+                RESUME,
+            )
+        };
+        assert_eq!(
+            run(b"\r\ny\r\n".as_slice(), &mut output).unwrap(),
+            Some(vec![true, false])
+        );
+        assert_eq!(
+            run(b"n\r\ny\r\n".as_slice(), &mut Vec::new()).unwrap(),
+            Some(vec![false, false])
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains(&setup_message(Language::Japanese, "review-title")));
+        assert!(output.contains("(claude)"));
+    }
+
+    #[test]
+    fn windows_setup_stops_on_eof_or_cancel_without_selecting_a_plan() {
+        let steps = [Step::new(Component::Skills(Agent::Codex))];
+        for input in [b"".as_slice(), b"y\r\n", b"y\r\ny", b"\x1a\r\n"] {
+            let failure = select_windows(
+                &steps,
+                Cursor::new(input),
+                io::sink(),
+                Language::Japanese,
+                RESUME,
+            );
+            assert!(
+                matches!(failure, Err(Failure::SetupInputClosed { next: Some(next) }) if next == RESUME)
+            );
+        }
+        for input in [b"q\r\n".as_slice(), b"y\r\n\x03\r\n", b"y\r\n\r\n"] {
+            let cancelled = select_windows(
+                &steps,
+                Cursor::new(input),
+                io::sink(),
+                Language::English,
+                RESUME,
+            );
+            assert!(cancelled.unwrap().is_none());
         }
     }
 }

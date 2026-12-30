@@ -137,3 +137,29 @@ mod tests {
         assert!(skill.policy.contains("allow_implicit_invocation: false"));
     }
 }
+
+#[cfg(all(windows, test))]
+#[tokio::test]
+async fn windows_setup_keeps_herdr_registration_explicit() {
+    use azami_plugin::setup::{Action, Applied, Selection};
+
+    for enabled in [None, Some(false), Some(true)] {
+        assert!(
+            HerdrPlugin
+                .setup(Selection::Automatic { enabled })
+                .await
+                .is_none()
+        );
+    }
+
+    let offer = HerdrPlugin.setup(Selection::Explicit).await.unwrap();
+    assert!(offer.selected);
+    assert!(matches!(
+        offer
+            .registration
+            .apply(Action::Enable, true)
+            .await
+            .unwrap(),
+        Applied::Managed
+    ));
+}
