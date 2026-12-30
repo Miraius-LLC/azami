@@ -57,11 +57,9 @@ macro_rules! bind_waiting {
             .bind(None::<&str>)
             .bind(0_i64)
             .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).unwrap())
-            .bind(reason::code(CODEX_THREAD_MISSING))
-            .bind(reason::code(crate::ledger::input_expiry::REASON))
-            .bind(reason::code(
-                azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
-            ))
+            .bind(reason::CODEX_THREAD_MISSING)
+            .bind(reason::INPUT_UNCONFIRMED)
+            .bind(reason::AGENT_UNAVAILABLE)
     };
 }
 
@@ -411,7 +409,7 @@ async fn seed_claim_notices(storage: &Storage) {
         "UPDATE azami_direct_deliveries SET reason = $1
          WHERE delivery_id = 'delivery:waiting-fixture-5'"
     )
-    .bind(CODEX_THREAD_MISSING)
+    .bind(reason::CODEX_THREAD_MISSING)
     .execute(conn))
     .unwrap();
     execute!(&mut tx, |conn| sqlx::query(
@@ -852,20 +850,20 @@ fn team_start_loops(plan: &Value) -> Option<u64> {
 }
 
 #[tokio::test]
-async fn sqlite_window_failure_persists_a_code_and_preserves_its_notice() {
+async fn sqlite_window_failure_keeps_its_stored_marker_and_ignores_notice_copy() {
     let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
-    window_failure_persists_a_code(database.url()).await;
+    window_failure_keeps_its_stored_marker(database.url()).await;
     database.close().unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
-async fn postgres_window_failure_persists_a_code_and_preserves_its_notice() {
+async fn postgres_window_failure_keeps_its_stored_marker_and_ignores_notice_copy() {
     let database = crate::PostgresDatabase::create().await.unwrap();
-    window_failure_persists_a_code(database.url()).await;
+    window_failure_keeps_its_stored_marker(database.url()).await;
 }
 
-async fn window_failure_persists_a_code(url: &str) {
+async fn window_failure_keeps_its_stored_marker(url: &str) {
     let storage = Storage::connect(url).await.unwrap();
     let mut tx = waiting_fixture(&storage, 8, 3).await;
     let delivery = "delivery:waiting-fixture-1";
@@ -902,19 +900,22 @@ async fn window_failure_persists_a_code(url: &str) {
         .fetch_one(conn)
     })
     .unwrap();
-    assert_eq!(reason, "direct_window_missing");
+    assert_eq!(
+        reason,
+        "The recipient's seated window is no longer available."
+    );
     assert!(notice.ends_with(DIRECT_WINDOW_MISSING));
     execute!(&mut tx, |conn| {
-        sqlx::query("UPDATE azami_direct_deliveries SET reason = $2 WHERE delivery_id = $1")
-            .bind(delivery)
-            .bind(DIRECT_WINDOW_MISSING)
+        sqlx::query("UPDATE azami_direct_deliveries SET notice_body = $2 WHERE delivery_id = $1")
+            .bind(format!("non-delivery:{delivery}"))
+            .bind("Reworded notice for display")
             .execute(conn)
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
     assert!(
         fail().await.unwrap().is_none(),
-        "a historical reason already records the same failure"
+        "different display copy must not repeat the failure"
     );
     crate::test_fixtures::close_pool(&storage).await;
 }

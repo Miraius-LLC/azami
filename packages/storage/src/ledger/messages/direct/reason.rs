@@ -1,68 +1,100 @@
-//! Stable codes for direct delivery decisions, with compatibility for older rows.
+//! Stable reason markers already stored by released Ledger writers.
 
-use std::fmt::Write as _;
+use azami_formation::message::{CODEX_ENDPOINT_CONFIRMATION_EXPIRED, DIRECT_AGENT_UNAVAILABLE};
 
-use super::{
-    CODEX_THREAD_MISSING, CODEX_WORKER_DISCONNECTED, DIRECT_WINDOW_MISSING, MOVED_SEAT_REASON,
-};
-use azami_formation::{
-    PlainClaudeSession,
-    message::{CODEX_ENDPOINT_CONFIRMATION_EXPIRED, DIRECT_AGENT_UNAVAILABLE},
-};
+pub(in crate::ledger) const WINDOW_MISSING: &str =
+    "The recipient's seated window is no longer available.";
+pub(in crate::ledger) const AGENT_UNAVAILABLE: &str =
+    "The Worker could not identify the agent in the recipient's window.";
+pub(in crate::ledger) const CODEX_THREAD_MISSING: &str =
+    "The recipient's Codex conversation could not be verified.";
+pub(in crate::ledger) const SEAT_MOVED: &str =
+    "The recipient's seat changed before delivery was confirmed.";
+pub(in crate::ledger) const INPUT_UNCONFIRMED: &str =
+    "Could not confirm input in the original conversation.";
+pub(super) const CLAUDE_ADVANCED: &str =
+    "Claude changed conversation in the same process before input.";
+pub(in crate::ledger) const CODEX_ENDPOINT_EXPIRED: &str =
+    "Could not confirm input before the Codex endpoint wait expired.";
+pub(super) const WORKER_DISCONNECTED: &str = "The Worker disconnected before confirming input.";
 
-const REASONS: &[(&str, &str)] = &[
-    ("direct_window_missing", DIRECT_WINDOW_MISSING),
-    ("direct_agent_unavailable", DIRECT_AGENT_UNAVAILABLE),
-    ("codex_thread_missing", CODEX_THREAD_MISSING),
-    ("direct_seat_moved", MOVED_SEAT_REASON),
+const PRESENTATION: &[(&str, &str)] = &[
+    (WINDOW_MISSING, super::DIRECT_WINDOW_MISSING),
+    (AGENT_UNAVAILABLE, DIRECT_AGENT_UNAVAILABLE),
     (
-        "direct_input_unconfirmed",
-        crate::ledger::input_expiry::REASON,
+        CODEX_THREAD_MISSING,
+        "The recipient's Codex conversation could not be verified.",
     ),
     (
-        "claude_advanced_before_input",
-        PlainClaudeSession::ADVANCED_BEFORE_INPUT,
+        SEAT_MOVED,
+        "The recipient's seat changed before delivery was confirmed.",
     ),
     (
-        "codex_endpoint_confirmation_expired",
-        CODEX_ENDPOINT_CONFIRMATION_EXPIRED,
+        INPUT_UNCONFIRMED,
+        "Could not confirm input in the original conversation.",
     ),
-    ("direct_worker_disconnected", CODEX_WORKER_DISCONNECTED),
+    (
+        CLAUDE_ADVANCED,
+        "Claude changed conversation in the same process before input.",
+    ),
+    (CODEX_ENDPOINT_EXPIRED, CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
+    (
+        WORKER_DISCONNECTED,
+        "The Worker disconnected before confirming input.",
+    ),
 ];
 
-pub(in crate::ledger) fn code(reason: &str) -> &str {
-    REASONS
-        .iter()
-        .find_map(|(code, text)| (*text == reason).then_some(*code))
-        .unwrap_or(reason)
-}
-
-pub(in crate::ledger::messages) fn text(reason: &str) -> &str {
-    REASONS
-        .iter()
-        .find_map(|(code, text)| (*code == reason).then_some(*text))
-        .unwrap_or(reason)
-}
-
-pub(in crate::ledger::messages) fn display(reason: String) -> String {
-    REASONS
-        .iter()
-        .find_map(|(code, text)| (*code == reason).then_some(*text))
-        .map_or(reason, str::to_owned)
-}
-
-/// Match codes and preexisting English rows without rewriting the Ledger.
-/// The expression is assembled only from static column names and catalog entries.
-pub(super) fn sql(column: &'static str) -> String {
-    let mut expression = format!("CASE {column}");
-    for (code, text) in REASONS {
-        write!(
-            expression,
-            " WHEN '{}' THEN '{code}'",
-            text.replace('\'', "''")
-        )
-        .expect("formatting a String cannot fail");
+pub(super) fn from_worker(reason: &str) -> &str {
+    match reason {
+        DIRECT_AGENT_UNAVAILABLE => AGENT_UNAVAILABLE,
+        CODEX_ENDPOINT_CONFIRMATION_EXPIRED => CODEX_ENDPOINT_EXPIRED,
+        _ => reason,
     }
-    write!(expression, " ELSE {column} END").expect("formatting a String cannot fail");
-    expression
+}
+
+pub(in crate::ledger::messages) fn display(marker: &str) -> &str {
+    PRESENTATION
+        .iter()
+        .find_map(|(stored, text)| (*stored == marker).then_some(*text))
+        .unwrap_or(marker)
+}
+
+pub(in crate::ledger::messages) fn display_owned(marker: String) -> String {
+    let text = display(&marker);
+    if text == marker {
+        marker
+    } else {
+        text.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_delivery_markers_keep_the_existing_ledger_values() {
+        assert_eq!(
+            [
+                WINDOW_MISSING,
+                AGENT_UNAVAILABLE,
+                CODEX_THREAD_MISSING,
+                SEAT_MOVED,
+                INPUT_UNCONFIRMED,
+                CLAUDE_ADVANCED,
+                CODEX_ENDPOINT_EXPIRED,
+                WORKER_DISCONNECTED,
+            ],
+            [
+                "The recipient's seated window is no longer available.",
+                "The Worker could not identify the agent in the recipient's window.",
+                "The recipient's Codex conversation could not be verified.",
+                "The recipient's seat changed before delivery was confirmed.",
+                "Could not confirm input in the original conversation.",
+                "Claude changed conversation in the same process before input.",
+                "Could not confirm input before the Codex endpoint wait expired.",
+                "The Worker disconnected before confirming input.",
+            ]
+        );
+    }
 }

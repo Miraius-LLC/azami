@@ -1,6 +1,7 @@
 //! Fault injection for disposable storage fixtures.
 
 /// Count read transactions begun by this isolated Storage instance.
+#[cfg(feature = "test-fixtures")]
 pub fn ledger_read_count(storage: &Storage) -> u64 {
     storage
         .ledger_reads

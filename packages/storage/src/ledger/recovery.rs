@@ -185,7 +185,6 @@ pub(super) async fn window_has_earlier_delivery(
         LedgerConnection::Sqlite(_) => SQLITE_DATABASE_TIME,
         LedgerConnection::Postgres(_) => POSTGRES_DATABASE_TIME,
     };
-    let reason = azami_formation::message::DIRECT_AGENT_UNAVAILABLE;
     let hold = i64::from(messages::AGENT_UNAVAILABLE_RETRY_MS);
     let sql = format!("SELECT gate.active, EXISTS (
           SELECT 1 FROM azami_delivery_seats AS seat
@@ -195,7 +194,7 @@ pub(super) async fn window_has_earlier_delivery(
             AND ((seat.window_id IS NOT NULL AND seat.window_id = $3)
               OR ((seat.window_id IS NULL OR $3 IS NULL) AND seat.pane_id = $4 AND seat.session_id = $5))
             AND d.kind = 'message' AND d.state = 'waiting' AND d.offer_route = 'direct'
-            AND d.input_unknown = 2 AND d.started_ms IS NULL AND d.reason IN ($11, $12)
+            AND d.input_unknown = 2 AND d.started_ms IS NULL AND d.reason = $11
             AND m.body_swept = 0 AND m.expires_ms > ({clock})
             AND d.outcome_ms + {hold} > ({clock})
         ) AS held_message, peers.team_id
@@ -231,8 +230,7 @@ pub(super) async fn window_has_earlier_delivery(
                 .bind(SCHEMA_VERSION)
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
-                .bind(messages::direct::reason::code(reason))
-                .bind(reason)
+                .bind(messages::direct::reason::AGENT_UNAVAILABLE)
                 .fetch_all(c)
                 .await
         }
@@ -248,8 +246,7 @@ pub(super) async fn window_has_earlier_delivery(
                 .bind(SCHEMA_VERSION)
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
-                .bind(messages::direct::reason::code(reason))
-                .bind(reason)
+                .bind(messages::direct::reason::AGENT_UNAVAILABLE)
                 .fetch_all(c)
                 .await
         }

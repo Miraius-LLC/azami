@@ -3,7 +3,7 @@
 use super::*;
 use azami_formation::message::MessageEndpoint;
 
-pub(super) const REASON: &str = "Could not confirm input in the original conversation.";
+pub(super) const REASON: &str = messages::direct::reason::INPUT_UNCONFIRMED;
 
 fn event_id(delivery: &DeliveryId) -> String {
     format!("expired-input-unknown:{}", delivery.0)

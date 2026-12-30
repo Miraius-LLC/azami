@@ -52,15 +52,16 @@ pub(super) const CODEX_PICKUP_UNCONFIRMED: &str =
 impl DeliveryIssue {
     /// Interprets reasons persisted or returned by older senders.
     pub fn from_legacy_reason(reason: &str) -> Option<Self> {
+        use messages::direct::reason as stored;
         Some(match reason {
-            "The recipient's seated window is no longer available."
-            | "The recipient's seat changed before delivery was confirmed."
+            stored::WINDOW_MISSING
+            | stored::SEAT_MOVED
             | "The recipient's window changed before input."
             | "The Worker could not identify the recipient's current window."
             | "The previous delivery route found a different conversation."
             | "The previous delivery route could not verify the recipient's conversation."
             | "The previous delivery route could no longer verify the recipient's seat."
-            | "The recipient's Codex conversation could not be verified." => Self::Window,
+            | stored::CODEX_THREAD_MISSING => Self::Window,
             "Codex is still working in the recipient's thread. The Worker will check again."
             | "Codex was idle and the Worker will check again before resending."
             | "Codex could not confirm delivery. The Worker will check after reconnecting."
@@ -76,8 +77,8 @@ impl DeliveryIssue {
             "The previous delivery route could not accept the Message size." => Self::TooLarge,
             "Could not confirm delivery. The body may already be in the recipient's window."
             | "Codex did not confirm input."
-            | "Could not confirm input in the original conversation."
-            | azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED
+            | stored::INPUT_UNCONFIRMED
+            | stored::CODEX_ENDPOINT_EXPIRED
             | "The agent's native route did not confirm input."
             | "expired"
             | "unconfirmed" => Self::Unconfirmed,
