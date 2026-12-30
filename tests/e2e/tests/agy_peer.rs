@@ -154,3 +154,85 @@ async fn the_offline_window_exposes_its_own_pid_before_cli_use() -> azami_e2e::R
     assert!(output.status.success(), "{output:?}");
     Ok(())
 }
+
+#[path = "../../support/pty.rs"]
+mod pty;
+
+#[tokio::test]
+async fn a_pty_paste_and_concurrent_startup_input_stay_separate() -> azami_e2e::Result<()> {
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::{UnixListener, UnixStream},
+        process::Command,
+        time::{Duration, timeout},
+    };
+
+    async fn next(server: &UnixListener) -> azami_e2e::Result<(UnixStream, Value)> {
+        let (stream, _) = server.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await?;
+        Ok((stream.into_inner(), serde_json::from_str(&line)?))
+    }
+
+    let directory = tempfile::tempdir()?;
+    let executable = directory.path().join("agy");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_azami-e2e-peer"), &executable)?;
+    let endpoint = directory.path().join("shared.sock");
+    let server = UnixListener::bind(&endpoint)?;
+    let command = || {
+        let mut child = Command::new(&executable);
+        child
+            .args(["--server", "--resume", "conversation"])
+            .env_clear()
+            .env("AZAMI_E2E_AGY_SERVER", &endpoint)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        child
+    };
+    let (mut master, slave) = pty::open_pty()?;
+    let mut sender = command().stdin(slave).spawn()?;
+    let mut stdout = BufReader::new(sender.stdout.take().expect("sender stdout"));
+    let body = format!("{}TAIL", "x".repeat(1020));
+    timeout(Duration::from_secs(4), async {
+        let (mut connection, status) = next(&server).await?;
+        assert_eq!(
+            status,
+            json!({"action":"status","conversation":"conversation"})
+        );
+        connection
+            .write_all(b"{\"confirmation_pending\":false}\n")
+            .await?;
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).await?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&ready)?["confirmation_pending"],
+            false
+        );
+        write!(master, "\x1b[200~{}", &body[..512])?;
+
+        let control = command().args(["-i", "separate control"]).spawn()?;
+        let (mut connection, input) = next(&server).await?;
+        assert_eq!(
+            input,
+            json!({"action":"input","conversation":"conversation","body":"separate control"})
+        );
+        connection.write_all(b"{\"accepted\":true}\n").await?;
+        assert!(control.wait_with_output().await?.status.success());
+
+        write!(master, "{}\x1b[201~\r", &body[512..])?;
+        let (mut connection, input) = next(&server).await?;
+        assert_eq!(
+            input,
+            json!({"action":"paste","conversation":"conversation","body":body})
+        );
+        connection.write_all(b"{\"accepted\":true}\n").await?;
+        let output = sender.wait_with_output().await?;
+        assert!(output.status.success(), "{output:?}");
+        assert!(futures_util::FutureExt::now_or_never(server.accept()).is_none());
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
+    Ok(())
+}

@@ -66,7 +66,18 @@ struct Conversation {
     observers: Vec<PathBuf>,
     turns: usize,
     input_gate: Option<InputGate>,
+    approval_queue: Option<Vec<String>>,
     pending: VecDeque<String>,
+}
+
+impl Conversation {
+    fn status(&self, id: &str) -> Value {
+        json!({
+            "conversation_id": id,
+            "confirmation_pending": self.approval_queue.is_some(),
+            "queued_inputs": self.approval_queue.as_ref().map_or(0, Vec::len)
+        })
+    }
 }
 
 struct InputGate {
@@ -152,9 +163,26 @@ impl Sessions {
                     .push_back(body);
                 Ok(json!({"accepted":true}))
             }
-            "input" => {
+            // Only pending approval was measured for startup input. There is
+            // deliberately no operation to answer or clear the approval.
+            "approval-pending" => {
+                let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
+                state.approval_queue.get_or_insert_with(Vec::new);
+                Ok(state.status(conversation()?))
+            }
+            "status" => Ok(self.conversations.get(conversation()?).ok_or_else(invalid)?.status(conversation()?)),
+            "input" | "paste" => {
                 let session = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
                 let body = text(request, "body")?;
+                if let Some(queue) = session.approval_queue.as_mut() {
+                    if request["action"] == "paste" {
+                        return Err(io::Error::other("paste is unsupported while approval is pending"));
+                    }
+                    queue.push(body.to_owned());
+                    let mut receipt = session.status(conversation()?);
+                    receipt["accepted"] = json!(true);
+                    return Ok(receipt);
+                }
                 if let Some(gate) = session.input_gate.as_mut()
                     && body.lines().any(|line| line.starts_with(&gate.prefix))
                 {
@@ -178,6 +206,9 @@ impl Sessions {
 
     async fn start_pending(&mut self, root: &Path) -> io::Result<()> {
         for (id, session) in &mut self.conversations {
+            if session.approval_queue.is_some() {
+                continue;
+            }
             while let Some(body) = session.pending.pop_front() {
                 session.turns += 1;
                 let end = body.floor_char_boundary(RECORDED_BYTES.min(body.len()));
@@ -187,6 +218,9 @@ impl Sessions {
                     .join(id)
                     .join(".system_generated/logs");
                 fs::create_dir_all(&directory)?;
+                // This separate synthetic model sink can verify the tail even when
+                // the provider's public transcript ends before it.
+                append(&directory.join("fixture-model-input.jsonl"), &json!(body))?;
                 append(
                     &directory.join("transcript.jsonl"),
                     &json!({
@@ -310,9 +344,9 @@ mod tests {
             open(&second, &attached, true).await?;
             send(&first, "old conversation only").await?;
             send(&ordinary, "recorded without live display").await?;
-            for size in [16_384, 65_536] {
+            for size in [1024, 16_384, 65_536] {
                 let body = format!("{}END", "x".repeat(size - 3));
-                send(&ordinary, &body).await?;
+                command(json!({"action":"paste","conversation":ordinary,"body":body})).await?;
             }
             barrier().await?;
             assert_eq!(rows(&first).matches("old conversation only").count(), 1);
@@ -324,12 +358,20 @@ mod tests {
                 .lines()
                 .map(serde_json::from_str)
                 .collect::<std::result::Result<_, _>>()?;
-            assert_eq!(events.len(), 3);
+            assert_eq!(events.len(), 4);
+            let delivered = fs::read_to_string(root.path().join("brain").join(&ordinary).join(
+                ".system_generated/logs/fixture-model-input.jsonl",
+            ))?;
+            let observed: Vec<String> = delivered.lines().map(serde_json::from_str).collect::<Result<_, _>>()?;
+            assert_eq!(observed.len(), 4);
+            assert!(observed[2].ends_with("END"));
+            assert!(observed[3].ends_with("END"));
             assert_eq!(
                 events[0]["content"],
                 "<USER_REQUEST>\nrecorded without live display\n</USER_REQUEST>"
             );
-            for row in &events[1..] {
+            assert_eq!(events[1]["content"], format!("<USER_REQUEST>\n{}END\n</USER_REQUEST>", "x".repeat(1021)));
+            for row in &events[2..] {
                 assert_eq!(row["type"], "USER_INPUT");
                 assert_eq!(
                     row["content"],
@@ -341,4 +383,32 @@ mod tests {
         .await??;
         Ok(())
     }
+    #[tokio::test]
+    async fn pending_approval_holds_startup_input_without_answering() -> crate::Result<()> {
+        let root = tempfile::tempdir()?;
+        let session = uuid::Uuid::new_v4().to_string();
+        let _server = Server::start(root.path())?;
+        let socket = root.path().join(SOCKET);
+        let command = async |action, body| {
+            request(&socket, json!({
+                "action":action,"conversation":session,"window":root.path(),"body":body
+            })).await
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            command("open", "").await?;
+            let status = command("approval-pending", "").await?;
+            assert_eq!(status["confirmation_pending"], true);
+            assert_eq!(status["queued_inputs"], 0);
+            let accepted = command("input", "one input waiting for approval").await?;
+            assert_eq!(accepted["accepted"], true);
+            assert_eq!(accepted["confirmation_pending"], true);
+            assert_eq!(accepted["queued_inputs"], 1);
+            assert!(command("paste", "must not confirm the modal").await.is_err());
+            assert_eq!(command("status", "").await?["queued_inputs"], 1);
+            assert!(!root.path().join("brain").exists());
+            Ok::<_, io::Error>(())
+        }).await??;
+        Ok(())
+    }
+
 }

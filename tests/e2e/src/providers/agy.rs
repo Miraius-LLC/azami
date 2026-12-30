@@ -156,17 +156,69 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
     let socket = crate::peer::variable(SERVER_ENV)?;
     match arguments.as_slice() {
         ["--server", "--resume", session, "-i", body] => {
-            shared::request(
+            let status = shared::request(
                 &socket,
                 json!({"action":"input","conversation":session,"body":body}),
             )
             .await?;
+            if status["confirmation_pending"] == true {
+                println!("{status}");
+            }
             Ok(())
+        }
+        ["--server", "--resume", session] if std::env::var_os("AZAMI_E2E_CONTROL").is_none() => {
+            paste(&socket, session).await
         }
         ["--server", "--resume", session] => receive(&socket, session, true).await,
         ["--resume", session] => receive(&socket, session, false).await,
         _ => Err(crate::peer::invalid()),
     }
+}
+
+async fn paste(socket: &std::path::Path, session: &str) -> io::Result<()> {
+    use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+
+    let status =
+        shared::request(socket, json!({"action":"status","conversation":session})).await?;
+    if status["confirmation_pending"] == true {
+        return Err(io::Error::other("paste is unsupported while approval is pending"));
+    }
+    let stdin = io::stdin();
+    let original = tcgetattr(&stdin)?;
+    let mut raw = original.clone();
+    raw.make_raw();
+    tcsetattr(&stdin, OptionalActions::Now, &raw)?;
+    let input = emit(&mut io::stdout().lock(), status).and_then(|()| read_paste(stdin.lock()));
+    tcsetattr(&stdin, OptionalActions::Now, &original)?;
+    let body = input?;
+    shared::request(socket, json!({"action":"paste","conversation":session,"body":body})).await?;
+    Ok(())
+}
+
+fn read_paste(mut input: impl io::BufRead) -> io::Result<String> {
+    const OPEN: &[u8; 6] = b"\x1b[200~";
+    const CLOSE: &[u8] = b"\x1b[201~";
+    let mut opening = [0; OPEN.len()];
+    input.read_exact(&mut opening)?;
+    if opening != *OPEN {
+        return Err(crate::peer::invalid());
+    }
+    let mut body = Vec::new();
+    loop {
+        if input.read_until(b'~', &mut body)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if body.ends_with(CLOSE) {
+            body.truncate(body.len() - CLOSE.len());
+            break;
+        }
+    }
+    let mut submit = [0];
+    input.read_exact(&mut submit)?;
+    if !matches!(submit[0], b'\r' | b'\n') {
+        return Err(crate::peer::invalid());
+    }
+    String::from_utf8(body).map_err(io::Error::other)
 }
 
 async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io::Result<()> {
@@ -254,4 +306,16 @@ async fn release(
     super::write_turn_signal(stream.into_inner(), "released", &bodies).await?;
     // This branch owns only the one-shot input gate. The window stays open.
     std::future::pending().await
+}
+
+#[cfg(test)]
+#[test]
+fn bracketed_paste_is_only_submitted_on_enter() {
+    let paste = b"\x1b[200~a~b\nc\x1b[201~";
+    assert_eq!(
+        read_paste(&paste[..]).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    let submitted = [&paste[..], b"\r"].concat();
+    assert_eq!(read_paste(submitted.as_slice()).unwrap(), "a~b\nc");
 }
