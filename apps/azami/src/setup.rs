@@ -131,8 +131,8 @@ impl Component {
                 } else {
                     Outcome::Preserved
                 };
-                let next = if changed { "agy" } else { "azami config show" };
-                return Ok(Applied::from((outcome, Some(next.into()))));
+                let next = (!changed).then(|| "azami config show".into());
+                return Ok(Applied::from((outcome, next)));
             }
             Self::Plugin => unreachable!("plugin applies through its declaration"),
             Self::WorkerService => {
@@ -821,7 +821,11 @@ fn write_step(step: &Step, mut output: impl Write, language: Language) -> Result
         }
     }
     let guidance = match (step.component, step.outcome) {
-        (Component::Antigravity(_), Outcome::Ready) => Some("agy-reopen"),
+        (Component::Antigravity(AntigravitySetting::Title), Outcome::Ready)
+            if step.next_command.is_some() =>
+        {
+            Some("agy-reopen")
+        }
         (Component::Antigravity(AntigravitySetting::SharedServer), Outcome::Preserved) => {
             Some("agy-shared-preserved")
         }
@@ -1422,6 +1426,28 @@ pub(super) async fn run(
         {
             next_commands.push(command.clone());
         }
+    }
+    if next_commands.is_empty()
+        && report.steps.iter().any(|step| {
+            matches!(
+                (step.component, step.outcome),
+                (
+                    Component::Antigravity(AntigravitySetting::SharedServer),
+                    Outcome::Ready
+                )
+            )
+        })
+        && let Some(title) = report.steps.iter_mut().find(|step| {
+            matches!(
+                (step.component, step.outcome),
+                (
+                    Component::Antigravity(AntigravitySetting::Title),
+                    Outcome::Ready
+                )
+            )
+        })
+    {
+        title.next_command = Some("agy".into());
     }
     let failure = if next_commands.is_empty() {
         None

@@ -3145,3 +3145,46 @@ fn antigravity_setup_cancels_before_touching_provider_settings() {
     assert!(outcome.status.success(), "{outcome:?}");
     assert!(!root.path().join("home/.gemini").exists());
 }
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn antigravity_setup_reopens_only_after_both_settings_are_applied() {
+    for (skip_title, fail_install) in [(true, false), (false, true), (false, false)] {
+        let root = setup_root();
+        let (mut terminal, mut child) = spawn_setup(
+            env(root.path(), &["agy"]).args(["--lang", "en", "setup", "--agent", "agy"]),
+        );
+        terminal.wait_output(&mut child, "Esc Cancel");
+        if skip_title {
+            terminal.send(b"\x1b[B ");
+            terminal.wait_output(&mut child, "[ ] Add a silent Antigravity title");
+        }
+        review(&mut terminal, &mut child, "en");
+        let hooks = root.path().join("home/.gemini/config/hooks.json");
+        if fail_install {
+            fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+            fs::write(&hooks, r#"{"azami-delivery-receipt":{"Stop":[]}}"#).unwrap();
+        }
+        terminal.send(b"\r");
+        let output = terminal.finish(child);
+        assert_eq!(output.status.success(), !fail_install, "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let profile = root
+            .path()
+            .join("home/.gemini/antigravity-cli/settings.json");
+        let settings: Value = serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+        let ready = !skip_title && !fail_install;
+        assert_eq!(settings["sharedServer"], "auto-start");
+        assert_eq!(settings.get("title").is_some(), ready);
+        assert_eq!(
+            stdout.matches("Reopen Antigravity").count(),
+            usize::from(ready),
+            "{stdout}"
+        );
+        assert_eq!(
+            stdout.matches("Next command: agy").count(),
+            usize::from(ready),
+            "{stdout}"
+        );
+    }
+}
