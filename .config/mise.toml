@@ -1,5 +1,5 @@
 [tools]
-"github:nextest-rs/nextest" = { version = "0.9.154", version_prefix = "cargo-nextest-" }
+"github:nextest-rs/nextest" = { version = "0.9.155", version_prefix = "cargo-nextest-" }
 cargo-deny = "0.22.3"
 actionlint = "1"
 lefthook = "2.3"
