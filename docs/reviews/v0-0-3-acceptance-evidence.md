@@ -34,6 +34,22 @@ TLS evidence. Earlier subsets include
 Use `daa80da09:docs/reviews/v0-0-3-acceptance-evidence.md` for the earlier
 row-by-row inventory and its partial results.
 
+## Focused recovery checks
+
+- `5d3d207ae` and `15906e6f3` cover [window observation timeouts](../../openspec/changes/archive/2026-12-31-wait-for-confirmed-window-loss/tasks.md).
+  `quiet_snapshot_timeouts_keep_verified_conversations_on_the_same_subscription`
+  verifies that a partial inventory does not establish window loss.
+- `8b99ab719` checks first-input refusal on unverified windows in
+  `sqlite_unverified_window_does_not_reserve_first_input` and its PostgreSQL
+  counterpart. `d0f13628d` covers a late Codex reply in
+  `late_read_reply_does_not_cancel_codex_close_readiness`. The same-fixture
+  [resume timing comparison](../../openspec/changes/recheck-codex-when-a-thread-closes/tasks.md)
+  remains open.
+- `ce6230b71` covers
+  [coordinator moves across Nodes](../../openspec/changes/archive/2026-12-31-preserve-tasks-across-node-moves/tasks.md).
+  SQLite and PostgreSQL verify that the new Node finds the pending Task
+  and that the original Command ID still resolves the committed move.
+
 ## Remaining rows for v0.0.3
 
 Track exact-build acceptance in one checklist per outcome.

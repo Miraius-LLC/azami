@@ -17,17 +17,23 @@
 
 ### Teams and windows
 
+- **Recover verified seats.** Claude Code seats can survive temporary-file
+  cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
+  window ID for a move across Nodes. Pending Tasks whose input has not
+  started can follow the coordinator to the new Node. Use the original
+  Command ID to look up an uncertain move. See
+  [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+- Window-closure notices wait for a complete Herdr window list when a
+  check times out. A native closure can still be confirmed on the next
+  Worker heartbeat without delaying other Workers.
 - `team show` accepts an eight-digit Team reference in any letter case before you take a seat.
 - Team closure notices still reach the original conversation after a verified seat recovery or a pane number change.
-- The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
-- Window-loss notices wait for a successful Herdr window check when the previous check timed out.
 - Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
-- When a coordinator moves to another Node, pending Tasks whose input has not started can follow the seat.
 - Recover a Member at a new window address without moving its seat away from a live conversation.
 - Skip already seated windows when choosing the only available window for a Member addition.
-- Show retained Member observations as stale while the window cannot be checked.
-  Managed Codex windows can remain visible while awaiting a fresh conversation check.
-  The Picker distinguishes an unchecked conversation from a changed one.
+- Member status and the Picker distinguish a window that cannot be checked
+  from a confirmed conversation change. A managed Codex window can stay
+  visible while a fresh check is pending.
 - If a Windows owned Codex seat cannot be verified temporarily, commands
   that need that check report the gap and tell you to retry.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
@@ -37,22 +43,21 @@
 - From a registered Node, Team summaries and lists open faster before you take a seat, even for Teams with long histories.
 - The Herdr Picker identifies already seated windows and directs you to the Team coordinator’s window to add Members.
 - The Herdr Picker can show available windows when the Team lookup times out.
-- **Recover verified seats.** Claude Code seats can survive temporary-file
-  cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
-  window ID for an explicit move across Nodes and the original Command ID
-  to look up an uncertain move. See [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
 - Looking up a saved Member move also recovers the result when the move deferred a pending Task offer.
 - **Open Codex for seating on macOS and Linux.** Use
   `azami agent create codex` to open or resume a managed conversation.
   Explicit configuration overrides reach both the App Server and TUI.
-  An eligible Herdr window can receive its first Task or Message. Open
-  Codex directly to use a named profile. See [seating](docs/getting-started.md#open-codex-for-seating).
+  Open Codex directly to use a named profile. See
+  [seating](docs/getting-started.md#open-codex-for-seating).
 - Teams still receive window-closure notices when another Team's history is
   unreadable or its mailbox is full. A later complete observation retries
   notices that could not fit.
 
 ### Tasks and Messages
 
+- A Herdr window can receive its first Task or Message only after its
+  eligibility is verified. Pending Codex deliveries can resume when the
+  conversation becomes ready, even if an earlier window check replies late.
 - Message writes explain a missing window, received Messages identify their sending Team, and history marks Messages whose window delivery is still unconfirmed.
 - A delayed window check keeps the Worker connected so a waiting Task can continue when its window is verified again.
 - Tasks created during an observation gap resume when their windows return, even on Nodes with long delivery histories.
