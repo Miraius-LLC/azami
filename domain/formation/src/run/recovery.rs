@@ -53,7 +53,7 @@ pub type WindowTaskProbe<'a> =
 pub enum WindowTaskOrder<'a> {
     /// New Tasks wait for existing capacity deferrals.
     Capacity,
-    /// Recovery includes older reservations and current offers in publication.
+    /// Recovery also orders initial observation waits, older reservations, and current offers.
     Recovery(&'a str, Option<WindowTaskProbe<'a>>),
 }
 
@@ -269,6 +269,12 @@ impl Run {
                     || !order.includes(head, &state.destination, true))
             {
                 return None;
+            }
+            if matches!(order, WindowTaskOrder::Recovery(..))
+                && state.offered_generation.is_none()
+                && state.deferred == Some(DeliveryDeferralReason::ObservationUnavailable)
+            {
+                return self.delivery_root(head);
             }
 
             let mut id = head;
