@@ -9,7 +9,11 @@ impl DeliveryRecovery {
     pub(super) async fn next_cancellation_offer(
         &mut self,
     ) -> Result<Option<Delivery>, ConnectError> {
-        if Instant::now() < self.next_cancellation_scan {
+        let requested = std::mem::take(
+            &mut current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                .cancellation_scan_requested,
+        );
+        if !requested && Instant::now() < self.next_cancellation_scan {
             return Ok(None);
         }
         let (cursor, candidates) = self

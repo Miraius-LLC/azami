@@ -236,6 +236,7 @@ struct Connection {
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
     ordered_capacity_waiting: bool,
+    cancellation_scan_requested: bool,
     worker_capacity: WorkerCapacity,
     resources: WorkerResources,
     capabilities: Vec<String>,
@@ -544,6 +545,7 @@ impl WorkerConnections {
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
             ordered_capacity_waiting: false,
+            cancellation_scan_requested: false,
             worker_capacity: WorkerCapacity::default(),
             resources,
             capabilities,
@@ -1164,10 +1166,15 @@ impl WorkerConnections {
         if !pending(run) {
             return true;
         }
-        let Some(mut changed) = self.recovery_observations(&destination.node_id, generation) else {
-            return false;
+        let mut changed = {
+            let mut nodes = self.nodes();
+            let Ok(connection) = current(&mut nodes, &destination.node_id, generation) else {
+                return false;
+            };
+            connection.cancellation_scan_requested = true;
+            connection.observations_changed.send_replace(());
+            connection.observations_changed.subscribe()
         };
-        self.wake_delivery_recovery(&destination.node_id, Some(generation));
         tokio::time::timeout(RECOVERY_SCAN_INTERVAL * 2, async {
             loop {
                 changed.borrow_and_update();
@@ -2864,6 +2871,12 @@ impl DeliveryRecovery {
                 Some(true) => {}
             }
 
+            // Offer cancellations even while a recovered Task in another
+            // window is still waiting for input admission.
+            if let Some(offer) = self.next_cancellation_offer().await? {
+                return Ok(Some(offer));
+            }
+
             let supports_task_recovery = self
                 .connections
                 .capabilities(&self.node, &self.generation)?
@@ -2926,9 +2939,6 @@ impl DeliveryRecovery {
                     &self.generation,
                     &prior.delivery,
                 );
-            }
-            if let Some(offer) = self.next_cancellation_offer().await? {
-                return Ok(Some(offer));
             }
             if let Some(offer) = self.next_deferred_offer().await? {
                 return Ok(Some(offer));

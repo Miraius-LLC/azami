@@ -72,6 +72,153 @@ async fn a_worker_without_cancellation_support_still_gets_its_next_task() {
     cancellation_offer_order(false, false).await;
 }
 
+#[tokio::test]
+async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_window() {
+    use azami_protocol::azami::v1::DeliveryPurpose;
+
+    Fixture::sqlite(async |fixture| {
+        for name in ["a", "b"] {
+            fixture.seed(name, "owner").await;
+        }
+        let transport = &fixture.transport;
+        let connect_both = async |generation: &str| {
+            connect(
+                fixture,
+                generation,
+                &[
+                    azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+                    azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
+                ],
+            )
+            .await;
+            transport
+                .connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence: 2,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: ["a", "b"]
+                                    .into_iter()
+                                    .map(|name| ObservedPane {
+                                        pane_id: name.into(),
+                                        window_id: Some(format!("window-{name}")),
+                                        session: ObservedSession {
+                                            session_id: name.into(),
+                                            ..Default::default()
+                                        }
+                                        .into(),
+                                        ..Default::default()
+                                    })
+                                    .collect(),
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            transport
+                .subscribe_node_deliveries(
+                    "node",
+                    generation,
+                    (&fixture.origin, digest("directory-worker")),
+                    NORMAL_WAIT,
+                )
+                .unwrap()
+        };
+        let issue = async |name: &str, command: &str| {
+            let run = RunId(name.into());
+            let mut principal = principal(&run);
+            if let RunPrincipal::Member { binding, .. } = &mut principal {
+                binding.pane_id = name.into();
+                binding.session_id = name.into();
+            }
+            crate::run_commands::create_task_with_authority(
+                &transport.lifecycle,
+                &transport.connections,
+                principal,
+                CreateAssignmentRequest {
+                    run_id: name.into(),
+                    command_id: command.into(),
+                    member_id: "leader".into(),
+                    summary: command.into(),
+                    acceptance_criteria: vec!["One result".into()],
+                    ..Default::default()
+                },
+                None,
+                Some(transport),
+            )
+            .await
+            .unwrap();
+        };
+        let mut original = connect_both("before-reconnect").await;
+        issue("b", "held-recovery").await;
+        let offer = timeout(NORMAL_WAIT, original.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, "delivery:held-recovery");
+        drop(original);
+        let mut replacement = connect_both("after-reconnect").await;
+        let offered = timeout(NORMAL_WAIT, replacement.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offered.delivery_id, "delivery:held-recovery");
+        assert_eq!(offered.pane_id, "b");
+        *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+        issue("a", "cancel-me").await;
+        let offer = timeout(NORMAL_WAIT, replacement.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, "delivery:cancel-me");
+
+        let run = RunId("a".into());
+        transport
+            .lifecycle
+            .cancel_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: "cancel-in-other-window",
+                    occurred_at: now_ms().unwrap(),
+                },
+                &principal(&run),
+                TaskId("task:cancel-me".into()),
+                "Use the replacement Task.".into(),
+            )
+            .await
+            .unwrap();
+        let receive = async {
+            let notice = timeout(Duration::from_secs(2), replacement.next())
+                .await
+                .expect("another window's unanswered recovery must not hold the cancellation")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                notice.purpose.as_known(),
+                Some(DeliveryPurpose::TaskCancellation)
+            );
+            assert_eq!(notice.delivery_id, "delivery:cancel:cancel-in-other-window");
+            let task = timeout(Duration::from_secs(2), replacement.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(task.purpose.as_known(), Some(DeliveryPurpose::Work));
+            assert_eq!(task.delivery_id, "delivery:next-in-a");
+        };
+        tokio::join!(issue("a", "next-in-a"), receive);
+    })
+    .await;
+}
+
 async fn cancellation_offer_order(supports_notice: bool, pause_publication: bool) {
     Fixture::sqlite(async |fixture| {
         use azami_protocol::azami::v1::DeliveryPurpose;
