@@ -279,7 +279,7 @@ pub enum Update<E, T> {
     Panes(String, Vec<Pane>),
     Seats(Vec<Seat>),
     Team(Box<Team<T>>),
-    Finished(Option<&'static str>),
+    Finished(Option<super::reads::PaneReadFailure>),
 }
 
 pub struct Target {
@@ -311,12 +311,12 @@ pub trait Backend: Send + Sync + 'static {
         team_index: usize,
         deadline: tokio::time::Instant,
         updates: &tokio::sync::mpsc::UnboundedSender<Update<Self::Enrolled, Self::Team>>,
-    ) -> impl Future<Output = Option<&'static str>>;
+    ) -> impl Future<Output = Option<super::reads::PaneReadFailure>>;
     fn read_node(
         &self,
         deadline: tokio::time::Instant,
         updates: &tokio::sync::mpsc::UnboundedSender<Update<Self::Enrolled, Self::Team>>,
-    ) -> impl Future<Output = Option<&'static str>>;
+    ) -> impl Future<Output = Option<super::reads::PaneReadFailure>>;
     fn node_page(
         &self,
         page: String,

@@ -17,12 +17,29 @@ use super::{
     bundled::*,
     controls::{Action, Button, Controls, Edit, Editing, Panel, Place},
     panes::{self, Binding, Pane, PaneData},
-    reads::{self, Directory, Pending, READ_TIMEOUT, Updates},
-    terminal::{self, PaneState, Tab},
+    reads::{self, Directory, PaneReadFailure, Pending, Updates},
+    terminal::{self, PaneState, SeatMark, Tab},
 };
 use crate::{HerdrWorkerHost, observation::subscribe_lifecycle};
 
-const REVIEW_READING: &str = "herdr-picker-review-reading";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notice {
+    Loading,
+    ReviewReading,
+    ReadFailure(PaneReadFailure),
+    Label(&'static str),
+}
+
+impl Notice {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Loading => "herdr-picker-loading",
+            Self::ReviewReading => "herdr-picker-review-reading",
+            Self::ReadFailure(error) => error.label(),
+            Self::Label(key) => key,
+        }
+    }
+}
 
 fn pane_keys_blocked<T>(read: &Option<Updates<T>>, refresh: bool) -> bool {
     read.is_some() && !refresh
@@ -76,7 +93,7 @@ impl<T> TeamView<T> {
         })
     }
 
-    fn mark(&self, pane: &Pane) -> Option<&'static str> {
+    fn mark(&self, pane: &Pane) -> Option<SeatMark> {
         let observed = pane.unobserved_member.is_none();
         if observed
             && self.draft.additions.iter().any(|binding| {
@@ -88,7 +105,7 @@ impl<T> TeamView<T> {
                 )
             })
         {
-            Some("herdr-picker-mark-member")
+            Some(SeatMark::Member)
         } else if observed
             && self.draft.exchange.as_ref().is_some_and(|[_, target]| {
                 pane.matches_window(
@@ -99,24 +116,24 @@ impl<T> TeamView<T> {
                 )
             })
         {
-            Some("herdr-picker-mark-coordinator")
+            Some(SeatMark::Coordinator)
         } else if let Some(member) = self.member_at(pane) {
             if observed && member.is_coordinator && self.draft.exchange.is_some() {
-                Some("herdr-picker-mark-member")
+                Some(SeatMark::Member)
             } else if self
                 .draft
                 .removals
                 .iter()
                 .any(|row| row.member == member.member_id)
             {
-                Some("herdr-picker-mark-remove")
+                Some(SeatMark::Remove)
             } else {
                 None
             }
         } else {
             None
         }
-        .or_else(|| self.changed(pane).then_some("herdr-picker-seat-changed"))
+        .or_else(|| self.changed(pane).then_some(SeatMark::Changed))
     }
 
     fn changed(&self, pane: &Pane) -> bool {
@@ -361,8 +378,8 @@ struct Popup<B: Backend> {
     teams: Teams,
     settings: Option<SettingsDetails>,
     settings_load: Option<Pending<SettingsDetails>>,
-    message: Option<&'static str>,
-    pane_message: Option<&'static str>,
+    message: Option<Notice>,
+    pane_message: Option<Notice>,
     pane_load: Option<Updates<Update<B::Enrolled, B::Team>>>,
     background_updates: Option<Vec<Update<B::Enrolled, B::Team>>>,
     pane_data: PaneData,
@@ -449,7 +466,7 @@ impl<B: Backend> Popup<B> {
         self.pane_refresh_interrupted = false;
         self.background_updates = refresh.then(Vec::new);
         if !refresh {
-            self.pane_message = Some("herdr-picker-loading");
+            self.pane_message = Some(Notice::Loading);
             self.pane_data = PaneData::default();
             if let Some(team) = &mut self.team {
                 team.value.can_add = false;
@@ -474,7 +491,7 @@ impl<B: Backend> Popup<B> {
                 )
                 .await
             } else {
-                Some("herdr-picker-create-connect")
+                Some(PaneReadFailure::Message("herdr-picker-create-connect"))
             };
             let _ = send.send(Update::Finished(message));
         }));
@@ -519,13 +536,13 @@ impl<B: Backend> Popup<B> {
     fn loading(&self) -> bool {
         pane_keys_blocked(
             &self.pane_load,
-            self.background_updates.is_some() && self.pane_message != Some("herdr-picker-loading"),
+            self.background_updates.is_some() && self.pane_message != Some(Notice::Loading),
         )
     }
 
     fn refresh_panes(&mut self) {
         self.read_panes(true);
-        self.pane_message = Some("herdr-picker-loading");
+        self.pane_message = Some(Notice::Loading);
     }
 
     fn update_panes(&mut self, update: Update<B::Enrolled, B::Team>) {
@@ -594,16 +611,16 @@ impl<B: Backend> Popup<B> {
             }
             Update::Finished(message) => {
                 self.pane_load = None;
-                if self.message == Some(REVIEW_READING) {
+                if self.message == Some(Notice::ReviewReading) {
                     self.message = None;
                 }
                 self.last_pane_read = Instant::now();
-                self.pane_message = message.or_else(|| {
+                self.pane_message = message.map(Notice::ReadFailure).or_else(|| {
                     self.pane_data
                         .windows
                         .iter()
                         .any(|window| window.repo_unverified)
-                        .then_some("herdr-picker-repo-unverified-help")
+                        .then_some(Notice::Label("herdr-picker-repo-unverified-help"))
                 });
                 if self.tab == Tab::Teams && !self.teams.loaded && self.team_load.is_none() {
                     self.read_teams(false);
@@ -656,17 +673,17 @@ impl<B: Backend> Popup<B> {
         if !self.loading() && self.draft.reconcile(&self.panes) {
             self.review = None;
             if self.pane_message.is_none() {
-                self.message = Some("herdr-picker-changed");
+                self.message = Some(Notice::Label("herdr-picker-changed"));
             }
         }
         if completed && let Some(team) = self.team.as_mut().filter(|team| team.can_add) {
             let changed = team.reconcile(&self.panes);
             if std::mem::take(&mut team.draft.recheck_rejection) {
-                self.message = Some(if changed {
+                self.message = Some(Notice::Label(if changed {
                     "herdr-picker-seat-changed-help"
                 } else {
                     "herdr-picker-adjust-row-unknown"
-                });
+                }));
             }
         }
         self.panes.sort_by_key(|pane| pane.place != self.place);
@@ -704,7 +721,7 @@ impl<B: Backend> Popup<B> {
                 Err(error) => {
                     addition.attempted = true;
                     addition.refused = error.review_again;
-                    self.message = error.title;
+                    self.message = error.title.map(Notice::Label);
                     addition.failure = Some(error);
                     return;
                 }
@@ -727,7 +744,7 @@ impl<B: Backend> Popup<B> {
                 {
                     Ok(AdjustmentOutcome::Applied) => addition.changes_unknown = false,
                     Err(error) if !addition.changes_unknown => {
-                        self.message = error.title;
+                        self.message = error.title.map(Notice::Label);
                         addition.failure = Some(error);
                         addition.refused = true;
                         return;
@@ -740,7 +757,7 @@ impl<B: Backend> Popup<B> {
                     addition.observed_roles =
                         self.backend.seat_roles(&team.token, &source.token).await;
                 }
-                self.message = Some("herdr-picker-adjust-verify");
+                self.message = Some(Notice::Label("herdr-picker-adjust-verify"));
                 return;
             }
         }
@@ -828,7 +845,7 @@ impl<B: Backend> Popup<B> {
                     }),
             );
         } else {
-            self.message = Some("herdr-picker-disband-unavailable");
+            self.message = Some(Notice::Label("herdr-picker-disband-unavailable"));
         }
     }
 
@@ -881,11 +898,11 @@ impl<B: Backend> Popup<B> {
             }
         }
         let Some(source) = self.origin.pane.clone() else {
-            self.message = Some("herdr-picker-source-observation");
+            self.message = Some(Notice::Label("herdr-picker-source-observation"));
             return;
         };
         if let Err(error) = self.backend.node_registered() {
-            self.message = Some(error);
+            self.message = Some(Notice::Label(error));
             return;
         }
         let page = if more {
@@ -954,7 +971,7 @@ impl<B: Backend> Popup<B> {
                     self.teams = Teams::default();
                 }
                 if self.tab == Tab::Teams {
-                    self.message = Some(error);
+                    self.message = Some(Notice::Label(error));
                 }
             }
         }
@@ -963,7 +980,7 @@ impl<B: Backend> Popup<B> {
     async fn read_team(&mut self) {
         self.teams.detail = None;
         if self.reads_as_node() {
-            self.message = Some("herdr-picker-team-status-denied");
+            self.message = Some(Notice::Label("herdr-picker-team-status-denied"));
             return;
         }
         if let (Some(source), Some(window), Some(row)) = (
@@ -973,8 +990,8 @@ impl<B: Backend> Popup<B> {
         ) {
             match self.backend.detail(source, window, &row.team_id).await {
                 Ok(detail) if detail.run_id == row.team_id => self.teams.detail = Some(detail),
-                Ok(_) => self.message = Some("herdr-picker-read-error"),
-                Err(error) => self.message = Some(error),
+                Ok(_) => self.message = Some(Notice::Label("herdr-picker-read-error")),
+                Err(error) => self.message = Some(Notice::Label(error)),
             }
         }
     }
@@ -996,7 +1013,7 @@ impl<B: Backend> Popup<B> {
 
     fn select_coordinator(&mut self) {
         if self.loading() {
-            self.message = Some("herdr-picker-role-reading");
+            self.message = Some(Notice::Label("herdr-picker-role-reading"));
         } else if let Some(pane) = self.panes.get(self.draft.focus) {
             if let Some(binding) = pane
                 .vacancy()
@@ -1007,7 +1024,8 @@ impl<B: Backend> Popup<B> {
                 self.message = pane
                     .state
                     .selection_help()
-                    .or(Some("herdr-picker-create-choose-coordinator"));
+                    .or(Some("herdr-picker-create-choose-coordinator"))
+                    .map(Notice::Label);
             }
         }
     }
@@ -1081,12 +1099,12 @@ impl<B: Backend> Popup<B> {
                 self.review = Some(intent);
             }
             Err(error) => {
-                self.message = Some(match error {
+                self.message = Some(Notice::Label(match error {
                     DraftError::Inputs => "herdr-picker-required",
                     DraftError::Name => "herdr-picker-name-invalid",
                     DraftError::Conflict => "herdr-picker-conflict",
                     DraftError::Source => "herdr-picker-create-choose-coordinator",
-                });
+                }));
             }
         }
     }
@@ -1097,7 +1115,7 @@ impl<B: Backend> Popup<B> {
         };
         match self.backend.create(intent).await {
             Ok(outcome) => self.outcome = Some(outcome),
-            Err(error) => self.message = Some(error),
+            Err(error) => self.message = Some(Notice::Label(error)),
         }
     }
 
@@ -1106,14 +1124,15 @@ impl<B: Backend> Popup<B> {
             .panes
             .get(self.draft.focus)
             .and_then(|pane| pane.state.selection_help())
+            .map(Notice::Label)
             .or(self.pane_message)
-            .or(Some(
+            .or(Some(Notice::Label(
                 if self.team.as_ref().is_some_and(|team| team.can_add) {
                     "herdr-picker-add-select"
                 } else {
                     "herdr-picker-add-unavailable"
                 },
-            ));
+            )));
     }
 
     async fn key(&mut self, key: KeyCode) -> bool {
@@ -1150,7 +1169,7 @@ impl<B: Backend> Popup<B> {
         };
         match controls.action(key, &mut self.edit) {
             Action::None => {}
-            Action::ShowLoadingHint => self.message = Some(REVIEW_READING),
+            Action::ShowLoadingHint => self.message = Some(Notice::ReviewReading),
             Action::Quit => return false,
             Action::Dismiss => {
                 if self.closure.take().is_none() {
@@ -1206,7 +1225,7 @@ impl<B: Backend> Popup<B> {
                     );
                     if self.draft.load_from(B::parse).is_err() {
                         self.draft.path = old;
-                        self.message = Some("herdr-picker-file-error");
+                        self.message = Some(Notice::Label("herdr-picker-file-error"));
                     }
                 }
                 Edit::Name => self.draft.name = edit.value,
@@ -1301,13 +1320,15 @@ impl<B: Backend> Popup<B> {
             Action::SelectCoordinator => self.select_coordinator(),
             Action::SelectRole => {
                 if self.loading() {
-                    self.message = Some("herdr-picker-role-reading");
+                    self.message = Some(Notice::Label("herdr-picker-role-reading"));
                 } else if let Some(pane) = self.panes.get(self.draft.focus) {
                     if let Some(team) = &mut self.team {
-                        self.message =
-                            team.toggle(pane, self.panes.iter().find(|pane| pane.source));
+                        self.message = team
+                            .toggle(pane, self.panes.iter().find(|pane| pane.source))
+                            .map(Notice::Label);
                     } else if pane.vacancy().is_some() && pane.vacancy() == self.coordinator() {
-                        self.message = Some("herdr-picker-create-choose-coordinator");
+                        self.message =
+                            Some(Notice::Label("herdr-picker-create-choose-coordinator"));
                     } else if self.coordinator().is_none()
                         && pane
                             .vacancy()
@@ -1325,7 +1346,7 @@ impl<B: Backend> Popup<B> {
                             .map_or(1, |file| file.roles.len() - 1);
                         self.draft.cycle(&self.panes, count);
                     } else {
-                        self.message = pane.state.selection_help();
+                        self.message = pane.state.selection_help().map(Notice::Label);
                     }
                 }
             }
@@ -1356,10 +1377,10 @@ async fn load<B: Backend>(
     team_index: usize,
     preview: Option<&tokio::sync::mpsc::UnboundedSender<Update<B::Enrolled, B::Team>>>,
     send: &tokio::sync::mpsc::UnboundedSender<Update<B::Enrolled, B::Team>>,
-) -> Option<&'static str> {
+) -> Option<PaneReadFailure> {
     let deadline = Instant::now() + Duration::from_secs(2);
     let Some(source) = origin.pane.clone() else {
-        return Some("herdr-picker-create-window");
+        return Some(PaneReadFailure::Message("herdr-picker-create-window"));
     };
     let snapshot = match origin
         .snapshot(host, deadline, |windows| {
@@ -1370,14 +1391,19 @@ async fn load<B: Backend>(
         .await
     {
         Ok(snapshot) => snapshot,
-        Err(error) => return Some(error.diagnostic()),
+        Err(error) => {
+            return Some(match error {
+                super::PickerSnapshotError::TimedOut => PaneReadFailure::Timeout,
+                _ => PaneReadFailure::Message(error.diagnostic()),
+            });
+        }
     };
     let Some(window) = snapshot
         .source_window()
         .map(str::to_owned)
         .filter(|window| expected.as_ref().is_none_or(|original| original == window))
     else {
-        return Some(reads::SOURCE_OBSERVATION);
+        return Some(PaneReadFailure::SourceObservation);
     };
     let source_reports_agent = snapshot.source_reports_agent();
     let _ = send.send(Update::Window {
@@ -1404,8 +1430,8 @@ async fn load<B: Backend>(
         async {
             let targets = match timeout_at(deadline, backend.resolve()).await {
                 Ok(Ok(targets)) => targets,
-                Ok(Err(message)) => return Some(message),
-                Err(_) => return Some(READ_TIMEOUT),
+                Ok(Err(message)) => return Some(PaneReadFailure::Message(message)),
+                Err(_) => return Some(PaneReadFailure::Timeout),
             };
             let _ = publish.send(targets);
             if source_reports_agent {
@@ -1438,7 +1464,7 @@ pub async fn run<B: Backend>(
         if let Err(error) = popup.draft.load_from(B::parse) {
             popup.draft.path.clear();
             if error.kind() != io::ErrorKind::NotFound {
-                popup.message = Some("herdr-picker-file-error");
+                popup.message = Some(Notice::Label("herdr-picker-file-error"));
             }
         }
     }
@@ -1641,13 +1667,10 @@ mod tests {
         assert!(!team.reconcile(&[]));
         assert!(!team.reconcile(&missing));
         assert!(!team.reconcile(&observed));
-        assert_eq!(team.mark(&observed[0]), Some("herdr-picker-mark-remove"));
+        assert_eq!(team.mark(&observed[0]), Some(SeatMark::Remove));
         assert!(team.reconcile(&current));
         assert!(team.draft.removals.is_empty());
-        assert_eq!(
-            team.mark(current.last().unwrap()),
-            Some("herdr-picker-seat-changed")
-        );
+        assert_eq!(team.mark(current.last().unwrap()), Some(SeatMark::Changed));
     }
 
     #[test]
@@ -1665,7 +1688,7 @@ mod tests {
         let mut team = team_with_seat(&original);
         assert_eq!(team.toggle(seat, None), None);
         assert!(!team.reconcile(&rows));
-        assert_eq!(team.mark(seat), Some("herdr-picker-mark-remove"));
+        assert_eq!(team.mark(seat), Some(SeatMark::Remove));
     }
 
     #[test]
@@ -1697,11 +1720,8 @@ mod tests {
         missing.push(coordinator.clone());
         assert!(!team.reconcile(&missing));
         assert!(!team.reconcile(&[coordinator.clone(), observed[0].clone()]));
-        assert_eq!(
-            team.mark(&observed[0]),
-            Some("herdr-picker-mark-coordinator")
-        );
-        assert_eq!(team.mark(&coordinator), Some("herdr-picker-mark-member"));
+        assert_eq!(team.mark(&observed[0]), Some(SeatMark::Coordinator));
+        assert_eq!(team.mark(&coordinator), Some(SeatMark::Member));
         let mut current = seat_rows(
             &[&original],
             picker_pane("terminal", "replacement"),
@@ -1711,7 +1731,7 @@ mod tests {
         current.push(coordinator);
         assert!(team.reconcile(&current));
         assert!(team.draft.exchange.is_none());
-        assert_eq!(team.mark(&current[1]), Some("herdr-picker-seat-changed"));
+        assert_eq!(team.mark(&current[1]), Some(SeatMark::Changed));
         assert_eq!(team.mark(&current[2]), None);
     }
 
@@ -1817,7 +1837,7 @@ mod tests {
         let mut team = team_with_seat(original);
         assert_eq!(team.toggle(&rows[0], None), None);
         assert_eq!(team.draft.removals[0].member, "member");
-        assert_eq!(team.mark(&rows[0]), Some("herdr-picker-mark-remove"));
+        assert_eq!(team.mark(&rows[0]), Some(SeatMark::Remove));
     }
 
     fn seat_rows(
@@ -1886,7 +1906,7 @@ mod tests {
         let mut team = team_with_seat(&original);
         assert_eq!(team.toggle(&rows[0], None), None);
         assert_eq!(team.draft.removals[0].member, "member");
-        assert_eq!(team.mark(&rows[0]), Some("herdr-picker-mark-remove"));
+        assert_eq!(team.mark(&rows[0]), Some(SeatMark::Remove));
     }
 
     fn assert_reused_pane_does_not_replace_seat(
@@ -1938,8 +1958,8 @@ mod tests {
         assert_eq!(team.toggle(original, None), None);
         assert_eq!(team.draft.removals[0].member, "member");
         assert!(!team.reconcile(&rows));
-        assert_eq!(team.mark(original), Some("herdr-picker-mark-remove"));
-        assert_eq!(team.mark(replacement), Some("herdr-picker-mark-member"));
+        assert_eq!(team.mark(original), Some(SeatMark::Remove));
+        assert_eq!(team.mark(replacement), Some(SeatMark::Member));
     }
 
     fn seated_member(id: &str, pane: &Pane) -> Member {
@@ -2162,13 +2182,13 @@ mod tests {
             !team.reconcile(&[occupied.clone(), vacant.clone()]),
             "an incomplete read was projected as a seat change"
         );
-        assert_eq!(team.mark(&occupied), Some("herdr-picker-mark-remove"));
-        assert_eq!(team.mark(&vacant), Some("herdr-picker-mark-member"));
+        assert_eq!(team.mark(&occupied), Some(SeatMark::Remove));
+        assert_eq!(team.mark(&vacant), Some(SeatMark::Member));
 
         evidence(&mut team).session = "replacement".into();
         assert!(team.reconcile(&[occupied.clone(), vacant.clone()]));
-        assert_eq!(team.mark(&occupied), Some("herdr-picker-seat-changed"));
-        assert_eq!(team.mark(&vacant), Some("herdr-picker-mark-member"));
+        assert_eq!(team.mark(&occupied), Some(SeatMark::Changed));
+        assert_eq!(team.mark(&vacant), Some(SeatMark::Member));
         assert!(team.reconcile(&[occupied]));
         assert!(
             team.draft.additions.is_empty(),
@@ -2221,14 +2241,14 @@ mod tests {
             _: usize,
             _: Instant,
             _: &tokio::sync::mpsc::UnboundedSender<Update<(), ()>>,
-        ) -> Option<&'static str> {
+        ) -> Option<PaneReadFailure> {
             None
         }
         async fn read_node(
             &self,
             _: Instant,
             _: &tokio::sync::mpsc::UnboundedSender<Update<(), ()>>,
-        ) -> Option<&'static str> {
+        ) -> Option<PaneReadFailure> {
             None
         }
         async fn node_page(&self, _: String) -> Result<(Vec<TeamRow>, String), &'static str> {
@@ -2406,7 +2426,7 @@ mod tests {
 
         assert_eq!(popup.panes[popup.draft.focus].vacancy(), Some(&current));
         assert!(popup.draft.placements.is_empty());
-        assert_eq!(popup.message, Some("herdr-picker-changed"));
+        assert_eq!(popup.message, Some(Notice::Label("herdr-picker-changed")));
         popup.key(KeyCode::Char(' ')).await;
         assert_eq!(popup.draft.placements, [(current, 0)]);
         assert!(popup.backend.submitted.lock().unwrap().is_empty());
@@ -2419,7 +2439,10 @@ mod tests {
         assert!(popup.review.is_some());
         assert!(popup.backend.submitted.lock().unwrap().is_empty());
         popup.key(KeyCode::Enter).await;
-        assert_eq!(popup.message, Some("herdr-picker-create-refused"));
+        assert_eq!(
+            popup.message,
+            Some(Notice::Label("herdr-picker-create-refused"))
+        );
         assert!(popup.review.is_none());
         popup.key(KeyCode::Char('c')).await;
         popup.key(KeyCode::Enter).await;

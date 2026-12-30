@@ -68,6 +68,27 @@ impl PaneState {
     }
 }
 
+pub(super) const OUTSIDE_SEATS_GROUP: &str = "other-seats";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatMark {
+    Coordinator,
+    Member,
+    Remove,
+    Changed,
+}
+
+impl SeatMark {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Coordinator => "herdr-picker-mark-coordinator",
+            Self::Member => "herdr-picker-mark-member",
+            Self::Remove => "herdr-picker-mark-remove",
+            Self::Changed => "herdr-picker-seat-changed",
+        }
+    }
+}
+
 pub struct Pane<'a> {
     pub member: Option<&'a super::bundled::Member>,
     pub label: &'a str,
@@ -78,7 +99,7 @@ pub struct Pane<'a> {
     pub source: bool,
     pub visible: bool,
     pub blocked_by_task: bool,
-    pub planned_role: Option<&'static str>,
+    pub planned_role: Option<SeatMark>,
     pub planned_seat: Option<&'a str>,
 }
 
@@ -135,6 +156,12 @@ pub struct Draft<'a> {
     pub can_review: bool,
 }
 
+pub struct ReviewBody {
+    pub lines: Vec<String>,
+    pub help: String,
+    pub first_heading: Option<&'static str>,
+}
+
 pub struct Review<'a> {
     pub active: bool,
     pub title: Option<&'static str>,
@@ -143,7 +170,7 @@ pub struct Review<'a> {
     pub scroll: usize,
     pub editing: bool,
     pub show_message: bool,
-    pub render: &'a dyn Fn(usize, u16) -> Option<(Vec<String>, String)>,
+    pub render: &'a dyn Fn(usize, u16) -> Option<ReviewBody>,
 }
 
 pub struct View<'a> {
@@ -163,6 +190,7 @@ pub struct View<'a> {
     pub button: Option<super::controls::Button>,
     pub message: Option<&'static str>,
     pub pane_message: Option<&'static str>,
+    pub pane_read_timed_out: bool,
     pub open_shortcuts: Option<&'a [String]>,
     pub directory: Option<&'a PathBuf>,
 }
@@ -634,12 +662,22 @@ pub fn draw(
                 .take(usize::from(p.h.saturating_sub(3)).min(2))
                 .collect();
             let content_height = usize::from(p.h - 2) - warning.len();
-            if let Some((mut lines, help)) = (popup.review.render)(content_height, p.w - 4) {
+            if let Some(ReviewBody {
+                mut lines,
+                help,
+                first_heading,
+            }) = (popup.review.render)(content_height, p.w - 4)
+            {
                 let title = t(popup.review.title.unwrap_or("herdr-picker-tab-picker"));
                 let state = popup.review.status.map_or_else(String::new, t);
                 canvas.panel(p, &title, &state)?;
                 // A scrolled review keeps its leading detail in view.
-                let skip = usize::from(popup.review.scroll == 0 && lines.first() == Some(&title));
+                let skip = usize::from(
+                    popup.review.scroll == 0
+                        && !lines.is_empty()
+                        && first_heading.is_some()
+                        && first_heading == popup.review.title,
+                );
                 for (i, line) in lines.drain(skip..).take(content_height).enumerate() {
                     canvas.line(p, p.y + 1 + i as u16, &line, Ink::Text)?;
                 }
@@ -777,11 +815,19 @@ fn picker(
         if let Some(name) = heading
             && limit - rows.len() > 1
         {
-            rows.push(Err(if name.is_empty() {
-                t("herdr-picker-untitled-tab")
-            } else {
-                name.to_owned()
-            }));
+            rows.push(Err(
+                if window
+                    .pane
+                    .group
+                    .is_some_and(|(id, _)| id == OUTSIDE_SEATS_GROUP)
+                {
+                    t("herdr-picker-outside-seats")
+                } else if name.is_empty() {
+                    t("herdr-picker-untitled-tab")
+                } else {
+                    name.to_owned()
+                },
+            ));
         }
         rows.push(Ok((window.index, window.pane)));
     }
@@ -847,18 +893,13 @@ fn picker(
             let &(index, pane) = match row {
                 Ok(row) => row,
                 Err(name) => {
-                    let label = if *name == "herdr-picker-outside-seats" {
-                        t(name)
-                    } else {
-                        (*name).to_owned()
-                    };
-                    canvas.line(p, y, &label, Ink::Title)?;
+                    canvas.line(p, y, name, Ink::Title)?;
                     continue;
                 }
             };
             let focus = index == popup.draft.focus;
             let member = pane.member;
-            let changed = pane.planned_role == Some("herdr-picker-seat-changed");
+            let changed = pane.planned_role == Some(SeatMark::Changed);
             let picked = pane.planned_role.filter(|_| !changed);
             let (marker, activity, ink) = match (pane.state, pane.activity) {
                 _ if changed => ("?", "herdr-picker-seat-changed", Ink::Yellow),
@@ -958,7 +999,7 @@ fn picker(
                 )?;
             }
             let (role, color) = if let Some(role) = picked {
-                (t(role), Ink::Yellow)
+                (t(role.label()), Ink::Yellow)
             } else if let Some(member) = member {
                 role_label(member.is_coordinator, t)
             } else if source_seat.is_some() && roster.is_some() {
@@ -971,10 +1012,7 @@ fn picker(
                         "herdr-picker-roles-loading"
                     } else if pane.state == PaneState::Seated {
                         "herdr-picker-seated-window"
-                    } else if roster.is_none()
-                        && (team.is_some()
-                            || popup.pane_message == Some("herdr-picker-read-timeout"))
-                    {
+                    } else if roster.is_none() && (team.is_some() || popup.pane_read_timed_out) {
                         "herdr-picker-roles-unread"
                     } else if matches!(pane.state, PaneState::Ready) {
                         "herdr-picker-unselected"
@@ -1643,6 +1681,7 @@ mod tests {
             button: None,
             message: None,
             pane_message: None,
+            pane_read_timed_out: false,
             open_shortcuts: None,
             directory: None,
         }

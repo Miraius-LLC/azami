@@ -110,12 +110,12 @@ pub(super) fn draw(
         if let Some(team) = current {
             team.mark(pane)
         } else if is_coordinator(pane) {
-            Some("herdr-picker-mark-coordinator")
+            Some(view::SeatMark::Coordinator)
         } else {
             popup
                 .draft
                 .choice(pane.vacancy()?)
-                .map(|_| "herdr-picker-mark-member")
+                .map(|_| view::SeatMark::Member)
         }
     };
     let planned_seat = |pane: &super::Pane| {
@@ -141,6 +141,10 @@ pub(super) fn draw(
     } else {
         None
     };
+    let pane_message = focused
+        .filter(|pane| current.is_some_and(|team| team.changed(pane)))
+        .map(|_| super::Notice::Label("herdr-picker-seat-changed-help"))
+        .or(popup.pane_message);
     let view = view::View {
         tab: popup.tab,
         header: popup.place.key(),
@@ -154,7 +158,7 @@ pub(super) fn draw(
                 activity: pane.activity,
                 agent: pane.agent,
                 group: if pane.place != popup.place {
-                    Some(("other-seats", "herdr-picker-outside-seats"))
+                    Some((view::OUTSIDE_SEATS_GROUP, "herdr-picker-outside-seats"))
                 } else {
                     pane.group
                         .as_ref()
@@ -229,11 +233,10 @@ pub(super) fn draw(
         loading: popup.loading(),
         can_close: current.is_some_and(|team| team.is_coordinator),
         button: popup.button,
-        message: popup.message,
-        pane_message: focused
-            .filter(|pane| current.is_some_and(|team| team.changed(pane)))
-            .map(|_| "herdr-picker-seat-changed-help")
-            .or(popup.pane_message),
+        message: popup.message.map(super::Notice::label),
+        pane_message: pane_message.map(super::Notice::label),
+        pane_read_timed_out: pane_message
+            == Some(super::Notice::ReadFailure(super::PaneReadFailure::Timeout)),
         open_shortcuts: popup.open_shortcuts.as_deref(),
         directory: popup.directory.as_ref(),
     };
@@ -284,7 +287,7 @@ fn review(
     copy: &Copy<'_>,
     height: usize,
     width: u16,
-) -> Option<(Vec<String>, String)> {
+) -> Option<view::ReviewBody> {
     let window_caption = |node: &str, pane: &str, window: Option<&str>, session: &str| {
         window_name(&popup.panes, node, pane, window, session).unwrap_or_else(|| "—".into())
     };
@@ -515,7 +518,12 @@ fn review(
     } else {
         return None;
     };
-    Some(modal.render(
+    let first_heading = match &modal {
+        Modal::Add { .. } => Some("herdr-picker-add-review"),
+        Modal::Create { .. } => Some("herdr-picker-review"),
+        _ => None,
+    };
+    let (lines, help) = modal.render(
         &modal::Text {
             label: copy.label,
             wrap: copy.wrap,
@@ -523,7 +531,12 @@ fn review(
         height,
         width,
         popup.review_scroll,
-    ))
+    );
+    Some(view::ReviewBody {
+        lines,
+        help,
+        first_heading,
+    })
 }
 
 pub(super) fn window_name(

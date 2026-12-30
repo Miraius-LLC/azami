@@ -81,14 +81,14 @@ impl Team {
         enrolled: &Enrolled,
         settings: &ResolvedSettings<'_>,
         deadline: Instant,
-    ) -> Result<ReadPickerViewResponse, &'static str> {
+    ) -> Result<ReadPickerViewResponse, super::PaneReadFailure> {
         let client = timeout_at(
             deadline,
             enrolled.member_client(settings, &self.actor, &self.origin),
         )
         .await
-        .map_err(|_| super::READ_TIMEOUT)?
-        .map_err(|error| super::picker_connection_error(&error))?;
+        .map_err(|_| super::PaneReadFailure::Timeout)?
+        .map_err(|error| super::picker_connection_failure(&error))?;
         match timeout_at(
             deadline,
             client.read_picker_view(ReadPickerViewRequest {
@@ -106,12 +106,12 @@ impl Team {
                         seating.run_id == self.actor.run
                             && !seating.seating_plan_revision.is_empty()
                     })
-                    .ok_or("herdr-picker-incompatible")?;
+                    .ok_or(super::PaneReadFailure::Message("herdr-picker-incompatible"))?;
                 self.revision = Some(seating.seating_plan_revision.clone());
                 Ok(view)
             }
-            Ok(Err(ClientError::DeadlineExceeded)) | Err(_) => Err(super::READ_TIMEOUT),
-            Ok(Err(error)) => Err(super::read_error(&error)),
+            Ok(Err(ClientError::DeadlineExceeded)) | Err(_) => Err(super::PaneReadFailure::Timeout),
+            Ok(Err(error)) => Err(super::read_failure(&error)),
         }
     }
 

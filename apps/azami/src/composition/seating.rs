@@ -22,7 +22,7 @@ use azami_plugin_herdr::picker::{
     self, Activity, PickerAgent,
     bundled::*,
     panes::{Binding, LocalWindow, Pane},
-    reads::{self, READ_TIMEOUT, create_refusal},
+    reads::{self, PaneReadFailure, READ_TIMEOUT, create_refusal},
     terminal::{MemberActivity, PaneState},
 };
 use azami_worker::target_resolution::Target as Resolved;
@@ -51,21 +51,21 @@ impl PopupBackend {
         source: &str,
         window: &str,
         deadline: Instant,
-    ) -> Result<Resolved, &'static str> {
+    ) -> Result<Resolved, PaneReadFailure> {
         let target = timeout_at(deadline, super::adapter_targets(vec![source.to_owned()]))
             .await
-            .map_err(|_| READ_TIMEOUT)?
-            .map_err(|_| reads::SOURCE_OBSERVATION)?
+            .map_err(|_| PaneReadFailure::Timeout)?
+            .map_err(|_| PaneReadFailure::SourceObservation)?
             .into_iter()
             .find(|target| {
                 target.source == source
                     && target.source_window.as_deref() == Some(window)
                     && target.session.is_some()
             })
-            .ok_or(reads::SOURCE_OBSERVATION)?;
+            .ok_or(PaneReadFailure::SourceObservation)?;
         let original = self.source.get_or_init(|| target.clone());
         if original != &target {
-            return Err(reads::SOURCE_OBSERVATION);
+            return Err(PaneReadFailure::SourceObservation);
         }
         Ok(target)
     }
@@ -97,7 +97,10 @@ impl PopupBackend {
         window: &str,
         deadline: Instant,
     ) -> Result<(MemberConfiguration, Option<MemberConnectionBinding>), &'static str> {
-        let target = self.source(source, window, deadline).await?;
+        let target = self
+            .source(source, window, deadline)
+            .await
+            .map_err(PaneReadFailure::label)?;
         let pane = azami_plugin::TargetId(target.target.clone());
         let session =
             azami_plugin::SessionId(target.session.clone().ok_or(reads::SOURCE_OBSERVATION)?);
@@ -213,19 +216,19 @@ impl Backend for PopupBackend {
         team_index: usize,
         deadline: Instant,
         send: &mpsc::UnboundedSender<Update<Enrolled, seats::Team>>,
-    ) -> Option<&'static str> {
+    ) -> Option<PaneReadFailure> {
         let target = match self.source(&source, &window, deadline).await {
             Ok(target) => target,
-            Err(reads::SOURCE_OBSERVATION) => return self.read_node(deadline, send).await,
+            Err(PaneReadFailure::SourceObservation) => return self.read_node(deadline, send).await,
             Err(error) => return Some(error),
         };
         let Ok(configuration) =
             crate::MemberConfiguration::for_pane(azami_plugin::TargetId(target.target.clone()))
         else {
-            return Some("herdr-picker-create-connect");
+            return Some(PaneReadFailure::Message("herdr-picker-create-connect"));
         };
         let Ok(settings) = configuration.resolve() else {
-            return Some("herdr-picker-create-connect");
+            return Some(PaneReadFailure::Message("herdr-picker-create-connect"));
         };
         load_server(target, &settings, team_index, deadline, send).await
     }
@@ -233,10 +236,10 @@ impl Backend for PopupBackend {
         &self,
         deadline: Instant,
         send: &mpsc::UnboundedSender<Update<Enrolled, seats::Team>>,
-    ) -> Option<&'static str> {
+    ) -> Option<PaneReadFailure> {
         let client = match self.client() {
             Ok(client) => client,
-            Err(error) => return Some(error),
+            Err(error) => return Some(PaneReadFailure::Message(error)),
         };
         match timeout_at(deadline, async {
             let node = client.inspect_worker_enrollment().await?.node_id;
@@ -256,8 +259,8 @@ impl Backend for PopupBackend {
                 let _ = send.send(Update::Seats(Vec::new()));
                 None
             }
-            Ok(Err(error)) => Some(create_refusal(error.code())),
-            Err(_) => Some(READ_TIMEOUT),
+            Ok(Err(error)) => Some(PaneReadFailure::Message(create_refusal(error.code()))),
+            Err(_) => Some(PaneReadFailure::Timeout),
         }
     }
 
@@ -378,8 +381,8 @@ impl Backend for PopupBackend {
     ) -> Result<Option<String>, WriteError> {
         use azami_client::ClientError;
         let (actor, _) = team.source();
-        let map_error = |title, failure: Failure| WriteError {
-            review_again: title != Some("herdr-picker-add-unknown"),
+        let map_error = |review_again, title, failure: Failure| WriteError {
+            review_again,
             title,
             message: matches!(failure, Failure::SeatingWindowOccupied { .. })
                 .then(|| failure.terminal_report(self.language).message),
@@ -394,7 +397,7 @@ impl Backend for PopupBackend {
             && team
                 .recorded(addition)
                 .await
-                .map_err(|error| map_error(Some("herdr-picker-add-unknown"), error))?
+                .map_err(|error| map_error(false, Some("herdr-picker-add-unknown"), error))?
         {
             return Ok(None);
         }
@@ -410,11 +413,11 @@ impl Backend for PopupBackend {
         }
         team.confirm(addition).await.map_err(|error| match error {
             Failure::MemberConnection(error) => {
-                let title = match error {
+                let (review_again, title) = match error {
                     ClientError::OutcomeUnknown
                     | ClientError::DeadlineExceeded
                     | ClientError::Unavailable
-                    | ClientError::ServerErrorUnknown => "herdr-picker-add-unknown",
+                    | ClientError::ServerErrorUnknown => (false, "herdr-picker-add-unknown"),
                     _ if matches!(
                         error.code(),
                         "target_session_ineligible"
@@ -426,14 +429,18 @@ impl Backend for PopupBackend {
                             | "seat_identity_pending"
                     ) =>
                     {
-                        "herdr-picker-add-changed"
+                        (true, "herdr-picker-add-changed")
                     }
-                    _ => create_refusal(error.code()),
+                    _ => (true, create_refusal(error.code())),
                 };
-                map_error(Some(title), addition.recovery(actor).failure(error))
+                map_error(
+                    review_again,
+                    Some(title),
+                    addition.recovery(actor).failure(error),
+                )
             }
-            error @ Failure::SeatingWindowOccupied { .. } => map_error(None, error),
-            error => map_error(Some("herdr-picker-source-unavailable"), error),
+            error @ Failure::SeatingWindowOccupied { .. } => map_error(true, None, error),
+            error => map_error(true, Some("herdr-picker-source-unavailable"), error),
         })
     }
 
@@ -749,10 +756,14 @@ fn node_setup_message(error: Failure, settings_readable: bool) -> &'static str {
 }
 
 fn picker_connection_error(error: &Failure) -> &'static str {
+    picker_connection_failure(error).label()
+}
+
+fn picker_connection_failure(error: &Failure) -> PaneReadFailure {
     match error {
         Failure::MemberConnection(azami_client::ClientError::DeadlineExceeded)
-        | Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
-        _ => "herdr-picker-create-connect",
+        | Failure::MemberPreparationTimedOut { .. } => PaneReadFailure::Timeout,
+        _ => PaneReadFailure::Message("herdr-picker-create-connect"),
     }
 }
 
@@ -765,15 +776,21 @@ fn team_read_error(error: &Failure) -> &'static str {
 }
 
 fn read_error(error: &azami_client::ClientError) -> &'static str {
+    read_failure(error).label()
+}
+
+fn read_failure(error: &azami_client::ClientError) -> PaneReadFailure {
     use azami_client::ClientError;
     match error {
-        ClientError::DeadlineExceeded => READ_TIMEOUT,
-        ClientError::ProtocolIncompatible => "herdr-picker-incompatible",
+        ClientError::DeadlineExceeded => PaneReadFailure::Timeout,
+        ClientError::ProtocolIncompatible => PaneReadFailure::Message("herdr-picker-incompatible"),
         ClientError::AuthenticationFailed
         | ClientError::RemoteAuthenticationRejected
-        | ClientError::MemberCredentialRejected => "herdr-picker-denied",
-        ClientError::RunRejected(_) if error.exit_code() == 6 => "herdr-picker-denied",
-        _ => "herdr-picker-read-error",
+        | ClientError::MemberCredentialRejected => PaneReadFailure::Message("herdr-picker-denied"),
+        ClientError::RunRejected(_) if error.exit_code() == 6 => {
+            PaneReadFailure::Message("herdr-picker-denied")
+        }
+        _ => PaneReadFailure::Message("herdr-picker-read-error"),
     }
 }
 
@@ -783,21 +800,21 @@ async fn load_server(
     team_index: usize,
     deadline: Instant,
     send: &mpsc::UnboundedSender<Update<Enrolled, seats::Team>>,
-) -> Option<&'static str> {
+) -> Option<PaneReadFailure> {
     let Some(session) = target.session.clone().map(azami_plugin::SessionId) else {
-        return Some(reads::SOURCE_OBSERVATION);
+        return Some(PaneReadFailure::SourceObservation);
     };
     let source = target.target.clone();
     let host = super::ResolvedAdapterMember::new(target);
     let enrolled = match Enrolled::new(source, &session, host, settings) {
         Ok(enrolled) => enrolled,
-        Err(error) => return Some(picker_connection_error(&error)),
+        Err(error) => return Some(picker_connection_failure(&error)),
     };
     let panes = async {
         let inspected = match timeout_at(deadline, enrolled.clone().inspect()).await {
             Ok(Ok(inspected)) => inspected,
-            Ok(Err(error)) => return Err(picker_connection_error(&error)),
-            Err(_) => return Err(READ_TIMEOUT),
+            Ok(Err(error)) => return Err(picker_connection_failure(&error)),
+            Err(_) => return Err(PaneReadFailure::Timeout),
         };
         match timeout_at(deadline, enrolled.panes()).await {
             Ok(Ok(view)) => {
@@ -816,20 +833,22 @@ async fn load_server(
                 let _ = send.send(Update::Enrolled(Some(enrolled)));
                 Ok(vacant_source)
             }
-            Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => Err(READ_TIMEOUT),
+            Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => {
+                Err(PaneReadFailure::Timeout)
+            }
             Ok(Err(azami_client::ClientError::MemberBinding(
                 azami_client::MemberBindingFailure::ObservationMissing
                 | azami_client::MemberBindingFailure::ObservationUnavailable(_),
-            ))) => Err(reads::SOURCE_OBSERVATION),
-            Ok(Err(error)) => Err(create_refusal(error.code())),
+            ))) => Err(PaneReadFailure::SourceObservation),
+            Ok(Err(error)) => Err(PaneReadFailure::Message(create_refusal(error.code()))),
         }
     };
     let team = async {
         let Some(origin) = enrolled.member_binding(settings) else {
-            return Err("herdr-picker-create-connect");
+            return Err(PaneReadFailure::Message("herdr-picker-create-connect"));
         };
         match timeout_at(deadline, enrolled.statuses(&origin, deadline)).await {
-            Err(_) => Err(READ_TIMEOUT),
+            Err(_) => Err(PaneReadFailure::Timeout),
 
             Ok(Ok(statuses)) => {
                 let (seats, team) = seats::Team::from_statuses(statuses, &origin, team_index);
@@ -886,12 +905,12 @@ async fn load_server(
                     Failure::MemberConnection(error) if error.code() == "member_pane_unseated"
                 ) =>
             {
-                Err("herdr-picker-source-unavailable")
+                Err(PaneReadFailure::Message("herdr-picker-source-unavailable"))
             }
-            Ok(Err(error)) => Err(picker_connection_error(&error)),
+            Ok(Err(error)) => Err(picker_connection_failure(&error)),
         }
     };
-    reads::finish_pane_read(panes, team, READ_TIMEOUT).await
+    reads::finish_pane_read(panes, team).await
 }
 
 pub(in crate::composition) async fn run(language: Language, json: bool) -> Result<(), Failure> {
