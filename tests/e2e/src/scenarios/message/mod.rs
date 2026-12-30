@@ -262,6 +262,9 @@ pub async fn agy_hook_response(
         };
         let team = starts_team(&mut lead, "agy-hook-loss").await?;
         let member = seat_at(&world, &mut lead, &mut receiver, &team, "reviewer").await?;
+        if let Some(sender_session) = &sender_session {
+            settle_formation_notices(&world, &mut lead, &team, sender_session).await?;
+        }
         let body = "Keep the original Message when its hook response is lost.";
         let message = lead.sends_to(&format!("id={member}"), body).await?;
         let command = message.strip_prefix("message:").ok_or("missing Message ID")?;
@@ -341,7 +344,14 @@ pub async fn agy_hook_response(
             } else {
                 list::unknown(&mut lead, &team, &message, world.deadline.at()).await?;
                 if let Some(sender_session) = &sender_session {
-                    let notice = agy_work_notice(&lead, "Azami Message (delivery ", ").").await?;
+                    let notices = [
+                        message_delivery_notice(&format!("start-unconfirmed:delivery:{message}")),
+                        message_delivery_notice(&format!("non-delivery:delivery:{message}")),
+                    ];
+                    let matching = |input: &str| notices.iter().any(|notice| notice == input);
+                    lead.await_input(|| lead.has_matching_input(matching), "start-unconfirmed notification").await?;
+                    let notice = lead.inputs()?.into_iter().find(|input| matching(input))
+                        .ok_or("missing start-unconfirmed notification")?;
                     fixture::invoke_notice_hook(&world, sender_session, &notice, true).await?;
                     let replay = fixture::invoke_notice_hook(&world, sender_session, &notice, false).await?;
                     assert!(replay["response"].is_null());
@@ -426,6 +436,9 @@ pub async fn agy_work_response(
         };
         let team = starts_team(&mut lead, "agy-work-hook").await?;
         let member = seat_at(&world, &mut lead, &mut reviewer, &team, "reviewer").await?;
+        if !matches!(case, AgyWorkCase::Task) {
+            settle_formation_notices(&world, &mut lead, &team, &session).await?;
+        }
         let summary = "Read the original Task through its provider hook.";
         let recipient = format!("id={member}");
         let command = "agy-custom-work-id";
@@ -493,8 +506,8 @@ pub async fn agy_work_response(
                     if oversized {
                         let guidance = response["response"]["injectSteps"][1]["userMessage"]
                             .as_str().ok_or("missing reference-only Report guidance")?;
-                        let expected = serde_json::json!({"kind":"Report","id":task,"args":["task","read","--",task]});
-                        assert!(guidance.lines().any(|line| line == expected.to_string()));
+                        let expected = serde_json::json!({"kind":"Report","id":task,"args":["task","read","--",task]}).to_string();
+                        assert!(guidance.lines().any(|line| line == expected));
                         assert!(!guidance.contains(marker));
                         assert!(!lead.has_input_line(marker)?);
                         if restart {
@@ -503,7 +516,7 @@ pub async fn agy_work_response(
                             let history = world.root().join("home/.gemini/antigravity-cli/brain")
                                 .join(&session).join(".system_generated/logs/transcript.jsonl");
                             std::fs::create_dir_all(history.parent().ok_or("missing transcript directory")?)?;
-                            let recorded = agy_restart::history(&notice, &response, &expected.to_string())?;
+                            let recorded = agy_restart::history(&notice, &response, &expected)?;
                             std::fs::write(&history, &recorded)?;
                             start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
                             await_report_start(&world, command).await?;
@@ -512,7 +525,7 @@ pub async fn agy_work_response(
                             assert_eq!(sends.lines().filter_map(|line| serde_json::from_str::<String>(line).ok())
                                 .filter(|input| input == &notice).count(), 1);
                         }
-                        let read = lead.invoke(&["task", "read", &task], None).await?;
+                        let read = lead.invoke(&["task", "read", "--", &task], None).await?;
                         assert!(read["result"]["reports"].as_array().is_some_and(|reports| {
                             reports
                                 .iter()
@@ -601,6 +614,43 @@ async fn agy_work_notice(member: &Member, prefix: &str, suffix: &str) -> Result<
         .into_iter()
         .find(|input| matches(input))
         .ok_or_else(|| io::Error::other("missing original work notice").into())
+}
+
+fn message_delivery_notice(delivery: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(delivery.as_bytes());
+    let reference = u32::from_be_bytes(digest[..4].try_into().expect("four reference bytes"));
+    format!("Azami Message (delivery {reference:08x}).")
+}
+
+async fn settle_formation_notices(
+    world: &World,
+    coordinator: &mut Member,
+    team: &str,
+    session: &str,
+) -> Result<()> {
+    let inbox = coordinator
+        .invoke(&["message", "read", "--history", "--team", team], None)
+        .await?;
+    for message in rows(&inbox, "/result/messages")?.iter().rev() {
+        let id = required_string(message, "/message_id")?;
+        if !id.starts_with("message:formation-notice:") {
+            continue;
+        }
+        let notice = message_delivery_notice(&format!("delivery:{id}"));
+        coordinator
+            .await_input(
+                || coordinator.has_matching_input(|input| input == notice),
+                "Formation notice",
+            )
+            .await?;
+        crate::providers::agy::invoke_notice_hook(world, session, &notice, true).await?;
+        let body = required_string(message, "/body")?;
+        await_message_input(coordinator, &body).await?;
+        coordinator.provider_event("turn-idle").await?;
+    }
+    Ok(())
 }
 
 async fn basic(action: &str, world: &mut World) -> Result<()> {
