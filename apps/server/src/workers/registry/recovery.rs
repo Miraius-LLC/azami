@@ -206,6 +206,16 @@ impl WorkerConnections {
                 handoff_action(&capabilities, offer.owned_binding_revision.is_some()).into();
             offer
         });
+        if outcome == DeliveryRecoveryOutcome::AtCapacity {
+            // A refused check still waits for Worker capacity at its original
+            // position, even though the scan already passed its registration.
+            self.remember_worker_capacity_waiter(
+                node,
+                generation,
+                Some(check.candidate.registration_sequence),
+            );
+            self.delivery_capacity_progress(node, generation, &check.candidate.delivery, true);
+        }
         let ready = {
             let mut checks = self.recovery_checks.lock().unwrap();
             if let Some(current) = checks.get_mut(node)
@@ -382,8 +392,11 @@ impl DeliveryRecovery {
                     .is_none_or(|(_, attempts, _)| *attempts == 0);
             let subscription_full =
                 first_check && candidate.deferral == Some(DeliveryDeferralReason::WorkerQueueFull);
-            let worker_full =
-                first_check && candidate.deferral == Some(DeliveryDeferralReason::WorkerAtCapacity);
+            let still_at_capacity =
+                candidate.last_outcome == Some(DeliveryRecoveryOutcome::AtCapacity);
+            let worker_full = still_at_capacity
+                || (first_check
+                    && candidate.deferral == Some(DeliveryDeferralReason::WorkerAtCapacity));
             let released_worker_slot = worker_full && worker_released;
             if worker_full && !worker_released && !candidate.waiting_for_earlier_work {
                 // Do not skip an earlier Worker wait while scanning newer Server overflow.
@@ -391,13 +404,14 @@ impl DeliveryRecovery {
             }
             let capacity_triggered =
                 (subscription_full && subscription_has_room) || released_worker_slot;
-            let is_capacity_wait = matches!(
-                candidate.deferral,
-                Some(
-                    DeliveryDeferralReason::WorkerQueueFull
-                        | DeliveryDeferralReason::WorkerAtCapacity
-                )
-            );
+            let is_capacity_wait = still_at_capacity
+                || matches!(
+                    candidate.deferral,
+                    Some(
+                        DeliveryDeferralReason::WorkerQueueFull
+                            | DeliveryDeferralReason::WorkerAtCapacity
+                    )
+                );
             let queued_before = is_capacity_wait && {
                 let mut nodes = self.connections.nodes();
                 current(&mut nodes, &self.node, &self.generation)?;
