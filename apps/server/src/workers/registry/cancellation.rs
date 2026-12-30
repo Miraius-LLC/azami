@@ -66,6 +66,9 @@ impl DeliveryRecovery {
             {
                 Ok(Some(offer)) => {
                     self.pending_cancellations.remove(index);
+                    if !self.pending_cancellations.is_empty() {
+                        self.next_cancellation_scan = Instant::now();
+                    }
                     return Ok(Some(offer));
                 }
                 Ok(None) => {

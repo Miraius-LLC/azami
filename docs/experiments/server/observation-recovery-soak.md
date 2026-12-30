@@ -24,7 +24,7 @@ topic = "server"
 trial_kind = "latency"
 title = "Offer pending cancellations past settled history"
 status = "On hold"
-reason = "Both Ledgers offered two pending notices in order within 1.2 seconds past 480 settled registrations. The baseline missed five seconds on both Ledgers."
+reason = "Both Ledgers offered two pending notices in order within 0.18 seconds past 480 settled registrations. The baseline missed five seconds on both Ledgers."
 anchor = "settled-cancellation-history"
 revisit_when = "Repeat the ten-minute cancellation soak with the bounded scan on both Ledgers."
 +++
@@ -353,7 +353,22 @@ discovery pass reads up to 16 pages before yielding to other recovery work.
 | SQLite | 0.038 s | 1.041 s | 16 / 2 | 0 / 0 |
 | PostgreSQL 19 | 0.179 s | 1.197 s | 16 / 2 | 0 / 0 |
 
-One focused run per Ledger used the macOS debug test host and isolated
+The first candidate, measured above, still entered its one-second scan wait before
+offering the second already discovered notice. A follow-up assertion
+waits for that second offer and fails if the recovery stream reports
+itself idle first. The initial candidate failed that assertion on SQLite
+after the first offer at 0.036 seconds.
+
+The follow-up starts another pass immediately after publication when
+the subscription already holds pending notices. A pass that cannot
+offer any notice still waits for the scheduled scan or another wake.
+
+| Ledger | First offer and Receipt | Second offer and Receipt | Reads to first / second offer | Missed / duplicate |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 0.038 s | 0.039 s | 16 / 1 | 0 / 0 |
+| PostgreSQL 19 | 0.147 s | 0.174 s | 16 / 1 | 0 / 0 |
+
+One focused run per revision and Ledger used the macOS debug test host and isolated
 PostgreSQL setup described above. The related recovery tests also passed
 the observation-change and replacement-generation controls. Keep the
 forward scan pending integration. The candidate has yet to be measured
@@ -365,6 +380,9 @@ in the ten-minute workload or with simultaneous cold subscriptions.
 | PostgreSQL 19, settled history baseline | `093d606db474eb6f4b3544ad9c0118cbe75c4ebfc81b4c9da809e685ebcda324` |
 | SQLite, settled history candidate | `e1536e7d0c5ba463d41c1bd41d028328a37de7e3dc1c9c3781d6f2c3d9dd329f` |
 | PostgreSQL 19, settled history candidate and recovery controls | `9af2930d72dbf7a2de809d436da1c0559b4b0d72ba2045aae6fdfa72bb6e1445` |
+| SQLite, waiting for another scan after the first offer | `b08274be68b6deb32b36a5535ccd5b938c6674982e08f9ef33497b096f201a83` |
+| SQLite, immediate next cancellation | `dec994e3639e80ee8f7cf9457dc96574070d882013fb6813f5b4d875b9aab37a` |
+| PostgreSQL 19, immediate next cancellation and recovery controls | `5609b8711ede67ee4d06d0d14c77c11b6a73f8090e4dd0268da6a722bff0c506` |
 | PostgreSQL 19, ten-minute baseline run 1 | `0442d4d79ee446c1764429dcd554c0323b139edc834446c853db3f42d325308f` |
 | PostgreSQL 19, ten-minute baseline run 2 | `985819a25d26495d7fac92028544a1d57b7fcb4b65059d0fc6c18b4f1b642975` |
 | PostgreSQL 19, ten-minute baseline run 3 | `fe883721f393a7e4bcb7f919ee2782de9300dea07f593f96c8beef49f79b72fe` |

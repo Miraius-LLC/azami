@@ -2881,7 +2881,17 @@ async fn verify_pending_cancellations_pass_settled_history(fixture: &mut Fixture
     timeout(NORMAL_WAIT, async {
         for command in ["first-cancellation", "second-cancellation"] {
             let reads_before = azami_storage::test_fixtures::ledger_read_count(storage);
-            let offer = recovery.next().await.unwrap().unwrap();
+            let offer = if command == "second-cancellation" {
+                let idle = connections.recovery_scan_idle.notified();
+                tokio::pin!(idle);
+                idle.as_mut().enable();
+                tokio::select! {
+                    offer = recovery.next() => offer.unwrap().unwrap(),
+                    () = &mut idle => panic!("a queued cancellation must not wait for the next scan"),
+                }
+            } else {
+                recovery.next().await.unwrap().unwrap()
+            };
             let reads = azami_storage::test_fixtures::ledger_read_count(storage) - reads_before;
             if command == "second-cancellation" {
                 assert!(

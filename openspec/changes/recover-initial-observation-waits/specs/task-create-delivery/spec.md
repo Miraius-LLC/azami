@@ -70,8 +70,10 @@ the existing recovery and input admission rules.
 #### Scenario: Cancellation history precedes a pending notice
 
 - **WHEN** a subscription has a verified destination with pending cancellation notices
-- **THEN** settled cancellations do not delay those notices by a page interval
+- **THEN** discovery can advance across multiple pages of settled registrations in one bounded pass
+- **AND** publication preserves the scan position on the subscription
 - **AND** notices for the same window retain their order
+- **AND** already discovered notices can follow publication of the preceding notice without waiting for another scan interval
 - **AND** a notice skipped while its window is unverified remains eligible when the window is verified again
 
 #### Scenario: A read-only recovery reply is lost
