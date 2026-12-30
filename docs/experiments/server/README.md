@@ -78,6 +78,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 | Latency | Recover first Task offers after a replacement subscription | On hold | Both Ledgers recovered Tasks within five seconds in the forced disconnect, Worker replacement, and Server replacement checks. Integration review is pending. | [Record](../server/observation-recovery-soak.md#replacement-subscription) |
 | 2026-12-30 | Latency | Measure Task creation replies during a Worker capacity burst | On hold | All 28 creation replies arrived before handoff, even on the incident build. The 25-second CLI delay remains unconfirmed. | [Record](../server/batched-task-replies.md) |
 | 2026-12-30 | Latency | Measure the next Task offer after a cancellation | On hold | The cancellation preceded the Task in both candidate samples, and both offers arrived within the fixture deadline. Two samples at different host loads leave the latency effect undetermined. | [Record](../server/cancellation-publication-latency.md) |
 | 2026-12-30 | Latency | Measure CLI contention during conflicting window Heartbeats | On hold | The three-window writer hold p95 fell from 340–364 ms to 39–80 ms. The share of deployment tail latency remains unmeasured. | [Record](../server/conflicting-window-heartbeat-cli.md#decision) |
@@ -160,6 +161,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Recover first Task offers after a replacement subscription** — Repeat the forced disconnect on both Ledgers with 4,762 completed registrations. Require each eligible Task to be offered once within five seconds of its observation returning. ([Record](../server/observation-recovery-soak.md#replacement-subscription))
 - **Measure Task creation replies during a Worker capacity burst** — Repeat the same batches through the real CLI with a representative Ledger if a creation reply stalls again. ([Record](../server/batched-task-replies.md))
 - **Measure the next Task offer after a cancellation** — Repeat the two SQLite CLI smoke scenarios on the same macOS host at matched load. Measure from a successful cancellation response to the next ordinary Task offer. Investigate any two-second deadline miss or a paired median increase above the A/A spread. ([Record](../server/cancellation-publication-latency.md))
 - **Measure CLI contention during conflicting window Heartbeats** — Repeat the 0-, 1-, and 3-window comparison at the deployment's Heartbeat cadence and traffic, and examine writer hold and CLI p95 against the zero-window control. ([Record](../server/conflicting-window-heartbeat-cli.md#decision))

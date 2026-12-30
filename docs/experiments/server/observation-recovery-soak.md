@@ -7,6 +7,16 @@ title = "Exercise Task recovery and cancellation for ten minutes"
 status = "Adopted"
 reason = "The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer."
 revisit_when = "Repeat the same ten-minute sequence if delivery resumes late after an observation returns."
+
+[[trials]]
+date = "2026-12-31"
+topic = "server"
+trial_kind = "latency"
+title = "Recover first Task offers after a replacement subscription"
+status = "On hold"
+reason = "Both Ledgers recovered Tasks within five seconds in the forced disconnect, Worker replacement, and Server replacement checks. Integration review is pending."
+anchor = "replacement-subscription"
+revisit_when = "Repeat the forced disconnect on both Ledgers with 4,762 completed registrations. Require each eligible Task to be offered once within five seconds of its observation returning."
 +++
 
 # Task recovery and cancellation soak
@@ -172,3 +182,105 @@ them from the project maintainers.
 Repeat the same duration, burst, observation and cancellation sequence
 if delivery resumes late after a known observation returns. Compare the
 counts and latency distributions before assigning a delay to recovery.
+
+
+<a id="replacement-subscription"></a>
+
+## Replacement subscription
+
+### Preregistration
+
+Keep the same 4,762 completed registrations, 12 windows, and Task
+bursts. Change the observation after the first cancellation reservation
+commits, before it can be offered. The substitute reconnects with a new
+generation, resubscribes, and reports a fresh Snapshot. Measure the first
+cancellation offer and the time to each remaining Task offer. Require all
+eligible Tasks to be offered once and within five seconds. A reconnect
+does not reset the five-second deadline. Run a separate Worker replacement
+and Server replacement with the same history size.
+
+### Conditions
+
+The recovery scan is `Storage::scan_delivery_recovery` in
+`packages/storage/src/ledger.rs`. The Server calls it from
+`DeliveryRecovery::next_offer` and uses the existing observation worklist
+to check the hinted positions. The substitute uses the actual Server and
+Ledger paths. A forced close does not simulate a network outage or agent
+input. These are descriptive measurements on an arm64 macOS 27.3
+development host with an Apple M1 Max. The PostgreSQL 19 service runs in
+a disposable VM with one virtual CPU and 2 GiB RAM. CPU load and A/A spread
+were not measured. The locked Rust debug test fixture uses
+`AZAMI_RECOVERY_SOAK_INJECT_DISCONNECT=1` for the forced close and
+`AZAMI_RECOVERY_SOAK_SECONDS` to set each run's time budget.
+
+### Results
+
+The baseline is `73f3021ca3cd56d0140dc393d12206f852504308` and
+the candidate is `f6322b60ff24d3efd23f913ee8f55117bd9fc035`. On SQLite,
+one 175-second run recorded a cancellation offer 0.046 seconds after
+disconnect and the first Task offer at 73.491 seconds. Three Task offers
+missed the five-second bound. Missing and duplicate offers were both zero
+by the end. The first affected Task was found on the 149th deferred
+registration-page read. In one 11-second PostgreSQL 19 baseline run,
+the cancellation offer took 0.058 seconds and the three Tasks were still
+unoffered when the run stopped. Both runs failed the unchanged deadline.
+
+The initial SQLite prototype found the three affected Tasks in three page
+reads, with its first Task offer 0.370 seconds after disconnect. The short
+run passed with 10 Task offers, zero missing offers and zero duplicates.
+
+The final candidate passed each 11-second forced-disconnect run with
+10 Work offers, zero missing offers, and zero duplicates. Both runs
+recorded one `cancellation_after_commit` failure. The Worker replacement
+control also created, closed and cancelled Tasks after discovery took its
+snapshot. It offered only eligible work. A ten-window control kept all
+24 Tasks for the first window in order and let another window advance
+when the first unanswered check expired.
+
+| Ledger | Forced disconnect to first Work | Worker replacement, all offers | Server replacement, all offers |
+| --- | ---: | ---: | ---: |
+| SQLite | 0.265 s | 0.578 s | 0.444 s |
+| PostgreSQL 19 | 0.355 s | 0.770 s | 0.634 s |
+
+For each Ledger, the cold one-Team query control read five history rows
+using one history SELECT before and after the change. The watermark and
+Team discovery SQL are identical. The SQLite forced disconnect took 149
+deferred registration pages to the first affected check on the baseline
+and one on the candidate. Both Ledgers used four pages for the Worker
+replacement control and three for the Server replacement control.
+
+On `3922c4137`, a separate SQLite control with the same historical
+registration count replaced the Worker once with three pending Tasks in
+one window. The first Work offer took 150.252 seconds and the other two
+were still pending at the 175-second cutoff. That control replaced the
+generation directly. An earlier attempt hit the harness's 120-second
+limit before any offer. The two harness setup errors preceding it did
+not reach the timed interval.
+
+| Original | SHA-256 |
+| --- | --- |
+| SQLite baseline | `dbc67edda35197baa19955d446a349c6229130e31a827831461ea918bbe6a780` |
+| PostgreSQL baseline (short run) | `ab5c1689b46d6db754017d13f0a1cc26db8396d71b72603aaf777146ed6ec03c` |
+| SQLite prototype (short run) | `9f97e75f5bcabe5bcdeb384f7dad35ba46094e5f62cda014f9d7cfa68ec0cb5b` |
+| Released-revision SQLite replacement control | `fa21310c3fbcc386e0406f5c58130de8538a0cb05cf1a422071fa015836d3b3e` |
+| Candidate SQLite forced disconnect | `df3f9bbb18fa0fd0589b451c71dce69310c92c7202ca18f6d78f00c66b5c1d61` |
+| Candidate PostgreSQL forced disconnect | `0392262f98845ab22c43563b88a7a65212575b094473c5875b34ca35f5162d7f` |
+| Candidate PostgreSQL replacement and ordering controls | `363a10cd46245cc124f85d331ad9d9d7c4a18a4df9fcea45781021f4b521c213` |
+
+The full logs contain local paths. Authorized readers can obtain them
+from the project maintainers using these checksums.
+
+### Decision
+
+Reuse the first reoffer scan's committed Team projections. It already
+traverses the relevant registrations. Saved positions guide discovery
+only. The existing observation and writer checks still decide eligibility,
+order, and whether an offer can commit. The magnitude of the wall-clock
+improvement outside the measured fixtures is undetermined.
+
+### Revisit conditions
+
+Repeat the forced disconnect on both Ledgers with the same history size
+and windows if a ready Task misses the five-second bound after a
+replacement subscription. Compare registration-page reads and history
+reads before attributing a delay to the first scan.
