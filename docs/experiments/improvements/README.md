@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | herdr | Measure pending delivery after returning to a managed Codex conversation | Adopted | Two seconds reduced the measured wait to 5.24–5.34 seconds and all 20 automatic reconnects retained the draft without a closing-thread refusal. | [Record](../herdr/codex-resume-delivery.md) |
 | 2026-12-30 | server | Reuse Ledger history for conflicting window Heartbeats | Adopted | With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-30 | storage | Limit enrolled Team reads to selected histories | Adopted | Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. The follow-up kept both foreground replay slots available and brought short-read p95 under Node directory contention from 1389.205 to 12.491 ms on SQLite and 705.605 to 594.416 ms on PostgreSQL 19. | [Record](../storage/enrolled-team-reads.md) |
 | 2026-12-29 | herdr | Rotate dedicated Codex observation after the shared deadline | Adopted | A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells. In the 2 s mixed trial, readiness returned after one missed sweep. | [Record](../herdr/dedicated-codex-refresh-order.md) |

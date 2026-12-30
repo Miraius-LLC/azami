@@ -458,7 +458,9 @@ fn start_fixture(
 if [ -n "${FIXTURE_DEFAULT-}" ]; then
   [ -z "${AZAMI_OWNED_MCP_REFERENCE+x}${AZAMI_OWNED_MCP_ENDPOINT+x}" ] || exit 2
   case "$1" in
-    app-server) [ "$#" -eq 3 ] && [ "$2" = --listen ] || exit 2 ;;
+    app-server)
+      [ "$#" -eq 5 ] && [ "$2" = --listen ] &&
+      [ "$4" = -c ] && [ "$5" = thread_unload_delay_secs=2 ] || exit 2 ;;
     --remote)
     [ "$#" -eq 6 ] && [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] &&
   [ "$5" = -c ] && [ "$6" = "shell_environment_policy.set.XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"" ] || exit 2 ;;

@@ -363,6 +363,7 @@ async fn guard(
             .open(directory.join(SERVER_LOG))?;
         let Ok(child) = Command::new("codex")
             .args(["app-server", "--listen", &address])
+            .args(["-c", "thread_unload_delay_secs=2"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(diagnostics)
