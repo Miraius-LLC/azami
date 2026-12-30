@@ -57,6 +57,7 @@
 
 ### Setup and operations
 
+- Closing input at the Worker name prompt cancels setup before saving or installing anything.
 - Linux setup can install agent integrations without a systemd user manager when no managed Worker is configured.
 - Setup preserves concurrent Worker configuration changes when saving the display name.
 - **Catch Server configuration errors before a replacement.**

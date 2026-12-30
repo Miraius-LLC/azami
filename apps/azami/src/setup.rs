@@ -873,11 +873,12 @@ const SERVICE_MANAGER: Option<&str> = if cfg!(target_os = "macos") {
     None
 };
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn input_failure(error: io::Error, next: Option<String>) -> Failure {
-    if error.kind() == io::ErrorKind::UnexpectedEof
-        || azami_plugin::input_closed(io::stdin()).unwrap_or(false)
-    {
+    let closed = error.kind() == io::ErrorKind::UnexpectedEof;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let closed = closed || azami_plugin::input_closed(io::stdin()).unwrap_or(false);
+    if closed {
         Failure::SetupInputClosed { next }
     } else {
         Failure::OutputFailed(error)
@@ -894,7 +895,11 @@ fn name_candidate<'a>(current: Option<&'a str>, os: Option<&'a str>) -> Option<&
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn name_machine(yes: bool, language: Language) -> Result<(Option<String>, bool), Failure> {
+fn name_machine(
+    yes: bool,
+    language: Language,
+    resume: &str,
+) -> Result<(Option<String>, bool), Failure> {
     use azami_config::{
         load_worker_deployment, save_worker_display_name, user_config_path,
         valid_worker_display_name, worker_display_name,
@@ -937,9 +942,14 @@ fn name_machine(yes: bool, language: Language) -> Result<(Option<String>, bool),
             |name| format!("[{name}]"),
         );
         eprintln!("{} {hint}", setup_message(language, "name-prompt"));
-        io::stdin()
+        let read = io::stdin()
             .read_line(&mut input)
-            .map_err(Failure::OutputFailed)?;
+            .map_err(|error| input_failure(error, Some(resume.to_owned())))?;
+        if read == 0 {
+            return Err(Failure::SetupInputClosed {
+                next: Some(resume.to_owned()),
+            });
+        }
     }
     let input = input.trim_end_matches(['\r', '\n']);
     let next = if input.is_empty() {
@@ -1003,7 +1013,7 @@ pub(super) async fn run(
     let terminal_required = Failure::SetupTerminalRequired {
         next: command(true),
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let resume = command(false);
     if !yes && (json || !io::stdin().is_terminal() || !io::stderr().is_terminal()) {
         return Err(terminal_required);
@@ -1128,7 +1138,7 @@ pub(super) async fn run(
     };
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let (saved_name, managed) = if agent.is_none() {
-        name_machine(yes, language)?
+        name_machine(yes, language, &resume)?
     } else {
         (None, false)
     };
