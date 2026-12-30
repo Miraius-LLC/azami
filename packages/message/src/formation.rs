@@ -74,8 +74,19 @@ pub fn render(
             seat.role != coordinator && !matches!(seat.activity, Activity::WaitingForConversation)
         })
         .or_else(|| seats.iter().find(|seat| seat.role != coordinator))
+        && !target.member.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '\'' | '"' | '\\' | '\u{2018}'..='\u{201f}' | '\u{2028}' | '\u{2029}'
+                )
+        })
     {
-        let member = shell_word(target.member);
+        let member = if target.member.starts_with("id=") || target.member.starts_with('-') {
+            shell_word(&format!("id={}", target.member))
+        } else {
+            shell_word(target.member)
+        };
         let team = shell_word(&team);
         let assign = text(
             "formation-notice-assign",
@@ -211,6 +222,60 @@ fn shell_word(value: &str) -> String {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    fn assignment_example(member: &str) -> String {
+        render(
+            |key, values| {
+                Some(if let [("team", team), ("member", member)] = values {
+                    format!("azami task create --team {team} {member}")
+                } else {
+                    key.into()
+                })
+            },
+            "team",
+            "lead",
+            &[
+                Seat {
+                    member,
+                    role: "review",
+                    window: None,
+                    activity: Activity::Idle,
+                },
+                Seat {
+                    member: "reviewer",
+                    role: "another",
+                    window: None,
+                    activity: Activity::Idle,
+                },
+            ],
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn assignment_examples_keep_ordinary_ids_and_escape_exact_selectors() {
+        for (member, expected) in [
+            ("reviewer", "reviewer"),
+            ("id=reviewer", "id=id=reviewer"),
+            ("--help", "id=--help"),
+        ] {
+            let notice = assignment_example(member);
+            assert!(
+                notice.ends_with(&format!("azami task create --team 'team' '{expected}'")),
+                "{notice}"
+            );
+        }
+    }
+
+    #[test]
+    fn assignment_examples_omit_quotes_that_depend_on_the_receiving_shell() {
+        for member in ["O'Brien", "a\"b", "a’b", "a”b", "a\nb", "dir\\"] {
+            let notice = assignment_example(member);
+            assert!(notice.contains("formation-notice-guide"), "{notice}");
+            assert!(!notice.contains("azami task create"), "{notice}");
+        }
+    }
 
     #[test]
     fn reply_guidance_quotes_for_the_receiving_shell() {
