@@ -46,6 +46,8 @@
 
 ### Tasks and Messages
 
+- Avoid sending an unavailable-window notice when the recipient's original conversation has already returned.
+- Reconnecting a Worker no longer reissues a Report failure notice after the Report's start or handoff is confirmed.
 - Show a hint when Enter is pressed while the Picker loads, and reject ambiguous short Team references when sending Messages.
 - When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
 - After a Worker reconnects, Azami gives Claude Code Messages time to confirm receipt before notifying the sender that delivery could not be confirmed.

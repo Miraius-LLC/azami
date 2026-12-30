@@ -719,7 +719,7 @@ async fn waiting_notices_have_an_eligible_claim_or_leave_the_scan(url: &str) {
                                 NOTICE_NODE,
                                 &row.pane_id,
                                 window,
-                                (true, None),
+                                (true, || None),
                                 "No current offer"
                             )
                             .await

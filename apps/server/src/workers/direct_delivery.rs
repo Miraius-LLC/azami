@@ -651,6 +651,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) before_missing_window_notice: Mutex<Option<WaitingDirectRead>>,
+    #[cfg(test)]
     pub(super) after_first_input_claim: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) after_direct_claim: Mutex<Option<WaitingDirectRead>>,
@@ -1345,13 +1347,7 @@ impl DirectDispatcher {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
                 };
-                let window_kind = if observation.target_kind
-                    == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
-                {
-                    DirectWindowKind::NativeTerminal
-                } else {
-                    DirectWindowKind::Adapter
-                };
+                let window_kind = delivery_window_kind(observation);
                 let owned = observation.owned_message_revision.as_ref();
                 if owned.is_some()
                     && !message.delivery_id.starts_with("delivery:message:")
@@ -1444,9 +1440,10 @@ impl DirectDispatcher {
                     Ok(Some(claim)) if !held => claim,
                     Ok(_) => {
                         drop(claim_guard);
-                        let (condition, reason) = if held {
+                        let (unknown_only, observed_session, reason) = if held {
                             (
-                                (true, None),
+                                true,
+                                None,
                                 "Delivery cannot be checked until the recipient's Worker is updated.",
                             )
                         } else if observation.native_claude
@@ -1454,12 +1451,14 @@ impl DirectDispatcher {
                             || message.report.is_some()
                         {
                             (
-                                (false, Some((session, window_kind))),
+                                false,
+                                Some((session.to_owned(), window_kind)),
                                 "The seated conversation could not be verified. Check the seat and rebind it to the intended target if needed.",
                             )
                         } else {
                             (
-                                (true, None),
+                                true,
+                                None,
                                 "The previous delivery route could not verify the recipient's conversation.",
                             )
                         };
@@ -1470,7 +1469,7 @@ impl DirectDispatcher {
                                 node,
                                 &message.pane_id,
                                 window,
-                                condition,
+                                (unknown_only, || observed_session),
                                 reason,
                             )
                             .await
@@ -1580,6 +1579,20 @@ impl DirectDispatcher {
                     failed = true;
                 }
             } else if !blocked {
+                #[cfg(test)]
+                {
+                    let pause = self
+                        .state
+                        .before_missing_window_notice
+                        .lock()
+                        .unwrap()
+                        .take();
+                    if let Some(pause) = pause {
+                        let (resume, waiting) = tokio::sync::oneshot::channel();
+                        pause.send(resume).unwrap();
+                        waiting.await.unwrap();
+                    }
+                }
                 let notice = async {
                     #[cfg(test)]
                     if self
@@ -1595,7 +1608,11 @@ impl DirectDispatcher {
                             node,
                             &message.pane_id,
                             window,
-                            (false, None),
+                            (false, || {
+                                let current = self.connections.direct_window(node, window)?;
+                                let kind = delivery_window_kind(&current);
+                                current.session.map(|session| (session, kind))
+                            }),
                             azami_storage::messages::DIRECT_WINDOW_MISSING,
                         )
                         .await
@@ -1705,6 +1722,14 @@ impl DirectDispatcher {
             self.retry_node(node, &generation, None);
         }
         Ok(())
+    }
+}
+
+fn delivery_window_kind(window: &DirectWindow) -> DirectWindowKind {
+    if window.target_kind == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal {
+        DirectWindowKind::NativeTerminal
+    } else {
+        DirectWindowKind::Adapter
     }
 }
 

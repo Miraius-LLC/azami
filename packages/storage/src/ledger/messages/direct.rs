@@ -1334,7 +1334,7 @@ impl Storage {
                        AND (delivery_id NOT LIKE 'start-unconfirmed:%' OR outcome_ms > $13)
                        AND (kind <> 'non_delivery' OR NOT EXISTS (
                            SELECT 1 FROM azami_direct_deliveries original
-                           WHERE original.delivery_id = substr($1, $12) AND original.kind = 'message'
+                           WHERE original.delivery_id = substr($1, $12) AND original.kind IN ('message', 'report')
                              AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)))
                        AND (offer_route = 'direct' OR (offer_route IS NULL
                          AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
@@ -1794,8 +1794,8 @@ impl Storage {
     }
 
     /// Record unavailable delivery while leaving the Message waiting.
-    /// If an observed session is supplied, record the outcome only while the
-    /// current placement still lacks that conversation.
+    /// Read the observed session after entering the write transaction. If it
+    /// matches the current placement, leave the delivery available.
     ///
     /// # Errors
     /// Returns a Storage error if the outcome or sender notice cannot be recorded.
@@ -1805,12 +1805,17 @@ impl Storage {
         node: &str,
         pane: &str,
         window: &str,
-        (unknown_only, observed_session): (bool, Option<(&str, DirectWindowKind)>),
+        (unknown_only, observe_session): (
+            bool,
+            impl FnOnce() -> Option<(String, DirectWindowKind)> + Send,
+        ),
         reason: &str,
     ) -> Result<Option<MessageEndpoint>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
+            let observed_session = observe_session();
+            let observed_session = observed_session.as_ref();
             let changed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
@@ -1834,8 +1839,8 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
                 .bind(unknown_only).bind(CODEX_THREAD_MISSING)
-                .bind(observed_session.map(|(session, _)| session))
-                .bind(observed_session.is_some_and(|(_, kind)| kind == DirectWindowKind::NativeTerminal))
+                .bind(observed_session.map(|(session, _)| session.as_str()))
+                .bind(observed_session.is_some_and(|(_, kind)| *kind == DirectWindowKind::NativeTerminal))
                 .bind(CODEX_QUEUED)
                 .execute(conn)
             })?;
@@ -2055,7 +2060,7 @@ impl Storage {
                                    WHERE r.delivery_id = d.delivery_id AND r.direct_node = s.node_id
                                      AND r.direct_window = $6 AND r.direct_session = s.session_id
                                      AND r.direct_reference IS NOT NULL)))))
-                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN (
+                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind IN ('message', 'report') THEN (
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
                            AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END,
@@ -2811,7 +2816,7 @@ fn waiting_statement(postgres: bool) -> String {
                  WHERE (s.pinned_delivery IS NULL OR s.pinned_delivery = d.delivery_id)
                    AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
                    AND d.state = 'waiting' AND s.session_id <> ''
-                   AND NOT COALESCE(original.kind = 'message'
+                   AND NOT COALESCE(original.kind IN ('message', 'report')
                        AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL), FALSE)
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
                      OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
