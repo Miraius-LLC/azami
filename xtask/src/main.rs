@@ -359,6 +359,16 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::shared_entry_compat",
         "claude_follow::previous_server_ignores_the_destination_alias",
     ),
+    // The Message display check requires the previous Server or Worker executable.
+    (
+        "azami::shared_entry_compat",
+        "message_display_keeps_delivery_compatible_across_builds",
+    ),
+    // The recovery soak has a manual SQLite run beside its PostgreSQL case.
+    (
+        "azami-server",
+        "workers::team_directory_tests::delivery_recovery::soak::observation_gap_cancellation_soak",
+    ),
     // The manual dispatch timing has a SQLite half beside its PostgreSQL case.
     (
         "azami-server",
