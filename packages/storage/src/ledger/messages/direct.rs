@@ -1306,7 +1306,11 @@ impl Storage {
                 let Some(target) = closing_notice_target(&mut tx.0, delivery).await? else {
                     return Ok(None);
                 };
-                if (target.node_id.as_str(), Some(target.pane_id.as_str()), target.window_id.as_deref(), target.session_id.as_str()) != (node, pane, Some(window), session) {
+                if pane.is_none()
+                    || target.node_id != node
+                    || target.window_id.as_deref() != Some(window)
+                    || target.session_id != session
+                {
                     return Ok(None);
                 }
                 Some(target.placement_event_id)

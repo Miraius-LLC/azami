@@ -19,7 +19,7 @@ Team closure and its notices SHALL use one Ledger transaction and the current au
 #### Scenario: Closure commits before the Worker receives its notice
 
 - **WHEN** End commits for a Team whose recipient has a verified window
-- **THEN** the notice is eligible only for that recorded Node, pane, window, and conversation, including after reconnection
+- **THEN** the notice is eligible only for that recorded Node, window ID, and conversation, including after the pane number changes or the Worker reconnects
 - **AND** a later receipt settles the original notice without changing the closure result
 - **AND** the notice's destination gives no authority to the former seat
 
