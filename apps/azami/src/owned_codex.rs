@@ -1646,11 +1646,10 @@ mod tests {
                 || Some(clock.elapsed()),
             ),
             async {
-                let offer_message = async || {
+                let message_offer = || {
                     let (mut delivery, outcome) = offer(reference, Duration::from_secs(30));
                     delivery.message = Some(body.clone());
-                    offers.send(DeliveryOffer::Submit(delivery)).await.unwrap();
-                    outcome
+                    (DeliveryOffer::Submit(delivery), outcome)
                 };
                 let consumed = json!({
                     "method": "item/started",
@@ -1669,7 +1668,8 @@ mod tests {
                     .await
                     .unwrap();
 
-                let first_result = offer_message().await;
+                let (first_offer, first_result) = message_offer();
+                offers.send(first_offer).await.unwrap();
                 let steer = provider_frame(&mut frames).await;
                 assert_eq!(steer["method"], "turn/steer");
                 assert_eq!(steer["params"]["input"][0]["text"], body);
@@ -1726,7 +1726,8 @@ mod tests {
                 wait_for_idle().await;
                 tokio::time::advance(Duration::from_millis(250)).await;
 
-                let mut next_result = offer_message().await;
+                let (next_offer, mut next_result) = message_offer();
+                offers.send(next_offer).await.unwrap();
                 if retryable {
                     let retry = tokio::select! {
                         result = &mut next_result => panic!("proven refusal did not release the reference: {:?}", result.unwrap()),
