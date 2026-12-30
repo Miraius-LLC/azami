@@ -643,10 +643,7 @@ fn inspect_history(
         };
         match kind {
             "USER_INPUT" => {
-                let input = content
-                    .strip_prefix("<USER_REQUEST>\n")
-                    .and_then(|wrapped| wrapped.strip_suffix("\n</USER_REQUEST>"))
-                    .unwrap_or(content);
+                let input = user_request_text(content).unwrap_or(content);
                 if annotated
                     && match body {
                         Some(expected) => matches_body(input, expected),
@@ -660,7 +657,7 @@ fn inspect_history(
                 }
                 annotated = false;
             }
-            "SYSTEM_MESSAGE" if selected && content == marker.trim_start() => {
+            "SYSTEM_MESSAGE" if selected && matches_annotation(content, marker.trim_start()) => {
                 annotated = true;
             }
             "PLANNER_RESPONSE" => {
@@ -672,6 +669,39 @@ fn inspect_history(
         }
     }
     proof
+}
+
+fn user_request_text(content: &str) -> Option<&str> {
+    let (input, context) = content
+        .trim_start()
+        .strip_prefix("<USER_REQUEST>\n")?
+        .rsplit_once("\n</USER_REQUEST>")?;
+    let context = context.trim();
+    if context.is_empty() {
+        return Some(input);
+    }
+    // Context is recorded outside the request. It cannot supply body evidence.
+    let (_, settings) = context
+        .strip_prefix("<ADDITIONAL_METADATA>")?
+        .split_once("</ADDITIONAL_METADATA>")?;
+    let settings = settings.trim();
+    (settings.is_empty()
+        || settings
+            .strip_prefix("<USER_SETTINGS_CHANGE>")
+            .and_then(|change| change.strip_suffix("</USER_SETTINGS_CHANGE>"))
+            .is_some())
+    .then_some(input)
+}
+
+fn matches_annotation(content: &str, marker: &str) -> bool {
+    content == marker
+        || content
+            .trim_end()
+            .strip_suffix("\n</SYSTEM_MESSAGE>")
+            .and_then(|wrapped| wrapped.rsplit_once("<SYSTEM_MESSAGE>\n"))
+            .is_some_and(|(preamble, input)| {
+                (preamble.is_empty() || preamble.ends_with('\n')) && input == marker
+            })
 }
 
 fn matches_body(observed: &str, expected: &str) -> bool {
@@ -779,6 +809,52 @@ mod tests {
         assert!(recorded_in_history(&format!(
             "{input}\n{marker}\n{clipped}"
         )));
+    }
+
+    #[test]
+    fn history_confirms_the_exact_delivery_inside_provider_envelopes() {
+        let notice = "Azami Message message:message-write-1234abcd.";
+        let reference = "1bcdef12";
+        let body = azami_message::DeliveryFrame::append_reference("Message body.", reference);
+        let marker = azami_message::DeliveryFrame::append_reference("", reference);
+        let request = |text, suffix| {
+            json!({"type":"USER_INPUT","content":format!(
+                "<USER_REQUEST>\n{text}\n</USER_REQUEST>\n\n{suffix}"
+            )})
+        };
+        let metadata = "<ADDITIONAL_METADATA>\nTerminal context.\n</ADDITIONAL_METADATA>";
+        let input = request(
+            notice,
+            format!(
+                "{metadata}\n<USER_SETTINGS_CHANGE>\nSettings context.\n</USER_SETTINGS_CHANGE>"
+            ),
+        );
+        let delivered = request(body.as_str(), metadata.into());
+        let system = |text: &str| {
+            json!({"type":"SYSTEM_MESSAGE","content":format!(
+                "Hook provided a <SYSTEM_MESSAGE> block.\n<SYSTEM_MESSAGE>\n{text}\n</SYSTEM_MESSAGE>"
+            )})
+        };
+        let annotation = system(marker.trim_start());
+        let history = format!("{input}\n{annotation}\n{delivered}");
+        assert!(inspect_history(&history, notice, reference, Some(&body)).started);
+        assert!(inspect_history(&history, notice, reference, None).started);
+
+        let unstructured_marker = json!({"type":"SYSTEM_MESSAGE","content":format!(
+            "A mention of the marker:\n{}", marker.trim_start()
+        )});
+        let wrong_annotation = format!("{input}\n{unstructured_marker}\n{delivered}");
+        assert!(!inspect_history(&wrong_annotation, notice, reference, Some(&body)).started);
+        let wrong_body = request(
+            "Different body.",
+            format!("<ADDITIONAL_METADATA>\n{body}\n</ADDITIONAL_METADATA>"),
+        );
+        let wrong_history = format!("{input}\n{annotation}\n{wrong_body}");
+        assert!(!inspect_history(&wrong_history, notice, reference, Some(&body)).started);
+        assert!(!inspect_history(&wrong_history, notice, reference, None).started);
+        let arbitrary_suffix = request(body.as_str(), "Unknown suffix.".into());
+        let wrong_history = format!("{input}\n{annotation}\n{arbitrary_suffix}");
+        assert!(!inspect_history(&wrong_history, notice, reference, Some(&body)).started);
     }
 
     #[test]
