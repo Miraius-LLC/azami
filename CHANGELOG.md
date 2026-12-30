@@ -57,6 +57,7 @@
 
 ### Setup and operations
 
+- Linux setup can install agent integrations without a systemd user manager when no managed Worker is configured.
 - Setup preserves concurrent Worker configuration changes when saving the display name.
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` now checks the Ledger URL, PostgreSQL CA file,

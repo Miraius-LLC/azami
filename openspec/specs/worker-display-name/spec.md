@@ -146,6 +146,12 @@ Setup SHALL edit only `[worker].display_name` in the configuration selected for 
 - **THEN** setup saves the choice in the implicit `worker.toml` before showing the existing `node add` guidance
 - **AND** the Worker publishes the name when it first connects with the new enrollment
 
+#### Scenario: Linux setup has no user service manager
+
+- **WHEN** the Linux user service manager is unavailable and there is no saved service or unit definition
+- **THEN** setup can save the name in the implicit Worker configuration and continue installing the selected agent integrations
+- **AND** setup still requires verification of an existing managed service
+
 #### Scenario: Rename an existing machine
 
 - **WHEN** full setup saves a different name for an existing Worker
