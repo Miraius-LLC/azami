@@ -7,6 +7,20 @@ use azami_formation::{
     DeliveryReceiptStage, TaskId,
 };
 
+pub(super) const UNCONFIRMED_MESSAGES: &str = "SELECT d.delivery_id, d.message_sequence
+     FROM azami_delivery_seats s
+     JOIN azami_direct_deliveries d USING (team_id, member_id)
+     JOIN azami_delivery_references r USING (delivery_id)
+     JOIN azami_ledger_events e ON e.event_id = 'seat-session:' || s.placement_event_id
+     JOIN azami_messages m ON m.sequence = d.message_sequence
+     WHERE s.session_id <> '' AND d.kind = 'message' AND d.offer_route = 'first_input'
+       AND d.state = 'waiting' AND d.input_unknown = 1
+       AND d.started_ms IS NULL AND d.outcome_ms IS NULL
+       AND r.direct_node = s.node_id AND r.direct_window = s.window_id
+       AND r.direct_session = '' AND r.bind_command_id = s.placement_event_id
+       AND e.occurred_at <= $4 - 60000
+       AND m.source_member IS NOT NULL AND m.expires_ms > $4";
+
 pub struct FirstInputOffer {
     pub delivery: String,
     pub recipient: MessageEndpoint,
@@ -183,6 +197,9 @@ pub(super) async fn record_start(
         .bind(now)
         .execute(conn)
     })?;
+    if kind == "message" {
+        suppress_unoffered_notice(tx, &format!("{NON_DELIVERY_PREFIX}{delivery}")).await?;
+    }
     Ok(true)
 }
 
@@ -279,6 +296,9 @@ impl Storage {
                            WHERE pending.offer_route = 'first_input'
                              AND pending.state = 'waiting' AND pending.input_unknown = 1
                              AND pending.team_id = s.team_id AND pending.member_id = s.member_id
+                             AND (pending.kind <> 'message' OR EXISTS (
+                                 SELECT 1 FROM azami_messages reserved
+                                 WHERE reserved.sequence = pending.message_sequence AND reserved.expires_ms > $4))
                              AND r.direct_node = $1 AND r.direct_window = $3
                              AND r.direct_session = '' AND r.bind_command_id = s.placement_event_id)
                      ORDER BY COALESCE(m.accepted_ms, e.occurred_at), d.delivery_id",

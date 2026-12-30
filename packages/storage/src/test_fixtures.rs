@@ -177,6 +177,44 @@ pub async fn backdate_fixture_input_admission(
     tx.finish(result).await
 }
 
+/// Backdate the attachment of a disposable fixture seat.
+///
+/// # Errors
+/// Returns a storage error unless exactly one attachment is updated.
+pub async fn age_fixture_session_attachment(
+    storage: &Storage,
+    run: &RunId,
+    member: &azami_formation::MemberId,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    const SQL: &str = "UPDATE azami_ledger_events SET occurred_at = occurred_at - 60000
+        WHERE event_id = (SELECT 'seat-session:' || placement_event_id
+                          FROM azami_delivery_seats WHERE team_id = $1 AND member_id = $2)";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(SQL)
+                .bind(&run.0)
+                .bind(&member.0)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
+    }
+    .map_err(|_| LedgerError::Write)
+    .and_then(|count| {
+        if count == 1 {
+            Ok(())
+        } else {
+            Err(LedgerError::InvalidEvent)
+        }
+    });
+    tx.finish(result).await
+}
+
 /// Expire a fixture Message and return its previous deadline.
 ///
 /// # Errors

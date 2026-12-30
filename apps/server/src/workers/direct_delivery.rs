@@ -653,6 +653,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_missing_window_notice: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) missing_window_writes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     pub(super) after_first_input_claim: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) after_direct_claim: Mutex<Option<WaitingDirectRead>>,
@@ -1403,7 +1405,8 @@ impl DirectDispatcher {
                 }
                 let reference = preferred_reference(&message);
                 let can_record_unsent = message.delivery_id.starts_with("delivery:message:")
-                    || message.delivery_id.starts_with("delivery:report:");
+                    || message.delivery_id.starts_with("delivery:report:")
+                    || message.socket_start_notice.is_some();
                 let claim_guard = if can_record_unsent {
                     let Some(guard) = self.connections.try_direct_claim(node) else {
                         failed = true;
@@ -1578,7 +1581,10 @@ impl DirectDispatcher {
                     tracing::debug!(%error, "Could not record an unsent direct claim");
                     failed = true;
                 }
-            } else if !blocked {
+            } else if !blocked
+                && (message.delivery_id.starts_with("delivery:message:")
+                    || message.delivery_id.starts_with("delivery:report:"))
+            {
                 #[cfg(test)]
                 {
                     let pause = self
@@ -1609,6 +1615,10 @@ impl DirectDispatcher {
                             &message.pane_id,
                             window,
                             (false, || {
+                                #[cfg(test)]
+                                self.state
+                                    .missing_window_writes
+                                    .fetch_add(1, Ordering::Relaxed);
                                 let current = self.connections.direct_window(node, window)?;
                                 let kind = delivery_window_kind(&current);
                                 current.session.map(|session| (session, kind))

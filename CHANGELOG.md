@@ -51,6 +51,7 @@
 - Delivery expiry checks for Teams with very long histories keep their progress after a timeout instead of starting over.
 - Show a hint when Enter is pressed while the Picker loads, and reject ambiguous short Team references when sending Messages.
 - When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
+- Notify the sender when the first Message could not be confirmed after a Worker reconnect, without entering the Message twice.
 - After a Worker reconnects, Azami gives Claude Code Messages time to confirm receipt before notifying the sender that delivery could not be confirmed.
 - Team status JSON includes Task start Receipts after a seat move, including Receipts recorded after the Team ends.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
@@ -66,6 +67,7 @@
 - A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
 - Repeated Worker reconnects no longer postpone an unconfirmed Message or Report notice.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
+- Retry a start-unconfirmed notice when the Worker disconnects before the notice can be sent.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads
