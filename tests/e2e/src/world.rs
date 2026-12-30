@@ -2125,7 +2125,7 @@ impl Member {
         }
         let reads = crate::providers::agy::notice::observed(&self.substitute()?.directory)?;
         let mut matching = reads
-            .into_iter()
+            .iter()
             .filter(|read| read.kind == kind && read.id == id);
         let first = matching
             .next()
@@ -2135,7 +2135,13 @@ impl Member {
                 io::Error::other(format!("the recipient read notice {id} more than once")).into(),
             );
         }
-        Ok(Some(first.response))
+        if !crate::providers::agy::notice::has_notice(&self.inputs()?, &reads, first)? {
+            return Err(io::Error::other(format!(
+                "no single matching notice in the conversation for {id}"
+            ))
+            .into());
+        }
+        Ok(Some(first.response.clone()))
     }
 
     pub(crate) fn has_notice_body(
@@ -2148,7 +2154,7 @@ impl Member {
             return Ok(None);
         }
         let reads = crate::providers::agy::notice::observed(&self.substitute()?.directory)?;
-        crate::providers::agy::notice::has_body(&reads, kind, id, body).map(Some)
+        crate::providers::agy::notice::has_body(&self.inputs()?, &reads, kind, id, body).map(Some)
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {

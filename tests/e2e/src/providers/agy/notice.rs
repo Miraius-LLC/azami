@@ -98,11 +98,11 @@ pub(super) async fn read(window: &Path, input: &str) -> io::Result<()> {
     let Some((kind, reference)) = parse(input.trim()) else {
         return Ok(());
     };
-    let args = match kind {
-        Kind::Message => ["message", "read", reference],
+    let args: &[&str] = match kind {
+        Kind::Message => &["message", "read", reference],
         // task read exposes Reports. The assignment body is in task list.
-        Kind::Task => ["task", "list", "--all"],
-        Kind::Report => ["task", "read", reference],
+        Kind::Task => &["task", "list"],
+        Kind::Report => &["task", "read", reference],
     };
     let command = crate::peer::invoke_cli(&json!({"args":args}), None, &|_| {}).await?;
     if command["status"] != 0 {
@@ -128,18 +128,51 @@ pub(crate) fn observed(window: &Path) -> io::Result<Vec<Read>> {
         .collect()
 }
 
-/// Empty observations and a notice with no authorized read never satisfy a body check.
+/// Match the CLI output to the actual notice in the receiving window.
 pub(crate) fn has_body(
+    inputs: &[String],
     reads: &[Read],
     kind: Option<Kind>,
     id: Option<&str>,
     body: &str,
 ) -> crate::Result<bool> {
-    crate::team::one_input(reads.iter().filter(|read| {
+    let mut matching = reads.iter().filter(|read| {
         kind.is_none_or(|kind| read.kind == kind)
             && id.is_none_or(|id| read.id == id)
             && read.body == body
-    }).count())
+    });
+    let Some(read) = matching.next() else {
+        return Ok(false);
+    };
+    if matching.next().is_some() {
+        return Err(io::Error::other("the recipient read the delivered body more than once").into());
+    }
+    has_notice(inputs, reads, read)
+}
+
+pub(crate) fn has_notice(inputs: &[String], reads: &[Read], read: &Read) -> crate::Result<bool> {
+    let target = notice_target(read)?;
+    let observed = inputs.iter().filter(|input| names_item(input, read.kind, target)).count();
+    if read.kind != Kind::Report {
+        return crate::team::one_input(observed);
+    }
+    // Progress and Result notices for one Task have the same text. Count the
+    // group, then let the caller check each distinct Report's exact body and ID.
+    let mut expected = 0;
+    for read in reads.iter().filter(|read| read.kind == Kind::Report) {
+        expected += usize::from(notice_target(read)? == target);
+    }
+    Ok(observed == expected)
+}
+
+fn notice_target(read: &Read) -> io::Result<&str> {
+    if read.kind != Kind::Report {
+        return Ok(&read.id);
+    }
+    read.response.pointer("/result/reports").and_then(Value::as_array)
+        .into_iter().flatten().find(|row| row["report_id"] == read.id)
+        .and_then(|row| row["task_id"].as_str())
+        .ok_or_else(crate::peer::invalid)
 }
 
 #[cfg(test)]
@@ -156,7 +189,7 @@ mod tests {
         assert_eq!(parse(&format!("{notice}\n{body}")), None);
         let no_read = crate::team::wait_for_conversation_input(
             tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-            || has_body(&[], Some(Kind::Message), Some(&id), body),
+            || has_body(&[notice.into()], &[], Some(Kind::Message), Some(&id), body),
             async || std::future::pending().await,
             || io::Error::other("the notice was seen but its body was not read"),
         ).await;
@@ -165,10 +198,13 @@ mod tests {
         let response = json!({"result":{"messages":[{"message_id":id,"body":body}]}});
         assert!(result(Kind::Message, "00000000", response.clone()).is_err());
         let evidence = result(Kind::Message, reference, response.clone())?;
-        assert!(has_body(&[evidence], Some(Kind::Message), Some(&id), body)?);
+        let evidence = [evidence];
+        assert!(has_body(&[notice.into()], &evidence, Some(Kind::Message), Some(&id), body)?);
+        assert!(!has_body(&[], &evidence, Some(Kind::Message), Some(&id), body)?);
+        assert!(has_body(&[notice.into(), notice.into()], &evidence, Some(Kind::Message), Some(&id), body).is_err());
         let duplicate = [result(Kind::Message, reference, response.clone())?,
                          result(Kind::Message, reference, response)?];
-        assert!(has_body(&duplicate, Some(Kind::Message), Some(&id), body).is_err());
+        assert!(has_body(&[notice.into()], &duplicate, Some(Kind::Message), Some(&id), body).is_err());
         Ok(())
     }
 
@@ -179,9 +215,22 @@ mod tests {
         let assigned = json!({"result":{"contexts":[{"result":{"entries":[{"task_id":id,"summary":"Do the work"}]}}]}});
         let reported = json!({"result":{"reports":[{"task_id":id,"report_id":report,"body":"Finished the work"}]}});
         let evidence = [result(Kind::Task, id, assigned)?, result(Kind::Report, id, reported)?];
-        assert!(has_body(&evidence, Some(Kind::Task), Some(id), "Do the work")?);
-        assert!(has_body(&evidence, Some(Kind::Report), Some(report), "Finished the work")?);
-        assert!(!has_body(&evidence, Some(Kind::Task), Some(id), "Finished the work")?);
+        let inputs = [
+            format!("Azami Task {id}. Find it in `azami task list --json`."),
+            format!("Azami Report for Task {id}. Read it with `azami task read {id}`."),
+        ];
+        assert!(has_body(&inputs, &evidence, Some(Kind::Task), Some(id), "Do the work")?);
+        assert!(has_body(&inputs, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
+        assert!(!has_body(&inputs, &evidence, Some(Kind::Task), Some(id), "Finished the work")?);
+        let duplicate_report = [inputs[1].clone(), inputs[1].clone()];
+        assert!(!has_body(&duplicate_report, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
+
+        let mut evidence = Vec::from(evidence);
+        let progress = json!({"result":{"reports":[{"task_id":id,"report_id":"report:progress","body":"Still working"}]}});
+        evidence.push(result(Kind::Report, id, progress)?);
+        assert!(has_body(&duplicate_report, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
+        assert!(has_body(&duplicate_report, &evidence, Some(Kind::Report), Some("report:progress"), "Still working")?);
+        assert!(!has_body(&inputs, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
         Ok(())
     }
 }

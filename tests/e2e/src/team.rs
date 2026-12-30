@@ -25,6 +25,10 @@ pub trait Conversation {
     fn invoke(&mut self, args: &[&str], stdin: Option<&str>)
     -> impl Future<Output = Result<Value>>;
 
+    fn reads_delivery_notices(&self) -> bool {
+        false
+    }
+
     fn read_delivered(
         &mut self,
         args: &[&str],
@@ -63,6 +67,10 @@ pub trait Conversation {
 impl Conversation for Member {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         self.invoke(args, stdin).await
+    }
+
+    fn reads_delivery_notices(&self) -> bool {
+        crate::providers::reads_notices(self)
     }
 
     async fn read_delivered(&mut self, args: &[&str], kind: NoticeKind, id: &str) -> Result<Value> {
@@ -376,12 +384,14 @@ async fn task(
         &summary,
     )
     .await?;
-    let read = assignee
-        .conversation
-        .invoke(&["task", "read", id, "--team", team], None)
-        .await?;
-    // Task read exposes Reports. Task list exposes the assignment itself.
-    rows(&read["result"]["reports"])?;
+    if !assignee.conversation.reads_delivery_notices() {
+        let read = assignee
+            .conversation
+            .invoke(&["task", "read", id, "--team", team], None)
+            .await?;
+        // Task read exposes Reports. Task list exposes the assignment itself.
+        rows(&read["result"]["reports"])?;
+    }
     let assigned = assignee
         .conversation
         .read_delivered(&["task", "list", "--team", team], NoticeKind::Task, id)

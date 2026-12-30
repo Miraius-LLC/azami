@@ -515,7 +515,7 @@ mod tests {
                 assert_eq!(transcript, format!("{}\n", json!(notice)));
                 let reads = crate::providers::agy::notice::observed(&window)?;
                 assert!(!crate::providers::agy::notice::has_body(
-                    &reads, Some(crate::team::NoticeKind::Message), None, "Private body marker"
+                    &[notice.into()], &reads, Some(crate::team::NoticeKind::Message), None, "Private body marker"
                 )?);
             }
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
