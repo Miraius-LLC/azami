@@ -5008,6 +5008,7 @@ enum DirectReportCase<'a> {
     CodexPickup,
     ClaudeSocketStart,
     UnsentSocketNotice,
+    MissingSocketNoticeWindow,
     UnsentClaim,
     WindowNotice(WindowNoticeCase),
 }
@@ -5058,6 +5059,22 @@ async fn sqlite_reconnect_reoffers_an_unsent_socket_notice() {
 async fn postgres_reconnect_reoffers_an_unsent_socket_notice() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     exercise_direct_reports(database.url(), DirectReportCase::UnsentSocketNotice).await;
+}
+
+#[tokio::test]
+async fn sqlite_missing_notice_window_does_not_take_a_writer() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::MissingSocketNoticeWindow).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_missing_notice_window_does_not_take_a_writer() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::MissingSocketNoticeWindow).await;
 }
 
 #[tokio::test]
@@ -5391,7 +5408,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         assert!(incorrect_reoffers.is_empty(), "offers for input never sent became read-only: {incorrect_reoffers:?}");
         return;
     }
-    if matches!(case, DirectReportCase::ClaudeSocketStart | DirectReportCase::UnsentSocketNotice) {
+    if matches!(case, DirectReportCase::ClaudeSocketStart | DirectReportCase::UnsentSocketNotice | DirectReportCase::MissingSocketNoticeWindow) {
         use azami_formation::message::MessageEndpoint;
 
         let storage = &transport.storage;
@@ -5444,6 +5461,40 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             );
             assert!(storage.waiting_direct_messages("node", Some("lead"))
                 .await.unwrap().iter().all(|row| row.delivery_id != id));
+            if matches!(case, DirectReportCase::MissingSocketNoticeWindow) && !late_receipt {
+                use std::sync::atomic::Ordering::Relaxed;
+                use futures_util::FutureExt as _;
+
+                let observe = |sequence, snapshot| {
+                    transport.connections.report_observations("node", ReportObservationsRequest {
+                        connection_generation: "reports".into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(snapshot))),
+                        ..Default::default()
+                    }).unwrap();
+                };
+                let mut missing = snapshot.clone();
+                missing.panes.retain(|pane| pane.pane_id != "author");
+                observe(2, missing);
+                let counter = &transport.direct_dispatch.missing_window_writes;
+                let before = counter.load(Relaxed);
+                for _ in 0..9 {
+                    transport.push_direct_to(&wakes[0]).await;
+                }
+                let count = counter.load(Relaxed) - before;
+                assert!(subscription.next().now_or_never().is_none());
+
+                observe(3, snapshot.clone());
+                transport.push_direct_to(&wakes[0]).await;
+                let notice = next_for(&mut subscription, &notice_id).await;
+                assert_eq!(notice.member_id, "author");
+                assert!(!notice.retransmission);
+                assert!(!notice.message.body.contains(body));
+                transport.push_direct_to(&wakes[0]).await;
+                assert!(subscription.next().now_or_never().is_none());
+                assert_eq!(count, 0, "a missing notice window opened empty write transactions");
+                return;
+            }
             if matches!(case, DirectReportCase::UnsentSocketNotice) && !late_receipt {
                 let observe = |generation: &str| {
                     transport.connections.report_observations("node", ReportObservationsRequest {
