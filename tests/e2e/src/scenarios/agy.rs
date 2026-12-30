@@ -7,7 +7,8 @@ use serde_json::Value;
 use crate::{
     Member, Result, World,
     providers::{Provider, agy as fixture},
-    world::{TerminalLauncher, formation::starts_team},
+    scenarios::message::{await_message_input, input_once},
+    world::{TerminalLauncher, departure::confirm_delivery, formation::starts_team},
 };
 
 pub fn coordinator<'a>(providers: &[&'a Provider]) -> Result<&'a Provider> {
@@ -116,6 +117,77 @@ pub async fn assert_only_coordinator(lead: &mut Member, team: &str) -> Result<()
     Ok(())
 }
 
+/// Exercise the seat before and after the first local turn through either entry point.
+pub async fn first_turn_delivery(
+    world: &World,
+    lead: &mut Member,
+    reviewer: &mut Member,
+    team: &str,
+    target: &str,
+    role: &str,
+) -> Result<()> {
+    let before = reviewer.provider_event("window-status").await?;
+    assert!(before["conversation_id"].is_null(), "{before}");
+    assert_eq!(before["attached"], true, "{before}");
+    let status = lead
+        .invoke(&["member", "show", "--team", team], None)
+        .await?;
+    let member = status["result"]["contexts"][0]["result"]["member_overview"]["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["role_id"] == role && row["seat"]["pane_id"] == target)
+        .and_then(|row| row["member_id"].as_str())
+        .ok_or_else(|| io::Error::other(format!("missing the selected window seat: {status}")))?;
+    let address = format!("id={member}");
+    let waiting = "Wait until the selected Antigravity window starts a conversation.";
+    let receipt = lead
+        .invoke(&["message", "write", "member", &address], Some(waiting))
+        .await?;
+    assert_eq!(receipt["result"]["delivery_stage"], "waiting", "{receipt}");
+    assert_eq!(
+        receipt["result"]["notice_state"], "awaiting_first_turn",
+        "{receipt}"
+    );
+    let id = receipt["result"]["message_id"]
+        .as_str()
+        .ok_or("missing waiting Message ID")?;
+    assert_no_send(world)?;
+
+    let mut neighbor = start_ordinary(world, "agy-neighbor", None).await?;
+    let peer = neighbor.provider_event("first-local-turn").await?;
+    let predicate = format!(" ({})", neighbor.provider_pid()?);
+    let neighbor_row = lead
+        .await_inventory(world.deadline.at(), Some(team), |rows| {
+            rows.iter()
+                .find(|row| {
+                    row["eligible"] == true
+                        && row["label"]
+                            .as_str()
+                            .is_some_and(|label| label.ends_with(&predicate))
+                })
+                .cloned()
+        })
+        .await?;
+    assert_ne!(neighbor_row["target_id"], target);
+    assert_no_send(world)?;
+
+    let started = reviewer.provider_event("first-local-turn").await?;
+    assert!(started["conversation_id"].as_str().is_some(), "{started}");
+    assert_ne!(started["conversation_id"], peer["conversation_id"]);
+    await_message_input(reviewer, waiting).await?;
+    assert_eq!(seated_member(reviewer, team, target, role).await?, member);
+    input_once(waiting, reviewer, &[&neighbor])?;
+    confirm_delivery(lead, team, member, id).await?;
+
+    let after = "Receive the next Message in the same verified Antigravity window.";
+    let id = lead.sends_to(&address, after).await?;
+    await_message_input(reviewer, after).await?;
+    input_once(after, reviewer, &[&neighbor])?;
+    confirm_delivery(lead, team, member, &id).await?;
+    neighbor.stop().await
+}
+
 #[derive(Clone, Copy)]
 pub enum SeatCase {
     Fresh,
@@ -170,6 +242,11 @@ pub async fn seat_via_cli(
             let refusal = lead.invoke_failure(&args, None).await?;
             assert_only_coordinator(&mut lead, &team).await?;
             assert_embedded_guidance(refusal["message"].as_str().unwrap_or_default())?;
+        } else if matches!(case, SeatCase::Fresh) {
+            lead.await_seating_target(target).await?;
+            lead.invoke(&args, None).await?;
+            first_turn_delivery(&world, &mut lead, &mut reviewer, &team, target, "reviewer")
+                .await?;
         } else {
             lead.await_seating_target(target).await?;
             let result = lead.invoke(&args, None).await?;
@@ -184,8 +261,8 @@ pub async fn seat_via_cli(
     }
     .await;
     let no_send = match case {
-        SeatCase::Fresh | SeatCase::Embedded => assert_no_send(&world),
-        SeatCase::Resumed => Ok(()),
+        SeatCase::Embedded => assert_no_send(&world),
+        SeatCase::Fresh | SeatCase::Resumed => Ok(()),
     };
     no_send.and(outcome).and(world.finish().await)
 }

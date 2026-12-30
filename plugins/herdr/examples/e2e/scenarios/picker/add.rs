@@ -95,12 +95,16 @@ pub(super) async fn ordinary_agy(
             copy("herdr-picker-add-committed")?,
         )
         .await?;
-        agy::seated_member(&mut member, &team, target, ROLE).await?;
+        agy::first_turn_delivery(&world, &mut lead.member, &mut member, &team, target, ROLE)
+            .await?;
         Ok(())
     }
     .await;
-    // A shared seat can be ready before its first conversation can receive input.
-    let no_send = agy::assert_no_send(&world);
+    let no_send = if embedded {
+        agy::assert_no_send(&world)
+    } else {
+        Ok(())
+    };
     no_send
         .and(outcome)
         .and(host.stop().await.map_err(Into::into))
