@@ -270,6 +270,11 @@ struct Step {
         serialize_with = "serialize_diagnostic"
     )]
     diagnostic: Option<Failure>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_diagnostic"
+    )]
+    worker_restart_unconfirmed: Option<Failure>,
     #[serde(skip)]
     offer: Option<Offer>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -307,6 +312,7 @@ impl Step {
             operation: None,
             path: None,
             diagnostic: None,
+            worker_restart_unconfirmed: None,
             offer: None,
             plugin_id: None,
             registration: None,
@@ -381,6 +387,18 @@ impl Step {
             _ => self.component.retry(),
         });
         self.diagnostic = Some(error);
+    }
+
+    fn finish_plugin_change(
+        &mut self,
+        change: Result<(), Failure>,
+        restart: Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        if change.is_err() {
+            self.worker_restart_unconfirmed = restart.err();
+            return change;
+        }
+        restart
     }
 
     fn fail_plugin(&mut self, error: Failure) {
@@ -538,8 +556,8 @@ async fn apply_plugin(
                 source: Box::new(error.reason),
             }
         });
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let resume = async move {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(paused) = paused {
             paused.restart().await.map_err(Failure::Service)?;
         }
@@ -547,11 +565,7 @@ async fn apply_plugin(
     };
     let applied = match applied {
         Ok(applied) => applied,
-        Err(error) => {
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            let _ = resume.await;
-            return Err(error);
-        }
+        Err(error) => return step.finish_plugin_change(Err(error), resume.await),
     };
     let guide = offer.guide;
     match applied {
@@ -572,11 +586,7 @@ async fn apply_plugin(
         }
     }
     let published = publish().map_err(config_error);
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let restarted: Result<(), Failure> = resume.await;
-    published?;
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    restarted?;
+    step.finish_plugin_change(published, resume.await)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if super::worker_service::setup_adapter_pending().await {
         step.adapter_settings = Some("pending");
@@ -696,7 +706,7 @@ pub(super) async fn manage_plugin(
         step.fail_plugin(error);
         step.next_command = Some(inspect.unwrap_or_else(|| retry.clone()));
         let mut next_commands = vec![retry];
-        if step.adapter_settings.is_some() {
+        if step.adapter_settings.is_some() || step.worker_restart_unconfirmed.is_some() {
             next_commands.extend(["azami worker restart".into(), "azami node show".into()]);
         }
         if !json {
@@ -829,6 +839,12 @@ fn write_step(step: &Step, mut output: impl Write, language: Language) -> Result
     {
         writeln!(output, "  {}: {command}", setup_message(language, "next"))
             .map_err(Failure::OutputFailed)?;
+    }
+
+    if let Some(error) = &step.worker_restart_unconfirmed {
+        let status = setup_message(language, "unconfirmed");
+        let message = error.terminal_report(language).message;
+        writeln!(output, "  {status}: {message}").map_err(Failure::OutputFailed)?;
     }
 
     Ok(())
@@ -1321,8 +1337,91 @@ fn worker_enrollment_status() -> Result<(Option<String>, bool), Failure> {
 
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
-    use super::WorkerStatus;
+    use super::{Component, Step, WorkerStatus, write_step};
     use crate::managed_worker::InstallOutcome;
+    use azami_cli::{Failure, Language, ServiceFailure};
+
+    fn plugin_change_report(
+        change: Result<(), Failure>,
+        restart: Result<(), Failure>,
+    ) -> (serde_json::Value, String) {
+        let mut step = Step::new(Component::Plugin);
+        let error = step.finish_plugin_change(change, restart).unwrap_err();
+        step.fail_plugin(error);
+        let mut text = Vec::new();
+        write_step(&step, &mut text, Language::English).unwrap();
+        (
+            serde_json::to_value(step).unwrap(),
+            String::from_utf8(text).unwrap(),
+        )
+    }
+
+    fn plugin_removal_failure() -> Failure {
+        Failure::SetupPluginFailed {
+            path: "fixture".into(),
+            inspect: false,
+            next: "azami plugin uninstall herdr".into(),
+            reason_key: "cli-error-setup-plugin-exit",
+            detail: "1".into(),
+            source: Box::new(std::io::Error::other("plugin removal failed")),
+        }
+    }
+
+    fn config_save_failure() -> Failure {
+        Failure::SetupPluginConfig {
+            path: None,
+            source: std::io::Error::other("configuration write failed"),
+        }
+    }
+
+    fn worker_restart_failure() -> Failure {
+        Failure::Service(ServiceFailure::StartFailed)
+    }
+
+    #[test]
+    fn plugin_change_reports_removal_and_worker_restart_failures() {
+        assert_reports_both_failures(plugin_removal_failure);
+    }
+
+    #[test]
+    fn plugin_change_reports_config_save_and_worker_restart_failures() {
+        assert_reports_both_failures(config_save_failure);
+    }
+
+    fn assert_reports_both_failures(primary: fn() -> Failure) {
+        let (single, single_text) = plugin_change_report(Err(primary()), Ok(()));
+        let (combined, text) = plugin_change_report(Err(primary()), Err(worker_restart_failure()));
+        assert_eq!(combined["diagnostic"], single["diagnostic"]);
+        assert_eq!(
+            combined["worker_restart_unconfirmed"]["code"],
+            worker_restart_failure().report().code
+        );
+        assert!(text.starts_with(&single_text));
+        assert!(text.contains("Worker service status unconfirmed"));
+        assert!(text.contains("The service did not start."));
+    }
+
+    #[test]
+    fn plugin_change_keeps_single_failure_diagnostics() {
+        for (change, restart, expected) in [
+            (
+                Err(plugin_removal_failure()),
+                Ok(()),
+                plugin_removal_failure(),
+            ),
+            (Err(config_save_failure()), Ok(()), config_save_failure()),
+            (
+                Ok(()),
+                Err(worker_restart_failure()),
+                worker_restart_failure(),
+            ),
+        ] {
+            let (report, text) = plugin_change_report(change, restart);
+            assert_eq!(report["diagnostic"]["code"], expected.report().code);
+            assert!(report.get("worker_restart_unconfirmed").is_none());
+            assert!(!text.contains("Worker service status unconfirmed"));
+        }
+    }
 
     #[test]
     fn setup_name_keeps_explicit_values_and_allows_a_missing_os_name() {

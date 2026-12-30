@@ -198,6 +198,12 @@ Install/uninstall SHALL reconcile verified owned file-only, registration-only an
 - **THEN** uninstall removes the verified file or reports pending administrative action
 - **AND** success is withheld until file and registration are absent
 
+#### Scenario: Worker recovery fails after plugin removal fails
+
+- **WHEN** disabling a plugin or saving its configuration fails after pausing a running Worker, and restarting that Worker also fails
+- **THEN** Azami reports the original failure and the unconfirmed Worker restart
+- **AND** it guides the user to `azami node show` and `azami worker restart`
+
 #### Scenario: Start a stopped registration
 
 - **WHEN** restart targets a verified loaded but stopped macOS job
