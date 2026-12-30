@@ -57,7 +57,7 @@ impl NoticeReservation {
 pub(crate) fn reserve_notice(
     receiver: SharedReceiver,
     notice: String,
-    (body, message_id): (&str, &str),
+    (body, guidance): (&str, &str),
     reference: &str,
     deadline: Instant,
     cancelled: watch::Receiver<bool>,
@@ -77,7 +77,7 @@ pub(crate) fn reserve_notice(
     let notice = if fits {
         notice
     } else {
-        format!("{notice} Read it with `azami message read {message_id}`.")
+        format!("{notice} {guidance}")
     };
     let mut notices = PENDING.lock().expect("pending notice");
     let uid = worker_effective_uid()?;

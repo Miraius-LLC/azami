@@ -1925,6 +1925,10 @@ fn wire_offer(
     let operator_sender = item.source_team.is_empty() && item.message_id.starts_with("message:");
     Delivery {
         delivery_id: item.delivery_id,
+        assignment_id: item
+            .report
+            .as_ref()
+            .map_or_else(String::new, |report| report.task.clone()),
         run_id: item.recipient.team.0,
         member_id: item.recipient.member.0,
         pane_id: item.pane_id,

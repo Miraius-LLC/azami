@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azami_client::{Delivery, DeliveryPurpose};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags, open},
@@ -22,10 +23,40 @@ const EXECUTABLE: &str = "AZAMI_INTERNAL_STARTUP_NOTICE_EXECUTABLE";
 pub(crate) const SENDER: &str = "AZAMI_INTERNAL_STARTUP_NOTICE_SENDER";
 const SENDER_LIFETIME: Duration = Duration::from_secs(15);
 
-pub(super) fn message_notice(id: &str) -> Option<String> {
+pub(super) struct NoticeText {
+    pub notice: String,
+    pub guidance: String,
+}
+
+pub(super) fn notice_text(offer: &Delivery, reference: &str) -> Option<NoticeText> {
+    if offer.purpose.as_known() == Some(DeliveryPurpose::Work) {
+        azami_formation::ShortReference::from_task_id(&offer.assignment_id)?;
+        return Some(NoticeText {
+            notice: format!("Azami Task {} (delivery {reference}).", offer.assignment_id),
+            guidance: "Find it in `azami task list --json`.".into(),
+        });
+    }
+    if offer.purpose.as_known() != Some(DeliveryPurpose::TeamMessage) {
+        return None;
+    }
+    if offer.delivery_id.starts_with("delivery:report:") {
+        azami_formation::ShortReference::from_task_id(&offer.assignment_id)?;
+        return Some(NoticeText {
+            notice: format!(
+                "Azami Report for Task {} (delivery {reference}).",
+                offer.assignment_id
+            ),
+            guidance: format!("Read it with `azami task read {}`.", offer.assignment_id),
+        });
+    }
+    let id = &offer.message.as_option()?.message_id;
     let reference = id.strip_prefix("message:message-write-")?;
-    (reference.len() == 64 && reference.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| format!("Azami Message {id}."))
+    (reference.len() == 64 && reference.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| {
+        NoticeText {
+            notice: format!("Azami Message {id}."),
+            guidance: format!("Read it with `azami message read {id}`."),
+        }
+    })
 }
 
 /// Attach the private child to its own PTY before replacing it with the provider.

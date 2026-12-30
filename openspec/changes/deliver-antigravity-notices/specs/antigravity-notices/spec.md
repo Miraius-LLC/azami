@@ -72,12 +72,25 @@ submission, crash and reconciliation.
 - **AND** Azami records the existing start Receipt only after the conversation history records the matching injected body
 - **AND** the hook does not grant access to another offer or conversation
 
-#### Scenario: The hook result is lost or exceeds the provider limit
+#### Scenario: More work is recorded while a notice is outstanding
+
+- **WHEN** another item is recorded for a conversation whose earlier notice is outstanding or whose receiver is not verified idle
+- **THEN** Azami keeps the new item waiting without launching another notice sender for that conversation
+- **WHEN** the outstanding notice is resolved and the same receiver is verified idle
+- **THEN** Azami can admit the next eligible notice
+
+#### Scenario: The hook result is lost
 
 - **WHEN** the hook result might have been returned but there is no matching body in the conversation history
 - **THEN** Azami keeps delivery unconfirmed and reconciles against the same original Delivery without returning the body again
+- **AND** if the matching body and correlation annotation are later observed in that conversation, Azami records the existing start Receipt without returning the body again
+- **AND** if that evidence never appears, Azami preserves the sender's existing start-unconfirmed notice
+
+#### Scenario: Only the reference fits
+
 - **WHEN** the body is too large for the provider's hook response
 - **THEN** Azami retains the reference and existing read guidance without returning a partial body
+- **AND** the matching first invocation and exact notice in conversation history establish that the reference turn started
 
 #### Scenario: The receiver switches or loses its shared connection
 

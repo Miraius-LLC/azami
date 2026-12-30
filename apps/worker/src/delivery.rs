@@ -388,6 +388,8 @@ pub struct DeliveryInputGate {
     open: AtomicBool,
     closed: tokio::sync::Notify,
     admission_started: AtomicBool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    cancelled: tokio::sync::watch::Sender<bool>,
     #[cfg(unix)]
     pub(crate) worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
 }
@@ -426,6 +428,8 @@ impl DeliveryInputGate {
             )),
             closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            cancelled: tokio::sync::watch::channel(false).0,
             #[cfg(unix)]
             worker_receipt,
         }
@@ -433,6 +437,8 @@ impl DeliveryInputGate {
 
     pub(crate) fn close(&self) {
         self.open.store(false, Ordering::Release);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.cancelled.send_replace(true);
         self.closed.notify_one();
     }
 
@@ -979,6 +985,12 @@ pub mod native_input {
         Codex(CodexQueue),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Claude(NativeSocket),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Antigravity {
+            receiver: crate::antigravity::SharedReceiver,
+            worker: Box<ConnectedWorker>,
+            cancelled: tokio::sync::watch::Receiver<bool>,
+        },
     }
 
     struct SelectedInput<'a> {
@@ -1420,12 +1432,9 @@ pub mod native_input {
             if reconciliation != CodexReconciliation::None || notice_recheck || codex_unconfirmed {
                 return Ok(DirectInput::SocketInputUnconfirmed);
             }
-            let Some(message) = offer.message.as_option() else {
+            if startup_notice::notice_text(offer, &offer.short_reference).is_none() {
                 return Ok(DirectInput::Unobserved);
-            };
-            let Some(notice) = startup_notice::message_notice(&message.message_id) else {
-                return Ok(DirectInput::Unobserved);
-            };
+            }
             if target.0 != expected_window || offer.expected_session_id != identity.binding.0 {
                 return Err(DirectWindowError::Changed);
             }
@@ -1437,56 +1446,30 @@ pub mod native_input {
             else {
                 return Ok(DirectInput::Unobserved);
             };
-            let outcome = match until(deadline, receiver.sender_location()).await.flatten() {
-                Some((executable, directory))
-                    if until(deadline, crate::antigravity::for_window(target))
-                        .await
-                        .flatten()
-                        .as_ref()
-                        == Some(&receiver)
-                        && Instant::now() < deadline
-                        && watch(&identity.id, Route::SessionSocket) =>
-                {
-                    let Some(((cancelled, started), worker)) = cancellation.zip(worker) else {
-                        return Ok(DirectInput::Native(
-                            Route::SessionSocket,
-                            SubmissionOutcome::Unavailable,
-                        ));
-                    };
-                    let Some(reservation) = crate::antigravity::reserve_notice(
-                        receiver,
-                        notice,
-                        (text, &message.message_id),
-                        &offer.short_reference,
-                        deadline,
-                        cancelled,
-                        worker,
-                    ) else {
-                        return Ok(DirectInput::Native(
-                            Route::SessionSocket,
-                            SubmissionOutcome::Unavailable,
-                        ));
-                    };
-                    match startup_notice::launch(
-                        &executable,
-                        &directory,
-                        &identity.id,
-                        reservation.notice(),
-                    ) {
-                        Ok(()) => {
-                            // Preserve the original offer while the hook response
-                            // and its conversation evidence can still arrive.
-                            let _ = until(deadline, started.wait_for_start()).await;
-                            return Ok(DirectInput::SocketInputUnconfirmed);
-                        }
-                        Err(_) => {
-                            reservation.abort();
-                            SubmissionOutcome::Unavailable
-                        }
-                    }
-                }
-                _ => SubmissionOutcome::Unavailable,
+            let Some(((cancelled, started), worker)) = cancellation.zip(worker) else {
+                return Ok(DirectInput::Native(
+                    Route::SessionSocket,
+                    SubmissionOutcome::Unavailable,
+                ));
             };
+            let outcome = submit_shared_notice(
+                receiver,
+                offer,
+                Submission {
+                    target,
+                    expected_session: &identity.binding,
+                    text,
+                    deadline,
+                },
+                (worker, cancelled),
+                || watch(&identity.id, Route::SessionSocket),
+            )
+            .await;
+            if outcome == SubmissionOutcome::Uncertain {
+                // Preserve the offer while its hook and history can still arrive.
+                let _ = until(deadline, started.wait_for_start()).await;
+                return Ok(DirectInput::SocketInputUnconfirmed);
+            }
             return Ok(DirectInput::Native(Route::SessionSocket, outcome));
         }
         let route = agent.and_then(|agent| agent.native_routes.first());
@@ -2051,6 +2034,65 @@ pub mod native_input {
         })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn submit_shared_notice(
+        receiver: crate::antigravity::SharedReceiver,
+        offer: &Delivery,
+        request: Submission<'_>,
+        (worker, cancelled): (&ConnectedWorker, tokio::sync::watch::Receiver<bool>),
+        allow_submit: impl FnOnce() -> bool,
+    ) -> SubmissionOutcome {
+        let Some(reference) = DeliveryFrame::reference(request.text)
+            .filter(|reference| azami_formation::ShortReference::parse(reference).is_some())
+        else {
+            return SubmissionOutcome::Unavailable;
+        };
+        let Some(copy) = startup_notice::notice_text(offer, reference) else {
+            return SubmissionOutcome::Unavailable;
+        };
+        let Some(conversation) = receiver.conversation.clone() else {
+            return SubmissionOutcome::Unavailable;
+        };
+        let Some((executable, directory)) = until(request.deadline, receiver.sender_location())
+            .await
+            .flatten()
+        else {
+            return SubmissionOutcome::Unavailable;
+        };
+        if until(
+            request.deadline,
+            crate::antigravity::for_window(request.target),
+        )
+        .await
+        .flatten()
+        .as_ref()
+            != Some(&receiver)
+            || Instant::now() >= request.deadline
+            || *cancelled.borrow()
+            || !allow_submit()
+        {
+            return SubmissionOutcome::Unavailable;
+        }
+        let Some(reservation) = crate::antigravity::reserve_notice(
+            receiver,
+            copy.notice,
+            (request.text, &copy.guidance),
+            reference,
+            request.deadline,
+            cancelled,
+            worker,
+        ) else {
+            return SubmissionOutcome::Unavailable;
+        };
+        match startup_notice::launch(&executable, &directory, &conversation, reservation.notice()) {
+            Ok(()) => SubmissionOutcome::Uncertain,
+            Err(_) => {
+                reservation.abort();
+                SubmissionOutcome::Unavailable
+            }
+        }
+    }
+
     async fn handle_offer_with(
         host: &dyn WorkerHost,
         catalog: &RuntimeCatalog,
@@ -2136,60 +2178,87 @@ pub mod native_input {
         let mut reobservation = None;
         #[cfg(not(target_os = "macos"))]
         let reobservation: Option<ForegroundReobservation> = None;
-        let route = select_native_route(agent, async |route| {
-            last_route = Some(route);
-            endpoint = match route {
-                #[cfg(target_os = "linux")]
-                NativeRoute::SessionSocket => {
-                    match probe_native_socket(
-                        deadline.into(),
-                        host.native_socket_diagnostic(&target),
-                    )
+        let shared = cfg!(any(target_os = "linux", target_os = "macos"))
+            && agent.shared_server_conversations;
+        let route = if shared {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                endpoint = until(deadline, crate::antigravity::for_window(&target))
                     .await
-                    {
-                        Ok(socket) => Some(Endpoint::Claude(socket)),
-                        Err(reason) => {
-                            rejection = reason;
-                            None
-                        }
-                    }
-                }
-                #[cfg(target_os = "macos")]
-                NativeRoute::SessionSocket => {
-                    match select_macos_claude_socket(deadline.into(), async || {
-                        host.native_socket_diagnostic(&target).await
+                    .flatten()
+                    .filter(|receiver| {
+                        receiver.conversation.as_deref() == Some(identity.id.as_str())
                     })
-                    .await
-                    {
-                        Ok(socket) => match compare_native_identity(&identity, &socket.identity) {
-                            Ok(()) => Some(Endpoint::Claude(socket)),
+                    .map(|receiver| Endpoint::Antigravity {
+                        receiver,
+                        worker: Box::new(worker.clone()),
+                        cancelled: gate.cancelled.subscribe(),
+                    });
+            }
+            if endpoint.is_none() {
+                rejection = NativeRouteRejection::ObservationUnavailable;
+            }
+            endpoint.as_ref().map(|_| NativeRoute::SessionSocket)
+        } else {
+            select_native_route(agent, async |route| {
+                last_route = Some(route);
+                endpoint = match route {
+                    #[cfg(target_os = "linux")]
+                    NativeRoute::SessionSocket => {
+                        match probe_native_socket(
+                            deadline.into(),
+                            host.native_socket_diagnostic(&target),
+                        )
+                        .await
+                        {
+                            Ok(socket) => Some(Endpoint::Claude(socket)),
                             Err(reason) => {
                                 rejection = reason;
                                 None
                             }
-                        },
-                        Err(failure) => {
-                            rejection = failure.reason;
-                            reobservation = failure.reobservation;
-                            None
                         }
                     }
-                }
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                NativeRoute::SessionSocket => None,
-                NativeRoute::SessionQueue => {
-                    match legacy_codex_queue(host, &offer, &identity, deadline, &find_codex).await {
-                        Ok(endpoint) => Some(Endpoint::Codex(endpoint)),
-                        Err(reason) => {
-                            rejection = reason;
-                            None
+                    #[cfg(target_os = "macos")]
+                    NativeRoute::SessionSocket => {
+                        match select_macos_claude_socket(deadline.into(), async || {
+                            host.native_socket_diagnostic(&target).await
+                        })
+                        .await
+                        {
+                            Ok(socket) => {
+                                match compare_native_identity(&identity, &socket.identity) {
+                                    Ok(()) => Some(Endpoint::Claude(socket)),
+                                    Err(reason) => {
+                                        rejection = reason;
+                                        None
+                                    }
+                                }
+                            }
+                            Err(failure) => {
+                                rejection = failure.reason;
+                                reobservation = failure.reobservation;
+                                None
+                            }
                         }
                     }
-                }
-            };
-            endpoint.is_some()
-        })
-        .await;
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    NativeRoute::SessionSocket => None,
+                    NativeRoute::SessionQueue => {
+                        match legacy_codex_queue(host, &offer, &identity, deadline, &find_codex)
+                            .await
+                        {
+                            Ok(endpoint) => Some(Endpoint::Codex(endpoint)),
+                            Err(reason) => {
+                                rejection = reason;
+                                None
+                            }
+                        }
+                    }
+                };
+                endpoint.is_some()
+            })
+            .await
+        };
         let (Some(route), Some(endpoint)) = (route, endpoint) else {
             if rejection == NativeRouteRejection::DeadlineExpired
                 && Instant::now() >= deadline
@@ -3351,6 +3420,29 @@ pub mod native_input {
                             request,
                             input_deadline,
                             &mut stage,
+                        )
+                        .await
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    (
+                        Endpoint::Antigravity {
+                            receiver,
+                            worker,
+                            cancelled,
+                        },
+                        NativeRoute::SessionSocket,
+                    ) => {
+                        if input_deadline.expired() {
+                            return SubmissionOutcome::DefinitiveNonSubmission(
+                                NonSubmissionReason::DeadlineExpired,
+                            );
+                        }
+                        submit_shared_notice(
+                            receiver.clone(),
+                            self.offer,
+                            request,
+                            (worker, cancelled.clone()),
+                            || !input_deadline.expired(),
                         )
                         .await
                     }

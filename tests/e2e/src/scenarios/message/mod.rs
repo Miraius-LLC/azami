@@ -374,6 +374,178 @@ async fn finish_agy_hook_world(mut world: World, managed: bool, outcome: Result<
     outcome.and(world.finish().await)
 }
 
+#[derive(Clone, Copy)]
+pub enum AgyWorkCase {
+    Task,
+    Report,
+    LargeReport,
+}
+
+pub async fn agy_work_response(
+    binary: &std::path::Path,
+    peer: &std::path::Path,
+    other: &Provider,
+    case: AgyWorkCase,
+) -> Result<()> {
+    use crate::{providers::agy as fixture, scenarios::task::create, team};
+
+    let mut world = World::start(binary, peer).await?;
+    let launcher = std::env::var_os("AZAMI_E2E_MANAGED_LAUNCHER");
+    let outcome = async {
+        start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
+        world.stop_shared_agent_server().await?;
+        let session = uuid::Uuid::new_v4().to_string();
+        let agy = fixture::start_daemon_owner(&world, &session).await?;
+        let other = other.start(&world, "agy-work-other").await?;
+        let (mut lead, mut reviewer) = match case {
+            AgyWorkCase::Task => (other, agy),
+            AgyWorkCase::Report | AgyWorkCase::LargeReport => (agy, other),
+        };
+        let team = starts_team(&mut lead, "agy-work-hook").await?;
+        let member = seat_at(&world, &mut lead, &mut reviewer, &team, "reviewer").await?;
+        let summary = "Read the original Task through its provider hook.";
+        let task = create::issue(&mut lead, &format!("id={member}"), summary).await?;
+        team::check_teams(async {
+            match case {
+                AgyWorkCase::Task => {
+                    let notice =
+                        agy_work_notice(&reviewer, &format!("Azami Task {task} (delivery "), ").")
+                            .await?;
+                    fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                    reviewer
+                        .await_input(
+                            || crate::providers::has_task_input(&reviewer, &task, summary),
+                            summary,
+                        )
+                        .await?;
+                    team::wait_for_task_receipt(
+                        &mut lead,
+                        &team,
+                        &task,
+                        &mut (tokio::time::Instant::now() + team::DEFAULT_INPUT_TIMEOUT),
+                        team::TaskReceipt::STARTED,
+                    )
+                    .await?;
+                }
+                AgyWorkCase::Report | AgyWorkCase::LargeReport => {
+                    team::await_task_delivery(&mut lead, &reviewer, &team, &task, summary).await?;
+                    let command = "agy-hook-original-report";
+                    let marker = "Read the original Report through its provider hook.";
+                    let oversized = matches!(case, AgyWorkCase::LargeReport);
+                    // The JSON-encoded size exceeds the hook limit while the
+                    // Report itself stays within the Ledger's body limit.
+                    let body = if oversized {
+                        format!("{marker}\n{}End of Report.", "\n".repeat(65_400))
+                    } else {
+                        marker.into()
+                    };
+                    reviewer
+                        .invoke(
+                            &["task", "write", &task, "-k", "progress", "-c", command],
+                            Some(&body),
+                        )
+                        .await?;
+                    let suffix = if oversized {
+                        format!("). Read it with `azami task read {task}`.")
+                    } else {
+                        ").".into()
+                    };
+                    let notice = agy_work_notice(
+                        &lead,
+                        &format!("Azami Report for Task {task} (delivery "),
+                        &suffix,
+                    )
+                    .await?;
+                    let response =
+                        fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                    if oversized {
+                        assert!(response["response"].is_null());
+                        assert!(!lead.has_input_line(marker)?);
+                        let read = lead.invoke(&["task", "read", &task], None).await?;
+                        assert!(read["result"]["reports"].as_array().is_some_and(|reports| {
+                            reports
+                                .iter()
+                                .any(|report| report["body"].as_str() == Some(body.as_str()))
+                        }));
+                    } else {
+                        assert_eq!(
+                            response["response"]["injectSteps"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|step| step["userMessage"].as_str())
+                                .filter(|text| text.lines().any(|line| line == marker))
+                                .count(),
+                            1,
+                            "the original notice did not return its Report body"
+                        );
+                        lead.await_input(|| lead.check_input_count(marker), marker)
+                            .await?;
+                    }
+                    await_report_start(&world, command).await?;
+                    if oversized {
+                        lead.provider_event("turn-idle").await?;
+                        let next = reviewer
+                            .sends_to("id=lead", "Message after the reference-only turn.")
+                            .await?;
+                        lead.await_input(
+                            || lead.has_delivery_notice(team::NoticeKind::Message, &next),
+                            "notice following the large Report",
+                        )
+                        .await?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        lead.stop().await?;
+        reviewer.stop().await
+    }
+    .await;
+    finish_agy_hook_world(world, launcher.is_some(), outcome).await
+}
+
+async fn await_report_start(world: &World, command: &str) -> Result<()> {
+    let delivery = format!("delivery:report:{command}");
+    let log = world.root().join("server.log");
+    let mut sampling = tokio::time::interval(std::time::Duration::from_millis(25));
+    tokio::time::timeout(crate::team::DEFAULT_INPUT_TIMEOUT, async {
+        loop {
+            sampling.tick().await;
+            if std::fs::read_to_string(&log)?.lines().any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|row| {
+                    row["fields"]["event"] == "direct_delivery_started"
+                        && row["fields"]["delivery_id"] == delivery
+                })
+            }) {
+                return Ok(());
+            }
+        }
+    })
+    .await
+    .map_err(|_| io::Error::other("The original Report has no start Receipt"))?
+}
+
+async fn agy_work_notice(member: &Member, prefix: &str, suffix: &str) -> Result<String> {
+    let matches = |input: &str| {
+        input
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+            .is_some_and(|reference| {
+                reference.len() == 8 && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    };
+    member
+        .await_input(|| member.has_matching_input(matches), prefix)
+        .await?;
+    member
+        .inputs()?
+        .into_iter()
+        .find(|input| matches(input))
+        .ok_or_else(|| io::Error::other("missing original work notice").into())
+}
+
 async fn basic(action: &str, world: &mut World) -> Result<()> {
     let team = providers::available(world.agents())?;
     let [sender, recipient] = team.as_slice() else {

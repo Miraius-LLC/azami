@@ -27,6 +27,9 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-hook-loss",
     "message/write-agy-hook-absent-review",
     "message/write-agy-hook",
+    "task/create-agy-hook",
+    "task/write-agy-hook",
+    "task/write-agy-reference",
     "message/write-steer-receipt",
     "message/write-reconnect-before-commit",
     "message/write-reconnect-after-commit",
@@ -76,10 +79,21 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-loss"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "task/create-agy-hook"
+                    | "task/write-agy-hook"
+                    | "task/write-agy-reference"
             ) {
                 print!("\t@fixture\t@fixture-recipient\t@substitute");
             }
-            if scenario.starts_with("task/") && *scenario != "task/create-conversation-changed" {
+            if scenario.starts_with("task/")
+                && !matches!(
+                    *scenario,
+                    "task/create-conversation-changed"
+                        | "task/create-agy-hook"
+                        | "task/write-agy-hook"
+                        | "task/write-agy-reference"
+                )
+            {
                 print!("\t@members");
             }
             if matches!(
@@ -108,6 +122,9 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-loss"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "task/create-agy-hook"
+                    | "task/write-agy-hook"
+                    | "task/write-agy-reference"
             ) {
                 print!("\t@distinct");
             }
@@ -170,6 +187,16 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         _ => message::AgyHookCase::Recorded,
                     };
                     message::agy_hook_response(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "task/create-agy-hook" | "task/write-agy-hook" | "task/write-agy-reference") {
+                    let peer_provider = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    let case = match selection {
+                        "task/create-agy-hook" => message::AgyWorkCase::Task,
+                        "task/write-agy-reference" => message::AgyWorkCase::LargeReport,
+                        _ => message::AgyWorkCase::Report,
+                    };
+                    message::agy_work_response(binary, &peer, peer_provider, case).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if matches!(selection, "member/add-ordinary-agy" | "member/add-resumed-agy" | "member/add-embedded-agy") {
