@@ -31,7 +31,7 @@ fn readable_history<T>(
     match history {
         Ok(history) => Ok(Some(history)),
         Err(error @ (LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_))) => {
-            tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during window notice delivery");
+            tracing::debug!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during window notice delivery");
             Ok(None)
         }
         Err(error) => Err(error),
