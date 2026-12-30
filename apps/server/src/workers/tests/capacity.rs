@@ -353,17 +353,29 @@ async fn capacity_burst(
     let mut initial = Vec::new();
     let mut worker_queue = VecDeque::new();
     let batched = matches!(fault, BurstFault::Batched | BurstFault::BatchedReconnect);
+    let mut expected_batch = std::collections::HashSet::new();
     if batched {
         let mut remaining = &roles[1..];
+        let mut offset = 0;
         for (group, size) in [4, 4, 4, 4, 4, 2, 6].into_iter().enumerate() {
             let (group_roles, rest) = remaining.split_at(size);
             remaining = rest;
             let group_start = std::time::Instant::now();
-            let replies = futures_util::future::join_all(group_roles.iter().map(|role| async {
-                let start = std::time::Instant::now();
-                let reply = create(&run, role, role.clone()).await;
-                (reply, start.elapsed().as_micros())
-            }));
+            let replies = futures_util::future::join_all(group_roles.iter().enumerate().map(
+                |(index, role)| {
+                    let command = format!("assign-{:08x}{:024x}", offset + index + 1, 0);
+                    let expected = format!("task:{command}");
+                    assert!(expected_batch.insert(expected.clone()));
+                    let create = &create;
+                    let run = &run;
+                    async move {
+                        let start = std::time::Instant::now();
+                        let reply = create(run, role, command).await;
+                        assert_eq!(reply.assignment_id, expected);
+                        (reply, start.elapsed().as_micros())
+                    }
+                },
+            ));
             for (reply, elapsed) in tokio::time::timeout(Duration::from_secs(5), replies)
                 .await
                 .expect("Task creation replies must finish without any handoff")
@@ -391,6 +403,7 @@ async fn capacity_burst(
                 group + 1,
                 group_start.elapsed().as_micros()
             );
+            offset += size;
         }
     }
     for role in roles.iter().skip(1).take(if batched {
@@ -487,6 +500,7 @@ async fn capacity_burst(
                 };
                 if batched {
                     assert!(initial.contains(&offer.assignment_id));
+                    assert!(!offer.short_reference.is_empty());
                 } else {
                     assert_eq!(offer.assignment_id, initial[index]);
                 }
@@ -617,14 +631,16 @@ async fn capacity_burst(
         }
         last_handoff = delivery;
     }
-    assert_eq!(
-        delivered,
+    let expected = if batched {
+        expected_batch
+    } else {
         roles
             .iter()
             .skip(1)
             .map(|role| format!("task:{role}"))
             .collect()
-    );
+    };
+    assert_eq!(delivered, expected);
     if mixed {
         assert_eq!(
             shared_window,
@@ -651,7 +667,9 @@ async fn capacity_burst(
         *connections.recovery_commit_pause.lock().unwrap() =
             Some((Arc::clone(&committed), Arc::clone(&proceed)));
         let start = std::time::Instant::now();
-        let mut request = Box::pin(create(&run, "member-1", "cut-after-commit".into()));
+        let command = format!("assign-{:08x}{:024x}", count + 1, 0);
+        let expected = format!("task:{command}");
+        let mut request = Box::pin(create(&run, "member-1", command));
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
                 () = committed.notified() => {},
@@ -665,7 +683,7 @@ async fn capacity_burst(
         let reply = tokio::time::timeout(Duration::from_secs(5), request)
             .await
             .expect("Task creation should reply before any replacement subscribes");
-        assert_eq!(reply.assignment_id, "task:cut-after-commit");
+        assert_eq!(reply.assignment_id, expected);
         assert_eq!(
             reply.delivery_status.as_known(),
             Some(TaskCreateDeliveryStatus::WorkerConnectionEnded)
