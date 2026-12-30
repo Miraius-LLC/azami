@@ -700,6 +700,11 @@ fn matches_annotation(content: &str, marker: &str) -> bool {
             .strip_suffix("\n</SYSTEM_MESSAGE>")
             .and_then(|wrapped| wrapped.rsplit_once("<SYSTEM_MESSAGE>\n"))
             .is_some_and(|(preamble, input)| {
+                let input = input
+                    .strip_prefix(
+                        "The following system message was injected by a PreInvocation hook:\n",
+                    )
+                    .unwrap_or(input);
                 (preamble.is_empty() || preamble.ends_with('\n')) && input == marker
             })
 }
@@ -835,7 +840,10 @@ mod tests {
                 "Hook provided a <SYSTEM_MESSAGE> block.\n<SYSTEM_MESSAGE>\n{text}\n</SYSTEM_MESSAGE>"
             )})
         };
-        let annotation = system(marker.trim_start());
+        let annotation = system(&format!(
+            "The following system message was injected by a PreInvocation hook:\n{}",
+            marker.trim_start()
+        ));
         let history = format!("{input}\n{annotation}\n{delivered}");
         assert!(inspect_history(&history, notice, reference, Some(&body)).started);
         assert!(inspect_history(&history, notice, reference, None).started);
@@ -845,6 +853,19 @@ mod tests {
         )});
         let wrong_annotation = format!("{input}\n{unstructured_marker}\n{delivered}");
         assert!(!inspect_history(&wrong_annotation, notice, reference, Some(&body)).started);
+        let different_header = system(&format!(
+            "An unrelated system message:\n{}",
+            marker.trim_start()
+        ));
+        assert!(
+            !inspect_history(
+                &format!("{input}\n{different_header}\n{delivered}"),
+                notice,
+                reference,
+                Some(&body)
+            )
+            .started
+        );
         let wrong_body = request(
             "Different body.",
             format!("<ADDITIONAL_METADATA>\n{body}\n</ADDITIONAL_METADATA>"),
