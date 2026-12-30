@@ -1313,7 +1313,9 @@ fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
         .env("AZAMI_DATABASE_URL", url)
         .output()
         .unwrap();
-    let next = if retry_safe {
+    let next = if retry_safe && cfg!(windows) {
+        r#"if ([string]::IsNullOrEmpty($env:AZAMI_DATABASE_URL)) { throw 'Restore the original AZAMI_DATABASE_URL' }; azami server start --config 'fixture''s server.toml'"#
+    } else if retry_safe {
         r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server start --config 'fixture'\''s server.toml'"#
     } else {
         "azami server --help"
@@ -1861,7 +1863,11 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
         "Azami-Readiness: starting\r\n",
         "readiness_starting",
         16,
-        "azami server show --config 'fixture'\\''s server.toml'",
+        if cfg!(windows) {
+            "azami server show --config 'fixture''s server.toml'"
+        } else {
+            "azami server show --config 'fixture'\\''s server.toml'"
+        },
     );
     for ((header, code, exit, next), by_flag, cause) in [
         (starting, true, None),

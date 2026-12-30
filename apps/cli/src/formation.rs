@@ -5370,6 +5370,29 @@ name'"
 #[cfg(test)]
 mod team_status_rendering {
     use super::*;
+
+    /// Rewrite the fixture's POSIX commands to the form shown on Windows.
+    fn expect_powershell_origin(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::String(text) => {
+                if let Some(command) =
+                    text.strip_prefix("AZAMI_SERVER_URL='http://127.0.0.1:9999' ")
+                {
+                    *text = format!(
+                        "& {{ $previousAzamiOrigin = $env:AZAMI_SERVER_URL; $env:AZAMI_SERVER_URL = 'http://127.0.0.1:9999'; try {{ {command} }} finally {{ $env:AZAMI_SERVER_URL = $previousAzamiOrigin }} }}"
+                    );
+                }
+            }
+            serde_json::Value::Array(values) => {
+                values.iter_mut().for_each(expect_powershell_origin);
+            }
+            serde_json::Value::Object(fields) => {
+                fields.values_mut().for_each(expect_powershell_origin);
+            }
+            _ => {}
+        }
+    }
+
     #[test]
     fn team_show_keeps_current_issues_and_hides_completed_history() {
         let response = azami_client::ReadRunStatusResponse {
@@ -5664,6 +5687,9 @@ mod team_status_rendering {
                     .replace("azami inbox", "azami task list")
                     .replace("azami report", "azami task write");
                 expected["result"]["latest_pending_delivery"]["guidance"] = guidance.into();
+            }
+            if cfg!(windows) {
+                expect_powershell_origin(&mut expected);
             }
             assert_eq!(actual, expected, "{name}");
         }
