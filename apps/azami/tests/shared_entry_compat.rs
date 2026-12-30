@@ -1475,6 +1475,24 @@ fn start_fake_herdr_with_process_gate(
     foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
     gate: Option<ForegroundGate>,
 ) -> tokio::task::JoinHandle<()> {
+    start_fake_herdr_with_review_pane(
+        socket,
+        session_source,
+        review_session,
+        REVIEW_PANE,
+        foreground,
+        gate,
+    )
+}
+
+fn start_fake_herdr_with_review_pane(
+    socket: &Path,
+    session_source: &'static str,
+    review_session: &'static str,
+    review_pane: &'static str,
+    foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
+    gate: Option<ForegroundGate>,
+) -> tokio::task::JoinHandle<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
     let successor_identity = socket.with_file_name("fixture-successor-session");
@@ -1538,7 +1556,7 @@ fn start_fake_herdr_with_process_gate(
                             });
                         let mut panes = vec![
                             serde_json::json!({"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"workspace_id":"team-workspace","agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))}),
-                            serde_json::json!({"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"workspace_id":review_workspace,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity}),
+                            serde_json::json!({"pane_id":review_pane,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"workspace_id":review_workspace,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity}),
                             serde_json::json!({"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"workspace_id":"other-workspace","label":if review_session == REVIEW_SESSION || rebind_fixture {"successor"} else {"duplicate"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":successor_session}}),
                         ];
                         if rebind_fixture {
@@ -1557,12 +1575,12 @@ fn start_fake_herdr_with_process_gate(
                             }));
                         }
                         if reviewer_hidden.exists() {
-                            panes.retain(|pane| pane["pane_id"] != REVIEW_PANE);
+                            panes.retain(|pane| pane["pane_id"] != review_pane);
                         }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":panes}})
                     }
                     Some("pane.process_info")
-                        if request["params"]["pane_id"] == REVIEW_PANE && foreground.is_some() =>
+                        if request["params"]["pane_id"] == review_pane && foreground.is_some() =>
                     {
                         let held = gate.as_ref().and_then(|gate| gate.lock().unwrap().take());
                         if let Some((arrived, resume)) = held {
@@ -1570,11 +1588,11 @@ fn start_fake_herdr_with_process_gate(
                             let _ = resume.await;
                         }
                         let process = foreground.as_ref().unwrap().borrow();
-                        serde_json::json!({"type":"pane_process_info","process_info":{"pane_id":REVIEW_PANE,
+                        serde_json::json!({"type":"pane_process_info","process_info":{"pane_id":review_pane,
                             "foreground_processes": [{"pid":process.pid,"name":process.name}]}})
                     }
                     Some("pane.process_info") if session_source != "herdr:claude" => {
-                        let pid = if request["params"]["pane_id"] == REVIEW_PANE {
+                        let pid = if request["params"]["pane_id"] == review_pane {
                             std::fs::read_to_string(&codex_process)
                                 .ok()
                                 .and_then(|pid| pid.parse().ok())
@@ -1594,7 +1612,7 @@ fn start_fake_herdr_with_process_gate(
                 );
                 if stream.get_mut().write_all(reply.as_bytes()).await.is_ok() {
                     if request["method"] == "pane.process_info"
-                        && request["params"]["pane_id"] == REVIEW_PANE
+                        && request["params"]["pane_id"] == review_pane
                         && foreground.is_some()
                         && observe_reviewer.exists()
                     {

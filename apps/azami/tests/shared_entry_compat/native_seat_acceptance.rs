@@ -382,21 +382,29 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
     const MESSAGE: &str = "Message saved for the original Claude conversation";
     const TASK: &str = "Task saved for the original Claude conversation";
     const TASK_COMMAND: &str = "saved-claude-task";
+    const ADAPTER_PANE: &str = "w3:p1";
 
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;
-    let (mut peer, process) = start_peer(&fixture, true).await;
+    let executable = fixture.directory.path().join("claude");
+    let test_binary = std::env::current_exe().unwrap();
+    if std::fs::hard_link(&test_binary, &executable).is_err() {
+        std::fs::copy(test_binary, &executable).unwrap();
+    }
+    let (mut peer, process) = start_peer_at(&fixture, true, &executable).await;
     std::fs::write(
         fixture.socket.with_file_name("native-delivery-windows"),
         b"",
     )
     .unwrap();
     let (_foreground, observations) = tokio::sync::watch::channel(process);
-    let herdr = start_fake_herdr_with_reviewer_and_process(
+    let herdr = start_fake_herdr_with_review_pane(
         &fixture.socket,
         "fixture",
         REVIEW_SESSION,
+        ADAPTER_PANE,
         Some(observations),
+        None,
     );
     let config = fixture.directory.path().join("config");
     herdr_registration::register(&config);
@@ -410,7 +418,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
         .host(None)
         .unwrap();
     let window = adapter
-        .window_id_at(&TargetId(REVIEW_PANE.into()))
+        .window_id_at(&TargetId(ADAPTER_PANE.into()))
         .await
         .unwrap()
         .expect("the Claude peer has a Herdr window");
@@ -425,7 +433,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
     let role = RoleId("lead".into());
     let binding = SeatBinding {
         node_id: enrollment.node_id,
-        pane_id: REVIEW_PANE.into(),
+        pane_id: ADAPTER_PANE.into(),
         session_id: serde_json::json!(["herdr:claude", "claude", A]).to_string(),
         window_id: None,
     };
@@ -555,6 +563,12 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
     );
     assert!(saved.delivery_receipts(&task_delivery).is_empty());
 
+    for directory in [
+        "runtime/azami-hooks/claude-windows",
+        "data/azami/claude-windows",
+    ] {
+        assert!(!fixture.directory.path().join(directory).exists());
+    }
     let mut replacement = worker(&fixture, binary, true);
     input(&fixture, MESSAGE).await;
     input(&fixture, TASK).await;
@@ -657,7 +671,7 @@ async fn native_coordinator_receives_a_message_after_runtime_pin_cleanup() {
     let mut first = worker(&fixture, binary, true);
     let source = observed("message sender", &|row| row.pane.pane_id == PANE).await;
     let native = observed("native coordinator", &|row| {
-        row.pane.pane_id.starts_with("tty:")
+        row.pane.pane_id.starts_with("tty::")
     })
     .await;
     let mut coordinator = seat(&native, "lead", "leader");
