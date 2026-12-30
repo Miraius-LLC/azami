@@ -3869,6 +3869,8 @@ pub mod native_input {
         } else {
             None
         };
+        let track_pickup = delivery_id.starts_with("delivery:message:")
+            || delivery_id.starts_with("delivery:report:");
         if let Some((reference, probe)) = history {
             if endpoint.window.is_some()
                 && !checked
@@ -3907,13 +3909,12 @@ pub mod native_input {
             )
             .await
             .flatten();
-            let message = delivery_id.starts_with("delivery:message:");
             return Ok(match found {
                 Some(codex::SubmissionEvidence::InHistory) => {
                     verify_window().await?;
                     codex::QueueReply::FoundInHistory
                 }
-                Some(codex::SubmissionEvidence::Busy) if message => {
+                Some(codex::SubmissionEvidence::Busy) if track_pickup => {
                     verify_window().await?;
                     codex::QueueReply::Busy
                 }
@@ -3921,7 +3922,7 @@ pub mod native_input {
                     verify_window().await?;
                     codex::QueueReply::AwaitingPickup
                 }
-                Some(codex::SubmissionEvidence::Idle) if message => {
+                Some(codex::SubmissionEvidence::Idle) if track_pickup => {
                     verify_window().await?;
                     codex::QueueReply::NoPickup
                 }
@@ -4005,7 +4006,7 @@ pub mod native_input {
                 let reply = until(request.deadline, connection.reply(4)).await.flatten();
                 let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
                     if let Some(check) = &reconciliation
-                        && delivery_id.starts_with("delivery:message:")
+                        && track_pickup
                         && reply
                             .as_ref()
                             .filter(|reply| reply.get("error").is_none())
@@ -6119,6 +6120,15 @@ done
         #[tokio::test]
         async fn direct_codex_reconciles_an_accepted_steer_after_an_interruption_without_resubmitting()
          {
+            check_codex_accepted_steer("delivery:message:interrupted-steer").await;
+        }
+
+        #[tokio::test]
+        async fn direct_codex_keeps_an_accepted_report_pending_during_its_turn() {
+            check_codex_accepted_steer("delivery:report:interrupted-steer").await;
+        }
+
+        async fn check_codex_accepted_steer(delivery: &str) {
             use futures_util::{SinkExt as _, StreamExt as _};
             use serde_json::{Value, json};
             use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
@@ -6140,7 +6150,6 @@ done
                     .unwrap();
             }
 
-            let delivery = "delivery:message:interrupted-steer";
             let reference = "1234abcd";
             let text = DeliveryFrame::append_reference("Keep this after interrupt.", reference);
             let directory = tempfile::tempdir_in("/tmp").unwrap();

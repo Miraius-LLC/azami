@@ -34,6 +34,7 @@
 
 ### Tasks and Messages
 
+- A Report accepted into a running Codex turn stays pending while Azami checks that turn.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
