@@ -1,9 +1,11 @@
 # Releasing Azami
 
-Use a clean checkout and the tools in
-[Development](development.md#set-up-and-check-a-checkout). Run the release
-commands from the repository root through
-[the resolver](../.config/develop-tools/resolve). The resolver reads the version
+Use a clean Linux or macOS checkout and the tools in
+[Development](development.md#set-up-and-check-a-checkout). Run preparation
+from the repository root using the
+[commit-before-tag procedure](release-candidates.md#prepare-before-tagging).
+For release notes and other resolver examples below, use
+[the resolver](../.config/develop-tools/resolve). It reads the version
 and platform hashes from [the release configuration](../.config/develop-tools.json).
 A fresh cache requires jq, curl 7.71 or later, tar, and either sha256sum or shasum.
 Publishing also requires GitHub CLI with access to the repository.
@@ -94,7 +96,7 @@ The plan selects the version in the manifests. To rehearse the next
 version before the bump lands, use a disposable checkout with matching
 workspace versions in `Cargo.toml` and `Cargo.lock`. Pass the planned
 tag as a selector, for example
-`dist plan --tag v0.0.2 --output-format=json`. The selector does not
+`dist plan --tag=v0.0.3-rc.1 --output-format=json`. The selector does not
 create a Git tag. The plan describes the expected artifacts and runners.
 It leaves the archives and checksums to the build jobs.
 
@@ -105,13 +107,13 @@ version check as the pre-push hook.
 
 ```sh
 mise exec -- cargo run --quiet --locked --package xtask -- \
-  check-release-version v0.0.2 "$release_commit"
+  check-release-version v0.0.3-rc.1 "$release_commit"
 ```
 
 A mismatch in the root workspace version or a workspace entry in
 `Cargo.lock` stops a release-tag push. To preview curated release notes,
 copy the reviewed `Unreleased` entries into one dated version section
-such as `## 0.0.2 (YYYY-MM-DD)` in the disposable checkout. Commit that
+such as `## 0.0.3-rc.1 (YYYY-MM-DD)` in the disposable checkout. Commit that
 section locally, then use its commit SHA when
 [rendering release notes](#release-notes).
 
@@ -145,6 +147,9 @@ Starting with v0.0.3, the workflow publishes these archives and their correspond
 The release also includes cargo-dist's combined `sha256.sum` and
 `dist-manifest.json` for the Unix assets. Windows uses its own sidecar and the
 attestation from the [approved pre-tag candidate](release-candidates.md#prepare-before-tagging).
+These are packaging targets. Use the [installation guide](getting-started.md#install-azami)
+for available channels and the [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker)
+for the supported seating and manual Task workflow.
 
 On the release checkout, run `mise run third-party-notices` after
 dependency or target changes and commit the generated
@@ -166,7 +171,7 @@ verify the archive's build provenance as well. Use the exact tag of the
 release you downloaded. The example verifies the Apple silicon archive.
 
 ```sh
-tag=v0.0.2
+tag=v0.0.3
 archive=azami-aarch64-apple-darwin.tar.xz
 repo=Miraius-LLC/azami
 commit=$(gh api "repos/$repo/commits/$tag" --jq .sha) || exit 1
@@ -244,9 +249,9 @@ Use the getting-started commands for the version being verified. The
 current guide uses v0.0.3; for v0.0.2 installation or upgrade checks, use
 the [v0.0.2 guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md).
 
-Before publishing, build the candidate archives and their checksum files
-with `dist build --tag <tag> --artifacts=local --target <target>` in a
-prepared checkout for each supported target. Use a temporary local tap
+Before publishing, build the Linux and macOS candidate archives and their
+checksum files with `dist build --tag <tag> --artifacts=local --target <target>`
+in a prepared checkout. Use a temporary local tap
 and an isolated Homebrew installation. Copy the formula template from the
 asset verification step of the
 [Homebrew update workflow](../.github/workflows/homebrew-bump.yml).

@@ -2,7 +2,9 @@
 
 ## Set up and check a checkout
 
-Install Git, mise, rustup, and a native linker. In a fresh checkout, review
+Install Git, mise, rustup, and a native linker. Use the
+[native Windows setup](#verify-on-native-windows) for the Windows toolchain
+and full-check entry point. In a fresh checkout, review
 `.config/mise.toml` and `.config/mise.lock` before running project tools.
 If you trust the configuration, run this once from the checkout root.
 
@@ -16,7 +18,6 @@ from the checkout root.
 ```sh
 mise install
 mise exec -- lefthook install
-mise run check
 ```
 
 mise installs the tools declared by the project. The OpenSpec launcher
@@ -51,8 +52,9 @@ against the workspace version in `Cargo.toml` and the workspace entries in
 the file to correct. A tag-only push runs the version check without queuing
 the full workspace check.
 
-Use `mise run check` to verify a standalone checkout and record the
-result in your pull request. It runs `cargo xtask check` when a full
+On Linux and macOS, use `mise run check` to verify a standalone checkout.
+On Windows, use the [native check](#verify-on-native-windows). Record the
+result in your pull request. The mise task runs `cargo xtask check` when a full
 workspace check is needed.
 It skips the full check when the checkout is clean and the range from the
 locally fetched integration branch changes only regular, non-executable
@@ -101,17 +103,16 @@ with no terminal plugin, run
 
 ## Install OpenSpec
 
-Use the external OpenSpec version pinned in `.config/openspec-version`.
-The npm package requires Node.js 22.20.0 or later. With Node.js and npm
-available, run these commands from the checkout root:
+Install Node.js 22.20.0 or later with npm and use the OpenSpec version pinned
+in `.config/openspec-version`. From the checkout root:
 
 ```sh
 npm install --global "@fission-ai/openspec@$(cat .config/openspec-version)"
-openspec --version
+sh .config/openspec-ci --version
 ```
 
-Keep the installed `openspec` on PATH. On Windows, the install command
-also works in PowerShell.
+Keep the installed `openspec` on PATH. On Windows, use PowerShell for
+the npm install command and Git for Windows' `sh` for the version check.
 
 ## Run the independent end-to-end suite
 
@@ -125,7 +126,9 @@ Use the pinned MSVC Rust toolchain with rustfmt and Clippy, Visual Studio
 Build Tools with the C++ workload and Windows SDK, Git for Windows, mise,
 and `jq`. In the check session, put Git for Windows' `usr\bin` on PATH so
 the release fixtures can find `sh` and `sha256sum`. From a local checkout
-that includes Git history, run:
+that includes Git history, complete the [tool setup](#set-up-and-check-a-checkout)
+including [OpenSpec](#install-openspec), then run the Windows check from
+PowerShell:
 
 ```powershell
 mise install
@@ -293,7 +296,7 @@ The default check does not set it and uses the normal temporary directory. See
 the [slow test fixture trials](experiments/check/slow-test-fixture-trials.md#skills-scratch).
 
 For live Formation workflows, use the
-[acceptance protocol](experiments/formation/single-host-acceptance.md).
+[independent E2E guide](independent-e2e.md).
 See the [v0.0.3 release criteria](roadmap/v0-0-3.md#completion-criteria) and the
 [historical v0.0.2 results](release/v0-0-2.md#second-machine-acceptance-status).
 

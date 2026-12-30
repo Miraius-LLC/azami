@@ -2,8 +2,9 @@
 
 ### Requirement: Windows Worker login startup
 
-Azami SHALL verify ownership of a single limited login task for the current
-Windows user before changing it or controlling the Worker. Use
+On Windows 11 24H2 or later, Azami SHALL verify ownership of a single
+limited login task for the current user before changing it or controlling
+the Worker. Use
 `azami node add SERVER` and setup to register, `azami node show` to inspect,
 `azami worker restart` to restart, and `azami node delete` to remove it.
 Registration SHALL reuse the user's Worker configuration, enrollment and trust.

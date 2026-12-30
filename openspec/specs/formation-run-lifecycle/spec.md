@@ -127,7 +127,7 @@ of the proposed source or seats.
 
 #### Scenario: A registered Node creates its first Team
 
-- **WHEN** the caller omits `--operator` and a source Team, and the enrolled Worker observes the exact vacant source and proposed coordinator target
+- **WHEN** the caller supplies no source Team and the enrolled Worker observes the exact vacant source and proposed coordinator target
 - **THEN** creation succeeds with Worker authority and records the Team and its initial seating once
 - **AND** repeating the same Command ID and intent returns the original result
 

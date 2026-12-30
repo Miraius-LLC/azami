@@ -64,6 +64,9 @@ explicit path instead of `release <version>` (which can create a tag too early).
    retained ZIP's checksum and attestation against the candidate source SHA
    before using it for local-manifest install and upgrade. Preserve the run
    ID, attempt and final ZIP SHA-256 from the approved installation evidence.
+   The package job verifies the ZIP. Record sign-in startup and manual Task
+   pickup separately in the
+   [interactive Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
 5. Only after successful exact-SHA evidence and explicit publication approval,
    create the annotated version tag on `release_commit`. For both RC and
    stable, include these three lines once each in the annotation, replacing
@@ -130,6 +133,9 @@ review, platform and compatibility results for the exact build, successful
 archive installation, confirmation that the prerelease leaves GitHub Latest
 and Homebrew unchanged, and resolution of every blocker. Missing or
 unexecuted mandatory evidence blocks promotion. Owner approval must be explicit.
+Use a clean macOS installation for the new-user check and the installed
+Windows candidate for the interactive check. Record their outcomes in the
+candidate record.
 Functional changes require another RC. Prepare a stable version/lock/notes commit,
 review its diff against the accepted RC, repeat the pre-tag exact-SHA checks above,
 then obtain stable publication approval. Rebuild stable artifacts; never relabel

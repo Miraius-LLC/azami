@@ -48,3 +48,6 @@ credential can also approve or revoke a Worker remotely.
 CLI commands, setup and configuration diagnostics, Picker, the native
 Windows Worker and CLI caller boundary, local administration, Formation
 admission, and storage queries for Team provenance.
+
+The [consolidated input-expiry contract](../../specs/formation-run-lifecycle/spec.md)
+owns settlement of unresolved admitted input and its status display.

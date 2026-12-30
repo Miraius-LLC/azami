@@ -20,7 +20,8 @@ cargo xtask e2e team/create --azami /path/to/azami --substitute
 
 Select a command family such as `team` or one scenario such as `team/create`.
 The runner builds Azami from the checkout by default. Pass `--azami PATH`
-to test a specific executable as the Server, Worker, and CLI.
+to test a specific executable as the Server, Worker, and CLI. The runner
+still builds the harness and host suites from the checkout.
 
 | Select | Options |
 | --- | --- |
@@ -28,7 +29,7 @@ to test a specific executable as the Server, Worker, and CLI.
 | Execution mode | `--real` runs installed agents with local model stand-ins. `--substitute` runs provider substitutes. The runner checks agent CLI availability for both modes. |
 | Ledger | `--ledger sqlite` or `--ledger postgres` filters the run plan. |
 | Parallelism | `--jobs N` allows up to N independent attempts at once. The default is one. |
-| Trial count and Team size | `--runs N` sets repetitions. `--members N` counts Members in addition to the coordinator. Use `--list` to see which scenarios support a custom size. A stage sets the trial count and Team size. |
+| Trial count and Team size | `--runs N` sets repetitions. `--members N` counts Members in addition to the coordinator, with a minimum of two. Use `--list` to see which scenarios support a custom size. Use these options outside a stage. |
 
 Use `--stage quick` for one substitute run on SQLite with the selected
 agent composition. Without an agent filter, quick uses a mixed Team when
@@ -40,7 +41,9 @@ for the full matrix.
 PostgreSQL scenarios start a disposable instance using PostgreSQL 19 tools
 found via `pg_config` or in `AZAMI_E2E_POSTGRES_BIN`. Host-specific scenarios
 require their host tool. The runner reports missing prerequisites and
-unsupported scenarios with reasons.
+unsupported scenarios with reasons. Use the [installed Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker)
+for the native Herdr and manual Task workflow, which is separate from the
+ordinary-terminal suite.
 
 The everyday workspace check builds and lints the harness. Run scenarios
 on demand and keep known failures in the results used for integration.
@@ -109,7 +112,8 @@ Team IDs or foreign input markers relevant to the scenario.
 
 ## Rehearse delivery across two machines
 
-Use one staged Azami build on both machines and record its full revision
+Use Linux or macOS test logins on both machines, each with the same staged
+Azami build. Record its full revision
 and the installed agent and host versions. Run a disposable Server and
 Ledger on the first machine, with one foreground Worker on each machine.
 Give each Worker and its terminal host a separate home, configuration,
@@ -123,12 +127,14 @@ registration, and session. Use the test Server's TLS trust and the
    `azami team show NAME` that the seats have distinct Node IDs.
 2. Create a Task for the reviewer with a unique summary. Observe its
    input on the second machine. From that seat, write a Result with
-   `azami task write TASK_ID --kind result`. Read it from the coordinator
+   `printf '%s\n' 'Rehearsal complete' | azami task write TASK_ID --kind result`.
+   Read it from the coordinator
    with `azami task read TASK_ID`, then run `azami task close TASK_ID`.
    Create a second Task, wait for its input, then run `azami task cancel
    TASK_ID`. Verify the canceled status and that its original input occurs
    once.
-3. Send a Message each way with `azami message write member MEMBER`.
+3. Send a Message each way with
+   `printf '%s\n' 'Rehearsal message' | azami message write member MEMBER`.
    Then send five distinct numbered Messages in order without waiting
    for individual deliveries. Check the destination's conversation for
    the sequence and one occurrence of each full input.
