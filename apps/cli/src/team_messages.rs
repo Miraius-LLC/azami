@@ -137,6 +137,7 @@ pub struct MessageFailure {
     /// Whether the command rejected the destination spelling.
     pub invalid_destination: bool,
     pub candidates: Vec<(String, String)>,
+    explicit_member_id_digits: Option<usize>,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
@@ -154,6 +155,18 @@ impl MessageFailure {
             team_address: false,
             invalid_destination: false,
             candidates: Vec::new(),
+            explicit_member_id_digits: None,
+        }
+    }
+
+    /// Explain a likely copied-ID error without changing recipient resolution.
+    pub fn advise_explicit_member_id(&mut self, id: &str) {
+        if matches!(self.error, MessageCallError::DestinationUnavailable)
+            && let Some(digits) = id.strip_prefix("member-")
+            && !matches!(digits.len(), 0 | 8 | 64)
+            && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            self.explicit_member_id_digits = Some(digits.len());
         }
     }
 
@@ -236,7 +249,15 @@ impl MessageFailure {
             Error::Connection(_) if self.lookup => "cli-message-lookup-connection",
             Error::Connection(_) => "cli-message-connection",
         };
-        let message = render(language, key, &[("seconds", MessageValue::Text(&seconds))]);
+        let mut message = render(language, key, &[("seconds", MessageValue::Text(&seconds))]);
+        if let Some(digits) = self.explicit_member_id_digits {
+            message.push(' ');
+            message.push_str(&render(
+                language,
+                "cli-message-check-recipient-id-length",
+                &[("digits", MessageValue::Text(&digits.to_string()))],
+            ));
+        }
         if self.team_address
             && matches!(
                 self.error,

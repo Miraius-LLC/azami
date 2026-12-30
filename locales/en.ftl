@@ -890,6 +890,7 @@ cli-message-lookup-with-write-input =
         azami message write --team=TEAM --command-id=COMMAND </dev/null
     In Windows PowerShell, use an empty pipeline.
         @() | azami message write --team=TEAM --command-id=COMMAND
+cli-message-check-recipient-id-length = The supplied ID has { $digits } digits after the member- prefix. Automatically generated hexadecimal IDs have 64 digits, so check for a copying error with azami member list.
 cli-message-invalid-destination = Use a Team name or Team ID as the destination. To address a Member, use member followed by the role, or member followed by id=MEMBER_ID.
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.

@@ -9369,12 +9369,13 @@ mod worker_connection {
                 after
             );
             let long_id = format!("member-{}", "a".repeat(64));
+            let custom_id = format!("member-{}", "a".repeat(63));
             let hint_team = "run:recipient-hints";
             seed(
                 &worker_client,
                 "recipient-hints",
                 [
-                    ("lead", &long_id, "work-c"),
+                    ("lead", &custom_id, "work-c"),
                     ("review", "reviewer", "work-d"),
                 ],
             )
@@ -9419,6 +9420,89 @@ mod worker_connection {
                 diagnostics[1]
             );
             assert_eq!(count_events(hint_team, false).await, before_hints);
+            let existing = format!("id={custom_id}");
+            let body = "Exact recipient with a custom 63-digit Member ID";
+            let accepted = invoke(
+                "work-d-pane",
+                &["message", "write", "member", &existing, "--team", hint_team],
+                Some(body),
+            )
+            .await
+            .unwrap();
+            assert!(accepted.status.success(), "{accepted:?}");
+            let receipt: serde_json::Value = serde_json::from_slice(&accepted.stdout).unwrap();
+            assert_eq!(receipt["result"]["recipient_member_id"], custom_id);
+            let received = invoke(
+                "work-c-pane",
+                &["message", "read", "--team", hint_team],
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(received.status.success(), "{received:?}");
+            let messages: serde_json::Value = serde_json::from_slice(&received.stdout).unwrap();
+            assert_eq!(messages["result"]["messages"][0]["body"], body);
+
+            let missing_id = format!("id=member-{}", "b".repeat(63));
+            let args = [
+                "message",
+                "write",
+                "member",
+                &missing_id,
+                "--team",
+                hint_team,
+            ];
+            let rejected = invoke("work-d-pane", &args, Some("No such recipient"))
+                .await
+                .unwrap();
+            assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "message_destination_unavailable");
+            assert_eq!(diagnostic["exit_code"], 5);
+            assert_eq!(diagnostic["retry_safe"], false);
+            assert_eq!(
+                diagnostic["next_commands"],
+                serde_json::json!([format!("azami member list --team='{hint_team}'")])
+            );
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains("63 digits") && message.contains("64 digits"),
+                "missing digit-count advice: {message}"
+            );
+            let localized = invoke_with_format(
+                "work-d-pane",
+                &["--lang", "ja"],
+                &args,
+                Some("No such recipient"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(localized.status.code(), Some(5), "{localized:?}");
+            let localized = String::from_utf8(localized.stderr).unwrap();
+            assert!(localized.contains("member- の後が 63 桁"), "{localized}");
+            assert!(localized.contains("64 桁"), "{localized}");
+
+            for other in [
+                format!("id=member-{}", "b".repeat(64)),
+                "id=member-01234567".into(),
+                "id=ABcd0123".into(),
+                "id=member-4a0d227e-2b3c-4ec9-a43e-79dd66e7db8f".into(),
+                "id=member-xyz".into(),
+                missing_id.trim_start_matches("id=").into(),
+            ] {
+                let output = invoke(
+                    "work-d-pane",
+                    &["message", "write", "member", &other, "--team", hint_team],
+                    Some("No such recipient"),
+                )
+                .await
+                .unwrap();
+                assert_eq!(output.status.code(), Some(5), "{output:?}");
+                let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(failure["code"], "message_destination_unavailable");
+                assert!(!failure["message"].as_str().unwrap().contains("digits"));
+            }
+
             sender_heartbeat.finish().await;
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());

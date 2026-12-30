@@ -114,12 +114,20 @@ pub(super) async fn run(
             MessageCommand::List(args) => return list_sent(args, json, language).await,
         };
         send(
-            args,
+            &args,
             body.expect("fresh write has validated input"),
             json,
             language,
         )
         .await
+        .map_err(|mut error| {
+            if let (Some("member"), Some((id, true)), Failure::Message(failure)) =
+                (args.destination.as_deref(), args.recipient(), &mut error)
+            {
+                failure.advise_explicit_member_id(id);
+            }
+            error
+        })
     }
 }
 
@@ -239,7 +247,7 @@ fn message_full_id_required(team: Option<&str>) -> Failure {
 
 #[cfg(any(unix, windows))]
 async fn send(
-    args: azami_cli::team_messages::MessageWriteArgs,
+    args: &azami_cli::team_messages::MessageWriteArgs,
     body: String,
     json: bool,
     language: Language,
@@ -479,17 +487,12 @@ fn write_failure(
         Error::OutcomeUnavailable | Error::Rate { .. } | Error::Capacity => "",
         _ => WRITE_HELP,
     };
-    Failure::Message(Box::new(MessageFailure {
-        prepare_timed_out: recovery.is_none()
-            && matches!(error, Error::Connection(ClientError::DeadlineExceeded)),
-        team_address,
-        invalid_destination: false,
-        error,
-        next: next.into(),
-        lookup: false,
-        candidates: Vec::new(),
-        command_id: None,
-    }))
+    let prepare_timed_out =
+        recovery.is_none() && matches!(error, Error::Connection(ClientError::DeadlineExceeded));
+    let mut failure = MessageFailure::new(error, next);
+    failure.prepare_timed_out = prepare_timed_out;
+    failure.team_address = team_address;
+    Failure::Message(Box::new(failure))
 }
 
 #[cfg(any(unix, windows))]
@@ -511,16 +514,9 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
     } else {
         error
     };
-    Failure::Message(Box::new(MessageFailure {
-        error,
-        next: next.into(),
-        lookup: true,
-        candidates: Vec::new(),
-        command_id: None,
-        prepare_timed_out: false,
-        team_address: false,
-        invalid_destination: false,
-    }))
+    let mut failure = MessageFailure::new(error, next);
+    failure.lookup = true;
+    Failure::Message(Box::new(failure))
 }
 
 #[cfg(unix)]
