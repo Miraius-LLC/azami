@@ -53,7 +53,7 @@ and Windows stays manual.
   close. Verify a deferred Task starts when idle without a user nudge.
   Check stock Codex and Claude Code traffic alongside manual panes.
   On macOS also run the
-  [ordinary terminal fixture](../../../../apps/azami/tests/owned_codex_terminal_round_trip.rs)
+  [historical fixture and successor coverage](../../../../docs/experiments/worker/retired-unix-owned-codex.md)
   with the terminal plugin excluded and a foreground Worker.
 
 ## 3. Stage B: qualify workflow parity
@@ -65,7 +65,7 @@ and Windows stays manual.
   missing capabilities, stale or replaced windows and turns, loss before
   or during the provider write, duplicate offers and lost acknowledgments.
 - [ ] 3.0.1 Use the isolated
-  [real Codex fixture](../../../../apps/azami/tests/owned_codex_terminal_round_trip.rs)
+  [historical fixture and successor coverage](../../../../docs/experiments/worker/retired-unix-owned-codex.md)
   with Codex 0.180.0. Prove failure before the change. Hold the model's
   response while a separate seat writes the Message, require an input
   attempt before releasing the response, and verify that the full body

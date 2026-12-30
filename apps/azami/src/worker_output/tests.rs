@@ -18,7 +18,7 @@ async fn worker_run_routes_only_selected_diagnostics() {
                 tokio::spawn(async move {
                     assert_ne!(thread::current().id(), caller);
                     tracing::warn!(target: "azami_plugin_herdr::observation", "{WARNING}");
-                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    #[cfg(windows)]
                     crate::owned_mcp::drop_test_pending_result();
                     tracing::warn!(target: "azami_plugin_herdr::observation_other", "other target");
                     tracing::error!(target: "azami_server", "other crate");
@@ -54,17 +54,15 @@ async fn worker_run_routes_only_selected_diagnostics() {
     #[cfg(not(windows))]
     let stderr = String::from_utf8(child.stderr).unwrap();
     let lines: Vec<_> = stderr.lines().collect();
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    assert_eq!(lines.len(), if cfg!(windows) { 2 } else { 1 }, "{stderr:?}");
+    assert!(lines[0].ends_with(WARNING), "{stderr:?}");
+    assert!(lines[0].as_bytes()[0].is_ascii_digit(), "{stderr:?}");
+    #[cfg(windows)]
     {
-        assert_eq!(lines.len(), 2, "{stderr:?}");
         assert!(lines[1].contains("report-fixture"), "{stderr:?}");
         assert!(lines[1].contains("report:report-fixture"), "{stderr:?}");
         assert!(lines[1].contains("azami task read"), "{stderr:?}");
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    assert_eq!(lines.len(), 1, "{stderr:?}");
-    assert!(lines[0].ends_with(WARNING), "{stderr:?}");
-    assert!(lines[0].as_bytes()[0].is_ascii_digit(), "{stderr:?}");
 }
 
 fn record(priority: Priority, bytes: Vec<u8>) -> Record {

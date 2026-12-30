@@ -30,11 +30,11 @@ mod child_exit;
 mod fixture_manager;
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
-mod restart_request;
+mod service_files;
 mod systemd;
 #[cfg(target_os = "macos")]
 pub(super) use logging::{save_identity, start_from_environment as managed_start};
-use restart_request::{OWNED_RESTART_REQUEST, atomic_write, directory, safe_path};
+use service_files::{atomic_write, directory, safe_path};
 #[cfg(target_os = "linux")]
 pub(super) use systemd::{managed_start, save_identity};
 
@@ -354,66 +354,6 @@ fn create_new_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         }
     })?;
     Ok(())
-}
-
-const OWNED_RESTART_RECORDS: &str = "owned-restart-launches";
-
-fn take_owned_restart_file(name: &str, accept: impl FnOnce(&[u8]) -> bool) -> Option<Vec<u8>> {
-    let paths = service_paths().ok()?;
-    let recovery = paths.state.join("recovery");
-    if !safe_path(&paths.state, paths.uid, true, true).ok()?
-        || !safe_path(&recovery, paths.uid, true, true).ok()?
-    {
-        return None;
-    }
-    let path = recovery.join(name);
-    let data = read_private(&path, paths.uid).ok()??;
-    if !accept(&data) {
-        return None;
-    }
-    fs::remove_file(path).ok()?;
-    Some(data)
-}
-
-pub(super) fn take_owned_restart_request() -> bool {
-    take_owned_restart_file(OWNED_RESTART_REQUEST, |data| {
-        let Ok((issued, host, expected_birth)) =
-            serde_json::from_slice::<(u64, u32, std::num::NonZeroU64)>(data)
-        else {
-            return false;
-        };
-        let recent = azami_client::suspend_aware_now()
-            .and_then(|now| now.as_secs().checked_sub(issued))
-            .is_some_and(|age| age < 60);
-        if !recent {
-            return false;
-        }
-        let uid = nix::unistd::Uid::effective().as_raw();
-        let mut pid = std::process::id();
-        for _ in 0..8 {
-            let Some((birth, parent)) = azami_plugin::unix_process::process_stamp(pid, uid) else {
-                return false;
-            };
-            if pid == host {
-                return birth == expected_birth;
-            }
-            pid = parent;
-        }
-        false
-    })
-    .is_some()
-}
-
-pub(super) fn take_owned_restart_records(accept: impl FnOnce(&[u8]) -> bool) -> Option<Vec<u8>> {
-    take_owned_restart_file(OWNED_RESTART_RECORDS, accept)
-}
-
-pub(super) fn save_owned_restart_records(bytes: &[u8]) -> Result<(), Failure> {
-    let paths = service_paths()?;
-    let recovery = paths.state.join("recovery");
-    directory(&paths.state, paths.uid, true).map_err(Failure::Service)?;
-    directory(&recovery, paths.uid, true).map_err(Failure::Service)?;
-    atomic_write(&recovery.join(OWNED_RESTART_RECORDS), bytes).map_err(Failure::Service)
 }
 
 /// Retain the moved file permanently: even an edit through an open descriptor
@@ -1332,17 +1272,11 @@ async fn stop_for_restart(
     manager: &impl Manager,
     job: Option<&Job>,
 ) -> Result<(), Error> {
-    restart_request::stop(
-        &paths.state,
-        paths.uid,
-        job.and_then(|job| job.pid),
-        async || match paths.platform {
-            Platform::Linux if job.is_some() => systemd::stop(paths, manager).await,
-            Platform::Linux => Ok(()),
-            Platform::Mac => stop(paths, manager, STOP_BUDGET).await,
-        },
-    )
-    .await
+    match paths.platform {
+        Platform::Linux if job.is_some() => systemd::stop(paths, manager).await,
+        Platform::Linux => Ok(()),
+        Platform::Mac => stop(paths, manager, STOP_BUDGET).await,
+    }
 }
 
 async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
@@ -1372,11 +1306,7 @@ async fn restart_owned(
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
-    let pid = job.as_ref().and_then(|job| job.pid);
-    restart_request::stop(&paths.state, paths.uid, pid, async || {
-        stop_process(paths, manager, STOP_BUDGET, Some(saved)).await
-    })
-    .await?;
+    stop_process(paths, manager, STOP_BUDGET, Some(saved)).await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }

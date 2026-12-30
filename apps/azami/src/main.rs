@@ -68,9 +68,9 @@ mod managed_codex;
 mod managed_worker;
 #[cfg(windows)]
 mod owned_codex;
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(windows)]
 mod owned_mcp;
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(windows)]
 mod owned_worker;
 #[cfg(all(test, windows))]
 mod windows_formation_cli;
@@ -94,7 +94,7 @@ fn main() -> ExitCode {
     if let Some(code) = windows_worker_service::invocation() {
         return code;
     }
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(windows)]
     if let Some(code) = owned_mcp::invocation() {
         return code;
     }
@@ -2137,7 +2137,7 @@ async fn write_target_contexts(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(windows)]
     if let Some(caller) = owned_mcp::native_caller().await {
         let (target, session, _) = &caller;
         let configuration = LocalWorkerConfiguration::load()?;
@@ -3028,7 +3028,7 @@ enum MemberCaller {
     Observed(std::sync::Arc<dyn WorkerHost>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Native,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(windows)]
     Owned(String),
 }
 
@@ -3042,7 +3042,7 @@ struct LocalWorkerConfiguration {
 #[cfg(any(unix, windows))]
 impl MemberConfiguration {
     async fn capture() -> Result<Self, Failure> {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        #[cfg(windows)]
         if let Some((pane, _, generation)) = owned_mcp::native_caller().await {
             return Self::new(TargetId(pane), MemberCaller::Owned(generation), None);
         }
@@ -3299,7 +3299,7 @@ async fn observe_member_connection(
                         .map_err(observation_failed)?;
                     Ok((Arc::clone(host), session, String::new()))
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+                #[cfg(windows)]
                 MemberCaller::Owned(generation) => {
                     let host = owned_mcp::OwnedMemberCaller(generation.clone());
                     let session = host
@@ -3971,28 +3971,9 @@ async fn run_worker(
             #[cfg(unix)]
             let delivery_budget = timing.delivery_budget;
             let client = client.with_delivery_offers();
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let owned_routes =
-                std::sync::Arc::new(owned_worker::OwnedTaskRelay::new(receipt_socket.clone()));
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            local_host
-                .enable_owned_messages(std::sync::Arc::new({
-                    let routes = owned_routes.clone();
-                    move |message| {
-                        let routes = routes.clone();
-                        Box::pin(async move { routes.submit_message(message).await })
-                    }
-                }))
-                .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let client = client.with_owned_message_delivery(true);
             let deliver = async |connected: &azami_client::ConnectedWorker,
                                  gate: &azami_worker::DeliveryInputGate,
                                  delivery: azami_client::Delivery| {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                if delivery.owned_binding_revision.is_some() {
-                    return owned_routes.deliver(connected, gate, delivery).await;
-                }
                 #[cfg(unix)]
                 if let Some(host) = host.as_deref() {
                     return azami_worker::native_input::handle_offer(
@@ -4031,18 +4012,6 @@ async fn run_worker(
                                         .map(|host| host.observation_status()),
                                     #[cfg(not(feature = "bundled-herdr"))]
                                     observations: None,
-                                },
-                                |receipt, executable, worker, generation| {
-                                    start_unix_owned_dispatch(
-                                        receipt,
-                                        executable,
-                                        local_host.clone(),
-                                        #[cfg(feature = "bundled-herdr")]
-                                        native_host.clone(),
-                                        worker,
-                                        generation,
-                                        owned_routes.clone(),
-                                    )
                                 },
                             ),
                             (shutdown, |event| notices.observe(event)),
@@ -4128,22 +4097,6 @@ async fn run_worker(
             #[cfg(unix)]
             let (active, generation) =
                 tokio::sync::watch::channel::<Option<azami_client::ConnectedWorker>>(None);
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let _owned_relay = std::env::current_exe()
-                .and_then(std::fs::File::open)
-                .ok()
-                .and_then(|executable| {
-                    start_unix_owned_dispatch(
-                        &receipt_socket,
-                        &executable,
-                        local_host.clone(),
-                        #[cfg(feature = "bundled-herdr")]
-                        native_host.clone(),
-                        client.clone(),
-                        generation.clone(),
-                        owned_routes.clone(),
-                    )
-                });
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let continuation = azami_worker::continuation::ContinuationIngress::default();
             let receive_receipt = async || {
@@ -4286,8 +4239,6 @@ async fn run_worker(
             let run_connection = azami_worker::run_connection_with_worker_and_receipts_observed;
             let notices = worker_notices::WorkerNotices::new(json, language);
             build_identity::log("worker");
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let client = client.with_owned_task_delivery(_owned_relay.is_some());
             let result = worker_output
                 .run(&notices, async {
                     let client = with_display_name(client);
@@ -4301,12 +4252,6 @@ async fn run_worker(
                         (
                             shutdown,
                             |event| {
-                                #[cfg(any(target_os = "macos", target_os = "linux"))]
-                                if matches!(event, azami_worker::WorkerLifecycle::Stopping)
-                                    && let Some(relay) = &_owned_relay
-                                {
-                                    (relay.prepare_restart)(&active);
-                                }
                                 if matches!(
                                     event,
                                     azami_worker::WorkerLifecycle::Interrupted
@@ -4489,60 +4434,6 @@ fn member_phase_deadline(settings: &ResolvedSettings<'_>) -> Result<tokio::time:
         });
     }
     Ok(deadline)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn start_unix_owned_dispatch(
-    receipt: &Path,
-    executable: &std::fs::File,
-    local: std::sync::Arc<azami_worker::claude::ClaudeHost>,
-    #[cfg(feature = "bundled-herdr")] host: Option<
-        std::sync::Arc<azami_plugin_herdr::HerdrWorkerHost>,
-    >,
-    worker: Client,
-    generation: tokio::sync::watch::Receiver<Option<azami_client::ConnectedWorker>>,
-    deliveries: std::sync::Arc<owned_worker::OwnedTaskRelay>,
-) -> Option<managed_worker::OwnedDispatch> {
-    #[cfg(feature = "bundled-herdr")]
-    let terminal = host.clone();
-    let window_host = local.clone();
-    owned_worker::start_dispatch(
-        receipt,
-        executable,
-        (
-            move |observations| {
-                local.enable_owned_observations(observations.clone())?;
-                #[cfg(feature = "bundled-herdr")]
-                if let Some(host) = host {
-                    host.enable_owned_observations(observations)?;
-                }
-                Ok(())
-            },
-            std::sync::Arc::new(move |pane, owner| {
-                #[cfg(feature = "bundled-herdr")]
-                let terminal = terminal.clone();
-                Box::pin(async move {
-                    if let Some((target, foreground)) =
-                        azami_worker::claude::native_foreground(owner)
-                        && target == pane
-                    {
-                        return Ok(foreground);
-                    }
-                    #[cfg(feature = "bundled-herdr")]
-                    return terminal
-                        .ok_or(azami_plugin::HostUnavailable)?
-                        .terminal_foreground(&pane)
-                        .await;
-                    #[cfg(not(feature = "bundled-herdr"))]
-                    Err(azami_plugin::HostUnavailable)
-                })
-            }),
-            window_host,
-        ),
-        worker,
-        generation,
-        deliveries,
-    )
 }
 
 fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client, Failure> {
