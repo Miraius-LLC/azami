@@ -53,6 +53,7 @@
 - Reopening a Claude Code conversation in another window wakes its waiting deliveries as soon as the session starts.
 - Member status stays fast in Teams with long histories.
 - Preserve unsent Messages and Reports when a Worker registers again while delivery is in progress.
+- Deliver pending Messages sooner after returning to a seated Codex conversation with `/resume`.
 - Show a hint when Enter is pressed while the Picker loads, and reject ambiguous short Team references when sending Messages.
 - When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
 - Notify the sender when the first Message could not be confirmed after a Worker reconnect, without entering the Message twice.

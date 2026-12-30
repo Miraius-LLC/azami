@@ -17,6 +17,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Measure pending delivery after returning to a managed Codex conversation | Adopted | Two seconds reduced the measured wait to 5.24–5.34 seconds and all 20 automatic reconnects retained the draft without a closing-thread refusal. | [Record](../herdr/codex-resume-delivery.md) |
 | 2026-12-29 | Latency | Rotate dedicated Codex observation after the shared deadline | Adopted | A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells. In the 2 s mixed trial, readiness returned after one missed sweep. | [Record](../herdr/dedicated-codex-refresh-order.md) |
 | 2026-12-27 | Latency | Observe visible idle before the first Codex input | Adopted | The idle control became visibly idle, while none of twelve startup trials reported visible idle before or during a confirmation. | [Record](../herdr/codex-first-input-readiness.md) |
 | 2026-12-27 | Latency | Use the lookup budget for one selected window | Adopted | Verified delayed Claude and Codex lookups while preserving rejection of a replaced conversation. | [Record](../herdr/selected-window-read-budget.md#lookup-budget) |
