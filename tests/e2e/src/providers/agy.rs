@@ -158,6 +158,7 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
         .collect::<io::Result<Vec<_>>>()?;
     let socket = crate::peer::variable(SERVER_ENV)?;
     match arguments.as_slice() {
+        ["server", "run"] => shared::run(&socket).await,
         ["--server", "--resume", session, "-i", body] => {
             let status = shared::request(
                 &socket,
@@ -229,6 +230,11 @@ fn read_paste(mut input: impl io::BufRead) -> io::Result<Option<String>> {
 }
 
 async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io::Result<()> {
+    let _connection = if attached {
+        Some(shared::attach(socket).await?)
+    } else {
+        None
+    };
     let transcript = crate::peer::variable("AZAMI_E2E_TRANSCRIPT")?;
     let window = transcript.parent().ok_or_else(crate::peer::invalid)?;
     let hold = std::env::var("AZAMI_E2E_HOLD_TURN_INPUT").ok();
@@ -242,6 +248,7 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
 }),
         )
         .await?;
+        publish_status(session).await?;
         println!("{status}");
         Ok::<Value, io::Error>(status)
     };
@@ -286,6 +293,30 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
     };
     let close = shared::request(socket, json!({"action":"close","window":window})).await;
     result.and(close.map(drop))
+}
+
+async fn publish_status(conversation: &str) -> io::Result<()> {
+    use std::process::Stdio;
+
+    use tokio::{io::AsyncWriteExt as _, process::Command};
+
+    let mut callback = Command::new(crate::peer::variable("AZAMI_E2E_BINARY")?)
+        .arg("hook-receipt")
+        .env("AZAMI_AGY_STATUS_LINE", "1")
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    callback
+        .stdin
+        .take()
+        .ok_or_else(crate::peer::invalid)?
+        .write_all(json!({"conversation_id":conversation}).to_string().as_bytes())
+        .await?;
+    if callback.wait().await?.success() {
+        Ok(())
+    } else {
+        Err(crate::peer::invalid())
+    }
 }
 
 async fn display(ui: tokio::net::UnixListener, window: &std::path::Path) -> io::Result<()> {

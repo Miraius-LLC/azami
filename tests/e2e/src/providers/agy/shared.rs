@@ -5,13 +5,15 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write as _},
     path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
 };
 
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
-    net::{UnixListener, UnixStream},
-    task::JoinHandle,
+    io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+    net::{TcpListener, TcpStream, UnixListener, UnixStream},
+    process::{Child, Command},
 };
 
 use crate::peer::invalid;
@@ -19,24 +21,53 @@ use crate::peer::invalid;
 pub(super) const SOCKET: &str = "agy.sock";
 const RECORDED_BYTES: usize = 3991;
 
-pub(crate) struct Server(JoinHandle<()>);
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+pub(crate) struct Server {
+    _process: Child,
 }
 
 impl Server {
-    pub(crate) fn start(root: &Path) -> io::Result<Self> {
-        let listener = UnixListener::bind(root.join(SOCKET))?;
-        let root = root.to_owned();
-        Ok(Self(tokio::spawn(async move {
-            if let Err(error) = serve(listener, &root).await {
-                eprintln!("Antigravity fixture server: {error}");
-            }
-        })))
+    pub(crate) async fn start(root: &Path) -> io::Result<Self> {
+        let mut process = Command::new(root.join("bin/agy"))
+            .args(["server", "run"])
+            .env(super::SERVER_ENV, root.join(SOCKET))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut output = BufReader::new(process.stdout.take().ok_or_else(invalid)?);
+        let mut ready = String::new();
+        tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut ready)).await??;
+        if ready.trim_end() != "Listening" {
+            return Err(invalid());
+        }
+        Ok(Self { _process: process })
     }
+}
+
+pub(super) async fn run(socket: &Path) -> io::Result<()> {
+    let root = socket.parent().ok_or_else(invalid)?;
+    let listener = UnixListener::bind(socket)?;
+    let loopback = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    fs::write(socket.with_extension("tcp"), loopback.local_addr()?.to_string())?;
+    writeln!(io::stdout().lock(), "Listening")?;
+    io::stdout().flush()?;
+    tokio::select! {
+        result = serve(listener, root) => result,
+        result = hold_attachments(loopback) => result,
+    }
+}
+
+async fn hold_attachments(listener: TcpListener) -> io::Result<()> {
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        tokio::spawn(async move {
+            let _ = stream.read(&mut [0]).await;
+        });
+    }
+}
+
+pub(super) async fn attach(socket: &Path) -> io::Result<TcpStream> {
+    TcpStream::connect(fs::read_to_string(socket.with_extension("tcp"))?).await
 }
 
 pub(super) async fn request(socket: &Path, value: Value) -> io::Result<Value> {
@@ -313,7 +344,22 @@ pub(super) async fn serve(listener: UnixListener, root: &Path) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+
+    struct TestTransport(tokio::task::JoinHandle<io::Result<()>>);
+
+    impl TestTransport {
+        fn start(root: &Path) -> io::Result<Self> {
+            let listener = UnixListener::bind(root.join(SOCKET))?;
+            let root = root.to_owned();
+            Ok(Self(tokio::spawn(async move { serve(listener, &root).await })))
+        }
+    }
+
+    impl Drop for TestTransport {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
 
     #[tokio::test]
     async fn acceptance_history_and_display_are_distinct() -> crate::Result<()> {
@@ -330,7 +376,7 @@ mod tests {
         let offline_ui = UnixListener::bind(standalone.join("agy-ui.sock"))?;
         let queued_path = root.path().join("queued.sock");
         let queued = UnixListener::bind(&queued_path)?;
-        let _server = Server::start(root.path())?;
+        let _server = TestTransport::start(root.path())?;
         let socket = root.path().join(SOCKET);
         let command = async |value| request(&socket, value).await;
         let open = async |id: &str, path: &Path, attached: bool| {
@@ -429,7 +475,7 @@ mod tests {
     async fn startup_input_leaves_approval_pending_and_enter_fails_the_delivery_guard() -> crate::Result<()> {
         let root = tempfile::tempdir()?;
         let session = uuid::Uuid::new_v4().to_string();
-        let _server = Server::start(root.path())?;
+        let _server = TestTransport::start(root.path())?;
         let socket = root.path().join(SOCKET);
         let command = async |action, body| {
             request(&socket, json!({
@@ -472,7 +518,7 @@ mod tests {
     #[tokio::test]
     async fn startup_notice_waits_for_the_receivers_answer_in_both_orderings() -> crate::Result<()> {
         let root = tempfile::tempdir()?;
-        let _server = Server::start(root.path())?;
+        let _server = TestTransport::start(root.path())?;
         let socket = root.path().join(SOCKET);
         let notice = "Azami Message 1234abcd. Read it with `azami message read 1234abcd`.";
         tokio::time::timeout(Duration::from_secs(4), async {

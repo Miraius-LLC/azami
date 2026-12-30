@@ -507,17 +507,17 @@ pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
         .collect()
 }
 
-pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<Option<agy::Server>> {
+pub(crate) async fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<Option<agy::Server>> {
     let team = env::var("AZAMI_E2E_TEAM").unwrap_or_default();
     let mut server = None;
     for provider in PROVIDERS {
-        if provider.fixture_only {
-            if !team.split(',').any(|id| id == provider.id) {
-                continue;
-            }
-            server = Some(agy::Server::start(root)?);
+        if provider.fixture_only && !team.split(',').any(|id| id == provider.id) {
+            continue;
         }
         rustix::fs::link(peer, root.join("bin").join(provider.substitute))?;
+        if provider.fixture_only {
+            server = Some(agy::Server::start(root).await?);
+        }
     }
     Ok(server)
 }

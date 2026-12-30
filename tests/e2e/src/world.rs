@@ -278,7 +278,7 @@ impl World {
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
         let fixture_server = if agents == AgentMode::Substitute {
-            crate::providers::stage_substitutes(&path, &peer)?
+            crate::providers::stage_substitutes(&path, &peer).await?
         } else {
             None
         };
@@ -359,7 +359,7 @@ impl World {
         let binary = stage(&self.binary, path.join("bin/azami"))?;
         let peer = stage(&self.peer, path.join("bin/peer"))?;
         let fixture_server = if self.agents == AgentMode::Substitute {
-            crate::providers::stage_substitutes(path, &peer)?
+            crate::providers::stage_substitutes(path, &peer).await?
         } else {
             None
         };
