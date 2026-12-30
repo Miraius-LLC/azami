@@ -72,3 +72,10 @@ the existing recovery and input admission rules.
 - **WHEN** a recovery check expires without a Worker response
 - **THEN** the Server retains the Task's observation recovery position or the capacity evidence still owned by that check
 - **AND** the expired check cannot authorize input
+
+#### Scenario: The window observation changes before a cancellation reservation commits
+
+- **WHEN** the Server detects changed window evidence while reserving an earlier Task cancellation
+- **AND** the Worker generation remains current
+- **THEN** the Server skips the stale reservation and preserves the restored Task's recovery position
+- **AND** the Server rechecks the pending cancellation and Task when usable evidence becomes available
