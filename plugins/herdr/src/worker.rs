@@ -559,6 +559,10 @@ impl WorkerHost for HerdrWorkerHost {
             {
                 return SubmissionOutcome::Unavailable;
             }
+            if dedicated_codex_may_be_present(window_id) {
+                self.refresh.notify_one();
+                return SubmissionOutcome::Unavailable;
+            }
             match crate::observation::prompt_before(
                 &socket,
                 deadline.into(),
@@ -764,6 +768,14 @@ pub(crate) fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
     let prefix = window_id.get(..32)?;
     (window_id.len() == 64 && window_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| Path::new("/tmp").join(format!("azami-codex-{prefix}")))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn dedicated_codex_may_be_present(window_id: &str) -> bool {
+    codex_launch_directory(window_id).is_some_and(|directory| {
+        !std::fs::symlink_metadata(directory)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 /// Resolve the opt-in launch directory from the current pane before starting Codex.

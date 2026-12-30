@@ -166,6 +166,22 @@ async fn sqlite_continuity_only_window_does_not_reserve_first_input() {
 }
 
 #[tokio::test]
+async fn sqlite_unverified_window_does_not_reserve_first_input() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(database.url(), Arrival::UnverifiedFirstInput).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_unverified_window_does_not_reserve_first_input() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise(database.url(), Arrival::UnverifiedFirstInput).await;
+}
+
+#[tokio::test]
 async fn sqlite_snapshot_timeout_withdraws_unattached_window_before_delivery() {
     let fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -734,6 +750,7 @@ async fn sqlite_first_input_rechecks_attachment_after_claim() {
         (true, FirstInputChange::Attached),
         (false, FirstInputChange::Withdrawn),
         (false, FirstInputChange::ContinuityOnly),
+        (false, FirstInputChange::Unverified),
     ] {
         let database = azami_storage::test_fixtures::SqliteFixture::new()
             .await
@@ -750,11 +767,15 @@ async fn sqlite_first_input_rechecks_attachment_after_claim() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_first_input_rechecks_attachment_after_claim() {
-    for message_first in [false, true] {
+    for (message_first, change) in [
+        (false, FirstInputChange::Attached),
+        (true, FirstInputChange::Attached),
+        (false, FirstInputChange::Unverified),
+    ] {
         let database = azami_storage::PostgresDatabase::create().await.unwrap();
         exercise(
             database.url(),
-            Arrival::AfterFirstInputClaim(message_first, FirstInputChange::Attached),
+            Arrival::AfterFirstInputClaim(message_first, change),
         )
         .await;
     }
@@ -5391,6 +5412,7 @@ enum FirstInputChange {
     Reconnected,
     Withdrawn,
     ContinuityOnly,
+    Unverified,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5418,6 +5440,7 @@ enum Arrival {
     WithdrawnFirstInput { message_first: bool },
     SnapshotTimeout,
     HeldFirstInput,
+    UnverifiedFirstInput,
     AfterFirstInputClaim(bool, FirstInputChange),
     FirstInputDisconnected,
     LostFirstTaskRejection { late_receipt: bool },
@@ -5458,6 +5481,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                         | Arrival::WithdrawnFirstInput { .. }
                         | Arrival::SnapshotTimeout
                         | Arrival::HeldFirstInput
+                        | Arrival::UnverifiedFirstInput
                         | Arrival::AfterFirstInputClaim(..)
                 ) {
                     capabilities.push(azami_protocol::WORKER_FIRST_INPUT_CAPABILITY);
@@ -6355,19 +6379,24 @@ async fn exercise(url: &str, arrival: Arrival) {
                     stale_pass = Some(resume);
                 }
             }
-            if arrival == Arrival::HeldFirstInput {
+            if matches!(
+                arrival,
+                Arrival::HeldFirstInput | Arrival::UnverifiedFirstInput
+            ) {
                 // Measure dispatches whose starting projection already has the held window.
                 let (_, gate) = connections.direct_gate("node").unwrap();
                 let _completed = gate.lock().await;
-                let mut held = pane("reader", "w-reader", Some("held-codex"));
+                let mut held = pane("reader", "w-reader", None);
                 held.window_seatable = false;
-                held.session = ObservedSession {
-                    session_id: "held-codex".into(),
-                    continuity_only: true,
-                    agent_runtime_id: Some("codex".into()),
-                    ..Default::default()
+                if arrival == Arrival::HeldFirstInput {
+                    held.session = ObservedSession {
+                        session_id: "held-codex".into(),
+                        continuity_only: true,
+                        agent_runtime_id: Some("codex".into()),
+                        ..Default::default()
+                    }
+                    .into();
                 }
-                .into();
                 observe(6, Observation::PaneUpdated(Box::new(held))).await;
             }
             if arrival == Arrival::SnapshotTimeout {
@@ -6408,7 +6437,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                 task.delivery_deferral_reason.as_known(),
                 Some(WireDeferralReason::AwaitingFirstTurn)
             );
-            if arrival == Arrival::HeldFirstInput {
+            if matches!(
+                arrival,
+                Arrival::HeldFirstInput | Arrival::UnverifiedFirstInput
+            ) {
                 use std::sync::atomic::Ordering;
                 let message = waiting_message(fixture, &run, &original_reader).await;
                 let dispatch = &fixture.transport.direct_dispatch;
@@ -6421,7 +6453,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 assert_eq!(
                     dispatch.first_input_reservations.load(Ordering::Relaxed),
                     0,
-                    "dispatch reserved FirstInput for a continuity-only window"
+                    "dispatch reserved FirstInput for an unqualified window"
                 );
                 assert!(subscription.next().now_or_never().is_none());
 
@@ -6471,9 +6503,15 @@ async fn exercise(url: &str, arrival: Arrival) {
                     let report = if change == FirstInputChange::Withdrawn {
                         Observation::PaneRemovedId("reader".into())
                     } else {
-                        let mut target = pane("reader", "w-reader", Some(session));
-                        target.session.as_option_mut().unwrap().continuity_only =
-                            change == FirstInputChange::ContinuityOnly;
+                        let unverified = change == FirstInputChange::Unverified;
+                        let mut target =
+                            pane("reader", "w-reader", (!unverified).then_some(session));
+                        if let Some(observed) = target.session.as_option_mut() {
+                            observed.continuity_only = change == FirstInputChange::ContinuityOnly;
+                        }
+                        if unverified {
+                            target.window_seatable = false;
+                        }
                         Observation::PaneUpdated(Box::new(target))
                     };
                     observe(6, report).await;
@@ -6525,7 +6563,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                 }
                 let (_, gate) = connections.direct_gate("node").unwrap();
                 let _finished = gate.lock().await;
-                assert!(subscription.next().now_or_never().is_none());
+                assert!(
+                    subscription.next().now_or_never().is_none(),
+                    "the window received an offer after losing first-input authority"
+                );
                 if !attached {
                     assert!(
                         read()

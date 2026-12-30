@@ -16,7 +16,7 @@ use crate::connection::{FirstRequestError, connect_and_write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::worker::{
     ClaudeSessionProbe, CodexThreadProbe, ForegroundSessionProbe, codex_launch_directory,
-    dedicated_codex_socket,
+    dedicated_codex_may_be_present, dedicated_codex_socket,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::ProcessConversation;
@@ -764,18 +764,16 @@ async fn qualify_observed_dedicated_codex(
     let (Some(probe), Some(window)) = (probe, pane.window_id.as_deref()) else {
         return false;
     };
-    let Some(directory) = codex_launch_directory(window) else {
-        return false;
-    };
     if pane
         .session
         .as_ref()
         .is_some_and(|session| session.agent_label.as_deref() != Some("codex"))
-        || std::fs::symlink_metadata(directory)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        || !dedicated_codex_may_be_present(window)
     {
         return false;
     }
+    // A dedicated launch receives input through its verified conversation.
+    pane.kind = azami_plugin::worker::TargetKind::Adapter;
 
     let discover = || async {
         Ok::<_, NativeRouteRejection>(
@@ -844,10 +842,6 @@ async fn qualify_observed_dedicated_codex(
     } else {
         Err(Unavailable)
     };
-    // An unverified conversation cannot qualify as a newly opened empty window.
-    if result.is_err() && (answer.is_some() || matches!(result, Err(Changed))) {
-        pane.kind = azami_plugin::worker::TargetKind::Adapter;
-    }
     let result = result.map_err(|failure| match failure {
         Unavailable => DedicatedProbeFailure::Unavailable(answer),
         Changed => DedicatedProbeFailure::Changed,
@@ -2612,19 +2606,22 @@ mod tests {
         use azami_plugin::{SubmissionOutcome, WorkerProvider, worker::ProviderSettings};
         use std::num::NonZeroU64;
 
-        for (foreground, terminal, has_session, visible_idle, reply, should_submit) in [
-            ("codex", "original", false, Some(true), true, true),
-            ("codex", "original", false, Some(true), false, true),
-            ("codex", "original", false, Some(false), true, false),
-            ("codex", "original", false, None, true, false),
-            ("zsh", "original", false, None, true, false),
-            ("codex", "replacement", false, None, true, false),
-            ("codex", "original", true, None, true, false),
+        for (foreground, terminal, has_session, visible_idle, reply, should_submit, dedicated) in [
+            ("codex", "original", false, Some(true), true, true, false),
+            ("codex", "original", false, Some(true), false, true, false),
+            ("codex", "original", false, Some(false), true, false, false),
+            ("codex", "original", false, None, true, false, false),
+            ("zsh", "original", false, None, true, false, false),
+            ("codex", "replacement", false, None, true, false, false),
+            ("codex", "original", true, None, true, false, false),
+            ("codex", "original", false, Some(true), true, false, true),
         ] {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = directory.path().join("notice.sock");
             let listener = UnixListener::bind(&socket).unwrap();
             let window = window_identity(&window_namespace(&socket).unwrap(), "original");
+            let launch_directory = codex_launch_directory(&window).unwrap();
+            let (completed, mut finished) = tokio::sync::oneshot::channel();
             let host = crate::worker::HerdrWorkerProvider::new(socket)
                 .activate(ProviderSettings::new(NonZeroU64::new(1_000).unwrap()))
                 .unwrap();
@@ -2684,8 +2681,12 @@ mod tests {
                             .await;
                     }
                 }
-                if should_submit {
-                    let mut wire = accept(&listener).await;
+                if should_submit || dedicated {
+                    let mut wire = tokio::select! {
+                        biased;
+                        wire = accept(&listener) => wire,
+                        _ = &mut finished => return,
+                    };
                     let request = wire.frame().await.unwrap();
                     assert_eq!(request["method"], "agent.prompt");
                     assert_eq!(request["params"], json!({"target": "pane", "text": body}));
@@ -2702,12 +2703,24 @@ mod tests {
             };
             let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
-                    host.submit_first_input(
-                        &target,
-                        &window,
-                        body,
-                        std::time::Instant::now() + Duration::from_secs(2),
-                    ),
+                    async {
+                        if dedicated {
+                            std::fs::create_dir(&launch_directory).unwrap();
+                        }
+                        let outcome = host
+                            .submit_first_input(
+                                &target,
+                                &window,
+                                body,
+                                std::time::Instant::now() + Duration::from_secs(2),
+                            )
+                            .await;
+                        let _ = completed.send(());
+                        if dedicated {
+                            std::fs::remove_dir(&launch_directory).unwrap();
+                        }
+                        outcome
+                    },
                     serve,
                 )
             })
@@ -3226,6 +3239,66 @@ mod tests {
         std::fs::remove_dir(directory).unwrap();
         assert!(qualified);
         assert!(pane.session.is_none());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn ambiguous_dedicated_probe_does_not_advertise_a_first_input_target() {
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let window = hex::encode(Sha256::digest(
+            fixture.path().as_os_str().as_encoded_bytes(),
+        ));
+        let directory = codex_launch_directory(&window).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let target = TargetId("pane".into());
+        let endpoint = azami_plugin::worker::NativeSocket {
+            path: directory.join("app.sock"),
+            process_id: std::process::id(),
+            process_generation: NonZeroU64::MIN,
+            #[cfg(target_os = "macos")]
+            identity: NativeSessionIdentity {
+                target: target.clone(),
+                agent_label: "codex".into(),
+                id: String::new(),
+                binding: SessionId(String::new()),
+            },
+        };
+        let mut pane = PaneObservation {
+            alternate_target_id: None,
+            kind: azami_plugin::worker::TargetKind::AdapterWithWindowSeating,
+            target,
+            window_id: Some(window),
+            workspace_id: None,
+            label: None,
+            session: None,
+        };
+        let mut sessions = DedicatedSessions::default();
+        let mut continuity = BTreeSet::new();
+        let mut clipped = false;
+        let qualified = DEDICATED_TEST_DISCOVERY
+            .scope(
+                std::cell::RefCell::new(VecDeque::from([Some((endpoint, None))])),
+                qualify_observed_dedicated_codex(
+                    WindowRead::live(&fixture.path().join("herdr.sock")),
+                    &mut pane,
+                    Some(|_, readiness| {
+                        *readiness.unwrap() = Some(Box::pin(std::future::pending()));
+                        Box::pin(async { None })
+                    }),
+                    Instant::now() + Duration::from_secs(2),
+                    Some((&mut sessions, &mut continuity, &mut clipped)),
+                ),
+            )
+            .await;
+        std::fs::remove_dir(directory).unwrap();
+        assert!(qualified && pane.session.is_none());
+        assert_eq!(sessions.waits.len(), 1);
+        assert!(pane.window_id.is_some());
+        assert_eq!(
+            pane.kind,
+            azami_plugin::worker::TargetKind::Adapter,
+            "the ambiguous dedicated listener advertised window-only seating",
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
