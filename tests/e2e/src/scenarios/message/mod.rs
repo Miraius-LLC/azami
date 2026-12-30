@@ -235,8 +235,15 @@ pub async fn agy_hook_response(
     use crate::{providers::agy as fixture, team::NoticeKind};
 
     let mut world = World::start(binary, peer).await?;
+    let launcher = std::env::var_os("AZAMI_E2E_MANAGED_LAUNCHER");
     let outcome = async {
-        world.start_worker().await?;
+        if let Some(launcher) = &launcher {
+            world.spawn_managed_worker(std::path::Path::new(launcher))?;
+            world.wait_for_worker().await?;
+            println!("Antigravity hook E2E is using the managed Worker");
+        } else {
+            world.start_worker().await?;
+        }
         world.stop_shared_agent_server().await?;
         let mut lead = coordinator.start(&world, "agy-hook-loss-lead").await?;
         let session = uuid::Uuid::new_v4().to_string();
@@ -318,6 +325,12 @@ pub async fn agy_hook_response(
         lead.stop().await
     }
     .await;
+    let outcome = if launcher.is_some() {
+        let stopped = world.stop_worker_for_restart().await;
+        outcome.and(stopped)
+    } else {
+        outcome
+    };
     outcome.and(world.finish().await)
 }
 

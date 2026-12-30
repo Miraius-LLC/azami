@@ -693,7 +693,7 @@ impl World {
         Ok(())
     }
 
-    async fn wait_for_worker(&mut self) -> Result<()> {
+    pub(crate) async fn wait_for_worker(&mut self) -> Result<()> {
         let connection = Signal::begin("Worker connection");
         let worker = self
             .worker
