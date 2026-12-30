@@ -79,20 +79,49 @@ pub(crate) fn record_cold_snapshot_replay(rows: usize) {
 /// # Errors
 /// Returns an error if the fixture cannot append the Events.
 pub async fn seed_reoffer_trial_history(storage: &Storage, run: &RunId) -> Result<(), LedgerError> {
+    seed_message_history(
+        storage,
+        run,
+        &azami_formation::MemberId("coordinator-member".into()),
+        20_000,
+    )
+    .await
+}
+
+/// Append fixture-only Message Events in one transaction on either backend.
+///
+/// # Errors
+/// Returns an error if the fixture cannot append the Events.
+pub async fn seed_message_history(
+    storage: &Storage,
+    run: &RunId,
+    member: &azami_formation::MemberId,
+    count: i64,
+) -> Result<(), LedgerError> {
     let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let payload = serde_json::json!({"message_recorded": {"by": member.0}}).to_string();
     const SQL: &str = "WITH RECURSIVE ordinal(n) AS (
-                            VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < 20000
+                            SELECT CAST(1 AS BIGINT) WHERE $2 > 0 UNION ALL SELECT n + 1 FROM ordinal WHERE n < $2
                         )
                         INSERT INTO azami_ledger_events
                             (event_id, run_id, event_type, schema_version, occurred_at, transition)
-                        SELECT 'reoffer-trial-fill-' || n, $1, 'message_recorded', 1, 5,
-                               '{\"message_recorded\":{\"by\":\"coordinator-member\"}}'
+                        SELECT $1 || '-fixture-message-' || n, $1, 'message_recorded', 1, 5, $3
                         FROM ordinal";
     let result = match tx.connection() {
-        LedgerConnection::Sqlite(db) => sqlx::query(SQL).bind(&run.0).execute(db).await.map(|_| ()),
-        LedgerConnection::Postgres(db) => {
-            sqlx::query(SQL).bind(&run.0).execute(db).await.map(|_| ())
-        }
+        LedgerConnection::Sqlite(db) => sqlx::query(SQL)
+            .bind(&run.0)
+            .bind(count)
+            .bind(&payload)
+            .execute(db)
+            .await
+            .map(|_| ()),
+        LedgerConnection::Postgres(db) => sqlx::query(SQL)
+            .bind(&run.0)
+            .bind(count)
+            .bind(&payload)
+            .execute(db)
+            .await
+            .map(|_| ()),
     }
     .map_err(|_| LedgerError::Write);
     tx.finish(result).await

@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | storage | Limit enrolled Team reads to selected histories | Adopted | Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. Both backends replayed only the selected Team in the contract test. | [Record](../storage/enrolled-team-reads.md) |
 | 2026-12-29 | herdr | Rotate dedicated Codex observation after the shared deadline | Adopted | A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells. In the 2 s mixed trial, readiness returned after one missed sweep. | [Record](../herdr/dedicated-codex-refresh-order.md) |
 | 2026-12-29 | server | Exclude legacy Task input notices from delivery sweeps | Adopted | The high-load sweep went from 898 empty write transactions to zero and the narrow build had no requests above five seconds. | [Record](../server/worker-dispatch-admission.md#natural-dispatch) |
 | 2026-12-28 | check | Catch Windows Rust regressions during Unix workspace checks | Adopted | Caught the Windows-only type error from macOS and passed the MSVC check from Linux. | [Record](../check/windows-cross-clippy.md) |

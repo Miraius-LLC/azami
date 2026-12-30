@@ -11,7 +11,7 @@ use azami_formation::{
     DeliveryBindEvidence, DeliveryDeferralReason, DeliveryId, DeliveryInputAdmission,
     DeliveryInputBinding, DeliveryNonSubmissionReport, DeliveryRoute, MemberId, ReplayError,
     RoleId, Run, RunEvent, RunId, RunTransition, SeatBinding, SeatingActor, SeatingChange,
-    SeatingPlanError, Task, TaskId, TransitionError,
+    SeatingPlanError, Task, TaskId, TeamName, TransitionError,
 };
 use sqlx::{
     FromRow, PgConnection, Postgres, Row, Sqlite, SqliteConnection, SqliteExecutor, Transaction,
@@ -1827,7 +1827,35 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<Run>, LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        self.read_enrolled_teams(node, credential, None, confirm)
+            .await
+    }
+
+    /// Read one active Team created by the authenticated Node.
+    ///
+    /// # Errors
+    /// Returns a credential, observation or replay failure.
+    pub async fn read_enrolled_team_summary(
+        &self,
+        node: &str,
+        credential: (&str, &[u8; 32]),
+        team: Result<&RunId, &TeamName>,
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<Run>, LedgerError> {
+        let teams = self
+            .read_enrolled_teams(node, credential, Some(team), confirm)
+            .await?;
+        Ok(teams.into_iter().next())
+    }
+
+    async fn read_enrolled_teams(
+        &self,
+        node: &str,
+        credential: (&str, &[u8; 32]),
+        team: Option<Result<&RunId, &TeamName>>,
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Vec<Run>, LedgerError> {
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = async {
             crate::workers::require_worker_on_connection(
                 transaction.connection(),
@@ -1836,36 +1864,36 @@ impl Storage {
                 credential.1,
             )
             .await?;
-            let mut rows = match transaction.connection() {
-                LedgerConnection::Sqlite(conn) => {
-                    sqlx::query_as::<_, EventRow>(READ_ENROLLED_DIRECTORY_HISTORIES)
-                        .bind(node)
-                        .fetch(conn)
-                }
-                LedgerConnection::Postgres(conn) => {
-                    sqlx::query_as::<_, EventRow>(READ_ENROLLED_DIRECTORY_HISTORIES)
-                        .bind(node)
-                        .fetch(conn)
-                }
-            };
-            let mut teams = Vec::new();
-            visit_team_histories(
-                |cx| rows.as_mut().poll_next(cx),
-                |rows| {
-                    let history: Vec<_> = rows.drain(..).map(|event| event.entry.event).collect();
-                    let team = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
-                    if team
-                        .start_facts()
-                        .enrolled_create
-                        .as_ref()
-                        .is_some_and(|source| source.node_id == node)
-                    {
-                        teams.push(team);
-                    }
-                    Ok(())
-                },
-            )
-            .await?;
+            let exact_id = team.and_then(Result::ok).map(|id| id.0.as_str());
+            let mut candidates =
+                enrolled_team_heads(transaction.connection(), node, exact_id).await?;
+            if let Some(Err(selector)) = team {
+                candidates.retain(|(id, name, _)| {
+                    let name = TeamName::parse(name).ok();
+                    selector.matches_selector(&RunId(id.clone()), name.as_ref())
+                });
+            }
+            // An ambiguous address must not pick either Team. Check the current
+            // observation even for an ambiguous or missing Team.
+            if team.is_some() && candidates.len() != 1 {
+                confirm()?;
+                return Ok(Vec::new());
+            }
+            let cache = transaction.0.committed_histories.clone();
+            let mut teams = Vec::with_capacity(candidates.len());
+            for (id, _, through) in candidates {
+                let run = cache
+                    .read_snapshot(&mut transaction.0, &RunId(id), Some(through), |run, _| {
+                        let created_here = run
+                            .start_facts()
+                            .enrolled_create
+                            .as_ref()
+                            .is_some_and(|source| source.node_id == node);
+                        Ok((created_here && !run.is_ended()).then(|| run.clone()))
+                    })
+                    .await?;
+                teams.extend(run);
+            }
             confirm()?;
             Ok(teams)
         }
@@ -5793,17 +5821,36 @@ const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
     "run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
 );
 
-// Select the Node's Team IDs once before scanning their Event histories.
-const READ_ENROLLED_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
-    "run_id IN (
-        WITH created_teams AS MATERIALIZED (
-            SELECT DISTINCT run_id FROM azami_ledger_events
-            WHERE node_id = $1 AND event_type = 'run_started_with_name'
-        )
-        SELECT run_id FROM created_teams
-     )
-     AND run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
-);
+// The active name projection changes with rename and disappears on close.
+// Look up the first and last Event by Team using the existing sequence index.
+async fn enrolled_team_heads(
+    connection: LedgerConnection<'_>,
+    node: &str,
+    exact_id: Option<&str>,
+) -> Result<Vec<(String, String, i64)>, LedgerError> {
+    const SQL: &str = "SELECT names.run_id, names.name,
+             (SELECT MAX(sequence) FROM azami_ledger_events WHERE run_id = names.run_id)
+        FROM azami_active_team_names names
+        JOIN azami_ledger_events started ON started.sequence =
+             (SELECT MIN(sequence) FROM azami_ledger_events WHERE run_id = names.run_id)
+        WHERE started.event_type = 'run_started_with_name' AND started.node_id = $1
+            AND (CAST($2 AS TEXT) IS NULL OR names.run_id = $2)
+        ORDER BY names.run_id";
+    macro_rules! rows {
+        ($connection:expr) => {
+            sqlx::query_as(SQL)
+                .bind(node)
+                .bind(exact_id)
+                .fetch_all($connection)
+                .await
+        };
+    }
+    match connection {
+        LedgerConnection::Sqlite(connection) => rows!(connection),
+        LedgerConnection::Postgres(connection) => rows!(connection),
+    }
+    .map_err(|_| LedgerError::Read)
+}
 
 async fn visit_active_directory_histories(
     connection: LedgerConnection<'_>,
