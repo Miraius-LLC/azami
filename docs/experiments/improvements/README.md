@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | application | Index Member overview records in one history pass | Adopted | With 12,083 Events and 80 open Tasks, the median Member projection fell from 141.664 ms to 3.621 ms and Task order and latest Report selection matched. | [Record](../application/member-overview-retained-history.md) |
 | 2026-12-30 | server | Reuse Ledger history for conflicting window Heartbeats | Adopted | With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-30 | storage | Limit enrolled Team reads to selected histories | Adopted | Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. The follow-up kept both foreground replay slots available and brought short-read p95 under Node directory contention from 1389.205 to 12.491 ms on SQLite and 705.605 to 594.416 ms on PostgreSQL 19. | [Record](../storage/enrolled-team-reads.md) |
 | 2026-12-30 | storage | Keep queued PostgreSQL writers out of the Ledger pool | Adopted | With one held transaction and nine waiting writers, all seven baseline reads reached the 500 ms limit. After admission moved before checkout, all seven completed with a median of 2.640 ms and one connection occupied at the probe. | [Record](../storage/postgres-writer-admission.md) |

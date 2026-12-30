@@ -23,6 +23,7 @@ checkout requirements.
 | [Server](server/README.md) | Startup, replacement, and server-side recovery and projection. |
 | [Worker](worker/README.md) | Enrollment, connection recovery, local binding, and observation continuity. |
 | [Storage](storage/README.md) | SQLite ledger append, reads, and replay. |
+| [Application](application/README.md) | Formation command and status projections. |
 | [Decisions](decisions/README.md) | Historical decision records and their outcomes. |
 | [Improvements](improvements/README.md) | Generated performance and latency trial index. |
 
