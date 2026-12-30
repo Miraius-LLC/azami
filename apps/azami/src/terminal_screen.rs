@@ -86,3 +86,14 @@ pub(super) fn wrap(value: &str, width: u16) -> Vec<String> {
     lines.push(line);
     lines
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_labels_strip_terminal_controls_and_bidi_overrides() {
+        assert_eq!(plain("Editor\x1b]52;value\u{202e}"), "Editor�]52;value�");
+        assert_eq!(clip("Editor\x1b]52;value", 7), "Editor�");
+    }
+}

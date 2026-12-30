@@ -1858,13 +1858,50 @@ mod tests {
     }
 
     #[test]
+    fn team_detail_shows_the_current_name_and_marks_retained_activity_stale() {
+        let mut popup = empty_view();
+        let rows = [TeamRow {
+            team_id: "team".into(),
+            team_name: Some("Prior name".into()),
+            ..TeamRow::default()
+        }];
+        popup.teams.rows = &rows;
+        popup.teams.detail = Some(Team {
+            run_id: "team",
+            team_name: Some("Current name"),
+            seated_roles: 1,
+            activity_visible: true,
+            members: Some(vec![Member {
+                member_id: "member",
+                role_id: "review",
+                is_coordinator: false,
+                seat: None,
+                activity: MemberActivity::Stale,
+            }]),
+            vacant_roles: &[],
+        });
+        let frame = panel_frame((112, 24), |canvas, panel| {
+            teams(canvas, panel, &popup, &|key| {
+                if key == "herdr-picker-stale" {
+                    "Stale".to_owned()
+                } else {
+                    String::new()
+                }
+            })
+        });
+        for expected in ["Prior name", "Current name", "review", "Stale"] {
+            assert!(frame.contains(expected), "{frame:?}");
+        }
+    }
+
+    #[test]
     fn narrow_review_lists_each_change_once() {
         use crate::picker::modal::{Modal, Text};
 
         let mut popup = empty_view();
         popup.panes = vec![
-            pane("Same window name", None),
-            pane("Same window name", None),
+            pane("Same window name", Some(("east", "East"))),
+            pane("Same window name", Some(("west", "West"))),
         ];
         let list = panel_frame((40, 12), |canvas, area| {
             picker(canvas, area, &popup, &str::to_owned)
@@ -1892,6 +1929,7 @@ mod tests {
             let reference = window_reference(index);
             assert!(list.contains(&reference), "{list}");
         }
+        assert!(list.contains("East") && list.contains("West"), "{list:?}");
         assert_eq!(rows.len(), 3);
     }
 
