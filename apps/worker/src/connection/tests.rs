@@ -1,6 +1,39 @@
 use super::*;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
+async fn a_short_delivery_stall_recovers_but_a_long_stall_stops_renewals() {
+    let started = Instant::now();
+    let (polled, delivery_poll) = tokio::sync::watch::channel(started);
+    let (sent, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+    let heartbeat = Duration::from_secs(5);
+    let mut renewal = tokio::spawn(renew_worker(heartbeat, delivery_poll, move || {
+        sent.send(Instant::now()).unwrap();
+        std::future::ready(Ok(()))
+    }));
+
+    for seconds in [5, 10, 15, 20] {
+        assert_eq!(
+            ticks.recv().await.unwrap() - started,
+            Duration::from_secs(seconds)
+        );
+    }
+    // After a shorter stall, an idle but pollable loop can renew again.
+    let resumed = Instant::now();
+    polled.send_replace(resumed);
+    for seconds in [5, 10, 15, 20] {
+        assert_eq!(
+            ticks.recv().await.unwrap() - resumed,
+            Duration::from_secs(seconds)
+        );
+    }
+    tokio::select! {
+        Some(at) = ticks.recv() => panic!("renewed {} seconds after the last delivery poll", (at - resumed).as_secs()),
+        result = &mut renewal => assert_eq!(result.unwrap(), ClientError::Unavailable),
+    }
+    assert_eq!(resumed.elapsed(), Duration::from_secs(25));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn heartbeat_continues_while_observation_storage_is_blocked() {
     use azami_plugin::{
         HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
