@@ -398,6 +398,7 @@ pub fn place_windows(
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
         }
+        let adapter_address = pane.id == window.id;
         if let Some(binding) = &mut pane.binding {
             let pending = binding.pending_window().map(str::to_owned);
             binding.local = window.window_id.clone().map(|id| LocalWindow {
@@ -410,7 +411,7 @@ pub fn place_windows(
             }
         }
         pane.source = is_source;
-        if pane.id == window.id {
+        if adapter_address {
             pane.window_id = window.window_id;
         }
         pane.activity = window.activity;
