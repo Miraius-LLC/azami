@@ -2953,8 +2953,10 @@ fn antigravity_setup_round_trips_only_owned_settings() {
             .unwrap();
         assert!(command.contains("hook-receipt"), "{command}");
     }
+    result(&command(&uninstall));
 
-    result(&command(&setup));
+    let report = result(&command(&setup));
+    assert_eq!(report["steps"].as_array().unwrap().len(), 2);
     let public = result(&command(&config));
     assert_eq!(
         public["settings"]["agy.shared_server"]["value"],
@@ -2964,12 +2966,17 @@ fn antigravity_setup_round_trips_only_owned_settings() {
         public["settings"]["agy.shared_server"]["source"]["kind"],
         "file"
     );
-    assert_eq!(public["settings"]["agy.status_line"]["value"], "configured");
+    assert_eq!(public["settings"]["agy.title"]["value"], "configured");
+    assert_eq!(
+        public["settings"]["agy.status_line"]["value"],
+        "not_configured"
+    );
     let configured = settings(&profile);
     assert_eq!(configured["sharedServer"], "auto-start");
-    assert_eq!(configured["statusLine"]["type"], "command");
+    assert!(configured.get("statusLine").is_none());
+    assert_eq!(configured["title"]["type"], "command");
     assert!(
-        configured["statusLine"]["command"]
+        configured["title"]["command"]
             .as_str()
             .unwrap()
             .contains("AZAMI_AGY_STATUS_LINE=1")
@@ -2996,21 +3003,67 @@ fn antigravity_setup_round_trips_only_owned_settings() {
     let user_hooks = serde_json::json!({"user": {"Stop": [{"command":"private user hook"}]}});
     fs::write(&hooks, user_hooks.to_string()).unwrap();
     result(&command(&setup));
-    assert_eq!(settings(&profile), customized);
-    let shown = result(&command(&config)).to_string();
+    let mut with_title = settings(&profile);
+    let title = with_title.as_object_mut().unwrap().remove("title").unwrap();
+    assert_eq!(with_title, customized);
+    assert_eq!(title["type"], "command");
+    assert!(
+        title["command"]
+            .as_str()
+            .unwrap()
+            .contains("AZAMI_AGY_STATUS_LINE=1")
+    );
+    with_title["title"] = title;
+    result(&command(&setup));
+    assert_eq!(settings(&profile), with_title);
+    let public = result(&command(&config));
+    assert_eq!(public["settings"]["agy.status_line"]["value"], "custom");
+    assert_eq!(public["settings"]["agy.title"]["value"], "configured");
+    let shown = public.to_string();
     assert!(!shown.contains("private status command") && !shown.contains("private user hook"));
     result(&command(&uninstall));
     assert_eq!(settings(&profile), customized);
     assert_eq!(settings(&hooks), user_hooks);
 
+    result(&command(&setup));
+    let user_title = serde_json::json!({"type":"command","command":"private title command"});
+    with_title["title"] = user_title;
+    fs::write(&profile, with_title.to_string()).unwrap();
+    result(&command(&setup));
+    assert_eq!(settings(&profile), with_title);
+    let public = result(&command(&config));
+    assert_eq!(public["settings"]["agy.title"]["value"], "custom");
+    assert!(!public.to_string().contains("private title command"));
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), with_title);
+
+    let title_only = serde_json::json!({
+        "sharedServer": "auto-start",
+        "title": with_title["title"].clone()
+    });
+    fs::write(&profile, title_only.to_string()).unwrap();
+    result(&command(&setup));
+    assert_eq!(settings(&profile), title_only);
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), title_only);
+
     fs::write(&profile, "{}").unwrap();
     result(&command(&setup));
     let mut changed = settings(&profile);
     changed["sharedServer"] = "off".into();
-    changed["statusLine"]["command"] = "local replacement".into();
+    changed["title"]["command"] = "local replacement".into();
     fs::write(&profile, changed.to_string()).unwrap();
     result(&command(&uninstall));
     assert_eq!(settings(&profile), changed);
+
+    let legacy_marker = root
+        .path()
+        .join("home/.gemini/.azami-configured-antigravity.json");
+    let legacy = serde_json::json!({"statusLine": configured["title"].clone()});
+    fs::write(&legacy_marker, legacy.to_string()).unwrap();
+    fs::write(&profile, legacy.to_string()).unwrap();
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), serde_json::json!({}));
 
     fs::write(&profile, "{broken private setting").unwrap();
     let failure = command(&setup);

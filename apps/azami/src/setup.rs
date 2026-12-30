@@ -36,7 +36,7 @@ enum Component {
 fn antigravity_setting_label(setting: AntigravitySetting) -> &'static str {
     match setting {
         AntigravitySetting::SharedServer => "agy-shared-server",
-        AntigravitySetting::StatusLine => "agy-status-line",
+        AntigravitySetting::Title => "agy-title",
     }
 }
 
@@ -121,6 +121,9 @@ impl Component {
                 }
             }
             Self::Antigravity(setting) => {
+                if setting == AntigravitySetting::Title {
+                    super::install_hooks(Some(HookAgent::Agy)).map_err(install_error)?;
+                }
                 let changed =
                     azami_cli::install_antigravity_setting(setting).map_err(install_error)?;
                 let outcome = if changed {
@@ -128,12 +131,8 @@ impl Component {
                 } else {
                     Outcome::Preserved
                 };
-                let next = match (setting, changed) {
-                    (AntigravitySetting::SharedServer, true) => Some(String::from("agy")),
-                    (_, false) => Some(String::from("azami config show")),
-                    _ => None,
-                };
-                return Ok(Applied::from((outcome, next)));
+                let next = if changed { "agy" } else { "azami config show" };
+                return Ok(Applied::from((outcome, Some(next.into()))));
             }
             Self::Plugin => unreachable!("plugin applies through its declaration"),
             Self::WorkerService => {
@@ -822,14 +821,12 @@ fn write_step(step: &Step, mut output: impl Write, language: Language) -> Result
         }
     }
     let guidance = match (step.component, step.outcome) {
-        (Component::Antigravity(AntigravitySetting::SharedServer), Outcome::Ready) => {
-            Some("agy-reopen")
-        }
+        (Component::Antigravity(_), Outcome::Ready) => Some("agy-reopen"),
         (Component::Antigravity(AntigravitySetting::SharedServer), Outcome::Preserved) => {
             Some("agy-shared-preserved")
         }
-        (Component::Antigravity(AntigravitySetting::StatusLine), Outcome::Preserved) => {
-            Some("agy-status-preserved")
+        (Component::Antigravity(AntigravitySetting::Title), Outcome::Preserved) => {
+            Some("agy-title-preserved")
         }
         _ => None,
     };
@@ -1156,11 +1153,11 @@ fn antigravity_steps() -> Vec<Step> {
         Err(error) => Err((hooks, error)),
     };
     match plan {
-        Ok(absent) => AntigravitySetting::ALL
+        Ok(settings) => settings
             .into_iter()
-            .map(|setting| {
+            .map(|(setting, absent)| {
                 let mut step = Step::new(Component::Antigravity(setting));
-                if !absent.contains(&setting) {
+                if !absent {
                     step.applied(Applied::from((
                         Outcome::Preserved,
                         Some("azami config show".into()),
@@ -1168,7 +1165,6 @@ fn antigravity_steps() -> Vec<Step> {
                 }
                 step
             })
-            .chain([Step::new(hooks)])
             .collect(),
         Err((component, error)) => {
             let mut step = Step::new(component);

@@ -8,18 +8,21 @@ the foreground process.
 ## Configuration and discovery
 
 Setup offers to write `sharedServer: "auto-start"` only if the key is absent.
-It independently offers the minimal status callback when no status line is
-configured. Preserve each pre-existing value. Uninstall removes a value
+Setup offers a silent Antigravity `title` command with the delivery hooks
+when the `title` key is absent. It preserves `statusLine` and any existing
+`title`. The callback receives the current conversation from the foreground
+CLI, including idle switches. A command without title output leaves the
+terminal title alone. If a custom title is present, setup explains how to
+make the setting available. Uninstall removes a value
 only when it is still attributable to setup and unchanged. An existing
 window can be reopened with `agy` after setup, or the user can open Agent
 View with `agy agentview` as an alternative. Verify the actual attachment
 either way. Azami never stops or replaces the receiving window or daemon.
 
-Take current conversation evidence from a status callback verified against
-the foreground receiver process. Keep custom status lines. SessionStart
-and PreInvocation can contribute evidence when their origin identifies the
-specific receiver. A shared daemon serving multiple windows or a transcript
-update alone cannot identify that window. When evidence cannot establish
+Verify the foreground receiver process and its live shared connection
+before using its title callback to bind the current conversation to that
+terminal. A shared daemon's lifecycle hooks and transcript updates can
+corroborate a conversation's activity. When evidence cannot establish
 the current conversation, keep pending work recorded and wait. Reuse the
 existing window-first seat and first-conversation attachment. Guide a user
 whose newly connected window has no conversation to start a turn there.

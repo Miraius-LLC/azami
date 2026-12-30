@@ -6,29 +6,28 @@ use super::*;
 
 const PROVIDER: &str = "Antigravity CLI";
 const HOOK: &str = "azami-delivery-receipt";
+const LEGACY_STATUS_LINE: &str = "statusLine";
 type Document = serde_json::Map<String, Value>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AntigravitySetting {
     SharedServer,
-    StatusLine,
+    Title,
 }
 
 impl AntigravitySetting {
-    pub const ALL: [Self; 2] = [Self::SharedServer, Self::StatusLine];
-
     pub const fn key(self) -> &'static str {
         match self {
             Self::SharedServer => "sharedServer",
-            Self::StatusLine => "statusLine",
+            Self::Title => "title",
         }
     }
 
     fn value(self, executable: &Path) -> Result<Value, Failure> {
         match self {
             Self::SharedServer => Ok(json!("auto-start")),
-            Self::StatusLine => Ok(json!({
+            Self::Title => Ok(json!({
                 "type": "command",
                 "command": format!(
                     "AZAMI_AGY_STATUS_LINE=1 {} {HOOK_RECEIPT_COMMAND} 2>/dev/null || :",
@@ -74,13 +73,13 @@ fn load(path: &Path, install: bool) -> Result<(Option<Vec<u8>>, Document), Failu
     Ok((original, value))
 }
 
-pub fn inspect() -> Result<Vec<AntigravitySetting>, Failure> {
+pub fn inspect() -> Result<[(AntigravitySetting, bool); 2], Failure> {
     let path = settings_path().ok_or(Failure::HookInstallFailed)?;
     let (_, settings) = load(&path, true)?;
-    Ok(AntigravitySetting::ALL
-        .into_iter()
-        .filter(|setting| !settings.contains_key(setting.key()))
-        .collect())
+    Ok(
+        [AntigravitySetting::SharedServer, AntigravitySetting::Title]
+            .map(|setting| (setting, !settings.contains_key(setting.key()))),
+    )
 }
 
 pub(super) fn inspect_hooks() -> Result<(), Failure> {
@@ -138,15 +137,14 @@ pub(super) fn hook_status(path: &Path) -> &'static str {
     }
 }
 
-pub(crate) fn setting_status(path: &Path) -> [(&'static str, &'static str, bool); 2] {
+pub(crate) fn setting_status(path: &Path) -> [(&'static str, &'static str, bool); 3] {
     let settings = load(path, true).ok().map(|(_, settings)| settings);
     let expected = hook_executable()
         .ok()
-        .and_then(|(exe, _)| AntigravitySetting::StatusLine.value(&exe).ok());
+        .and_then(|(exe, _)| AntigravitySetting::Title.value(&exe).ok());
     let shared = settings
         .as_ref()
         .map(|settings| settings.get("sharedServer"));
-    let status = settings.as_ref().map(|settings| settings.get("statusLine"));
     let shared_server = match shared {
         None => "unavailable",
         Some(None) => "off",
@@ -157,15 +155,20 @@ pub(crate) fn setting_status(path: &Path) -> [(&'static str, &'static str, bool)
             _ => "custom",
         },
     };
-    let status_line = match status {
-        None => "unavailable",
-        Some(None) => "not_configured",
-        Some(Some(value)) if Some(value) == expected.as_ref() => "configured",
-        Some(Some(_)) => "custom",
+    let callback_status = |key: &'static str, setting: &str| {
+        let value = settings.as_ref().map(|settings| settings.get(setting));
+        let status = match value {
+            None => "unavailable",
+            Some(None) => "not_configured",
+            Some(Some(value)) if Some(value) == expected.as_ref() => "configured",
+            Some(Some(_)) => "custom",
+        };
+        (key, status, value != Some(None))
     };
     [
         ("agy.shared_server", shared_server, shared != Some(None)),
-        ("agy.status_line", status_line, status != Some(None)),
+        callback_status("agy.status_line", LEGACY_STATUS_LINE),
+        callback_status("agy.title", AntigravitySetting::Title.key()),
     ]
 }
 
@@ -227,7 +230,7 @@ pub(super) fn uninstall(result: &mut HookSettingsResult) -> Result<(), Failure> 
     for (path, keys) in [
         (
             settings_path().ok_or(Failure::HookUninstallFailed)?,
-            &["sharedServer", "statusLine"][..],
+            &["sharedServer", LEGACY_STATUS_LINE, "title"][..],
         ),
         (
             hook_path().ok_or(Failure::HookUninstallFailed)?,

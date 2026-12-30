@@ -1423,9 +1423,9 @@ cli-message-waiting-inbox = { $count ->
 cli-message-history-reference = If a Message with the same number enters the conversation later, it is the same Message.
 
 cli-setup-agy-shared-server = Enable the shared server on next agy launch (allows notice delivery)
-cli-setup-agy-status-line = Add the Antigravity status callback to identify the current conversation
+cli-setup-agy-title = Add a silent Antigravity title callback and delivery hooks
 cli-setup-group-agy = Antigravity CLI
 cli-setup-agy-reopen = Reopen Antigravity with agy to connect the window to the shared server.
 cli-setup-agy-shared-preserved = Kept the existing shared server setting. To open a shared window explicitly, run agy agentview.
-cli-setup-agy-status-preserved = Kept the existing status line. A custom status line takes precedence over the Azami callback.
+cli-setup-agy-title-preserved = Kept the existing title and status line. If the title is custom, back up the Antigravity settings and remove title before running azami setup --agent agy again.
 cli-hook-agy-settings-removed = Antigravity CLI: Removed the settings added by Azami.

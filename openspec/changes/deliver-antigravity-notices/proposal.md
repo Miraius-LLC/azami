@@ -9,7 +9,7 @@ conversation can start an invisible turn.
 
 ## What Changes
 
-- Offer the shared server and an optional status callback through setup.
+- Offer the shared server and an optional conversation callback through setup.
   Preserve existing settings and keep the receiving terminal user-owned.
 - List ordinary Antigravity windows and make verified shared windows
   eligible for both CLI and Herdr Picker seating.

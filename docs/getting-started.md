@@ -355,6 +355,36 @@ For Windows manual Task pickup, follow the
 [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
 It uses an enrolled Windows Worker and a coordinator window on macOS or Linux.
 
+## Open Antigravity CLI for seating
+
+On macOS or Linux, use a signed-in Antigravity CLI (`agy`) and a connected,
+enrolled Worker.
+
+1. Run `azami setup --agent agy`. Approve the shared server and the
+   silent title callback, which includes the delivery hooks. Setup
+   preserves your status line. To use delivery with an existing custom
+   title, back up `~/.gemini/antigravity-cli/settings.json`, remove its
+   `title` key, and run setup again. To reinstall just the hooks, use
+   `azami hooks install --agent agy`.
+2. Close the old Antigravity window and open `agy` again. Use `/resume`
+   to select an existing conversation. In a new conversation, send the first
+   prompt to establish its ID.
+3. Use `azami config show` to check `agy.shared_server` and look for
+   `configured` on `agy.title`. Check that the window appears in
+   `azami --json pane list` before seating it. Open an attached window
+   if the pane list reports that the shared server is disconnected.
+4. To remove the integration, run `azami hooks uninstall`. This removes
+   Azami's installed receipt hooks and its unchanged Antigravity settings.
+
+The Antigravity shared server can stay running after all its windows close.
+In local trials the server alone used about 775 MiB of resident memory
+after notice traffic. Run `agy server stop` when you no longer need it.
+With more windows, sharing can use less total memory than running the same
+number independently. In one four-window trial, the server and receivers
+used 2,386 MiB of summed resident memory, compared with 3,161–3,814 MiB
+for standalone windows. The two- and three-window totals fell within the
+standalone range.
+
 ## Create a Team and finish a Task
 
 On Linux or macOS, [open Codex for seating](#open-codex-for-seating) in

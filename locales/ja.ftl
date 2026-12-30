@@ -1420,9 +1420,9 @@ cli-message-waiting-inbox = 受け取りを確認できていない便りが { $
 cli-message-history-reference = 後で同じ番号の便りが会話に入ったら、同じ便りです。
 
 cli-setup-agy-shared-server = 次の agy 起動で共用サーバーを有効にする（通知を受け取れます）
-cli-setup-agy-status-line = 現在の会話を識別するために Antigravity のステータス行コールバックを追加する
+cli-setup-agy-title = Antigravity の無出力タイトルコールバックと配送フックを追加する
 cli-setup-group-agy = Antigravity CLI
 cli-setup-agy-reopen = agy で窓を開き直すと共用サーバーに接続します。
 cli-setup-agy-shared-preserved = 既存の共用サーバー設定を保持しました。共用サーバーにつながる窓を明示的に開くには agy agentview を実行してください。
-cli-setup-agy-status-preserved = 既存のステータス行を保持しました。独自のステータス行がある場合は、Azami のコールバックより優先されます。
+cli-setup-agy-title-preserved = 既存のタイトルとステータス行を保持しました。独自のタイトルを使っている場合は、Antigravity の設定を控え、title を設定ファイルから外して azami setup --agent agy を再実行してください。
 cli-hook-agy-settings-removed = Antigravity CLI: Azami が追加した設定を削除しました。

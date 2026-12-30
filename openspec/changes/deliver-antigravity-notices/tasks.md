@@ -5,9 +5,10 @@
 
 ## 2. Discover and seat the receiver
 
-- [x] 2.1 Exercise consent, existing settings and removal ownership for shared server and status callback setup.
+- [x] 2.1 Exercise consent, existing settings and removal ownership for shared server and callback setup.
 - [ ] 2.2 Parse receiver-side observations and verify the current same-user window, both process generations and live attachment. Cover missing or replaced evidence.
 - [ ] 2.3 List ordinary windows and use the shared eligibility decision from both the Picker and CLI. Exercise pending conversation attachment and embedded-window guidance.
+- [x] 2.4 Verify that an optional silent title callback preserves a custom status line and only removes its own unchanged setting.
 
 ## 3. Deliver and recover
 

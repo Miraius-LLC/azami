@@ -2,9 +2,10 @@
 
 ### Requirement: Configure shared attachment with consent
 
-Azami setup SHALL offer the shared server setting and minimal status
-callback only for absent settings. It SHALL preserve existing values and
-remove only unchanged values it wrote. Azami SHALL leave user receivers
+Azami setup SHALL offer the shared server setting and a silent title
+callback only for absent settings. It SHALL include the delivery hooks
+with the title option. It SHALL preserve status lines and existing values.
+It SHALL remove only unchanged values it wrote. Azami SHALL leave user receivers
 and shared servers running under the user's control.
 
 #### Scenario: Use an ordinary terminal after setup
@@ -15,8 +16,20 @@ and shared servers running under the user's control.
 
 #### Scenario: Existing user settings
 
-- **WHEN** the shared server or status line already has a value
+- **WHEN** the shared server or title already has a value
 - **THEN** setup leaves that value unchanged and gives applicable guidance
+
+#### Scenario: Identify a conversation without changing a custom status line
+
+- **WHEN** the user keeps a custom status line and agrees to add a callback to an absent `title` setting
+- **THEN** setup adds a silent title callback and preserves the status line
+- **AND** the callback reports the foreground conversation, including after an idle switch
+- **AND** uninstall removes the added callback only while its setting is unchanged
+
+#### Scenario: The terminal title already has a user setting
+
+- **WHEN** the terminal title has a user setting
+- **THEN** setup preserves the title and status line and explains how to make the title setting available
 
 ### Requirement: Seat a verified shared Antigravity window
 
