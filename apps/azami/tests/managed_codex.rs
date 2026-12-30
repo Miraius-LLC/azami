@@ -107,12 +107,12 @@ fn managed_codex_rejects_profiles_before_launch() {
         (
             "en",
             &["--profile", "restricted"][..],
-            "Azami did not open Codex",
+            "Codex App Server does not support named profiles",
         ),
         (
             "ja",
             &["--profile=restricted"][..],
-            "Codex を開いていません",
+            "Codex App Server は名前付きプロファイルに対応していません",
         ),
         (
             "en",
@@ -122,9 +122,13 @@ fn managed_codex_rejects_profiles_before_launch() {
                 "resume",
                 "12345678-1234-4234-8234-123456789abc",
             ][..],
-            "Azami did not open Codex",
+            "Codex App Server does not support named profiles",
         ),
-        ("en", &["-prestricted"][..], "Azami did not open Codex"),
+        (
+            "en",
+            &["-prestricted"][..],
+            "Codex App Server does not support named profiles",
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(["--lang", language, "agent", "create", "codex", "--"])
@@ -473,6 +477,11 @@ if [ -n "${FIXTURE_DEFAULT-}" ]; then
     fi ;;
     *) exit 2 ;;
   esac
+fi
+if [ -n "${FIXTURE_SELECTED_RESUME-}" ] && [ "$1" = app-server ]; then
+  [ "$#" -eq 7 ] && [ "$2" = --listen ] &&
+  [ "$4" = -c ] && [ "$5" = thread_unload_delay_secs=2 ] &&
+  [ "$6" = -c ] && [ "$7" = notice.hide_rate_limit_model_nudge=false ] || exit 2
 fi
 if [ -n "${FIXTURE_SELECTED_RESUME-}" ] && [ "$1" = --remote ]; then
   [ "${#}" -eq 10 ] && [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] &&

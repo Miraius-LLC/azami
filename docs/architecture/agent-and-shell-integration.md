@@ -135,11 +135,19 @@ for Messages during an active turn on the shared server and `thread/queue/add`
 for queued input. For the process-argument exposure in the v0.0.2 route,
 see [ADR 0004's historical limitations](../adr/0004-delivery-and-state.md#known-limitations-in-v002).
 
-An ordinary Codex launch can discover the daemon
-for the same Codex home. A window launched with `--no-daemon` runs its own
-embedded server. After the conversation starts, it receives Messages and
-Tasks through the queue. Delivery can take close to ten seconds when idle
-and can wait until the current turn ends when Codex is working. “Accepted into the Codex queue” reports
+| How you open Codex | When a Message arrives while Codex is working | Named profile | Saved conversation and seat |
+| --- | --- | --- | --- |
+| `azami agent create codex` | The current turn can receive it at its next model step. | The dedicated App Server rejects named profiles. | Use [managed resume](../seated-run-commands.md#resume-managed-codex-in-another-window) to reopen the same conversation and recover its seat. |
+| `codex` | A verified shared daemon can accept steering. In the embedded control, both Messages arrived in the next turn. | Yes. In Codex 0.180, `--profile` selects the embedded server even without `--no-daemon`. | `codex resume THREAD_ID` reopens the conversation. Check the seat with `azami member show` after the Worker observes it. |
+| `codex --no-daemon` | Messages use the queue and can wait until the next turn. Both Messages arrived there in the fixture. | Yes. | `codex --no-daemon resume THREAD_ID` reopens the conversation. Check the seat with `azami member show`. |
+
+In the Codex 0.180.0 fixture, both managed launches and both managed
+resumes received their Message in the original turn. Both profiled
+resumes with and without `--no-daemon` received it in the next turn.
+The matched deliveries each reached the intended conversation once.
+[Launch-mode measurements](../experiments/worker/codex-active-turn-launch-modes.md).
+
+“Accepted into the Codex queue” reports
 queue acceptance for an active conversation. When the App Server has not
 confirmed an active conversation, pickup stays unconfirmed until a matching
 Receipt or conversation history confirms it. The prompt submission hook
@@ -372,10 +380,17 @@ interface with a private App Server and closes the listener with the session.
 Codex handles input, paste, cancellation, and approvals in its own interface.
 To use a named profile with Codex 0.180, open it with plain `codex --profile NAME`.
 That window can still be seated and receive Messages. The managed launcher
-rejects the profile option before starting Codex because a remote TUI cannot
-apply all the profile's permissions to its App Server.
+rejects the profile option before starting Codex because Codex App Server
+does not accept named profiles. A profiled window can still take a seat
+and receive queued Messages in a later turn.
 From the seated conversation, use `azami task list` and
 `azami task write TASK_ID --kind result`.
+
+Pass explicit overrides after the separator, for example
+`azami agent create codex -- -c 'model_reasoning_effort="high"'`.
+On resume, the saved conversation keeps its approval policy and sandbox.
+Codex 0.180 rejects requests to change those permissions during a remote
+resume. To change them for that conversation, open it directly in Codex.
 
 Append `-- resume THREAD_ID` to reopen a saved conversation. The enrolled
 Worker verifies the unique current conversation on the listener before

@@ -17,6 +17,8 @@
 
 ### Teams and windows
 
+- Apply explicit Codex configuration overrides to the App Server started by the managed launcher.
+- Explain how to open Codex when a named profile is required.
 - `team show` accepts an eight-digit Team reference in any letter case before you take a seat.
 - Team closure notices still reach the original conversation if its pane number changes.
 - The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.

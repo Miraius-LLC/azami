@@ -230,7 +230,7 @@ cli-example-status = 例: azami team show
 
 cli-option-json = コマンドの結果と診断を JSON で出力します。
 cli-error-invalid-arguments = コマンドライン引数が無効です。
-cli-error-managed-codex-profile = この開き方では、権限を含むプロファイルの設定が適用されません。Azami は Codex を開いていません。同じ引数で codex を実行してください。その窓でも着席して便りを受け取れます。
+cli-error-managed-codex-profile = Codex App Server は名前付きプロファイルに対応していません。管理起動では必要な設定を -c key=value で渡してください。プロファイルを使う場合は同じ引数で codex を開いて着席してください。その窓が作業中に受けた便りは次の番で届きます。
 cli-error-invalid-task-list-cursor = この席の Task 一覧のカーソルを --team と一緒に指定するか、最初から読み直してください。
 cli-error-invalid-task-report-page-token = この Task の続きは読めません。ページトークンが無効です。下のコマンドで最初のページを読んでください。
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
