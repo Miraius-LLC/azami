@@ -45,3 +45,10 @@ the existing recovery and input admission rules.
 - **AND** no newer capacity report has replaced the evidence that triggered the check
 - **THEN** the Server may reuse that evidence to check another waiting destination on the same subscription
 - **AND** any newer capacity report still controls whether another check can proceed
+
+#### Scenario: An earlier waiting position cannot make progress
+
+- **WHEN** observation wakes include an earlier invalidated or temporarily unavailable Task and later ready Tasks
+- **THEN** the Server checks those known positions without walking the intervening history
+- **AND** new observation wakes wait for the current batch of positions to settle
+- **AND** the ordinary history and capacity scan positions retain their progress

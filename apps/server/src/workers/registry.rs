@@ -9,7 +9,7 @@ mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -220,7 +220,7 @@ impl RetirementPause {
     }
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum WorkerCapacity {
     #[default]
     Idle,
@@ -239,8 +239,8 @@ struct Connection {
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
-    // Earliest recoverable registration per seat while its observation is missing.
-    observation_task_waits: HashMap<SeatBinding, i64>,
+    observation_task_waits: HashMap<SeatBinding, BTreeSet<i64>>,
+    observation_scan_positions: BTreeSet<i64>,
     ordered_capacity_waiting: bool,
     cancellation_scan_requested: bool,
     worker_capacity: WorkerCapacity,
@@ -585,6 +585,7 @@ impl WorkerConnections {
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
             observation_task_waits: HashMap::new(),
+            observation_scan_positions: BTreeSet::new(),
             ordered_capacity_waiting: false,
             cancellation_scan_requested: false,
             worker_capacity: WorkerCapacity::default(),
@@ -852,16 +853,16 @@ impl WorkerConnections {
             return;
         }
         if !ready {
-            let pending = connection
+            connection
                 .observation_task_waits
                 .entry(destination.clone())
-                .or_insert(after);
-            *pending = (*pending).min(after);
+                .or_default()
+                .insert(after);
         }
         // A Snapshot can arrive before the initial deferral is committed, or
         // between a failed scan and recording its hint. In both cases recheck.
         if scan_generation.is_none() || ready {
-            connection.scan_queued_tasks_after(after);
+            connection.observation_scan_positions.insert(after);
             connection.observations_changed.send_replace(());
         }
     }
@@ -2609,9 +2610,9 @@ impl WorkerConnections {
         if let Some(connection) = &mut node.connection {
             if !connection.observation_task_waits.is_empty() {
                 let mut waits = std::mem::take(&mut connection.observation_task_waits);
-                waits.retain(|destination, after| {
+                waits.retain(|destination, positions| {
                     if connection.matching_task_observation(&node.projection, destination) {
-                        connection.scan_queued_tasks_after(*after);
+                        connection.observation_scan_positions.append(positions);
                         false
                     } else {
                         true

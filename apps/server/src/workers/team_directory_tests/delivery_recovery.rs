@@ -1691,7 +1691,13 @@ async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
 #[tokio::test]
 async fn deferred_observations_do_not_wrap_the_completed_registration_history() {
     Fixture::sqlite(async |fixture| {
-        recovery_cursor_fixture(fixture, recovery_history_size(), split_recovery_pages()).await
+        recovery_cursor_fixture(
+            fixture,
+            recovery_history_size(),
+            split_recovery_pages(),
+            None,
+        )
+        .await
     })
     .await;
 }
@@ -1703,7 +1709,13 @@ async fn postgres_deferred_observations_do_not_wrap_the_completed_registration_h
     Fixture::with_database(database.url())
         .await
         .run(async |fixture| {
-            recovery_cursor_fixture(fixture, recovery_history_size(), split_recovery_pages()).await
+            recovery_cursor_fixture(
+                fixture,
+                recovery_history_size(),
+                split_recovery_pages(),
+                None,
+            )
+            .await
         })
         .await;
 }
@@ -1720,13 +1732,63 @@ fn split_recovery_pages() -> bool {
     std::env::var_os("AZAMI_SPLIT_RECOVERY_CURSOR_PAGES").is_some()
 }
 
-async fn recovery_cursor_fixture(fixture: &Fixture, count: usize, split_pages: bool) {
+#[tokio::test]
+async fn a_cancelled_observation_wait_does_not_rewind_later_ready_tasks() {
+    Fixture::sqlite(async |fixture| {
+        recovery_cursor_fixture(fixture, 64, false, Some(ObservationInterruption::Cancelled)).await
+    })
+    .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationInterruption {
+    Cancelled,
+    Flapping,
+}
+
+#[tokio::test]
+async fn a_flapping_observation_wait_does_not_starve_later_ready_tasks() {
+    Fixture::sqlite(async |fixture| {
+        recovery_cursor_fixture(fixture, 64, false, Some(ObservationInterruption::Flapping)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_stale_observation_positions_do_not_delay_ready_tasks() {
+    for interruption in [
+        ObservationInterruption::Cancelled,
+        ObservationInterruption::Flapping,
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(async |fixture| {
+                recovery_cursor_fixture(fixture, 64, false, Some(interruption)).await;
+            })
+            .await;
+    }
+}
+
+async fn recovery_cursor_fixture(
+    fixture: &Fixture,
+    count: usize,
+    split_pages: bool,
+    interruption: Option<ObservationInterruption>,
+) {
     use std::sync::atomic::Ordering;
 
     let storage = &fixture.transport.storage;
     let connections = &fixture.transport.connections;
     let generation = "cursor-generation";
-    let earlier = if split_pages { count - 31 } else { count };
+    let earlier = if interruption.is_some() {
+        0
+    } else if split_pages {
+        count - 31
+    } else {
+        count
+    };
     seed_completed_registrations(fixture, 0, earlier).await;
 
     let names = ["page-a", "page-b", "page-c", "page-d"];
@@ -1829,6 +1891,44 @@ async fn recovery_cursor_fixture(fixture: &Fixture, count: usize, split_pages: b
                 ..
             }
         )));
+        if interruption == Some(ObservationInterruption::Cancelled) && position == 0 {
+            let run = RunId(name.into());
+            let mut actor = principal(&run);
+            if let RunPrincipal::Member { binding, .. } = &mut actor {
+                binding.pane_id = name.into();
+                binding.session_id = name.into();
+            }
+            fixture
+                .transport
+                .lifecycle
+                .cancel_task(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "cancel-before-observation-returns",
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    &actor,
+                    TaskId(format!("task:{name}")),
+                    "No longer needed".into(),
+                )
+                .await
+                .unwrap();
+            let projection = fixture
+                .transport
+                .lifecycle
+                .load_run(&run)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                projection
+                    .delivery_recovery_target(&DeliveryId(format!("delivery:{name}")))
+                    .is_none()
+            );
+        }
+        if interruption.is_some() && position == 0 {
+            seed_completed_registrations(fixture, 0, count).await;
+        }
     }
 
     let mut step = connections.step_deferred_recovery(
@@ -1847,8 +1947,20 @@ async fn recovery_cursor_fixture(fixture: &Fixture, count: usize, split_pages: b
         Duration::from_secs(1)
     };
     let mut ticks = 0_u32;
+    let expected = if interruption.is_some() {
+        &names[1..]
+    } else {
+        &names[..]
+    };
     let mut offers = Vec::new();
-    for _ in 0..((count / 32 + 8) * 8) {
+    for scan in 0..((count / 32 + 8) * 8) {
+        if interruption == Some(ObservationInterruption::Flapping) {
+            // A wakes repeatedly, but is gone when recovery checks the report.
+            // The three later Tasks remain ready throughout.
+            let sequence = 4 + 2 * scan as u64;
+            observe(sequence, &names);
+            observe(sequence + 1, expected);
+        }
         let Some(offer) = step().await.unwrap() else {
             ticks += 1;
             *connections.recovery_clock.lock().unwrap() = Some(clock + tick * ticks);
@@ -1876,7 +1988,7 @@ async fn recovery_cursor_fixture(fixture: &Fixture, count: usize, split_pages: b
                 (tick * ticks).as_millis(),
                 started.elapsed().as_micros(),
             );
-            if offers.len() == names.len() {
+            if offers.len() == expected.len() {
                 break;
             }
         }
@@ -1885,8 +1997,32 @@ async fn recovery_cursor_fixture(fixture: &Fixture, count: usize, split_pages: b
         ticks, 0,
         "all restored Tasks must be offered with the clock fixed"
     );
-    assert_eq!(offers, names.map(|name| format!("task:{name}")));
-    assert!(connections.deferred_page_reads.load(Ordering::Relaxed) <= names.len() + 1);
+    assert_eq!(
+        offers,
+        expected
+            .iter()
+            .map(|name| format!("task:{name}"))
+            .collect::<Vec<_>>()
+    );
+    let pages = connections.deferred_page_reads.load(Ordering::Relaxed);
+    if interruption.is_some() {
+        assert!(pages <= expected.len() + 1);
+    } else {
+        assert_eq!(pages, expected.len());
+    }
+    if interruption == Some(ObservationInterruption::Flapping) {
+        let run = fixture
+            .transport
+            .lifecycle
+            .load_run(&RunId(names[0].into()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            run.delivery_recovery_target(&DeliveryId(format!("delivery:{}", names[0])))
+                .is_some()
+        );
+    }
 }
 
 async fn seed_completed_registrations(fixture: &Fixture, start: usize, end: usize) {
