@@ -205,7 +205,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-31 | worker | Compare Claude and Codex delivery after resuming | On hold | The Codex sample locates the remaining delay before the Worker observation. The Claude samples do not reproduce a five-second wait. | [Record](../worker/agent-resume-timing-comparison.md) |
+| 2026-12-31 | worker | Compare Claude and Codex delivery after resuming | On hold | The single-run Codex phases locate a wait before the Worker observation. Unequal load and an unrecorded companion slot exclude all samples from build comparisons. | [Record](../worker/agent-resume-timing-comparison.md) |
 | 2026-12-30 | herdr | Picker startup file reads | On hold | Moving the measured warm local reads after the draw saves at most 0.21 ms at p95 in the tested inputs. | [Record](../herdr/picker-startup-file-reads.md) |
 | 2026-12-30 | server | Measure Task creation replies during a Worker capacity burst | On hold | All 28 creation replies arrived before handoff, even on the incident build. The 25-second CLI delay remains unconfirmed. | [Record](../server/batched-task-replies.md) |
 | 2026-12-30 | server | Measure the next Task offer after a cancellation | On hold | The cancellation preceded the Task in both candidate samples, and both offers arrived within the fixture deadline. Two samples at different host loads leave the latency effect undetermined. | [Record](../server/cancellation-publication-latency.md) |
