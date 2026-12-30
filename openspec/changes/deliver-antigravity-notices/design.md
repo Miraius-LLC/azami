@@ -21,8 +21,12 @@ and PreInvocation can contribute evidence when their origin identifies the
 specific receiver. A shared daemon serving multiple windows or a transcript
 update alone cannot identify that window. When evidence cannot establish
 the current conversation, keep pending work recorded and wait. Reuse the
-existing window-first seat and first-conversation attachment. An embedded
-window remains visible and ineligible, with reopen guidance.
+existing window-first seat and first-conversation attachment. Guide a user
+whose newly connected window has no conversation to start a turn there.
+A resumed receiver can qualify as soon as it reports its current
+conversation and live shared attachment. Exercise the receiving screen
+before any local turn in the resumed process. An embedded window remains
+visible and ineligible, with reopen guidance.
 
 ## Delivery and recovery
 
