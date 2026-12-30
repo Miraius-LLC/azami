@@ -507,6 +507,7 @@ impl PlainClaude {
             let (routes, duplicates) = self.verified_routes(&HashMap::new()).await?;
             let owned = self.owned_panes();
             let mut panes = observed_panes(&routes, &owned);
+            add_shared_receivers(&mut panes).await;
             follow(
                 &mut self.history.lock().unwrap(),
                 &routes,
@@ -703,6 +704,12 @@ fn observed_panes(
     panes
 }
 
+async fn add_shared_receivers(panes: &mut HashMap<TargetId, PaneObservation>) {
+    for pane in crate::antigravity::panes().await {
+        panes.entry(pane.target.clone()).or_insert(pane);
+    }
+}
+
 fn follow(
     history: &mut HashMap<(&'static str, String), WindowFollow>,
     routes: &HashMap<TargetId, Route>,
@@ -844,6 +851,7 @@ impl ObservationUpdates for Updates {
                 }
                 let owned = self.host.owned_panes();
                 let mut current = observed_panes(&next, &owned);
+                add_shared_receivers(&mut current).await;
                 follow(
                     &mut self.host.history.lock().unwrap(),
                     &next,

@@ -502,7 +502,14 @@ impl WorkerHost for ClaudeHost {
         Box::pin(async move {
             if let Some(native) = self.native_target(target) {
                 if self.local_socket(target, &native).await.is_err() {
-                    return Ok(None);
+                    return Ok(if &native == target {
+                        crate::antigravity::for_window(&native)
+                            .await
+                            .filter(crate::antigravity::SharedReceiver::attached)
+                            .map(|receiver| receiver.target.0)
+                    } else {
+                        None
+                    });
                 }
                 if &native == target {
                     return Ok(Some(target.0.clone()));
@@ -523,12 +530,17 @@ impl WorkerHost for ClaudeHost {
     ) -> HostFuture<'a, Result<Option<SessionId>, HostUnavailable>> {
         Box::pin(async move {
             if let Some(native) = self.native_target(target) {
-                return Ok(self
-                    .local_socket(target, &native)
-                    .await
-                    .ok()
-                    .map(|(_, identity)| identity.binding)
-                    .filter(|binding| expected.is_none_or(|expected| expected == binding)));
+                let binding = match self.local_socket(target, &native).await {
+                    Ok((_, identity)) => Some(identity.binding),
+                    Err(_) if &native == target => crate::antigravity::for_window(&native)
+                        .await
+                        .and_then(|receiver| receiver.conversation)
+                        .map(SessionId),
+                    Err(_) => None,
+                };
+                return Ok(
+                    binding.filter(|binding| expected.is_none_or(|expected| expected == binding))
+                );
             }
             match self.plugin_target(target) {
                 Some(terminal) => terminal.member_binding_at(target, expected).await,

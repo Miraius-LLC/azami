@@ -116,6 +116,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(_hook, azami_cli::HookReceiptInvocation::Environment)
+            && std::env::var_os("AZAMI_AGY_STATUS_LINE").is_some_and(|value| value == "1")
+        {
+            let _ = azami_worker::antigravity::record_status(io::stdin().lock());
+            return ExitCode::SUCCESS;
+        }
         #[cfg(unix)]
         run_hook_receipt(_hook, composition::hook_target);
         return ExitCode::SUCCESS;
@@ -3070,6 +3077,11 @@ impl MemberConfiguration {
             if let Some(pane) = pane {
                 return Self::new(pane, MemberCaller::Native, claude_session);
             }
+            if let Some(receiver) = local_antigravity_caller().await
+                && receiver.attached()
+            {
+                return Self::new(receiver.target, MemberCaller::Native, None);
+            }
         }
         Err(Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::NoPaneContext,
@@ -3129,6 +3141,13 @@ impl LocalWorkerConfiguration {
         apply_saved_worker_origin(&mut settings, self.origin_path.as_deref())?;
         Ok(settings)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn local_antigravity_caller() -> Option<azami_worker::antigravity::SharedReceiver> {
+    tokio::task::spawn_blocking(azami_worker::antigravity::caller)
+        .await
+        .ok()?
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3330,12 +3349,18 @@ async fn observe_member_connection(
                             origin.value.as_str(),
                         )
                     });
-                    let session = match root {
+                    let mut session = match root {
                         Some(root) => {
                             azami_worker::claude::native_codex_caller_session(root, pane).await
                         }
                         None => None,
                     };
+                    if session.is_none()
+                        && let Some(receiver) = local_antigravity_caller().await
+                        && &receiver.target == pane
+                    {
+                        session = receiver.conversation.map(SessionId);
+                    }
                     Ok((host, session, String::new()))
                 }
                 #[cfg(unix)]

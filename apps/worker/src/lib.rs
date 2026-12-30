@@ -41,7 +41,7 @@ pub use delivery::{
 #[cfg(unix)]
 pub use delivery::{hook_receipts, native_input};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use foreground::foreground_conversation;
+pub use foreground::{antigravity, foreground_conversation};
 pub use host::{
     ActiveHost, IndependentLaunchChange, ObservationPayload, ObservationReports,
     ObservationSources, start_host,
