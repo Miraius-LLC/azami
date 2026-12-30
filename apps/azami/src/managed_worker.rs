@@ -52,8 +52,8 @@ const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
-// Version 12 forwards the scoped Antigravity invocation to the delivery child.
-const CHILD_VERSION: u32 = 12;
+// Version 13 carries the original hook deadline to the delivery child.
+const CHILD_VERSION: u32 = 13;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -178,6 +178,7 @@ enum ToChild {
         attempt: u64,
         generation: String,
         pid: u32,
+        expires: Duration,
         invocation: azami_agent_runtime::agy::NoticeInvocation,
     },
     Stop,
@@ -1869,6 +1870,7 @@ enum LocalSeatRequest {
     Antigravity {
         generation: String,
         pid: u32,
+        expires: Duration,
         invocation: azami_agent_runtime::agy::NoticeInvocation,
         reply: oneshot::Sender<Option<serde_json::Value>>,
     },
@@ -2055,30 +2057,35 @@ pub(crate) async fn run_host(
                             (LocalHookReport::ResolveTargets(request), _) => {
                                 lookups.enqueue(child.generation, request, peer);
                             }
-                            (LocalHookReport::Antigravity(invocation), _) => {
+                            (LocalHookReport::Antigravity(invocation, expires), _) => {
                                 if let Some(pid) =
                                     azami_worker::hook_receipts::local_caller_pid(&peer)
+                                    && let Some(deadline) =
+                                        azami_worker::hook_receipts::antigravity_hook_deadline(
+                                            expires,
+                                        )
                                 {
                                     let (reply, receive) = oneshot::channel();
                                     if uses
                                         .try_send(LocalSeatRequest::Antigravity {
                                             generation: child.generation,
                                             pid,
+                                            expires,
                                             invocation,
                                             reply,
                                         })
                                         .is_ok()
                                     {
                                         tokio::spawn(async move {
-                                            if let Ok(Ok(Some(response))) = timeout(
-                                                azami_worker::hook_receipts::HOOK_RECEIPT_BUDGET,
-                                                receive,
-                                            )
-                                            .await
+                                            if let Ok(Ok(Some(response))) =
+                                                tokio::time::timeout_at(deadline, receive).await
                                             {
                                                 let mut peer = peer;
-                                                azami_worker::antigravity::write_response(
-                                                    &mut peer, response,
+                                                let _ = tokio::time::timeout_at(
+                                                    deadline,
+                                                    azami_worker::antigravity::write_response(
+                                                        &mut peer, response,
+                                                    ),
                                                 )
                                                 .await;
                                             }
@@ -2404,7 +2411,7 @@ async fn serve_host(
                     (LocalSeatRequest::Reconnect(_, reply), None) => {
                         let _ = reply.send(ReconnectReply::WorkerUnavailable);
                     }
-                    (LocalSeatRequest::Antigravity { generation, pid, invocation, reply }, Some(current))
+                    (LocalSeatRequest::Antigravity { generation, pid, expires, invocation, reply }, Some(current))
                         if !reply.is_closed() =>
                     {
                         reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
@@ -2415,7 +2422,7 @@ async fn serve_host(
                             replies.retain(|_, waiting| waiting.pending());
                             replies.insert(key.clone(), LocalReply::Antigravity(reply));
                         }
-                        let frame = ToChild::AntigravityInvocation { generation, attempt, pid, invocation };
+                        let frame = ToChild::AntigravityInvocation { generation, attempt, pid, expires, invocation };
                         if current.link.send(&frame).await.is_err() {
                             current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
                         }
@@ -2741,10 +2748,12 @@ async fn child_bridge(
                         }).await?;
                     }
                 }
-                Some(ToChild::AntigravityInvocation { attempt, generation, pid, invocation }) => {
-                    if resolutions.len() < 8 && worker.as_ref().is_some_and(|current| current.generation() == generation) {
+                Some(ToChild::AntigravityInvocation { attempt, generation, pid, expires, invocation }) => {
+                    if worker.as_ref().is_some_and(|current| current.generation() == generation)
+                        && azami_worker::hook_receipts::antigravity_hook_deadline(expires).is_some()
+                    {
                         resolutions.spawn(async move {
-                            let response = azami_worker::antigravity::take_response(invocation, pid).await;
+                            let response = azami_worker::antigravity::take_response(invocation, pid, expires).await;
                             FromChild::AntigravityResponse { attempt, generation, response }
                         });
                     } else {

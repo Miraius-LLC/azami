@@ -198,14 +198,20 @@ pub(crate) fn reserve_notice(
 }
 
 /// Return the already offered body to the authenticated daemon hook at most once.
-pub async fn reply_to_invocation(invocation: NoticeInvocation, mut peer: UnixStream) {
+pub async fn reply_to_invocation(
+    invocation: NoticeInvocation,
+    mut peer: UnixStream,
+    expires: std::time::Duration,
+) {
     let Some(pid) = crate::hook_receipts::local_caller_pid(&peer) else {
         return;
     };
-    let Some(response) = take_response(invocation, pid).await else {
+    let Some(response) = take_response(invocation, pid, expires).await else {
         return;
     };
-    write_response(&mut peer, response).await;
+    if let Some(deadline) = crate::hook_receipts::antigravity_hook_deadline(expires) {
+        let _ = tokio::time::timeout_at(deadline, write_response(&mut peer, response)).await;
+    }
 }
 
 /// Write the scoped result on the waiting hook connection.
@@ -221,7 +227,11 @@ pub async fn write_response(peer: &mut UnixStream, response: serde_json::Value) 
 }
 
 /// Consume the response after checking the lifetime of an authenticated local peer.
-pub async fn take_response(invocation: NoticeInvocation, pid: u32) -> Option<serde_json::Value> {
+pub async fn take_response(
+    invocation: NoticeInvocation,
+    pid: u32,
+    expires: std::time::Duration,
+) -> Option<serde_json::Value> {
     let caller = shared::Process::read(pid, worker_effective_uid()?)?;
     let conversation = invocation.conversation_id();
     let pending = PENDING.lock().ok()?.get(conversation)?.clone();
@@ -240,7 +250,11 @@ pub async fn take_response(invocation: NoticeInvocation, pid: u32) -> Option<ser
     {
         return None;
     }
-    let response = pending.response.lock().ok()?.take()?;
+    let response = {
+        let mut response = pending.response.lock().ok()?;
+        crate::hook_receipts::antigravity_hook_deadline(expires)?;
+        response.take()?
+    };
     let body = Arc::<str>::from(response["injectSteps"][1]["userMessage"].as_str()?);
     pending.hook_consumed.store(true, Ordering::Release);
     drop(notices);

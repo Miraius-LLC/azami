@@ -4210,10 +4210,13 @@ async fn run_worker(
                         .map_err(hook_accept_error)?;
                     match report {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
-                        LocalHookReport::Antigravity(invocation) => {
-                            if generation.borrow().is_some() {
+                        LocalHookReport::Antigravity(invocation, expires) => {
+                            if generation.borrow().is_some()
+                                && azami_worker::hook_receipts::antigravity_hook_deadline(expires)
+                                    .is_some()
+                            {
                                 tokio::spawn(azami_worker::antigravity::reply_to_invocation(
-                                    invocation, peer,
+                                    invocation, peer, expires,
                                 ));
                             }
                         }

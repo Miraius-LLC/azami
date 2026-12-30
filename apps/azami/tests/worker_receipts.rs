@@ -2274,8 +2274,8 @@ fn managed_worker_probe_requires_the_current_hello_contract() {
         }
         let output = probe.output().unwrap();
         assert!(output.status.success());
-        if requested == Some("12") {
-            assert_eq!(output.stdout, b"azami-managed-worker:12\n");
+        if requested == Some("13") {
+            assert_eq!(output.stdout, b"azami-managed-worker:13\n");
         } else {
             assert!(output.stdout.is_empty(), "{requested:?}");
         }

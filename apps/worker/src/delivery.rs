@@ -11569,6 +11569,7 @@ pub mod hook_receipts {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Antigravity {
             antigravity_invocation: azami_agent_runtime::agy::NoticeInvocation,
+            expires: Duration,
         },
         Owned {
             owned_receipt: ReceiptPayload,
@@ -11581,7 +11582,7 @@ pub mod hook_receipts {
         Reconnect(crate::reconnect::Request),
         ResolveTargets(crate::target_resolution::Request),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Antigravity(azami_agent_runtime::agy::NoticeInvocation),
+        Antigravity(azami_agent_runtime::agy::NoticeInvocation, Duration),
         OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
     }
 
@@ -11661,14 +11662,25 @@ pub mod hook_receipts {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub const ANTIGRAVITY_HOOK_RESPONSE_LIMIT: usize = 127 * 1024;
 
+    /// Translate a same-boot monotonic deadline into the local runtime clock.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn antigravity_hook_deadline(expires: Duration) -> Option<Instant> {
+        let now = Instant::now();
+        let remaining = expires.checked_sub(azami_client::suspend_aware_now()?)?;
+        (!remaining.is_zero() && remaining <= HOOK_RECEIPT_BUDGET).then(|| now + remaining)
+    }
+
     /// Ask the local Worker about this exact Antigravity invocation.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub async fn antigravity_response(
         invocation: azami_agent_runtime::agy::NoticeInvocation,
         deadline: Instant,
     ) -> Option<Vec<u8>> {
+        let now = azami_client::suspend_aware_now()?;
+        let expires = now.checked_add(deadline.checked_duration_since(Instant::now())?)?;
         let report = serde_json::to_vec(&serde_json::json!({
-            "antigravity_invocation": invocation
+            "antigravity_invocation": invocation,
+            "expires": expires,
         }))
         .ok()?;
         if report.len() > MAX_REPORT_BYTES {
@@ -12759,7 +12771,11 @@ pub mod hook_receipts {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             HookWireReport::Antigravity {
                 antigravity_invocation,
-            } => Ok(LocalHookReport::Antigravity(antigravity_invocation)),
+                expires,
+            } => Ok(LocalHookReport::Antigravity(
+                antigravity_invocation,
+                expires,
+            )),
             _ => Err(ReportReadError::Malformed),
         }
     }
@@ -12823,6 +12839,33 @@ pub mod hook_receipts {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn antigravity_hook_deadline_does_not_renew_an_expired_request() {
+            let elapsed = azami_client::suspend_aware_now().unwrap();
+            let frame = serde_json::to_vec(&serde_json::json!({
+                "antigravity_invocation": {
+                    "conversation_id": "00000000-0000-0000-0000-000000000001",
+                    "notice": "Azami test notice.",
+                },
+                "expires": elapsed,
+            }))
+            .unwrap();
+            let LocalHookReport::Antigravity(_, expires) =
+                read_hook_report(&mut frame.as_slice()).await.unwrap()
+            else {
+                panic!("expected a delivery hook");
+            };
+            assert_eq!(expires, elapsed);
+            assert!(antigravity_hook_deadline(expires).is_none());
+            assert!(antigravity_hook_deadline(elapsed + Duration::from_secs(60)).is_none());
+            let expires = elapsed + HOOK_RECEIPT_BUDGET;
+            let before = Instant::now();
+            let deadline = antigravity_hook_deadline(expires).unwrap();
+            assert!(deadline > before);
+            assert!(deadline <= before + HOOK_RECEIPT_BUDGET);
+        }
 
         #[test]
         fn separates_unmarked_use_from_unreadable_and_valid_delivery_markers() {
