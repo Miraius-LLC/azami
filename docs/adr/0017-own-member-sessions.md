@@ -37,16 +37,19 @@ own lifecycle.
 ### Antigravity shared receivers
 
 An ordinary `agy` terminal can be a Member. With consent, setup writes
-an absent `sharedServer` setting as `auto-start` and offers a minimal
-status callback if the user has no status line. Existing values stay in
-place. Removal undoes only the unchanged values setup can identify as
-its own. The user owns the shared server and receiver lifecycle.
-`azami agent create agy` is an optional launch entry to the same route.
+an absent `sharedServer` setting as `auto-start` and offers a silent
+`title` callback when that setting is absent. Setup preserves existing
+title and status line settings. Removal undoes only the unchanged values
+setup can identify as its own. The user starts `agy` directly and owns
+the shared server and receiver lifecycle.
 
 1. Verify the same-user foreground window and receiver process generation.
 2. Verify the shared server generation and the receiver's live connection
    to it. An embedded receiver cannot satisfy this check.
-3. Verify the current conversation from the receiver's status callback.
+3. Verify the current conversation from the receiver's title callback.
+   An explicit empty callback before the receiver has reported a
+   conversation permits a window-only seat. Work stays queued until the
+   receiver reports its first conversation.
    SessionStart and PreInvocation can corroborate a conversation already
    tied to the receiver. Shared hook ancestry cannot identify the window.
    Ambiguous evidence leaves the work recorded and waiting.
@@ -55,7 +58,11 @@ its own. The user owns the shared server and receiver lifecycle.
    same conversation. Recheck following loss or replacement.
 5. Verify the placement, offer, window, generations, live attachment and
    conversation just before starting an isolated notice sender. Send
-   only a short reference in the startup prompt and send no terminal keys.
+   only a reference in the startup prompt and send no terminal keys.
+   The sender's arguments include the conversation ID and the prompt can
+   include a full Message ID. The Worker keeps callback identifiers in
+   its private local state. The provider's history can retain the notice
+   and the body returned by the hook.
 6. For the first top-level invocation of the exact notice, let the Worker
    return the original work once via the official PreInvocation hook.
    Verify the current placement and both process generations before
