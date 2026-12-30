@@ -269,8 +269,8 @@ If the old machine was lost permanently:
    A disconnected Node or a missing observation alone is insufficient.
    If the deletion response is lost, run `azami server node list` again to
    find the commands for any coordinator seats still on the revoked Node.
-3. As the restored coordinator, close reported Tasks with
-   `azami task close TASK`. Finish or cancel other work and
+3. As the restored coordinator, close Tasks with a Result from their
+   current assignment using `azami task close TASK`. Finish or cancel other work and
    resolve admitted inputs before running `azami team close TEAM-ID`.
 
 The restored coordinator keeps their Role, Tasks, Reports, and access to
@@ -325,8 +325,8 @@ recover from a new conversation, use the explicit
 
 From the recovered window, use `azami member show --team TEAM-ID` to verify
 the coordinator seat. Check `azami task list --team TEAM-ID --all`, close
-reported Tasks with `azami task close TASK --team TEAM-ID`, and finish or
-cancel the rest. Resolve any outstanding input before running
+Tasks with a Result from their current assignment using
+`azami task close TASK --team TEAM-ID`, and finish or cancel the rest. Resolve any outstanding input before running
 `azami team close TEAM-ID`. Use `azami team show TEAM-ID` from that same
 window to verify the closure.
 
