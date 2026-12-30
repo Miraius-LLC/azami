@@ -44,6 +44,7 @@
 
 ### Tasks and Messages
 
+- Show a hint when Enter is pressed while the Picker loads, and reject ambiguous short Team references when sending Messages.
 - When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
 - Team status JSON includes Task start Receipts after a seat move, including Receipts recorded after the Team ends.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.

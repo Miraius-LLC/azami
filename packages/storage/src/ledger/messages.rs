@@ -590,11 +590,14 @@ async fn named_message_team(
         .bind(&source.0)
         .fetch_all(conn)
     })?;
-    candidates
+    let mut matching = candidates
         .into_iter()
-        .find(|run| azami_formation::ShortReference::from_team_id(run) == Some(reference))
-        .map(|run| (RunId(run), None))
-        .ok_or_else(unavailable)
+        .filter(|run| azami_formation::ShortReference::from_team_id(run) == Some(reference));
+    let run = matching.next().ok_or_else(unavailable)?;
+    if matching.next().is_some() {
+        return Err(unavailable());
+    }
+    Ok((RunId(run), None))
 }
 
 async fn preparation(
