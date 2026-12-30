@@ -558,7 +558,17 @@ pub(crate) fn task_input_count(member: &Member, task: &str, summary: &str) -> Re
 }
 
 pub(crate) fn task_input_matches(member: &Member, input: &str, task: &str, summary: &str) -> bool {
-    task_payload_matches(input_body(member, input), task, summary)
+    let body = input_body(member, input);
+    task_payload_matches(body, task, summary)
+        || (reads_notices(member)
+            && body
+                .rsplit_once("\n\n[azami-delivery:v3 ")
+                .and_then(|(_, frame)| frame.strip_suffix(']'))
+                .is_some_and(|reference| {
+                    reference.len() == 8
+                        && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && task_payload_matches(body, reference, summary)
+                }))
 }
 
 fn task_payload_matches(body: &str, task: &str, summary: &str) -> bool {

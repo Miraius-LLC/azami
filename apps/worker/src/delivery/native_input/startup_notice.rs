@@ -27,36 +27,54 @@ const SENDER_LIFETIME: Duration = Duration::from_secs(15);
 pub(super) struct NoticeText {
     pub notice: String,
     pub guidance: String,
+    pub identity: Option<String>,
 }
 
 pub(super) fn notice_text(offer: &Delivery, reference: &str) -> Option<NoticeText> {
-    if offer.purpose.as_known() == Some(DeliveryPurpose::Work) {
-        azami_formation::ShortReference::from_task_id(&offer.assignment_id)?;
-        return Some(NoticeText {
-            notice: format!("Azami Task {} (delivery {reference}).", offer.assignment_id),
-            guidance: "Find it in `azami task list --json`.".into(),
-        });
-    }
-    if offer.purpose.as_known() != Some(DeliveryPurpose::TeamMessage) {
+    if reference.len() != 8 || !reference.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    if offer.delivery_id.starts_with("delivery:report:") {
-        azami_formation::ShortReference::from_task_id(&offer.assignment_id)?;
-        return Some(NoticeText {
-            notice: format!(
-                "Azami Report for Task {} (delivery {reference}).",
-                offer.assignment_id
-            ),
-            guidance: format!("Read it with `azami task read {}`.", offer.assignment_id),
-        });
-    }
-    let id = &offer.message.as_option()?.message_id;
-    let reference = id.strip_prefix("message:message-write-")?;
-    (reference.len() == 64 && reference.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| {
-        NoticeText {
-            notice: format!("Azami Message {id}."),
-            guidance: format!("Read it with `azami message read {id}`."),
+    let (kind, id, args) = match offer.purpose.as_known()? {
+        DeliveryPurpose::Work => (
+            "Task",
+            offer.assignment_id.as_str(),
+            serde_json::json!(["task", "list", "--json"]),
+        ),
+        DeliveryPurpose::TeamMessage if offer.delivery_id.starts_with("delivery:report:") => (
+            "Report",
+            offer.assignment_id.as_str(),
+            serde_json::json!(["task", "read", "--", &offer.assignment_id]),
+        ),
+        DeliveryPurpose::TeamMessage => {
+            let id = offer.message.as_option()?.message_id.as_str();
+            (
+                "Message",
+                id,
+                serde_json::json!(["message", "read", "--", id]),
+            )
         }
+        _ => return None,
+    };
+    let notice =
+        if kind == "Message" && azami_formation::ShortReference::from_message_id(id).is_some() {
+            format!("Azami Message {id}.")
+        } else {
+            // Explicit Task command IDs can include spaces and punctuation.
+            // Only the registered Delivery reference belongs in the startup input.
+            format!("Azami {kind} (delivery {reference}).")
+        };
+    let lookup = serde_json::json!({"kind":kind,"id":id,"args":args});
+    Some(NoticeText {
+        notice,
+        guidance: format!(
+            "Azami reference only. Invoke azami with the exact argument array below.\n{lookup}"
+        ),
+        identity: (kind != "Message").then(|| {
+            format!(
+                "Azami delivery identity: {}",
+                serde_json::json!({"kind":kind,"id":id})
+            )
+        }),
     })
 }
 
@@ -181,7 +199,67 @@ pub(super) fn launch(
 
 #[cfg(test)]
 mod tests {
-    use super::server_status;
+    use super::{notice_text, server_status};
+    use azami_client::{Delivery, DeliveryPurpose, Message};
+
+    #[test]
+    fn task_and_report_notices_exclude_the_user_selected_id() {
+        let id = r#"task:explicit "quoted" 空白"#;
+        let mut offer = Delivery {
+            purpose: DeliveryPurpose::Work.into(),
+            assignment_id: id.into(),
+            ..Default::default()
+        };
+        let task = notice_text(&offer, "fe12ab34").expect("valid Task command ID");
+        assert_eq!(task.notice, "Azami Task (delivery fe12ab34).");
+        assert!(task.guidance.contains(&serde_json::to_string(id).unwrap()));
+        assert!(notice_text(&offer, "fe12\nab34").is_none());
+
+        offer.purpose = DeliveryPurpose::TeamMessage.into();
+        offer.delivery_id = "delivery:report:example".into();
+        let report = notice_text(&offer, "a1b2c3d4").expect("Report for a custom Task");
+        assert_eq!(report.notice, "Azami Report (delivery a1b2c3d4).");
+        assert!(
+            report
+                .guidance
+                .contains(&serde_json::to_string(id).unwrap())
+        );
+    }
+
+    fn sender_notice(delivery_id: &str) -> String {
+        let offer = Delivery {
+            purpose: DeliveryPurpose::TeamMessage.into(),
+            delivery_id: delivery_id.into(),
+            message: Message {
+                message_id: delivery_id.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        notice_text(&offer, "1234abcd")
+            .expect("sender notification")
+            .notice
+    }
+
+    #[test]
+    fn start_unconfirmed_notifications_can_start_a_turn() {
+        assert_eq!(
+            sender_notice(&format!(
+                "start-unconfirmed:delivery:message:message-write-{}",
+                "0".repeat(64)
+            )),
+            "Azami Message (delivery 1234abcd)."
+        );
+    }
+
+    #[test]
+    fn task_non_delivery_notifications_can_start_a_turn() {
+        assert_eq!(
+            sender_notice("non-delivery:task-notice:task:explicit-task-id"),
+            "Azami Message (delivery 1234abcd)."
+        );
+    }
 
     #[test]
     fn shared_status_requires_one_running_daemon_with_a_pid_and_address() {

@@ -25,6 +25,7 @@ const SCENARIOS: &[&str] = &[
     "message/read",
     "message/write",
     "message/write-agy-hook-loss",
+    "message/write-agy-notifies-sender",
     "message/write-agy-hook-absent-review",
     "message/write-agy-hook",
     "message/write-agy-daemon-replaced",
@@ -80,6 +81,7 @@ fn main() -> ExitCode {
                     | "member/add-embedded-agy"
                     | "member/agy-hook-ancestry"
                     | "message/write-agy-hook-loss"
+                    | "message/write-agy-notifies-sender"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
                     | "message/write-agy-daemon-replaced"
@@ -126,6 +128,7 @@ fn main() -> ExitCode {
                     | "member/add-embedded-agy"
                     | "member/agy-hook-ancestry"
                     | "message/write-agy-hook-loss"
+                    | "message/write-agy-notifies-sender"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
                     | "message/write-agy-daemon-replaced"
@@ -193,10 +196,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     message::agy_notice_daemon_replaced(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
-                if matches!(selection, "message/write-agy-hook" | "message/write-agy-hook-loss" | "message/write-agy-hook-absent-review") {
+                if matches!(selection, "message/write-agy-hook" | "message/write-agy-hook-loss" | "message/write-agy-notifies-sender" | "message/write-agy-hook-absent-review") {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
                     let case = match selection {
                         "message/write-agy-hook-loss" => message::AgyHookCase::Dropped,
+                        "message/write-agy-notifies-sender" => message::AgyHookCase::NotifyAgySender,
                         "message/write-agy-hook-absent-review" => message::AgyHookCase::Missing,
                         _ => message::AgyHookCase::Recorded,
                     };

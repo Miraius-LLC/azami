@@ -445,7 +445,7 @@ fn record_held_input(member: &Member, input: &str, message_id: &str, message: &s
 
 fn is_pending_task(member: &Member, input: &str, task: &str) -> bool {
     (crate::providers::reads_notices(member)
-        && crate::providers::agy::notice::names_item(input, NoticeKind::Task, task))
+        && crate::providers::agy::notice::is_task_notice(input))
         || task_input_matches(member, input, task, PENDING_TASK)
 }
 

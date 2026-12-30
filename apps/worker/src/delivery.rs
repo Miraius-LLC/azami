@@ -2109,7 +2109,7 @@ pub mod native_input {
         let Some(reservation) = crate::antigravity::reserve_notice(
             receiver,
             copy.notice,
-            (request.text, &copy.guidance),
+            (request.text, &copy.guidance, copy.identity.as_deref()),
             reference,
             request.deadline,
             cancelled,

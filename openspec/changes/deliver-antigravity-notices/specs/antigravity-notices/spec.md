@@ -59,6 +59,10 @@ conversation. It SHALL send no terminal keys and put no work body in
 arguments. It SHALL retain the original delivery identity through possible
 submission, crash and reconciliation.
 
+Task, Report, and delivery-failure startup notices SHALL use the registered
+Delivery reference. A full Task ID, including one derived from a caller-supplied
+command ID, belongs in the matching hook response.
+
 #### Scenario: Approval or an unsent draft is present
 
 - **WHEN** a notice is admitted while approval is pending or a draft is present
@@ -95,8 +99,13 @@ submission, crash and reconciliation.
 #### Scenario: Only the reference fits
 
 - **WHEN** the body is too large for the provider's hook response
-- **THEN** Azami retains the reference and existing read guidance without returning a partial body
-- **AND** the matching first invocation and exact notice in conversation history establish that the reference turn started
+- **THEN** Azami returns the existing read guidance through the matching hook without returning a partial body
+- **AND** the correlated guidance in conversation history establishes that the reference turn started
+
+#### Scenario: The original sender uses Antigravity
+
+- **WHEN** Azami records a start-unconfirmed Message notification or a Task non-delivery notification for an Antigravity sender
+- **THEN** the matching first invocation receives the existing notification once through the same hook path
 
 #### Scenario: The receiver switches or loses its shared connection
 

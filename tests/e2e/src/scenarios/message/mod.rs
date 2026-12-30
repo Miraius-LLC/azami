@@ -228,6 +228,7 @@ async fn reopen_after_shared_server_loss(
 pub enum AgyHookCase {
     Recorded,
     Dropped,
+    NotifyAgySender,
     Missing,
 }
 
@@ -245,13 +246,29 @@ pub async fn agy_hook_response(
     let outcome = async {
         start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
         world.stop_shared_agent_server().await?;
-        let mut lead = coordinator.start(&world, "agy-hook-loss-lead").await?;
         let session = uuid::Uuid::new_v4().to_string();
-        let mut receiver = fixture::start_daemon_owner(&world, &session).await?;
+        let sender_session = (case == AgyHookCase::NotifyAgySender)
+            .then(|| uuid::Uuid::new_v4().to_string());
+        let (mut lead, mut receiver) = if let Some(sender_session) = &sender_session {
+            (
+                fixture::start_daemon_owner(&world, sender_session).await?,
+                fixture::PROVIDER.resume(&world, "agy-hook-loss-receiver", None, &session).await?,
+            )
+        } else {
+            (
+                coordinator.start(&world, "agy-hook-loss-lead").await?,
+                fixture::start_daemon_owner(&world, &session).await?,
+            )
+        };
         let team = starts_team(&mut lead, "agy-hook-loss").await?;
         let member = seat_at(&world, &mut lead, &mut receiver, &team, "reviewer").await?;
         let body = "Keep the original Message when its hook response is lost.";
         let message = lead.sends_to(&format!("id={member}"), body).await?;
+        let command = message.strip_prefix("message:").ok_or("missing Message ID")?;
+        let looked_up = lead
+            .invoke(&["message", "write", "--command-id", command, "--team", &team], None)
+            .await?;
+        assert_eq!(looked_up["result"]["message_id"], message);
         receiver
             .await_input(
                 || receiver.has_delivery_notice(NoticeKind::Message, &message),
@@ -323,6 +340,12 @@ pub async fn agy_hook_response(
                 list::started(&mut lead, &team, &[&message]).await?;
             } else {
                 list::unknown(&mut lead, &team, &message, world.deadline.at()).await?;
+                if let Some(sender_session) = &sender_session {
+                    let notice = agy_work_notice(&lead, "Azami Message (delivery ", ").").await?;
+                    fixture::invoke_notice_hook(&world, sender_session, &notice, true).await?;
+                    let replay = fixture::invoke_notice_hook(&world, sender_session, &notice, false).await?;
+                    assert!(replay["response"].is_null());
+                }
                 lead.await_input(|| lead.check_input_count(body), body)
                     .await?;
                 assert!(!has_message_input(&receiver, body)?);
@@ -386,7 +409,7 @@ pub async fn agy_work_response(
     other: &Provider,
     case: AgyWorkCase,
 ) -> Result<()> {
-    use crate::{providers::agy as fixture, scenarios::task::create, team};
+    use crate::{providers::agy as fixture, team};
 
     let mut world = World::start(binary, peer).await?;
     let launcher = std::env::var_os("AZAMI_E2E_MANAGED_LAUNCHER");
@@ -403,14 +426,32 @@ pub async fn agy_work_response(
         let team = starts_team(&mut lead, "agy-work-hook").await?;
         let member = seat_at(&world, &mut lead, &mut reviewer, &team, "reviewer").await?;
         let summary = "Read the original Task through its provider hook.";
-        let task = create::issue(&mut lead, &format!("id={member}"), summary).await?;
+        let recipient = format!("id={member}");
+        let command = "agy-custom-work-id";
+        let args = [
+            "task",
+            "create",
+            recipient.as_str(),
+            "--summary",
+            summary,
+            "--command-id",
+            command,
+        ];
+        if matches!(case, AgyWorkCase::Task) {
+            let mut invalid = args;
+            invalid[6] = "custom\nextra-input";
+            lead.expect_failure(&invalid, "invalid_arguments").await?;
+        }
+        let created = lead.invoke(&args, None).await?;
+        let task = required_string(&created, "/result/task_id")?;
+        assert_eq!(task, format!("task:{command}"));
         team::check_teams(async {
             match case {
                 AgyWorkCase::Task => {
-                    let notice =
-                        agy_work_notice(&reviewer, &format!("Azami Task {task} (delivery "), ").")
-                            .await?;
-                    fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                    let notice = agy_work_notice(&reviewer, "Azami Task (delivery ", ").").await?;
+                    let response = fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                    assert_eq!(response["response"]["injectSteps"][2]["systemMessage"]["systemMessage"],
+                        format!("Azami delivery identity: {}", serde_json::json!({"kind":"Task","id":task})));
                     reviewer
                         .await_input(
                             || crate::providers::has_task_input(&reviewer, &task, summary),
@@ -444,21 +485,15 @@ pub async fn agy_work_response(
                             Some(&body),
                         )
                         .await?;
-                    let suffix = if oversized {
-                        format!("). Read it with `azami task read {task}`.")
-                    } else {
-                        ").".into()
-                    };
-                    let notice = agy_work_notice(
-                        &lead,
-                        &format!("Azami Report for Task {task} (delivery "),
-                        &suffix,
-                    )
-                    .await?;
+                    let notice = agy_work_notice(&lead, "Azami Report (delivery ", ").").await?;
                     let response =
                         fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
                     if oversized {
-                        assert!(response["response"].is_null());
+                        let guidance = response["response"]["injectSteps"][1]["userMessage"]
+                            .as_str().ok_or("missing reference-only Report guidance")?;
+                        let expected = serde_json::json!({"kind":"Report","id":task,"args":["task","read","--",task]});
+                        assert!(guidance.lines().any(|line| line == expected.to_string()));
+                        assert!(!guidance.contains(marker));
                         assert!(!lead.has_input_line(marker)?);
                         let read = lead.invoke(&["task", "read", &task], None).await?;
                         assert!(read["result"]["reports"].as_array().is_some_and(|reports| {
@@ -467,6 +502,8 @@ pub async fn agy_work_response(
                                 .any(|report| report["body"].as_str() == Some(body.as_str()))
                         }));
                     } else {
+                        assert_eq!(response["response"]["injectSteps"][2]["systemMessage"]["systemMessage"],
+                            format!("Azami delivery identity: {}", serde_json::json!({"kind":"Report","id":task})));
                         assert_eq!(
                             response["response"]["injectSteps"]
                                 .as_array()

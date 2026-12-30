@@ -2151,7 +2151,7 @@ impl Member {
                 io::Error::other(format!("the recipient read notice {id} more than once")).into(),
             );
         }
-        if !crate::providers::agy::notice::has_notice(&self.inputs()?, &reads, first)? {
+        if !crate::providers::agy::notice::has_notice(&self.inputs()?, first)? {
             return Err(io::Error::other(format!(
                 "no single matching notice in the conversation for {id}"
             ))

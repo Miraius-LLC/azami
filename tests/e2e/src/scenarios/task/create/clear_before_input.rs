@@ -63,10 +63,14 @@ pub async fn run(world: &mut World, sender: &Provider, provider: &Provider) -> R
         // The substitute publishes the provider reset before the Worker publishes the new seat.
         ready_target(world, &mut recipient).await?;
     }
+    assert!(
+        !crate::providers::reads_notices(&recipient)
+            || !recipient.has_matching_input(crate::providers::agy::notice::is_task_notice)?,
+        "the guarded Task launched a notice"
+    );
     team.check(&mut lead, &mut recipient).await?;
     assert!(
-        !providers::has_task_input(&recipient, &task, summary)?
-            && !recipient.has_delivery_notice(crate::team::NoticeKind::Task, &task)?,
+        !providers::has_task_input(&recipient, &task, summary)?,
         "the guarded Task entered a conversation"
     );
     println!("Old and new conversation: 0 inputs for {delivery}");

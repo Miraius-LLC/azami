@@ -22,7 +22,7 @@ use super::{
 struct PendingNotice {
     receiver: SharedReceiver,
     notice: String,
-    response: Mutex<Option<NoticeResponse>>,
+    response: Mutex<Option<serde_json::Value>>,
     deadline: Instant,
     observed_deadline: Option<Duration>,
     cancelled: watch::Receiver<bool>,
@@ -33,11 +33,6 @@ struct PendingNotice {
     worker: azami_client::ConnectedWorker,
     hook_consumed: AtomicBool,
     releasable_invocation: AtomicU64,
-}
-
-enum NoticeResponse {
-    Inject(serde_json::Value),
-    ReferenceOnly,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Arc<PendingNotice>>>> =
@@ -61,7 +56,7 @@ impl NoticeReservation {
 pub(crate) fn reserve_notice(
     receiver: SharedReceiver,
     notice: String,
-    (body, guidance): (&str, &str),
+    (body, guidance, identity): (&str, &str, Option<&str>),
     reference: &str,
     deadline: Instant,
     cancelled: watch::Receiver<bool>,
@@ -72,19 +67,40 @@ pub(crate) fn reserve_notice(
     let conversation = receiver.conversation.clone()?;
     let history = history_path(&conversation)?;
     let marker = azami_message::DeliveryFrame::append_reference("", reference);
-    let response = serde_json::json!({
-        "injectSteps": [
-            {"systemMessage": {"systemMessage": marker.trim_start()}},
-            {"userMessage": body},
-        ],
-    });
-    let fits = serde_json::to_vec(&response).ok()?.len()
-        <= crate::hook_receipts::ANTIGRAVITY_HOOK_RESPONSE_LIMIT;
-    let notice = if fits {
-        notice
-    } else {
-        format!("{notice} {guidance}")
+    let inject = |body: &str| {
+        serde_json::json!({
+            "injectSteps": [
+                {"systemMessage": {"systemMessage": marker.trim_start()}},
+                {"userMessage": body},
+            ],
+        })
     };
+    let fits = |response: &serde_json::Value| {
+        serde_json::to_vec(response).is_ok_and(|encoded| {
+            encoded.len() <= crate::hook_receipts::ANTIGRAVITY_HOOK_RESPONSE_LIMIT
+        })
+    };
+    let mut response = inject(body);
+    if let Some(identity) = identity {
+        let steps = response["injectSteps"]
+            .as_array_mut()
+            .expect("injection steps");
+        steps.push(serde_json::json!({"systemMessage": {"systemMessage":identity}}));
+        if !fits(&response) {
+            response = inject(body);
+        }
+    }
+    if !fits(&response) {
+        response = inject(&azami_message::DeliveryFrame::append_reference(
+            guidance, reference,
+        ));
+        if !fits(&response) {
+            response = inject(&azami_message::DeliveryFrame::append_reference(
+                "Find the work with `azami task list --json`. For a Report, pass its full Task ID to `azami task read`.",
+                reference,
+            ));
+        }
+    }
     let mut notices = PENDING.lock().expect("pending notice");
     let uid = worker_effective_uid()?;
     let status_directory = super::scope()?;
@@ -154,11 +170,7 @@ pub(crate) fn reserve_notice(
     let pending = Arc::new(PendingNotice {
         receiver,
         notice,
-        response: Mutex::new(Some(if fits {
-            NoticeResponse::Inject(response)
-        } else {
-            NoticeResponse::ReferenceOnly
-        })),
+        response: Mutex::new(Some(response)),
         deadline,
         observed_deadline,
         cancelled,
@@ -171,19 +183,17 @@ pub(crate) fn reserve_notice(
         releasable_invocation: AtomicU64::new(0),
     });
     entry.insert(Arc::clone(&pending));
-    if fits {
-        let expires = Arc::downgrade(&pending);
-        tokio::spawn(async move {
-            tokio::time::sleep_until(deadline.into()).await;
-            if let Some(pending) = expires.upgrade() {
-                pending
-                    .response
-                    .lock()
-                    .expect("pending notice reply")
-                    .take();
-            }
-        });
-    }
+    let expires = Arc::downgrade(&pending);
+    tokio::spawn(async move {
+        tokio::time::sleep_until(deadline.into()).await;
+        if let Some(pending) = expires.upgrade() {
+            pending
+                .response
+                .lock()
+                .expect("pending notice reply")
+                .take();
+        }
+    });
     Some(NoticeReservation(pending))
 }
 
@@ -230,17 +240,12 @@ pub async fn take_response(invocation: NoticeInvocation, pid: u32) -> Option<ser
     {
         return None;
     }
-    let (response, body) = match pending.response.lock().ok()?.take()? {
-        NoticeResponse::Inject(response) => {
-            let body = Arc::<str>::from(response["injectSteps"][1]["userMessage"].as_str()?);
-            (Some(response), Some(body))
-        }
-        NoticeResponse::ReferenceOnly => (None, None),
-    };
+    let response = pending.response.lock().ok()?.take()?;
+    let body = Arc::<str>::from(response["injectSteps"][1]["userMessage"].as_str()?);
     pending.hook_consumed.store(true, Ordering::Release);
     drop(notices);
     tokio::spawn(confirm_history(pending, body, caller.generation.get()));
-    response
+    Some(response)
 }
 
 fn history_path(conversation: &str) -> Option<PathBuf> {
@@ -385,7 +390,7 @@ pub(crate) async fn reconcile_original_notice(
     ExistingNotice::Unconfirmed
 }
 
-async fn confirm_history(pending: Arc<PendingNotice>, body: Option<Arc<str>>, invocation: u64) {
+async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation: u64) {
     let Some(conversation) = pending.receiver.conversation.as_deref() else {
         return;
     };
@@ -407,7 +412,7 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Option<Arc<str>>, in
                     &history.text,
                     &observation.notice,
                     &observation.reference,
-                    body.as_deref(),
+                    Some(&body),
                 )
             })
         })

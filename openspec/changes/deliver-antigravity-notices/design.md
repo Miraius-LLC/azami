@@ -50,10 +50,11 @@ that offer's original delivery rendering once as `injectSteps.userMessage`.
 Use a short, fixed `systemMessage` for correlation. Treat the placement
 of both entries in the matching conversation as Receipt evidence. The
 hook grants no general read authority. A provider transcript may omit
-the middle of a long user input even when the model sees it. If the
-provider response budget prevents returning the whole body, deliver the
-reference and existing read guidance. Confirm the start of that reference
-turn using its matching first invocation and exact history entry.
+the middle of a long user input even when the model sees it. Task and Report
+IDs are supplied by the hook. If the provider response budget prevents
+returning the whole body, return the existing read guidance with the
+Delivery reference through that hook. Confirm the reference turn only
+after the matching conversation history records the correlated guidance.
 Uncertain injection retains start-unconfirmed status. Close and reap
 the sender after definite acceptance or refusal, or at its deadline when the
 result remains unknown. Reconcile possible input without replay.

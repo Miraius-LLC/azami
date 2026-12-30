@@ -590,6 +590,11 @@ impl Sessions {
                             let _ = ui
                                 .write_all(format!("{}\n", json!(excerpt)).as_bytes())
                                 .await;
+                            for body in injected.iter().flatten() {
+                                let _ = ui
+                                    .write_all(format!("{}\n", json!({"injected":body})).as_bytes())
+                                    .await;
+                            }
                             if injected.is_some() {
                                 let _ = ui
                                     .write_all(format!("{}\n", json!({"finished":id})).as_bytes())

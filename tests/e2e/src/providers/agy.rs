@@ -565,6 +565,7 @@ async fn display(ui: tokio::net::UnixListener, socket: &Path, window: &Path) -> 
             line.clear();
             if let Some(body) = event.as_str() {
                 println!("{body}");
+            } else if let Some(body) = event["injected"].as_str() {
                 notice::read(window, body).await?;
             } else if let Some(id) = event["finished"].as_str() {
                 let status =
