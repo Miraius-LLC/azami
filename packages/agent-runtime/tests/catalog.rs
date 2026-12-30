@@ -65,6 +65,17 @@ fn resolves_bundled_runtimes_by_exact_id() {
 }
 
 #[test]
+fn antigravity_is_known_without_a_qualified_delivery_route() {
+    let catalog = AgentCatalog::bundled().unwrap();
+    let agy = catalog
+        .resolve("agy")
+        .expect("bundled Antigravity definition");
+    assert_eq!(agy.display_name, "Antigravity CLI");
+    assert!(agy.invocation_env.is_none());
+    assert!(agy.native_routes.is_empty());
+}
+
+#[test]
 fn rejects_duplicate_runtime_ids() {
     let duplicate = CODEX.replace("id = \"codex\"", "id = \"claude-code\"");
 

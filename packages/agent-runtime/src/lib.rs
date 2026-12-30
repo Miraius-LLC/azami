@@ -6,6 +6,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 use toml::Spanned;
 
+pub mod agy;
 mod catalog;
 
 pub use catalog::{AgentCatalog, AgentCatalogError};
@@ -133,10 +134,11 @@ impl AgentDefinition {
 }
 
 /// Load the definitions embedded in the crate.
-pub fn bundled_definitions() -> Result<[AgentDefinition; 2], AgentDefinitionError> {
+pub fn bundled_definitions() -> Result<[AgentDefinition; 3], AgentDefinitionError> {
     Ok([
         AgentDefinition::parse(include_str!("../definitions/claude-code.toml"))?,
         AgentDefinition::parse(include_str!("../definitions/codex.toml"))?,
+        AgentDefinition::parse(include_str!("../definitions/agy.toml"))?,
     ])
 }
 

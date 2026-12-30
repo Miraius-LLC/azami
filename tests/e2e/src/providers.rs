@@ -437,6 +437,8 @@ macro_rules! register {
     };
 }
 
+mod agy;
+
 register! {
     claude,
     codex,
@@ -493,7 +495,11 @@ pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<()> {
 }
 
 pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
-    match PROVIDERS.iter().find_map(|provider| (provider.peer)(args)) {
+    match PROVIDERS
+        .iter()
+        .find_map(|provider| (provider.peer)(args))
+        .or_else(|| agy::peer(args))
+    {
         Some(run) => run.await,
         None => Err(io::ErrorKind::InvalidData.into()),
     }
