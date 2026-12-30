@@ -60,6 +60,7 @@
 - An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
 - After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
 - `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
+- Windows owned Codex pages through Task lists with very long summaries instead of losing the whole reply.
 - Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
 - A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.

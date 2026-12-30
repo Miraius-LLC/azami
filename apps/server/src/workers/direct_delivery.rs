@@ -1733,7 +1733,7 @@ fn delivery_window_kind(window: &DirectWindow) -> DirectWindowKind {
     }
 }
 
-fn index_windows(
+pub(super) fn index_windows(
     windows: &HashMap<String, DirectWindow>,
 ) -> HashMap<&str, Option<(&String, &DirectWindow)>> {
     let mut indexed = HashMap::new();

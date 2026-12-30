@@ -22,7 +22,9 @@ use azami_storage::{
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 
-use super::{formation_entry::PreparedEntry, registry::DirectWindow, *};
+use super::{
+    direct_delivery::index_windows, formation_entry::PreparedEntry, registry::DirectWindow, *,
+};
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
@@ -352,11 +354,9 @@ impl WorkerTransport {
             .entry(node)
             .or_insert_with_key(|node| self.connections.direct_windows(node))
             .as_ref()?;
-        let mut panes = observed
-            .values()
-            .filter(|pane| pane.window_id.as_deref() == Some(window));
-        let first = panes.next()?;
-        (first.session.is_none() || panes.next().is_some())
+        let target = *index_windows(observed).get(window)?;
+        target
+            .is_none_or(|(_, pane)| pane.session.is_none())
             .then(|| "observation_unavailable".into())
     }
 
