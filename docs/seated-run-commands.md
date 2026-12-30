@@ -149,7 +149,9 @@ also verify that the old terminal ended while the Worker was stopped.
 
 The resumed conversation keeps its Member, open Tasks, and pending work
 that Azami knows was not submitted. An earlier delivery with an unknown
-outcome still needs evidence from its original attempt.
+outcome still needs evidence from its original attempt. A temporary gap in
+verifying a managed Codex conversation can leave the window visible while
+delivery waits for a fresh check.
 
 ## Restore delivery after a machine restarts
 

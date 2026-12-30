@@ -41,6 +41,9 @@ with the same arguments, environment and working directory. A replacement at
 that path is used. If the executable cannot start during the check before
 draining, the running Server keeps serving. The response acknowledges the request.
 Check the process or logs for shutdown and use `azami server show` for readiness.
+If startup reports that another Server is already running, use
+`azami server show` with the same deployment configuration before starting
+another process with that local enrollment directory.
 
 Under a service manager, its restart policy still applies when the Server
 exits. Use the service manager to leave the service stopped or change its

@@ -18,12 +18,16 @@
 ### Teams and windows
 
 - `team show` accepts an eight-digit Team reference in any letter case before you take a seat.
-- Team closure notices still reach the original conversation if its pane number changes.
+- Team closure notices still reach the original conversation after a verified seat recovery or a pane number change.
 - The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
 - Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
 - Recover a Member at a new window address without moving its seat away from a live conversation.
 - Skip already seated windows when choosing the only available window for a Member addition.
 - Show retained Member observations as stale while the window cannot be checked.
+  Managed Codex windows can remain visible while awaiting a fresh conversation check.
+  The Picker distinguishes an unchecked conversation from a changed one.
+- If a Windows owned Codex seat cannot be verified temporarily, commands
+  that need that check report the gap and tell you to retry.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
@@ -78,7 +82,7 @@
 - Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
 - Codex history checks no longer delay new input to the same window.
 - A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
-- Repeated Worker reconnects no longer postpone an unconfirmed Message or Report notice.
+- On macOS and Linux, a Worker reconnect does not restart the socket delivery recheck deadline when the Server's reply to a confirmed handoff is lost.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - Retry a start-unconfirmed notice when the Worker disconnects before the notice can be sent.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
@@ -108,6 +112,8 @@
 - Machines with dozens of Codex windows finish their first window check in about one second, even when the windows do not respond.
 - Health probes keep answering while the Server prepares its Ledger after migrations. Readiness still waits for startup to finish.
 - Report a failed Worker restart when plugin removal or saving its settings also fails.
+- Keep the saved Herdr integration when a Worker restart cannot verify the plugin registration.
+- If a second Server tries to use the same local enrollment directory, startup points you to `azami server show`.
 - Choose and confirm setup steps in a Windows terminal. Cancelling or closing input leaves settings unchanged.
 - Closing input at the Worker name prompt cancels setup before saving or installing anything.
 - Linux setup can install agent integrations without a systemd user manager when no managed Worker is configured.
