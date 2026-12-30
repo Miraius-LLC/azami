@@ -31,6 +31,7 @@ checks SHALL apply.
 
 - **WHEN** the dedicated listener is unavailable, belongs to another process or thread, or has more than one selectable conversation
 - **THEN** the Worker reports non-submission and submits no input through a different listener
+- **AND** the dedicated window does not qualify for terminal first input without a verified conversation
 - **AND** if observation of a known dedicated launch times out, the previous thread report does not complete the waiting seat
 - **AND** if input may already have been sent, it retains the uncertain outcome and reconciles that attempt without another input
 

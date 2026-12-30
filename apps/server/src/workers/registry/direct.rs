@@ -93,10 +93,17 @@ pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) target_kind: azami_protocol::azami::v1::ObservedTargetKind,
     pub(in crate::workers) window_id: Option<String>,
     pub(in crate::workers) session: Option<String>,
-    pub(in crate::workers) has_session: bool,
+    pub(in crate::workers) permits_first_input: bool,
     pub(in crate::workers) native_claude: bool,
     pub(in crate::workers) owned_message_revision: Option<String>,
     foreground_launch: Option<String>,
+}
+
+fn permits_first_input(target: &crate::observations::PaneObservation) -> bool {
+    target.window_seatable
+        && target.target_kind == azami_protocol::azami::v1::ObservedTargetKind::Adapter
+        && target.session.is_none()
+        && target.owned_launch.is_none()
 }
 
 impl Connection {
@@ -231,7 +238,7 @@ impl WorkerConnections {
             target_kind: observation.target_kind,
             window_id: observation.window_id.clone(),
             session: session_id,
-            has_session: observation.session.is_some() || observation.owned_launch.is_some(),
+            permits_first_input: permits_first_input(observation),
             owned_message_revision,
             native_claude: session
                 .is_some_and(|session| session.agent_runtime_id.as_deref() == Some("claude-code")),
@@ -499,9 +506,7 @@ impl WorkerConnections {
                 let target = &pane.observation;
                 offer.window_id.is_some()
                     && target.window_id == offer.window_id
-                    && target.target_kind == azami_protocol::azami::v1::ObservedTargetKind::Adapter
-                    && target.session.is_none()
-                    && target.owned_launch.is_none()
+                    && permits_first_input(target)
                     && !node.projection.panes().any(|pane| {
                         let other = &pane.observation;
                         other.pane_id != offer.pane_id && other.window_id == offer.window_id

@@ -1391,9 +1391,7 @@ impl DirectDispatcher {
         if self.connections.supports_first_input(node, generation) {
             for (&window, candidate) in &windows_by_id {
                 if let Some((target, observation)) = *candidate
-                    && !observation.has_session
-                    && observation.target_kind
-                        == azami_protocol::azami::v1::ObservedTargetKind::Adapter
+                    && observation.permits_first_input
                     && pane.is_none_or(|pane| pane == target)
                     && let Err(error) = self
                         .offer_first_input(
