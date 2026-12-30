@@ -65,6 +65,7 @@
 
 ### Setup and operations
 
+- Report a failed Worker restart when plugin removal or saving its settings also fails.
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` now checks the Ledger URL, PostgreSQL CA file,
   and enrollment socket path without opening the Ledger.
