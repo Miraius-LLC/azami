@@ -60,3 +60,15 @@ the existing recovery and input admission rules.
 - **AND** the ordering wait does not cause the Server to reread that position on each timer tick
 - **AND** ready work in other windows can proceed
 - **AND** the Task still requires the existing recovery and input admission checks
+
+#### Scenario: A restored Task waits for a known cancellation notice
+
+- **WHEN** the recovery scan identifies an eligible earlier cancellation notice for the Task's window
+- **THEN** the Server can reserve that notice directly using the same generation, destination, and ordering checks
+- **AND** the Server waits for publication before offering the Task
+
+#### Scenario: A read-only recovery reply is lost
+
+- **WHEN** a recovery check expires without a Worker response
+- **THEN** the Server retains the Task's observation recovery position or the capacity evidence still owned by that check
+- **AND** the expired check cannot authorize input

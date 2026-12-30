@@ -3375,6 +3375,9 @@ impl Subscription {
                         && let Ok(connection) = current(&mut self.owner.nodes(), &self.node_id, &self.generation)
                     {
                         let queued = connection.queued_task_windows.remove(&DeliveryId(offer.delivery_id.clone()));
+                        if let Some(binding) = &queued {
+                            connection.resume_observation_order(Some(binding));
+                        }
                         if self.receiver.capacity() == 1 || (queued.is_some() && connection.ordered_capacity_waiting) {
                             connection.observations_changed.send_replace(());
                         }
