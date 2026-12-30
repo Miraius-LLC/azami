@@ -1,8 +1,7 @@
 # Upgrade to v0.0.3
 
 Public v0.0.3 starts with a fresh Ledger and matching server, Worker, and CLI
-builds. Keep an earlier Ledger with its matching deployment. Mainline
-integration and replacing a running deployment require separate approval. Use the
+builds. Keep an earlier Ledger with its matching deployment. Use the
 [development replacement procedure](#replace-a-development-build) for a
 build with a separate decision about reusing its Ledger.
 [Cutover policy](../adr/0013-fresh-ledger-release-cutover.md)
@@ -25,6 +24,9 @@ candidate='[absolute path to staged azami]'
 "$candidate" task write --help
 ```
 
+In PowerShell, set `$candidate` to the staged executable path and use
+`& $candidate` with the same arguments.
+
 For an unpublished container, follow
 [build and run from source](server.md#build-and-run-from-source) to stage
 and verify the image on the server host.
@@ -39,7 +41,7 @@ fresh Ledger has independent command and delivery history.
 
 | Old build | Inspection commands |
 | --- | --- |
-| v0.0.2 | `azami status --run RUN_ID` and `azami assign reports TASK_ID --run RUN_ID --as-member MEMBER_ID` |
+| v0.0.2 | `azami status --run RUN_ID` and `azami assign reports ASSIGNMENT_ID --run RUN_ID --as-member MEMBER_ID` |
 | Earlier v0.0.3-dev | Use the old binary's help to locate Team status and Task reports. |
 
 ## 3. Stop clients, then back up the server
@@ -51,11 +53,14 @@ For foreground processes, use Ctrl+C and wait for exit. For managed
 services, use the existing manager and suspend automatic restart for the
 replacement. Keep old deployment settings and backups private.
 
-If the old Worker is installed as a login service, record its
-executable, configuration, working directory and Herdr socket. Use the
-old executable to run `azami node delete` and `azami node show`.
-Require `installed: false`, `loaded: false`, and `pid: null` in JSON
-before continuing. Resolve uninstall errors with that same executable.
+If the old Worker starts at login, record its executable, configuration,
+working directory and Herdr socket. Stop and disable its login job using
+the manager that starts it. With v0.0.2, confirm exit through that manager.
+If the old development build provides `azami node show --json`, check
+that `pid` is null. Keep the old registration available for rollback.
+If the new build would replace the old login job, use a separate OS account
+for the new Worker to keep both login jobs and profiles available.
+
 ### Back up the Ledger for every cutover or replacement
 
 Create a backup and verify it by restoring to a separate disposable
@@ -249,7 +254,8 @@ azami server show --config server-v0.0.3.toml
 For containers, use the staged image and fresh database configuration to
 [start the replacement container](server.md#replace-a-container-or-switch-to-a-published-image).
 Check that the running build reported in the startup log matches the staged
-artifact.
+artifact. Run readiness checks and enrollment approval inside the Server
+container for a container deployment.
 
 [Set the effective client origin](#verify-client-destinations) to the new
 deployment in every Worker and CLI context. Preserve the old credentials,
@@ -258,12 +264,13 @@ Worker configuration, and launch environment for rollback.
 1. Once the new Server is Ready, verify its HTTPS origin. For a private CA,
    [add it to the operating system trust store](../getting-started.md#register-with-a-live-approval-code)
    for the accounts that run Azami.
-2. Run `azami node add SERVER` in each Worker account. On the Server, use
-   `azami server node add --config server-v0.0.3.toml` to approve each
+2. Run `azami node add SERVER` in each Worker account. On the Server host
+   or inside its container, use `azami server node add --config server-v0.0.3.toml`
+   to approve each
    request through the [registration procedure](../getting-started.md#register-with-a-live-approval-code).
 3. Run `azami setup` to install the local agent integrations. Registration
    sets up login startup. For a foreground Worker, use `azami worker stop`
-   before `azami worker start`. Carry forward the required deployment file,
+   before running `azami worker start`. Carry forward the required deployment file,
    working directory, and terminal adapter socket. Keep old Workers stopped
    and preserve their credentials until the rollback window closes.
 4. Check `azami node show` on each Node and run `azami --json pane list`
