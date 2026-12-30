@@ -10,37 +10,50 @@ use std::collections::VecDeque;
 
 #[tokio::test]
 async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
-    capacity_burst(8, false, false, false, None).await;
+    capacity_burst(8, false, false, false, false, None).await;
 }
 
 #[tokio::test]
 async fn subscription_capacity_drains_waiting_tasks_without_a_scheduled_retry() {
-    capacity_burst(12, true, false, false, None).await;
+    capacity_burst(12, true, false, false, false, None).await;
 }
 
 #[tokio::test]
 async fn worker_capacity_drains_waiting_tasks_after_a_handoff() {
-    capacity_burst(12, true, true, false, None).await;
+    capacity_burst(12, true, true, false, false, None).await;
+}
+
+#[tokio::test]
+async fn worker_capacity_release_rechecks_a_task_that_was_still_at_capacity() {
+    capacity_burst(12, true, false, false, true, None).await;
+    capacity_burst(12, true, true, false, true, None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_capacity_release_rechecks_a_task_that_was_still_at_capacity() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    capacity_burst(12, true, true, false, true, Some(database.url())).await;
 }
 
 #[tokio::test]
 async fn shared_subscription_does_not_let_new_tasks_overtake_capacity_waiters() {
-    capacity_burst(10, true, false, true, None).await;
+    capacity_burst(10, true, false, true, false, None).await;
 }
 
 #[tokio::test]
 async fn mixed_capacity_waits_keep_the_earlier_tasks_place_across_teams() {
-    capacity_burst(10, true, true, true, None).await;
+    capacity_burst(10, true, true, true, false, None).await;
 }
 
 pub(super) async fn verify_postgres_capacity_order(url: &str) {
-    capacity_burst(10, true, true, true, Some(url)).await;
+    capacity_burst(10, true, true, true, false, Some(url)).await;
 }
 
 #[tokio::test]
 #[ignore = "manual matched burst measurement"]
 async fn twelve_task_capacity_burst_trial() {
-    capacity_burst(12, false, false, false, None).await;
+    capacity_burst(12, false, false, false, false, None).await;
 }
 
 async fn capacity_burst(
@@ -48,6 +61,7 @@ async fn capacity_burst(
     no_scheduled_retry: bool,
     worker_overflow: bool,
     same_window: bool,
+    reject_first_check: bool,
     postgres: Option<&str>,
 ) {
     let sqlite_fixture = match postgres {
@@ -339,8 +353,14 @@ async fn capacity_burst(
     let mut delivered = std::collections::HashSet::new();
     let mut scheduled = 0;
     let mut shared_window = Vec::new();
+    let mut report_capacity = reject_first_check;
+    let mut last_handoff = DeliveryId(String::new());
+    if reject_first_check {
+        *connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+    }
+    let wait = Duration::from_secs(if reject_first_check { 3 } else { 15 });
     for index in 0..count {
-        let offer = tokio::time::timeout(Duration::from_secs(15), async {
+        let offer = tokio::time::timeout(wait, async {
             if !mixed && index < initial.len() {
                 let offer = if worker_overflow {
                     worker_queue.pop_front().unwrap()
@@ -366,20 +386,31 @@ async fn capacity_burst(
                 if offer.action.as_known() != Some(DeliveryAction::CheckRecovery) {
                     return offer;
                 }
+                let at_capacity = std::mem::take(&mut report_capacity);
                 connections
                     .complete_recovery_check(
                         &storage,
                         node,
                         (generation, &offer.recovery_check_id, &offer.delivery_id),
-                        DeliveryRecoveryOutcome::Ready,
+                        if at_capacity {
+                            DeliveryRecoveryOutcome::AtCapacity
+                        } else {
+                            DeliveryRecoveryOutcome::Ready
+                        },
                         (origin, &credential),
                     )
                     .await
                     .unwrap();
+                if at_capacity {
+                    // Report capacity released by a previously handed-off Task.
+                    // Keep the recovery clock fixed to distinguish an event wake
+                    // from a later attempt driven by the scheduled deadline.
+                    connections.delivery_capacity_progress(node, generation, &last_handoff, false);
+                }
             }
         })
         .await
-        .unwrap();
+        .expect("waiting Tasks must resume when capacity is released");
         if same_window && !mixed && index == 0 {
             let response = create(&run, "member-1", roles[count].clone()).await;
             assert_eq!(
@@ -392,7 +423,7 @@ async fn capacity_burst(
         if mixed && offer.pane_id == "pane-member-1" {
             shared_window.push(offer.assignment_id.clone());
         }
-        if no_scheduled_retry && !mixed {
+        if no_scheduled_retry && !mixed && !reject_first_check {
             assert_eq!(offer.assignment_id, format!("task:member-{}", index + 1));
         }
         assert!(
@@ -417,6 +448,7 @@ async fn capacity_burst(
         if worker_overflow || same_window {
             connections.delivery_capacity_progress(node, generation, &delivery, false);
         }
+        last_handoff = delivery;
     }
     assert_eq!(
         delivered,
