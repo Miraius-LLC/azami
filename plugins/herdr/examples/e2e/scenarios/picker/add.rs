@@ -75,12 +75,13 @@ pub(super) async fn ordinary_agy(
         } else {
             Some(agy::start_ordinary(&world, "agy-neighbor", None).await?)
         };
+        let row = agy::published_window(&world, &mut lead.member, |row| {
+            row["label"] == "picker-c" && (embedded || row["eligible"] == true)
+        })
+        .await?;
         let picker = open_picker(&world, &host, &source).await?;
         visible(&host, &picker, "--match", TEAM).await?;
         if embedded {
-            let row =
-                agy::published_window(&world, &mut lead.member, |row| row["label"] == "picker-c")
-                    .await?;
             assert_ne!(row["seating"]["status"], "ready", "{row}");
             select_candidate(&host, &picker, "picker-c").await?;
             host.invoke(&["pane", "send-keys", &picker, "space"])
@@ -89,10 +90,6 @@ pub(super) async fn ordinary_agy(
             agy::assert_embedded_guidance(&screen(&host, &picker).await?)?;
             return agy::assert_only_coordinator(&mut lead.member, &team).await;
         }
-        let row = agy::published_window(&world, &mut lead.member, |row| {
-            row["label"] == "picker-c" && row["eligible"] == true
-        })
-        .await?;
         let target = row["target_id"]
             .as_str()
             .ok_or("missing verified agy target ID")?;
