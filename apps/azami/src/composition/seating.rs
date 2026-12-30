@@ -696,6 +696,12 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                     binding_revision: entry.binding_revision,
                     freshness,
                     has_seating_issue: entry.seating_issue.is_set(),
+                    shared_server_disconnected: entry.seating_issue.as_option().is_some_and(
+                        |issue| {
+                            issue.reason.as_known()
+                                == Some(azami_client::SeatingIssueReason::SharedServerDisconnected)
+                        },
+                    ),
                 }
                 .into_row(view.enrolled_current_panes),
             )

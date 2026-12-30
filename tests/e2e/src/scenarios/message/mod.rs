@@ -122,9 +122,94 @@ pub async fn run(action: &str, world: &mut World) -> Result<()> {
         "message/write" if controlled => write::run(world).await,
         "message/list" if controlled => list::run(world).await,
         "message/read" => read::run(world).await,
-        "message/write" | "message/list" => basic(action, world).await,
+        "message/write" => {
+            let team = providers::available(world.agents())?;
+            if let [sender, recipient] = team.as_slice()
+                && recipient.reads_notices()
+            {
+                reopen_after_shared_server_loss(world, sender, recipient).await?;
+            }
+            basic(action, world).await
+        }
+        "message/list" => basic(action, world).await,
         _ => Err(io::Error::other(format!("Unknown Message scene: {action}")).into()),
     }
+}
+
+async fn reopen_after_shared_server_loss(
+    world: &mut World,
+    sender: &Provider,
+    recipient: &Provider,
+) -> Result<()> {
+    use crate::{providers::agy::STARTUP_ATTEMPTS, team::NoticeKind, trace::Signal};
+
+    let mut lead = sender.start(world, "shared-server-lead").await?;
+    let mut reviewer = recipient.start(world, "shared-server-reviewer").await?;
+    let session = reviewer
+        .session_id()
+        .ok_or_else(|| io::Error::other("No conversation to resume"))?
+        .to_owned();
+    let pane = ready_seating_target(world, &mut reviewer).await?;
+    let team = starts_team(&mut lead, "shared-server-reopen").await?;
+    let original = seat_at(world, &mut lead, &mut reviewer, &team, "reviewer").await?;
+    world.stop_shared_agent_server().await?;
+    let visible = Signal::begin("disconnected agent remains visible and requires reopening");
+    lead.await_team_targets(&team, |targets| {
+        targets.iter().any(|row| {
+            row["target_id"] == pane
+                && row["seating"]["status"] == "shared_server_disconnected"
+                && row["eligible"] == false
+                && row["seating"]["guidance"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Reopen"))
+        })
+    })
+    .await
+    .inspect_err(|_| visible.missing())?;
+    visible.seen("pane list reports the disconnected shared server");
+
+    let body = "Keep this Message waiting across loss of the shared agent server.";
+    let message = lead.sends_to(&format!("id={original}"), body).await?;
+    let row = list::sent_message(&mut lead, &team, &message).await?;
+    assert_eq!(row["delivery_stage"], "waiting");
+    assert!(!has_message_input(&reviewer, body)?);
+    let attempts = world.root().join(STARTUP_ATTEMPTS);
+    let startup_count = || -> Result<usize> {
+        let recorded = match std::fs::read_to_string(&attempts) {
+            Ok(recorded) => recorded,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let mut count = 0;
+        for line in recorded.lines() {
+            let notice: String = serde_json::from_str(line)?;
+            if providers::agy::notice::names_item(&notice, NoticeKind::Message, &message) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    };
+    assert_eq!(startup_count()?, 0);
+    Signal::begin("Message waiting while the shared server is down")
+        .seen("recorded with zero notice sender launches");
+
+    let terminal = reviewer.end_agent().await?;
+    world.start_shared_agent_server().await?;
+    let mut reopened = recipient
+        .resume(world, "shared-server-reopened", Some(terminal), &session)
+        .await?;
+    let published = ready_seating_target(world, &mut reopened).await?;
+    assert_eq!(published, pane);
+    assert_eq!(
+        crate::world::departure::own_pane(&mut reopened, &team, &original).await?,
+        pane
+    );
+    Signal::begin("shared receiver reopened").seen("same pane and Member seat");
+    await_message_input(&reopened, body).await?;
+    crate::world::departure::confirm_delivery(&mut lead, &team, &original, &message).await?;
+    assert_eq!(startup_count()?, 1);
+    Signal::begin("original waiting Message read").seen("one notice sender launch and one read");
+    Ok(())
 }
 
 async fn basic(action: &str, world: &mut World) -> Result<()> {

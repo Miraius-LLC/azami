@@ -64,3 +64,11 @@ submission, crash and reconciliation.
 - **WHEN** fresh verification cannot match the receiving window, shared connection and conversation before submission
 - **THEN** Azami leaves the work recorded and starts no sender
 - **AND** after possible submission it reconciles the original attempt without sending the notice again or redirecting it
+
+#### Scenario: The user reopens after loss of the shared server
+
+- **WHEN** a seated Antigravity window stays open after losing its shared server
+- **THEN** the pane list and Picker explain the lost connection and tell the user to reopen the same conversation with `agy`
+- **AND** Azami keeps the Message waiting without launching a sender or starting a shared server
+- **WHEN** the user reopens the conversation and Azami verifies its current attachment and original placement
+- **THEN** a waiting Message that was never submitted is delivered to that conversation once

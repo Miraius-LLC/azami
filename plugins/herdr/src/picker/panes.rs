@@ -75,6 +75,7 @@ pub struct ObservedPane {
     pub binding_revision: Option<String>,
     pub freshness: ObservationFreshness,
     pub has_seating_issue: bool,
+    pub shared_server_disconnected: bool,
 }
 
 impl ObservedPane {
@@ -121,7 +122,10 @@ impl ObservedPane {
                 .and_then(PickerAgent::from_runtime_id),
             ..Pane::default()
         };
-        if seated {
+        if current && self.shared_server_disconnected {
+            row.binding = None;
+            row.state = PaneState::SharedServerDisconnected;
+        } else if seated {
             row.state = PaneState::Seated;
         } else {
             row.classify_observation(self.freshness == ObservationFreshness::Stale);
@@ -323,11 +327,14 @@ pub fn place_windows(
                     .as_ref()
                     .is_some_and(|(id, _)| id == &pane.id)
                     || (pane.id == window.id
-                        && pane
+                        && (pane
                             .binding
                             .as_ref()
                             .and_then(Binding::pending_window)
-                            .is_some()))
+                            .is_some()
+                            || (pane.state == PaneState::SharedServerDisconnected
+                                && pane.window_id.is_some()
+                                && pane.window_id == window.window_id))))
         });
         let is_source = window
             .adopted
@@ -356,7 +363,11 @@ pub fn place_windows(
             pane.binding = None;
             pane.state = PaneState::Unavailable;
         }
-        if no_agent && pane.binding.is_none() && pane.agent.is_none() {
+        if no_agent
+            && pane.binding.is_none()
+            && pane.agent.is_none()
+            && pane.state != PaneState::SharedServerDisconnected
+        {
             pane.state = PaneState::NoAgent;
         }
         if pane.binding.as_ref().is_some_and(|binding| {
@@ -602,6 +613,27 @@ mod initial_window_tests {
 #[cfg(test)]
 mod observation_projection_tests {
     use super::*;
+
+    #[test]
+    fn disconnected_shared_window_has_reopen_guidance_and_no_vacancy() {
+        let pane = ObservedPane {
+            node: "node".into(),
+            pane: "pane".into(),
+            window: Some("window".into()),
+            binding_revision: Some("revision".into()),
+            freshness: ObservationFreshness::Current,
+            has_seating_issue: true,
+            shared_server_disconnected: true,
+            ..ObservedPane::default()
+        }
+        .into_row(true);
+        assert!(matches!(pane.state, PaneState::SharedServerDisconnected));
+        assert_eq!(
+            pane.state.selection_help(),
+            Some("cli-pane-shared-server-disconnected")
+        );
+        assert!(pane.vacancy().is_none());
+    }
 
     #[test]
     fn only_current_observations_can_keep_a_revision_for_selection() {

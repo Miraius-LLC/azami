@@ -1,8 +1,8 @@
 //! Presentation derived from existing picker evidence; never seating authority.
 
-use azami_client::ObservationFreshness;
 #[cfg(test)]
 use azami_client::PickerPaneObservation;
+use azami_client::{ObservationFreshness, SeatingIssue, SeatingIssueReason};
 use azami_i18n::Language;
 use serde::Serialize;
 
@@ -24,6 +24,7 @@ pub(crate) fn pane_list_command(json: bool, help: bool) -> String {
 pub(crate) enum SeatingStatus {
     Ready,
     IdentityPending,
+    SharedServerDisconnected,
     Stale,
     Unknown,
 }
@@ -41,6 +42,13 @@ impl SeatingStatus {
             return Self::Unknown;
         };
         let session = pane.session.as_option();
+        if row
+            .seating_issue
+            .as_option()
+            .is_some_and(shared_server_disconnected)
+        {
+            return Self::SharedServerDisconnected;
+        }
         if session.is_none()
             && row.binding_revision.is_none()
             && row.seating_issue.as_option().is_some_and(identity_pending)
@@ -63,6 +71,7 @@ impl SeatingStatus {
         match self {
             Self::Ready => "ready",
             Self::IdentityPending => "identity_pending",
+            Self::SharedServerDisconnected => "shared_server_disconnected",
             Self::Stale => "stale",
             Self::Unknown => "unknown",
         }
@@ -72,10 +81,15 @@ impl SeatingStatus {
         match self {
             Self::Ready => None,
             Self::IdentityPending => Some("cli-error-seat-identity-pending"),
+            Self::SharedServerDisconnected => Some("cli-pane-shared-server-disconnected"),
             Self::Stale => Some("cli-pane-seating-stale"),
             Self::Unknown => Some("cli-pane-seating-unknown"),
         }
     }
+}
+
+fn shared_server_disconnected(issue: &SeatingIssue) -> bool {
+    issue.reason.as_known() == Some(SeatingIssueReason::SharedServerDisconnected)
 }
 
 #[derive(Serialize)]
@@ -96,6 +110,12 @@ impl Seating {
             SeatingStatus::Stale
         } else if row.freshness != ObservationFreshness::Current {
             SeatingStatus::Unknown
+        } else if row
+            .seating_issue
+            .as_option()
+            .is_some_and(shared_server_disconnected)
+        {
+            SeatingStatus::SharedServerDisconnected
         } else if row.eligible {
             SeatingStatus::Ready
         } else if row.seating_issue.as_option().is_some_and(identity_pending) {
@@ -116,10 +136,10 @@ impl Seating {
         Self {
             status,
             guidance,
-            next_commands: if status == SeatingStatus::Ready {
-                vec![]
-            } else {
-                vec![pane_list_command(false, false)]
+            next_commands: match status {
+                SeatingStatus::Ready => Vec::new(),
+                SeatingStatus::SharedServerDisconnected => vec!["agy".into()],
+                _ => vec![pane_list_command(false, false)],
             },
         }
     }
@@ -161,6 +181,28 @@ mod tests {
         }
         .into();
         row
+    }
+
+    #[test]
+    fn disconnected_shared_receiver_gets_reopen_guidance() {
+        let mut pane = azami_client::MemberPane {
+            freshness: ObservationFreshness::Current.into(),
+            seating_issue: SeatingIssue {
+                reason: SeatingIssueReason::SharedServerDisconnected.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let current = Seating::from_member(&pane, Language::English);
+        assert_eq!(current.status, SeatingStatus::SharedServerDisconnected);
+        assert_eq!(current.next_commands, ["agy"]);
+        assert!(current.guidance.unwrap().contains("Reopen"));
+        pane.freshness = ObservationFreshness::Stale.into();
+        assert_eq!(
+            Seating::from_member(&pane, Language::English).status,
+            SeatingStatus::Stale
+        );
     }
 
     #[test]

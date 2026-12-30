@@ -217,7 +217,7 @@ pub struct World {
     pub deadline: SceneDeadline,
     origin: String,
     agents: AgentMode,
-    _fixture_server: Option<crate::providers::agy::Server>,
+    fixture_server: Option<crate::providers::agy::Server>,
     pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
     root: std::sync::Arc<tempfile::TempDir>,
@@ -336,7 +336,7 @@ impl World {
             deadline,
             origin,
             agents,
-            _fixture_server: fixture_server,
+            fixture_server,
             member_launcher: None,
             postgres,
             root: root.into(),
@@ -372,7 +372,7 @@ impl World {
             deadline: self.deadline.clone(),
             origin: self.origin.clone(),
             agents: self.agents,
-            _fixture_server: fixture_server,
+            fixture_server,
             member_launcher: None,
             postgres: None,
             root: root.into(),
@@ -733,6 +733,20 @@ impl World {
         stop_process(worker, self.deadline.at(), "Worker").await?;
         self.seat_history.restarted();
         self.worker.take();
+        Ok(())
+    }
+
+    pub(crate) async fn stop_shared_agent_server(&mut self) -> Result<()> {
+        let server = self
+            .fixture_server
+            .take()
+            .ok_or_else(|| io::Error::other("No shared agent fixture server"))?;
+        server.stop(self.root()).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn start_shared_agent_server(&mut self) -> Result<()> {
+        self.fixture_server = Some(crate::providers::agy::Server::start(self.root()).await?);
         Ok(())
     }
 

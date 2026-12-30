@@ -71,6 +71,7 @@ mod shared;
 pub(crate) use shared::Server;
 
 pub(crate) const SERVER_ENV: &str = "AZAMI_E2E_AGY_SERVER";
+pub(crate) const STARTUP_ATTEMPTS: &str = "agy-startup-attempts.jsonl";
 
 pub(crate) fn endpoint(root: &std::path::Path) -> Option<std::path::PathBuf> {
     let path = root.join(shared::SOCKET);
@@ -160,6 +161,12 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
     match arguments.as_slice() {
         ["server", "run"] => shared::run(&socket).await,
         ["--server", "--resume", session, "-i", body] => {
+            let root = socket.parent().ok_or_else(crate::peer::invalid)?;
+            let mut attempts = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(root.join(STARTUP_ATTEMPTS))?;
+            emit(&mut attempts, json!(body))?;
             let status = shared::request(
                 &socket,
                 json!({"action":"input","conversation":session,"body":body}),
@@ -292,7 +299,20 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
         control.await
     };
     let close = shared::request(socket, json!({"action":"close","window":window})).await;
-    result.and(close.map(drop))
+    result?;
+    match close {
+        Ok(_) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            // A disconnected receiver can still close its terminal.
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn publish_status(conversation: &str) -> io::Result<()> {

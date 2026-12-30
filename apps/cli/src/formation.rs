@@ -3177,11 +3177,8 @@ pub fn write_member_panes(
         .iter()
         .filter(|pane| node.is_none_or(|node| pane.node_id == node))
         .map(|pane| {
-            let mut seating =
+            let seating =
                 Seating::from_member(pane, if json { Language::English } else { language });
-            if !seating.next_commands.is_empty() {
-                seating.next_commands = vec!["azami pane list".to_owned()];
-            }
             Pane {
                 node_id: &pane.node_id,
                 pane_id: &pane.pane_id,

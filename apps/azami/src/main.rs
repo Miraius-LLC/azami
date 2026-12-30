@@ -2241,7 +2241,7 @@ fn relabel_target_inventory(
         pane["freshness"] == "current"
             && matches!(
                 pane["seating"]["status"].as_str(),
-                Some("ready" | "identity_pending")
+                Some("ready" | "identity_pending" | "shared_server_disconnected")
             )
     });
     for pane in targets {
@@ -2251,15 +2251,22 @@ fn relabel_target_inventory(
             .remove("pane_id");
         if !json {
             let id = id.as_str().unwrap_or_default();
-            if pane["seating"]["status"] == "identity_pending" {
+            let copy = match pane["seating"]["status"].as_str() {
+                Some("identity_pending") => Some((
+                    "cli-pane-waiting-for-conversation",
+                    "Waiting for conversation",
+                )),
+                Some("shared_server_disconnected") => Some((
+                    "cli-pane-shared-server-disconnected",
+                    "Shared server disconnected. Reopen agy.",
+                )),
+                _ => None,
+            };
+            if let Some((key, fallback)) = copy {
                 let status = azami_cli::product_catalog(language)
                     .ok()
-                    .and_then(|catalog| {
-                        catalog
-                            .render("cli-pane-waiting-for-conversation", &[])
-                            .ok()
-                    })
-                    .unwrap_or_else(|| "Waiting for conversation".into());
+                    .and_then(|catalog| catalog.render(key, &[]).ok())
+                    .unwrap_or_else(|| fallback.into());
                 writeln!(
                     output,
                     "{}\t{}\t{status}",
@@ -2340,6 +2347,25 @@ fn target_inventory_lists_waiting_and_ready_operator_and_member_panes() {
         );
         assert!(targets.iter().all(|target| target.get("pane_id").is_none()));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn target_inventory_keeps_shared_receivers_with_reopen_guidance() {
+    let inventory = serde_json::json!({"result":{"panes":[
+        {"pane_id":"agy-pane","label":"Agent window","freshness":"current","eligible":false,
+         "seating":{"status":"shared_server_disconnected","next_commands":["agy"]}}
+    ]}});
+    let mut text = Vec::new();
+    write_target_inventory(inventory.clone(), &mut text, false, Language::Japanese).unwrap();
+    assert!(String::from_utf8(text).unwrap().contains("agy を開き直し"));
+    let mut json = Vec::new();
+    write_target_inventory(inventory, &mut json, true, Language::English).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let target = &json["result"]["targets"][0];
+    assert_eq!(target["target_id"], "agy-pane");
+    assert_eq!(target["eligible"], false);
+    assert_eq!(target["seating"]["next_commands"][0], "agy");
 }
 
 /// Buffer every authorized context before exposing any inventory.

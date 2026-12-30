@@ -52,6 +52,7 @@ pub enum PaneState {
     Unavailable,
     SessionChanged,
     RepoUnverified,
+    SharedServerDisconnected,
 }
 
 impl PaneState {
@@ -64,6 +65,7 @@ impl PaneState {
             Self::Unavailable => Some("herdr-picker-unavailable-help"),
             Self::SessionChanged => Some("herdr-picker-session-changed-help"),
             Self::RepoUnverified => Some("herdr-picker-repo-unverified-help"),
+            Self::SharedServerDisconnected => Some("cli-pane-shared-server-disconnected"),
         }
     }
 }
@@ -919,6 +921,9 @@ fn picker(
                 (PaneState::NoAgent, _) => ("–", "herdr-picker-no-agent", Ink::Muted),
                 (PaneState::SessionChanged, _) => ("?", "herdr-picker-session-badge", Ink::Yellow),
                 (PaneState::RepoUnverified, _) => ("?", "herdr-picker-repo-badge", Ink::Yellow),
+                (PaneState::SharedServerDisconnected, _) => {
+                    ("?", "herdr-picker-shared-server-disconnected", Ink::Yellow)
+                }
                 (PaneState::Stale, _) => ("?", "herdr-picker-stale", Ink::Yellow),
                 (_, activity) => activity_badge(activity),
             };

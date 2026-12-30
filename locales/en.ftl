@@ -456,6 +456,7 @@ cli-worker-stopping = Stopping Worker...
 cli-worker-keep-open = { " " }Keep this terminal open. Press Ctrl+C to stop.
 cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Check the Worker connection and inspect the intended pane, then refresh the pane list.
 cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
+cli-pane-shared-server-disconnected = This window has no verified shared server connection. Reopen agy and resume the same conversation. Waiting work stays saved.
 
 cli-error-worker-input-cancelled = Worker registration input was cancelled. Check the registration state before trying again.
 cli-error-worker-input-failed = Could not read Worker registration input or restore terminal settings. Check the terminal and registration state before trying again.

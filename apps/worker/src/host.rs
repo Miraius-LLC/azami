@@ -711,6 +711,9 @@ fn observed_pane(
             azami_plugin::worker::TargetKind::NativeTerminal => {
                 azami_client::ObservedTargetKind::NativeTerminal
             }
+            azami_plugin::worker::TargetKind::DisconnectedSharedTerminal => {
+                azami_client::ObservedTargetKind::DisconnectedSharedTerminal
+            }
             azami_plugin::worker::TargetKind::IndependentLaunch => {
                 azami_client::ObservedTargetKind::IndependentLaunch
             }

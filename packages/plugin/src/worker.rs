@@ -854,6 +854,8 @@ pub enum TargetKind {
     AdapterWithWindowSeating,
     /// The Worker verified an operating-system terminal.
     NativeTerminal,
+    /// The terminal remains live but its shared server connection is absent.
+    DisconnectedSharedTerminal,
     /// The Worker verified a provider launch without a terminal.
     IndependentLaunch,
 }

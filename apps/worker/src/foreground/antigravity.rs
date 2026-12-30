@@ -331,7 +331,11 @@ pub(crate) async fn panes() -> Vec<PaneObservation> {
         .into_iter()
         .map(|receiver| PaneObservation {
             alternate_target_id: None,
-            kind: azami_plugin::worker::TargetKind::NativeTerminal,
+            kind: if receiver.attached() {
+                azami_plugin::worker::TargetKind::NativeTerminal
+            } else {
+                azami_plugin::worker::TargetKind::DisconnectedSharedTerminal
+            },
             window_id: Some(receiver.target.0.clone()),
             target: receiver.target,
             workspace_id: None,

@@ -456,6 +456,7 @@ cli-worker-stopping = Worker を停止しています…
 cli-worker-keep-open = この端末を開いたままにしてください。停止するには Ctrl+C を押してください。
 cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。Worker の接続と対象のペインを確認してから、一覧を更新してください。
 cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。
+cli-pane-shared-server-disconnected = この窓は共用サーバーへの接続を確認できません。agy を開き直し、同じ会話を再開してください。待っている便りや仕事は保存されています。
 
 cli-error-worker-input-cancelled = Worker の登録入力を取り消しました。やり直す前に登録状態を確認してください。
 cli-error-worker-input-failed = Worker の登録入力の読み取り、または端末設定の復元に失敗しました。やり直す前に端末と登録状態を確認してください。

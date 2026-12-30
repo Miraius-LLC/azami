@@ -106,6 +106,12 @@ pub struct Provider {
 }
 
 impl Provider {
+    pub(crate) fn reads_notices(&self) -> bool {
+        self.reads_notices
+    }
+}
+
+impl Provider {
     /// Whether this agent can reset a conversation in the chosen fixture mode.
     pub fn supports_conversation_reset(&self, mode: AgentMode) -> bool {
         self.conversation_reset(mode).is_some()

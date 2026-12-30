@@ -22,7 +22,7 @@ pub(super) const SOCKET: &str = "agy.sock";
 const RECORDED_BYTES: usize = 3991;
 
 pub(crate) struct Server {
-    _process: Child,
+    process: Child,
 }
 
 impl Server {
@@ -40,7 +40,13 @@ impl Server {
         if ready.trim_end() != "Listening" {
             return Err(invalid());
         }
-        Ok(Self { _process: process })
+        Ok(Self { process })
+    }
+
+    pub(crate) async fn stop(mut self, root: &Path) -> io::Result<()> {
+        self.process.kill().await?;
+        fs::remove_file(root.join(SOCKET))?;
+        fs::remove_file(root.join(SOCKET).with_extension("tcp"))
     }
 }
 
