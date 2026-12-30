@@ -17,6 +17,7 @@
 
 ### Teams and windows
 
+- Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
 - Recover a Member at a new window address without moving its seat away from a live conversation.
 - Show retained Member observations as stale while the window cannot be checked.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
