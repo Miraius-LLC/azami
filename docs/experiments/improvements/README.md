@@ -204,6 +204,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-30 | herdr | Picker startup file reads | On hold | Moving the measured warm local reads after the draw saves at most 0.21 ms at p95 in the tested inputs. | [Record](../herdr/picker-startup-file-reads.md) |
+| 2026-12-30 | server | Measure Task creation replies during a Worker capacity burst | On hold | All 28 creation replies arrived before handoff, even on the incident build. The 25-second CLI delay remains unconfirmed. | [Record](../server/batched-task-replies.md) |
 | 2026-12-30 | server | Measure CLI contention during conflicting window Heartbeats | On hold | The three-window writer hold p95 fell from 340–364 ms to 39–80 ms. The share of deployment tail latency remains unmeasured. | [Record](../server/conflicting-window-heartbeat-cli.md#decision) |
 | 2026-12-30 | server | Compare everyday Server CPU around the delivery history rollout | On hold | Server VM CPU fell from 81% to 3.8–4.1% of one core with 167–186 delivery starts per hour after the rollout and 145 before. Other fixes shipped together and their shares are unmeasured. | [Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout) |
 | 2026-12-30 | server | Attribute Formation read latency by phase on PostgreSQL | On hold | Warm p95 stayed below 150 ms; status projection dominates absolute show latency, while the CLI remainder and Prepare can dominate individual tails. | [Record](../server/initial-observation-and-formation-reads.md#formation-cli) |
@@ -460,6 +461,7 @@ for the source format.
 
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
 - **Picker startup file reads** — Repeat the paired measurement when a supported startup workload crosses the 1 ms p95 budget. ([Record](../herdr/picker-startup-file-reads.md))
+- **Measure Task creation replies during a Worker capacity burst** — Repeat the same batches through the real CLI with a representative Ledger if a creation reply stalls again. ([Record](../server/batched-task-replies.md))
 - **Measure CLI contention during conflicting window Heartbeats** — Repeat the 0-, 1-, and 3-window comparison at the deployment's Heartbeat cadence and traffic, and examine writer hold and CLI p95 against the zero-window control. ([Record](../server/conflicting-window-heartbeat-cli.md#decision))
 - **Compile the concurrent writer fixture** — Retain the Team and Member identifiers and rerun the 30,000-Event fixture in disposable PostgreSQL 19. ([Record](../server/conflicting-window-heartbeat.md#setup))
 - **Seed the concurrent writer fixture in a long transaction** — Seed the same Events in batches of 256 and repeat both arms on PostgreSQL 19 without changing the timing probes. ([Record](../server/conflicting-window-heartbeat.md#setup))
