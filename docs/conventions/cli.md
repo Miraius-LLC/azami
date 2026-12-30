@@ -429,7 +429,7 @@ existing CLI failure contract still applies to Azami commands.
 
 ## Configuration
 
-The [shared configuration requirements](../../openspec/changes/add-shared-config/specs/shared-config/spec.md)
+The [shared configuration requirements](../../openspec/specs/shared-config/spec.md)
 define setting sources, precedence, and diagnostics.
 `azami config show` reports each effective public value and its source
 for the local invocation. Use `--json` for stable keys and source
@@ -438,7 +438,7 @@ identifiers under `result.settings`. The default display language source identif
 or unreadable, the command reports `invalid_configuration` on standard
 error and exits with status 78. Correct the source in the diagnostic and
 rerun `azami config show`.
-See [explicit server deployment files](../../openspec/changes/add-shared-config/design.md#select-the-server-deployment-file-explicitly)
+See [explicit server deployment files](../../openspec/changes/archive/2026-12-30-add-shared-config/design.md#select-the-server-deployment-file-explicitly)
 for deployment files and listener overrides.
 
 ## Setup and remote access

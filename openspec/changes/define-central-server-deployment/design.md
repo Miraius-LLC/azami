@@ -42,7 +42,7 @@ tools or services installed on the host.
 
 ### Resolve settings before starting the server
 
-Follow [explicit server deployment files](../add-shared-config/design.md#select-the-server-deployment-file-explicitly)
+Follow [explicit server deployment files](../archive/2026-12-30-add-shared-config/design.md#select-the-server-deployment-file-explicitly)
 for file selection, environment settings, and listener precedence. Mount the
 deployment TOML in Compose and use `EnvironmentFile` for systemd environment
 overrides. Keep database values out of command-line arguments and diagnostics.

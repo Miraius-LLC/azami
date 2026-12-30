@@ -10,7 +10,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   Formation references, repository review overrides, locks, secrets,
   and invalid fields with English line and column diagnostics before
   creating a Run. Preserve the dependency boundary between the two crates.
-  See the [shared configuration contract](../../add-shared-config/tasks.md#4-repository-policy).
+  See the [shared configuration contract](../2026-12-30-add-shared-config/tasks.md#4-repository-policy).
 - [ ] 1.2 Validate the optional root `shipper` against declared Role IDs
   with a located diagnostic, preserve omission, and allow a valid `shipper`
   alongside `[workflow]`. Record `shipper_role_declared` atomically at Run
@@ -38,7 +38,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   evaluation to the Integration base and record the revision and chosen
   file with the evidence. A Candidate cannot change its own policy.
   Keep missing, duplicate, unsupported-version, and credential-bearing
-  file cases in integration coverage. Follow [policy resolution by owning section](../../add-shared-config/specs/shared-config/spec.md#requirement-resolve-policy-by-owning-section)
+  file cases in integration coverage. Follow [policy resolution by owning section](../2026-12-30-add-shared-config/specs/shared-config/spec.md#requirement-resolve-policy-by-owning-section)
   and define Candidate policy pinning in this change's spec delta.
 - [ ] 2.2 Apply server-deployment and local-user locks in their own
   contexts. Use an inherited value when the lock supplies none. Reject

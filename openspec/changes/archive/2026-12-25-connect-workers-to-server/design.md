@@ -238,7 +238,7 @@ See the [Worker stream loop](../../../../apps/worker/src/connection.rs).
 ### Configuration and performance
 
 Resolve the five Worker settings in the
-[shared settings registry](../../add-shared-config/keys.md). Use
+[shared settings registry](../2026-12-30-add-shared-config/keys.md). Use
 `worker.heartbeat_interval_ms`, `server.worker_lease_timeout_ms`,
 `worker.reconnect_initial_delay_ms`, `worker.reconnect_max_delay_ms`, and
 `server.repository_read_max_bytes` with the types, defaults and

@@ -3,7 +3,7 @@
 The [configuration requirements](specs/shared-config/spec.md) define
 precedence and validation. System and user are the global layers.
 Repository and typed Formation inputs are workflow layers. The tables
-describe the resolver schema and provenance. [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+describe the resolver schema and provenance. [ADR 0014](../../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
 leaves execution of checks and shipping policy to repository tools. Invocation options and
 environment variables apply only to keys registered for those sources.
 Unknown keys are rejected in each TOML schema. The owner column names

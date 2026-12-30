@@ -34,5 +34,5 @@ None.
 
 The v0.0.3 decision changes documentation. Future fencing may affect hook IPC,
 foreground resolution, Worker observations, seated authorization and provider
-input acceptance. [ADR 0012](../../../docs/adr/0012-shared-formation-command-entry.md#conversation-attachment-authorization)
+input acceptance. [ADR 0012](../../../../docs/adr/0012-shared-formation-command-entry.md#conversation-attachment-authorization)
 records the shared authorization rule for qualified routes.

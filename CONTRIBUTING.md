@@ -98,6 +98,9 @@ request, as can behavior-preserving edits such as typo fixes and refactors.
    If the proposal merges separately, link its pull request from the
    implementation pull request.
 
+Unchecked items in archived OpenSpec changes record their historical state,
+with current commitments tracked in active changes and the roadmap.
+
 Write an architecture decision record (ADR) when a change makes or revises a
 lasting decision about system structure, boundaries, or compatibility. Use
 the [existing ADRs](docs/adr/) as examples. Capture the context, decision,

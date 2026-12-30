@@ -283,7 +283,7 @@ The Claude runtime evidence does not establish atomic ordering of a
 stock switch and an in-flight send. The direct delivery design accepts
 that a lost outcome can repeat an input.
 [Claude lineage observations](claude-seat-lineage.md#isolated-observations)
-· [Claude attachment evidence](../../openspec/changes/fence-claude-conversation-attachments/design.md#v003-release-decision)
+· [Claude attachment evidence](../../openspec/changes/archive/2026-12-30-fence-claude-conversation-attachments/design.md#v003-release-decision)
 
 ### Submit on one route for the agent kind
 

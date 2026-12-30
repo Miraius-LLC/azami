@@ -141,7 +141,7 @@ launch arguments, environment and working directory, keeping resolved
 values private. Keep [the migration
 guide](../../../../docs/configuration.md#migrate-unversioned-global-toml)
 available after refusal is implemented. Reconcile this delta with
-[the shared config change](../../add-shared-config/) when those requirements
+[the shared config change](../2026-12-30-add-shared-config/) when those requirements
 are archived.
 
 ### Event Registry boundary

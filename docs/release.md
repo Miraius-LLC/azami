@@ -132,6 +132,23 @@ version first and verifies that exact SHA before creating a release tag.
 The earlier resolver procedure is preserved only in
 [the historical release guide](https://github.com/Miraius-LLC/azami/blob/12d2e78f62759a8a1f20709c855af105c6a3fd10/docs/release.md#earlier-resolver-procedure).
 
+### Publication checks
+
+Keep these checks open until their results are recorded for the release.
+
+- Bind the approved Windows candidate workflow run, attempt and ZIP digest
+  to the annotated tag. Verify that publication refuses a mismatched run,
+  commit, version, ZIP or attestation. Compare the retained and published
+  ZIP and verify provenance on macOS, Linux and Windows. Follow the
+  [tag and candidate procedure](release-candidates.md#prepare-before-tagging).
+- After publishing the Server image, verify that its public tag resolves to
+  the approved digest and can be pulled anonymously. Follow
+  [image publication verification](operations/server.md#verify-and-publish-a-release-image).
+- After publishing the stable v0.0.3 ZIP, submit its WinGet manifest and
+  verify installation through the published channel when listed. Verify the
+  official Homebrew tap and public mise archives for the same release.
+  Homebrew and mise remain available during a WinGet catalog delay.
+
 ## Release assets
 
 Starting with v0.0.3, the workflow publishes these archives and their corresponding

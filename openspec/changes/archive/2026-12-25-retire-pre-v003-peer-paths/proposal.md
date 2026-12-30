@@ -46,7 +46,7 @@ checks, and the Ledger writer on SQLite and PostgreSQL. The release
 candidate uses matching components and the existing fresh-Ledger
 procedure in [ADR 0013](../../../../docs/adr/0013-fresh-ledger-release-cutover.md).
 
-[Code enrollment stages 2 and 3](../../use-code-enrollment-only/tasks.md)
+[Code enrollment stages 2 and 3](../2026-12-30-use-code-enrollment-only/tasks.md)
 own credential workflows and legacy authentication removal, including
 old Member authentication discovery and legacy rebind targets.
 

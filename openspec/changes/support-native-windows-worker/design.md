@@ -27,7 +27,7 @@ Use `azami node add SERVER` for approved-code enrollment and login startup, and
 administrator approves through the protected Server-local interface. Use
 system TLS trust with hostname verification. See the
 [enrolled Node contract](../use-enrolled-nodes-for-daily-operations/specs/node-enrollment-administration/spec.md)
-and [native enrollment qualification](../use-code-enrollment-only/tasks.md#consolidated-acceptance).
+and [native enrollment qualification](tasks.md#1-enroll-and-restart-the-foreground-worker).
 `azami worker start` remains the foreground control. Unsupported protected
 operations still fail before changing local credentials.
 

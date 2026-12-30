@@ -39,6 +39,6 @@ provisioned private CA.
 ## Impact
 
 The design and spec deltas cover provisioned trust and code registration.
-The [code enrollment contract](../../use-code-enrollment-only/proposal.md)
+The [code enrollment contract](../2026-12-30-use-code-enrollment-only/proposal.md)
 owns enrollment eligibility. Ordinary authorization, Worker reconnect,
 and Server restart stay on their existing paths.

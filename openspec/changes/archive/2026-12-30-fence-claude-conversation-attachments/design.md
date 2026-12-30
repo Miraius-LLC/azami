@@ -1,6 +1,6 @@
 ## Context
 
-In the [Claude observation trials](../archive/2026-12-28-observe-claude-session-start/design.md#provider-evidence), `/resume` reported the new UUID in a hook while the foreground PID registration still named the previous UUID. The PID and socket inode stayed the same. The [managed admission probe](../../../docs/research/claude-managed-admission-probe.md#four-orderings) also found that a native envelope for A could be accepted after a return to A. Its UUID did not identify the attachment retired earlier.
+In the [Claude observation trials](../2026-12-28-observe-claude-session-start/design.md#provider-evidence), `/resume` reported the new UUID in a hook while the foreground PID registration still named the previous UUID. The PID and socket inode stayed the same. The [managed admission probe](../../../../docs/research/claude-managed-admission-probe.md#four-orderings) also found that a native envelope for A could be accepted after a return to A. Its UUID did not identify the attachment retired earlier.
 
 The existing hook IPC and foreground resolver verify local provenance and are useful for observation. The Worker reports ordered snapshots. The Server already pins a Worker generation and observation revision in a prepared entry, checks live authority before returning a Task read, and checks placement inside the writer for Result and Delivery admission. These mechanisms can agree on a stale observation when the provider makes a switch visible without delivering usable transition evidence.
 
@@ -72,7 +72,7 @@ Treat `compact` as a continuation when the source confirms the same UUID and att
 
 ### Order withdrawal with the Server's final authorization
 
-Reuse the Server's existing observation and admission boundary. Use one ordered gate per enrolled Node in the authoritative Server, shared with the owned Member session routes under [ADR 0012](../../../docs/adr/0012-shared-formation-command-entry.md#conversation-attachment-authorization). Provider-specific evidence is established before reaching the gate. Queue withdrawal so new checks for that attachment cannot overtake it. Withdrawal, observation or connection replacement, and the final check use the same gate. Preserve existing placement, registration, actor and single-use proof checks. Keep registry locks outside SQL and avoid provider or Worker round trips under the gate. During replacement, the previous Server drains its authority before the replacement admits work for a new generation.
+Reuse the Server's existing observation and admission boundary. Use one ordered gate per enrolled Node in the authoritative Server, shared with the owned Member session routes under [ADR 0012](../../../../docs/adr/0012-shared-formation-command-entry.md#conversation-attachment-authorization). Provider-specific evidence is established before reaching the gate. Queue withdrawal so new checks for that attachment cannot overtake it. Withdrawal, observation or connection replacement, and the final check use the same gate. Preserve existing placement, registration, actor and single-use proof checks. Keep registry locks outside SQL and avoid provider or Worker round trips under the gate. During replacement, the previous Server drains its authority before the replacement admits work for a new generation.
 
 **Readers.** Build the payload while it is private and discardable. Under the gate, check the captured generation and revision immediately before the irreversible handoff to the response sender. Release the guard when that handoff takes ownership or the private response is discarded. A client disconnect before handoff can cancel it. After handoff the Server cannot retract it and does not hold the guard awaiting remote delivery. An owned conversation adapter also verifies its local owner before handing buffered content to the provider.
 
@@ -158,7 +158,7 @@ registration lagged that report. Neither source established an
 independently enforceable pre-switch hold. The hook-free run did not
 freeze the on-disk registration or exercise a real Worker reading a
 stale projection. The earlier
-[delayed-registration trial](../archive/2026-12-28-observe-claude-session-start/design.md#delayed-registration-with-a-running-worker)
+[delayed-registration trial](../2026-12-28-observe-claude-session-start/design.md#delayed-registration-with-a-running-worker)
 covers a real Worker and the different-UUID negative case on 2.1.348.
 Neither that case nor the positive startup identity qualifies
 same-UUID reuse or proves a provider guarantee through a Server effect.

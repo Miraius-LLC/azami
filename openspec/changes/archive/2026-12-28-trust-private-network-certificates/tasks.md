@@ -1,6 +1,6 @@
 # Tasks
 
-> Consolidated into [use-code-enrollment-only](../../use-code-enrollment-only/tasks.md) on 2026-12-28.
+> Consolidated into [use-code-enrollment-only](../2026-12-30-use-code-enrollment-only/tasks.md) on 2026-12-28.
 
 Assign each row to one Member. Agree on the wire contract before relying
 on it across branches. Start independent installer and trust work in

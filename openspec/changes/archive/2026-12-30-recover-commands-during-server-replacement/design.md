@@ -117,21 +117,11 @@ generation. Select either improvement using the measured stages.
 
 ### Stage 1 acceptance
 
-Repeat the [active-work trial](../../../docs/experiments/server/develop-server-swap.md#revisit-conditions)
-on disposable PostgreSQL 19/SCRAM with at least five same-build Server
-swaps per transport, on local HTTP and remote verified HTTPS. Keep
-Workers and Teams active. Exercise create/write/read/wait,
-list/show (including multi-seat and Operator cases), and hook intake.
-Require zero failed commands, duplicate or missing effects, or manual
-recovery in the routine cohorts. Inject lost read replies and continued
-pages, lost write replies after COMMIT, pending Results, and interruption
-between preparation and execution. Record stages and retain failed runs.
-Test long outage, genuine authority refusal and unknown write outcomes
-separately. Use the currently approved fallback policy for this stage.
-
-v0.0.3 starts on a fresh Ledger with matching builds and has no published
-Server deployment to carry forward. The five approved old-to-new Server
-swaps per transport move to [verification for the first release that supports an upgrade from the previous release](../../../docs/roadmap/v0-0-3.md#next-release-verification).
+The [release acceptance checklist](../../../../docs/reviews/v0-0-3-acceptance-evidence.md#same-build-server-replacement)
+owns the open same-build qualification. It builds on the
+[active-work trial](../../../../docs/experiments/server/develop-server-swap.md#revisit-conditions).
+The old-to-new cohort remains in
+[next-release verification](../../../../docs/roadmap/v0-0-3.md#next-release-verification).
 
 ## Stage 2 — Activate the first committed Event
 

@@ -198,82 +198,6 @@ Definitive Member binding rejection SHALL offer available Worker help as a stati
 - **WHEN** a request has an uncertain transport outcome rather than a definitive identity rejection
 - **THEN** it is not reclassified as a Member mismatch and no operation is retried
 
-### Requirement: Explain credential failure provenance
-
-The diagnostic SHALL distinguish credentials absent locally from credentials rejected by the server using only already established failure provenance. It SHALL retain existing codes, exit statuses and retry safety, disclose no credential values, and explain that a Member seat does not supply Operator credentials.
-
-#### Scenario: No local Operator credential
-
-- **WHEN** an Operator invocation finds no configured local credential
-- **THEN** guidance states that a local credential is missing rather than claiming the server rejected it, and asks the Operator to use their configured terminal and offers configuration help
-- **AND** client_authentication_failed and exit 12 remain unchanged
-
-#### Scenario: Remote rejection
-
-- **WHEN** the server rejects a supplied credential
-- **THEN** guidance identifies remote rejection without displaying the credential or claiming it was absent locally
-- **AND** the existing failure code and exit status are retained
-
-#### Scenario: Reject an Operator token read by Worker pairing
-
-- **WHEN** the server rejects the Operator token supplied on standard input to `azami worker pairing`
-- **THEN** the diagnostic identifies the rejected input as the Operator token from standard input and offers `azami worker pairing --help`
-- **AND** no part of the supplied value is displayed
-
-#### Scenario: Receive an unresolved reference at pairing
-
-- **WHEN** standard input to `azami worker pairing` starts with the 1Password reference prefix and local token format validation rejects it
-- **THEN** the diagnostic explains that the reference was not resolved or sent and asks for the resolved token value on standard input
-- **AND** it offers `azami worker pairing --help` and displays no part of the supplied value
-
-#### Scenario: Enter a Worker credential on standard input
-
-- **WHEN** Worker pairing or revocation reads an Operator token, or Worker join reads a pairing input, from terminal standard input
-- **THEN** it disables echo before prompting, reads hidden input, and restores the terminal on completion or handled cancellation
-- **AND** cancellation during input, including a terminal suspend signal, sends no request
-- **AND** redirected input remains available on platforms without a hidden terminal reader
-- **AND** if hidden input cannot be established, it fails without reading visible input and explains how to use redirected standard input safely
-
-#### Scenario: Interrupt pairing while awaiting its response
-
-- **WHEN** Worker pairing is interrupted after submitting a request without confirming a response, or the response is lost
-- **THEN** the diagnostic says issuance may have happened and explains that a user who received no pairing input can request a fresh one and any unseen input expires on the server
-
-#### Scenario: Lose the result of Worker revocation
-
-- **WHEN** revocation is interrupted while waiting for the server or the response is lost
-- **THEN** the diagnostic says revocation may have completed and explains how to repeat it safely for the same server and Node
-
-#### Scenario: Fail to save a Worker credential after enrollment
-
-- **WHEN** the server confirms Worker enrollment but the CLI cannot save the new credential
-- **THEN** the diagnostic identifies the enrolled Node ID and the failed step, and directs the Operator to revoke that Node before obtaining new pairing input
-- **AND** it omits the credential and pairing input and does not mark the original join as safe to retry
-
-#### Scenario: Lose the result of Worker enrollment
-
-- **WHEN** Worker join is interrupted while awaiting enrollment or the enrollment result is unknown
-- **THEN** the diagnostic states that server enrollment may have completed and tells the user not to reuse the pairing input
-- **AND** it distinguishes recovering a prior saved credential from confirming this attempt and directs the Operator to revoke the Node from the pairing output before issuing fresh input
-- **AND** structured guidance includes the Operator revocation help and the optional recovery help
-
-#### Scenario: Fail to save the origin of an enrolled Worker
-
-- **WHEN** the credential is saved but the CLI cannot save the selected server origin
-- **THEN** the diagnostic identifies the enrolled Node ID and directs the user to recover with the saved credential on the same server
-- **AND** it omits the credential and pairing input and does not mark the original join as safe to retry
-
-#### Scenario: Read from a terminal without a seat
-
-- **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane
-- **THEN** it explains that the terminal has no verified Member seat
-- **AND** if the command supports an Operator form, it offers that form to an authorized Operator
-- **AND** own-seat `member show` directs the caller to a seated pane, while Operator guidance for inspecting another Member requires explicit Team and non-self Member targets
-- **AND** Operator guidance for `team show` and `member list` requires an explicit Team
-- **AND** for a Member-only read it directs the caller to a seated pane
-- **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
-- **AND** a verified unseated pane with an explicit Team still gets the unseated guidance, while an observed seat on a different Team remains an ordinary selection miss
-
 ### Requirement: Add equivalent structured repair details
 
 Scoped JSON diagnostics SHALL add only an optional diagnostic object: required string-enum reason, optional nonempty canonical-name string array arguments, or optional positive-integer input_position. The latter two SHALL be mutually exclusive and omitted when inapplicable. Unsupported failures SHALL omit diagnostic. Existing fields, types, codes, exits and retry safety SHALL remain unchanged. Terminal guidance SHALL be localized; JSON text SHALL remain English.
@@ -567,3 +491,90 @@ The CLI SHALL preserve the failure code, exit status, retry safety, and JSON fie
 - **WHEN** the handshake is incompatible and its available data does not establish which side is older or identify a missing capability
 - **THEN** the diagnostic says the older side cannot be identified and shows the available wire ranges
 - **AND** it suggests checking both installations with `azami --version`
+
+### Requirement: Classify shared configuration failures
+
+A command that cannot read or validate shared configuration SHALL report
+`invalid_configuration`, exit with status 78, and set `retry_safe: false`.
+It SHALL omit partial configuration from standard output. Invalid command
+syntax SHALL retain `invalid_arguments` and status 2. Existing server
+deployment failures SHALL keep their existing classification.
+
+#### Scenario: Explain an invalid configuration in JSON
+
+- **WHEN** the user runs `azami config show --json` and the shared file is unreadable or invalid
+- **THEN** the command writes the structured `invalid_configuration` failure to standard error and exits with status 78
+- **AND** the report directs the user to correct the source and rerun the command
+
+#### Scenario: Reject invalid command syntax first
+
+- **WHEN** the invocation contains an unsupported flag
+- **THEN** the command reports `invalid_arguments` with status 2 before shared configuration validation
+
+### Requirement: Explain failures of enrolled credentials
+
+Diagnostics for supported operations SHALL retain established failure
+classifications and distinguish missing credentials, remote rejection, and
+unverified Member seats. They SHALL disclose no credential values.
+
+#### Scenario: No local Operator credential
+
+- **WHEN** an Operator invocation finds no enrolled credential at its resolved origin
+- **THEN** the CLI retains `client_authentication_failed` and exit 12 and guides the caller to code enrollment
+
+#### Scenario: Remote rejection
+
+- **WHEN** the Server rejects an enrolled credential
+- **THEN** guidance identifies the remote rejection without displaying the credential or claiming it was absent locally
+
+#### Scenario: Lose the result of Worker revocation
+
+- **WHEN** revocation is interrupted while waiting for the Server or the response is lost
+- **THEN** guidance says revocation may have completed and directs the Operator to repeat it for the same origin and Node
+
+#### Scenario: Interrupt or lose the result of code enrollment
+
+- **WHEN** the Worker bearer or its origin cannot be saved, or completion may have run without returning its result
+- **THEN** guidance directs the requester to resume the same attempt and distinguishes that action from recovering an already stored bearer
+- **AND** it discloses no bearer or code
+
+#### Scenario: Cancel hidden enrollment input
+
+- **WHEN** a code or approval prompt is interrupted before dispatch
+- **THEN** Azami restores the terminal, sends no decision, and does not expose the input
+
+#### Scenario: Read from a terminal without a seat
+
+- **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane
+- **THEN** Azami explains that the terminal has no verified Member seat
+- **AND** if the command supports an Operator form, it offers that form to an authorized Operator
+- **AND** own-seat `member show` directs the caller to a seated pane, while Operator guidance for inspecting another Member requires explicit Team and non-self Member targets
+- **AND** Operator guidance for `team show` and `member list` requires an explicit Team
+- **AND** for a Member-only read it directs the caller to a seated pane
+- **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
+- **AND** a verified unseated pane with an explicit Team still receives unseated guidance, while an observed seat on a different Team remains an ordinary selection miss
+
+### Requirement: Diagnose a retired Operator environment input
+
+An explicitly selected Operator invocation, credential-resolving
+`config show`, or enrollment invocation including Worker-only join
+SHALL reject a present `AZAMI_TOKEN` before credential selection, input,
+RPC dispatch, or protected-state changes. Help, version, and offline
+skills SHALL bypass the check. Text and JSON SHALL use
+`legacy_operator_token_configured`, exit 78 and `retry_safe: false`.
+
+#### Scenario: Protect the caller's choice of Operator credential
+
+- **GIVEN** an enrolled Client credential is stored and `AZAMI_TOKEN` is present, including an empty value
+- **WHEN** an affected invocation runs
+- **THEN** it returns the same diagnostic classification in human or JSON output and makes no request with either credential
+- **AND** it guides the user to unset the variable and use code enrollment or a saved account without showing the value
+- **AND** with the variable unset, an explicit Operator operation uses the saved Client, `config show` identifies the saved source, and Worker-only join can start approved-code enrollment
+- **AND** help, version, and offline skills remain available with a nonempty, empty, or unset variable
+
+#### Scenario: Lose the result of Client self-revocation
+
+- **WHEN** the connection is lost after dispatch and Client self-revocation cannot be confirmed
+- **THEN** text and JSON report an unknown outcome with the canonical origin and non-secret Client credential ID and guide the caller to the read-only status check on the protected local management entry
+- **AND** the result discloses no credential value
+- **AND** guidance does not direct the caller to retry using the possibly revoked Client credential

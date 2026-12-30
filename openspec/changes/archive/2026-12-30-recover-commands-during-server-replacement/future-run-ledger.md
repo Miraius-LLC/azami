@@ -1,4 +1,6 @@
-## ADDED Requirements
+## Future requirements
+
+Stage 2 is tracked under [next-release verification](../../../../docs/roadmap/v0-0-3.md#next-release-verification).
 
 ### Requirement: Activate a gated Event version at its first committed append
 

@@ -1,6 +1,6 @@
 # Tasks
 
-> Consolidated into [recover-commands-during-server-replacement](../../recover-commands-during-server-replacement/tasks.md) on 2026-12-28.
+> Consolidated into [recover-commands-during-server-replacement](../2026-12-30-recover-commands-during-server-replacement/tasks.md) on 2026-12-28.
 
 Shared entry covers the seven commands in the design. Seat operations
 (`member add`, `member move`, `member delete`, and related picker
