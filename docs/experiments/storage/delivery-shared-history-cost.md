@@ -480,6 +480,10 @@ Teams are cached. It does not exercise eviction across more Teams or
 establish a sustained connection-pool saturation threshold. The pool
 observations cover the acquisition probes during these short rounds.
 
+The change shipped to a development Server as `f84a448e1` and `12188409d`. The
+[everyday rollout comparison](../server/delivery-scan-rollout-cpu.md) records
+Server and database load before and after that deployment.
+
 ## Evidence and cleanup
 
 The [fixture and journal directory](fixtures/shared-delivery-history/)

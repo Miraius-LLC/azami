@@ -91,6 +91,15 @@ latency. Its duration alone was unmeasured. A simple first-call failure
 to compile the probe was followed by a successful build after adding
 the already-used process-info package to the probe manifest only.
 
+### Calls per command
+
+Thirty successful `azami member show` calls from a seated Herdr window at
+`0928495f2` each made two Worker lookups. The ordinary foreground proof lists
+PIDs once per lookup, so removing that cost would save about 30 ms per command
+at the measured median. Four of those calls spent 284–319 ms in local work with
+the same two lookups. PID listing therefore explains only part of that delay.
+The saving is an estimate from the single-call timings.
+
 ## Decision
 
 Decline process-table reuse. Its 17.65 ms warm p95 missed the 5 ms limit.

@@ -21,6 +21,4 @@ This comes before every release item.
 
 ## After v0.0.3
 
-- [ ] **Qualify updates from the previous stable release.** Close when release checks require its protocol baseline, allow only listed retirements, and carry a Message, Task, and Result across the current Server and previous CLI and Worker. See [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement).
-
 See the [next-release verification list](docs/roadmap/v0-0-3.md#next-release-verification).

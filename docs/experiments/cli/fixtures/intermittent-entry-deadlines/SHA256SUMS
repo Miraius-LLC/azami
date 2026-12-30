@@ -1,0 +1,6 @@
+04df84429fcbf7b931aa36900d04e2587defb4f1deb7472d0cc738e3f14ef1d1  ./member-show.csv
+cbf30cad113004599bf0d5d453f03c4824744330f7d494b1eff99bcc9c1df232  ./check-queue-events.tsv
+6f07737707c42f9d58be1c3e7c277e469963743c0d6fb5b5c8a17ac902cb1521  ./client-cpu-sample.tsv
+72088e470c520064305f869a19b94f34df4ea1291d10bba7abde1e9b8f12d267  ./worker-connection-events.tsv
+0af5c8d64b95f5c070a93b88efe62ff0f39c8d2004b7eea1d92f7480971a0c02  ./sampling-plan.md
+3aa588b10691c4d9ba7c635b64a0bfb5cff540662198eb489071de4e97a0f87a  ./sampling-completion.txt

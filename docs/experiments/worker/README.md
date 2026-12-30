@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Latency | Trace Message start evidence through a held Codex turn | Adopted | Two notices sent about 34 seconds into a 61-second held turn fell to zero in both runs, and the second Message still reached the same turn within 76 ms. | [Record](../worker/busy-codex-message-timing.md#held-turn) |
 | 2026-12-28 | CPU | Share a fresh PID enumeration within each Worker observation sweep | Adopted | In the 13-pane fixture, the candidate cut full PID enumerations from 13 to 1 per complete sweep in each Worker process and showed no slower pane appearance or removal. | [Record](../worker/managed-worker-sweep-pid-enumeration.md) |
 | 2026-12-27 | Latency | Observe Claude socket delivery in the transcript | Adopted | Enqueue appeared in all twenty writes and the applied records depended on turn state. Use matching rows as positive evidence only. | [Record](../worker/claude-socket-transcript-evidence.md) |
 | 2026-12-27 | Latency | Wait for managed Worker window lookup capacity | Adopted | One deadline-bounded admission queue eliminated both reproduced silent drops without a measured single-command regression on the test host. | [Record](../worker/managed-window-lookups.md) |
@@ -49,6 +50,9 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Latency | Measure a pending Task after a Worker replacement | On hold | All six Tasks arrived once. Three took 60.64–60.75 seconds because their earlier recovery check had found no observation, which follows the current recovery schedule. | [Record](../worker/busy-codex-message-timing.md#worker-replacement) |
+| 2026-12-28 | Latency | Hold a Codex history reply after an interrupted turn | On hold | The next Message in the same window waited 30.08 seconds in one run while its Task arrived in 0.24 seconds. The earlier build was not compared. | [Record](../worker/busy-codex-message-timing.md#interrupted-turn) |
+| 2026-12-28 | Latency | Fan out Messages through one Worker | On hold | All 84 Messages across 18 runs reached their window once on both builds, so concurrent sends did not explain the early notices. | [Record](../worker/busy-codex-message-timing.md#fan-out) |
 | 2026-12-28 | Latency | Observe Task cancellation in ordinary agent terminals | On hold | All 11 trials observed one cancellation notice and one next Task to the original conversation. Codex reported abandoned while two native dialogs remained unanswered, then recorded a start for the same notice after the response. | [Record](../worker/cancellation-notice-pty.md) |
 | 2026-12-28 | CPU | Profile idle managed Worker CPU after sweep-local PID enumeration | On hold | Removing every measured full PID enumeration would save at most 9.4% of total Worker CPU in the 13-pane run. The profile does not justify a change. | [Record](../worker/idle-worker-cpu-profile.md) |
 | 2026-12-27 | CPU | Measure idle managed Worker process enumeration | On hold | Thirteen idle panes triggered 260 full PID enumerations in 45 seconds, using about 59% of parent and child CPU combined. Zero panes triggered none. | [Record](../worker/idle-managed-worker-process-enumeration.md) |
@@ -90,6 +94,9 @@ Experiments for the Worker in `apps/worker`.
 ## Revisit conditions
 
 - **Reuse the macOS process table for foreground verification** — Reopen after a PID-only enumeration is available through an approved safe API. Compare paired foreground behavior, including a stopped job in a different group on the same TTY. ([Record](../worker/macos-pid-enumeration.md))
+- **Measure a pending Task after a Worker replacement** — Repeat the three matched pairs if the recovery check interval changes. ([Record](../worker/busy-codex-message-timing.md#worker-replacement))
+- **Hold a Codex history reply after an interrupted turn** — Repeat the interrupted-turn fixture on both builds, with five runs each, before changing the 30-second history budget. ([Record](../worker/busy-codex-message-timing.md#interrupted-turn))
+- **Fan out Messages through one Worker** — Repeat the two-, four- and eight-recipient matrix if a responsive window reports an unconfirmed Message. ([Record](../worker/busy-codex-message-timing.md#fan-out))
 - **Observe Task cancellation in ordinary agent terminals** — Repeat the same task cancel and one next assignment in a verified native dialog if the notice still reads abandoned after the response, either input is missing or duplicated, or another conversation receives an input. ([Record](../worker/cancellation-notice-pty.md))
 - **Profile idle managed Worker CPU after sweep-local PID enumeration** — Repeat the 45-second, 13-pane profile if a count-only change preserving fresh proof reads can credibly remove at least 10% of whole-Worker CPU. ([Record](../worker/idle-worker-cpu-profile.md))
 - **Measure idle managed Worker process enumeration** — Prototype parent-owned coalescing only if fresh proof and open, close, and replacement timing are preserved. ([Record](../worker/idle-managed-worker-process-enumeration.md))

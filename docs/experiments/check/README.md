@@ -51,6 +51,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Wall | Compare full checks on two Apple Silicon hosts | On hold | The full check took 267 seconds on the 18-core host and 499 seconds on the 10-core host. Parallelism and Windows target coverage differed, so the gap has no single cause. | [Record](../check/apple-silicon-host-comparison.md) |
 | 2026-12-25 | Wall | Compare warm E2E job counts on Linux | On hold | The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early. | [Record](../check/e2e-scene-parallelism.md#linux-warm-sweep) |
 | 2026-12-25 | Wall | Compare warm E2E job counts on macOS | On hold | The repeated one-job sample gained one failed scene. Two and four jobs shortened wall time while changing which scenes failed. | [Record](../check/e2e-scene-parallelism.md#macos-warm-sweep) |
 | 2026-12-24 | Diagnosis | Count loopback connections in the Message read fixture | On hold | Both serial runs used 39 client and 39 proxy upstream connections. Only three client connections read the Picker view after a Worker notification. | [Record](../check/message-read-fixture-connections.md) |
@@ -82,6 +83,7 @@ Cross-workspace checks, CI, and build and test costs.
 ## Revisit conditions
 
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
+- **Compare full checks on two Apple Silicon hosts** — Run the same revision on both hosts with equal Cargo and Nextest parallelism, the same targets installed, and three samples per host. ([Record](../check/apple-silicon-host-comparison.md))
 - **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))
 - **Compare warm E2E job counts on macOS** — Repeat the mixed workload with stable scene outcomes before considering a different default. ([Record](../check/e2e-scene-parallelism.md#macos-warm-sweep))
 - **Schedule independent E2E scenes concurrently** — Supply the approved current product executable, then establish a fresh warm baseline and repeat the quick stage at jobs 1, 2, 4, 8, and 16. ([Record](../check/e2e-scene-parallelism.md#results))
