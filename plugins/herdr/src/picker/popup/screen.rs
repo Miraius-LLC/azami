@@ -86,7 +86,7 @@ fn review_fits(popup: &Popup<impl Backend>, copy: &Copy<'_>, width: u16, height:
         popup.review.as_ref().map(|intent| intent.seats.len() + 1),
         close_name,
         &modal::Text {
-            label: copy.label,
+            label: &|key| copy.label(key),
             wrap: copy.wrap,
         },
     )
@@ -99,7 +99,7 @@ pub(super) fn draw(
     width: u16,
     height: u16,
 ) -> io::Result<()> {
-    let t = copy.label;
+    let t = &|key: &str| copy.label(key);
     let render_review = |height, width| review(popup, copy, height, width);
     let current = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
@@ -247,8 +247,8 @@ pub(super) fn draw(
         height,
         &view::Display {
             label: t,
-            count: copy.count,
-            language: copy.language,
+            count: &|key, number, shown| copy.count(key, number, shown),
+            language: copy.language_label(),
             colors: copy.colors,
             logo: copy.logo,
             clip: copy.clip,
@@ -383,7 +383,7 @@ fn review(
     } else if let Some((_, status)) = &popup.addition_result {
         Modal::Added(status.as_deref())
     } else if let Some(addition) = &popup.addition {
-        let label = copy.label;
+        let label = |key| copy.label(key);
         let row_status = |applied| {
             if applied {
                 label("herdr-picker-change-applied")
@@ -428,7 +428,7 @@ fn review(
                     &row.evidence.session,
                 ),
                 row.role,
-                (copy.label)("herdr-picker-mark-remove")
+                copy.label("herdr-picker-mark-remove")
             )
         }));
         if let Some([old, new]) = &addition.changes.exchange {
@@ -468,7 +468,7 @@ fn review(
                 .changes
                 .exchange
                 .as_ref()
-                .map(|_| (copy.label)("herdr-picker-role-notice-summary"))
+                .map(|_| copy.label("herdr-picker-role-notice-summary"))
         };
         Modal::Add {
             rows,
@@ -505,14 +505,14 @@ fn review(
                         &seat.binding.session,
                     ),
                     seat.role,
-                    (copy.label)(view::role_key(seat.role == intent.formation.coordinator))
+                    copy.label(view::role_key(seat.role == intent.formation.coordinator))
                 )
             })
             .collect();
         Modal::Create {
             name: &intent.name,
             rows,
-            notice: (copy.label)("herdr-picker-coordinator-notice-summary"),
+            notice: copy.label("herdr-picker-coordinator-notice-summary"),
             enrolled: popup.pane_data.node.is_some(),
         }
     } else {
@@ -525,7 +525,7 @@ fn review(
     };
     let (lines, help) = modal.render(
         &modal::Text {
-            label: copy.label,
+            label: &|key| copy.label(key),
             wrap: copy.wrap,
         },
         height,

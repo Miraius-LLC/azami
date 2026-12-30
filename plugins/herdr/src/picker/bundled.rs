@@ -447,16 +447,36 @@ pub trait Backend: Send + Sync + 'static {
     fn lookup(&self, pending: &Self::Lookup) -> impl Future<Output = Option<Creation>>;
 }
 
+type CountRenderer<'a> = dyn Fn(&str, [(&str, &str); 2]) -> Option<String> + 'a;
+
 pub struct Copy<'a> {
-    pub label: &'a dyn Fn(&str) -> String,
-    pub count: &'a dyn Fn(&str, usize, usize) -> String,
-    pub language: &'static str,
+    pub render_label: &'a dyn Fn(&str) -> Option<String>,
+    pub render_count: &'a CountRenderer<'a>,
+    pub language: &'a str,
     pub colors: u16,
     pub logo: &'a dyn Fn(usize, usize) -> Vec<String>,
     pub clip: fn(&str, u16) -> String,
     pub plain: fn(&str) -> String,
     pub wrap: fn(&str, u16) -> Vec<String>,
     pub member_label: fn(&str) -> String,
+}
+
+impl Copy<'_> {
+    pub(super) fn label(&self, key: &str) -> String {
+        (self.render_label)(key).unwrap_or_else(|| key.to_owned())
+    }
+
+    pub(super) fn count(&self, key: &str, number: usize, shown: usize) -> String {
+        (self.render_count)(
+            key,
+            [("n", &number.to_string()), ("shown", &shown.to_string())],
+        )
+        .unwrap_or_default()
+    }
+
+    pub(super) fn language_label(&self) -> &'static str {
+        super::language_label(self.language)
+    }
 }
 
 #[cfg(test)]
@@ -516,6 +536,28 @@ mod tests {
         assert_eq!(members[0].member_id, "coordinator");
         assert!(members[0].is_coordinator);
         assert!(members[0].seat.is_none());
+    }
+
+    #[test]
+    fn picker_owns_count_arguments_and_copy_fallbacks() {
+        let copy = super::Copy {
+            render_label: &|_| None,
+            render_count: &|key, args| {
+                (key == "count")
+                    .then(|| format!("{}={} {}={}", args[0].0, args[0].1, args[1].0, args[1].1))
+            },
+            language: "ja",
+            colors: 0,
+            logo: &|_, _| Vec::new(),
+            clip: |text, _| text.to_owned(),
+            plain: str::to_owned,
+            wrap: |text, _| vec![text.to_owned()],
+            member_label: str::to_owned,
+        };
+        assert_eq!(copy.count("count", 8, 3), "n=8 shown=3");
+        assert_eq!(copy.count("missing", 8, 3), "");
+        assert_eq!(copy.label("missing"), "missing");
+        assert_eq!(copy.language_label(), "herdr-picker-language-ja");
     }
 
     #[test]

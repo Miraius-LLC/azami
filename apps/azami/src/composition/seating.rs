@@ -881,19 +881,12 @@ pub(in crate::composition) async fn run(language: Language, json: bool) -> Resul
         },
         host,
         &Copy {
-            label: &|key| catalog.render(key, &[]).unwrap_or_else(|_| key.to_owned()),
-            count: &|key, number, shown| {
-                catalog
-                    .render(
-                        key,
-                        &[
-                            ("n", MessageValue::Text(&number.to_string())),
-                            ("shown", MessageValue::Text(&shown.to_string())),
-                        ],
-                    )
-                    .unwrap_or_default()
+            render_label: &|key| catalog.render(key, &[]).ok(),
+            render_count: &|key, arguments| {
+                let arguments = arguments.map(|(name, text)| (name, MessageValue::Text(text)));
+                catalog.render(key, &arguments).ok()
             },
-            language: picker::language_label(language.tag()),
+            language: language.tag(),
             colors: style.color_count(),
             logo: &|width, height| logo.render(width, height, style),
             clip,
