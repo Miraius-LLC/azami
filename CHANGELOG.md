@@ -34,6 +34,7 @@
 
 ### Tasks and Messages
 
+- When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
 - A Report accepted into a running Codex turn stays pending while Azami checks that turn.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,

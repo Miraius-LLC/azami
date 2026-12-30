@@ -239,7 +239,8 @@ impl WorkerTransport {
                 (withdraw_original && id == delivery)
                     || id.strip_prefix(azami_storage::messages::SOCKET_START_NOTICE_PREFIX)
                         == Some(delivery)
-                    || (delivery.starts_with("delivery:message:")
+                    || ((delivery.starts_with("delivery:message:")
+                        || delivery.starts_with("delivery:report:"))
                         && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
                             == Some(delivery))
             });

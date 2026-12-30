@@ -1103,7 +1103,7 @@ impl Storage {
                        AND EXISTS (SELECT 1 FROM azami_delivery_references r
                            WHERE r.delivery_id = d.delivery_id AND r.digest = $5
                              AND r.direct_reference IS NOT NULL)
-                     RETURNING CASE WHEN kind = 'message' THEN (
+                     RETURNING CASE WHEN kind IN ('message', 'report') THEN (
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $7 AND notice.state = 'waiting') END",
                 )
@@ -1318,7 +1318,7 @@ impl Storage {
                                   THEN NULL ELSE reason END,
                          input_unknown = CASE
                              WHEN offer_route = 'direct' AND (outcome_ms IS NULL
-                                  OR (kind = 'message' AND input_unknown <> 2))
+                                  OR (kind IN ('message', 'report') AND input_unknown <> 2))
                              THEN 1
                              WHEN input_unknown = 2 THEN 0
                              ELSE input_unknown END
@@ -1406,7 +1406,7 @@ impl Storage {
             })?;
             let existing = query!(&mut tx, |conn| {
                 sqlx::query_as::<_, (String, bool)>(
-                    "SELECT direct_reference, (d.kind <> 'message' AND NOT $5) OR d.input_unknown <> 0
+                    "SELECT direct_reference, (d.kind NOT IN ('message', 'report') AND NOT $5) OR d.input_unknown <> 0
                      FROM azami_delivery_references r JOIN azami_direct_deliveries d USING (delivery_id)
                      WHERE r.delivery_id = $1 AND direct_node = $2 AND direct_window = $3
                        AND direct_session = $4

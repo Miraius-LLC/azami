@@ -5189,6 +5189,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             let offer = next_for(&mut subscription, &id).await;
             assert_eq!(offer.member_id, "lead");
             assert!(offer.message.body.ends_with(body));
+            assert!(!offer.retransmission);
             fixture
                 .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
                 .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
@@ -5233,6 +5234,79 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 assert_eq!(notice.member_id, "author");
                 assert!(!notice.message.body.contains(body));
             }
+        }
+        for (command, refused, started) in [
+            ("report-recheck-unconfirmed", false, false),
+            ("report-proven-unsent", true, false),
+            ("report-recheck-started-before-deadline", false, true),
+        ] {
+            let id = format!("delivery:report:{command}");
+            submit(command, body).await.unwrap().error_for_status().unwrap();
+            let offer = next_for(&mut subscription, &id).await;
+            assert!(!offer.retransmission);
+            let end_offer = async |outcome| {
+                fixture
+                    .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                    .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        connection_generation: "reports".into(),
+                        delivery_id: id.clone(),
+                        outcome,
+                        route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                        reason: if refused {
+                            "The Worker refused the Report before input.".into()
+                        } else {
+                            "Claude may have accepted the Report.".into()
+                        },
+                        window_id: offer.window_id.clone(),
+                        direct_offer_reference: offer.direct_offer_reference.clone(),
+                        reconciliation_pending: Some(false),
+                        ..Default::default()
+                    }).unwrap())
+                    .send().await.unwrap().error_for_status().unwrap();
+            };
+            if refused {
+                end_offer(DirectDeliveryOutcome::NotHandedOff.into()).await;
+            }
+            // Exercise the durable part of a reoffer without the old subscription's
+            // in-memory offer table.
+            let window = offer.window_id.as_deref().unwrap();
+            let (reference, recheck) = storage.claim_direct_offer(
+                &id, "node", window, "lead", &MemberId("lead".into()), &offer.short_reference,
+            ).await.unwrap().unwrap();
+            assert_eq!(reference, offer.short_reference);
+            assert_eq!(recheck, !refused);
+            if !refused {
+                if started {
+                    assert_eq!(
+                        storage.record_direct_start(
+                            &digest(&reference), "node", "lead", credential, |_| None,
+                        ).await.unwrap(),
+                        Some((id.clone(), true))
+                    );
+                }
+                for _ in 0..2 {
+                    end_offer(DirectDeliveryOutcome::InputUnknown.into()).await;
+                }
+                assert_eq!(
+                    azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, &id)
+                        .await.unwrap(),
+                    i64::from(!started)
+                );
+                if !started {
+                    let notice = next_for(&mut subscription, &format!("non-delivery:{id}")).await;
+                    assert_eq!(notice.member_id, "author");
+                    assert!(notice.message.body.contains("Claude may have accepted the Report."));
+                }
+            }
+            let expected = format!("report:{command}");
+            assert_eq!(
+                storage.read_run_events(&team).await.unwrap().iter().filter(|row| {
+                    matches!(&row.entry.event.transition,
+                        azami_formation::RunTransition::RecordReport { report, .. }
+                        if report.id.0 == expected)
+                }).count(),
+                1
+            );
         }
         return;
     }
