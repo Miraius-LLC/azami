@@ -92,6 +92,27 @@ pub struct CancellationOffer {
     pub task: TaskId,
     pub member: MemberId,
     pub reason: String,
+    pub(super) following_task: Option<DeliveryId>,
+}
+
+pub(super) fn cancellation_offer(
+    run: &Run,
+    delivery: DeliveryId,
+) -> Result<CancellationOffer, LedgerError> {
+    let (task, destination) = run
+        .delivery_binding(&delivery)
+        .ok_or(LedgerError::InvalidEvent)?;
+    let work = run.task(task).ok_or(LedgerError::InvalidEvent)?;
+    Ok(CancellationOffer {
+        run: run.id().clone(),
+        team_name: run.name().map(|name| name.as_str().to_owned()),
+        delivery,
+        destination: destination.clone(),
+        task: task.clone(),
+        member: work.task().member.clone(),
+        reason: work.cancellation_reason().unwrap_or_default().into(),
+        following_task: None,
+    })
 }
 
 impl Storage {
@@ -119,10 +140,7 @@ impl Storage {
                     restore_delivery_scan_team(&mut teams, &mut tx.0, &run, skipped).await?
                 else { continue };
                 if projection.cancellation_offer_target(&delivery, generation).is_some() {
-                    let (task,destination) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
-                    let work = projection.task(task).ok_or(LedgerError::InvalidEvent)?;
-                    candidates.push(CancellationOffer { team_name: projection.name().map(|name| name.as_str().to_owned()), run, delivery, destination: destination.clone(), task: task.clone(), member: work.task().member.clone(),
-                        reason: work.cancellation_reason().unwrap_or_default().into() });
+                    candidates.push(cancellation_offer(projection, delivery)?);
                 }
             }
             Ok((cursor,candidates))
@@ -150,6 +168,20 @@ impl Storage {
             };
             if run.delivery_binding(&candidate.delivery).map(|(_, d)| d)
                 != Some(&candidate.destination)
+            {
+                return Ok(false);
+            }
+            if let Some(following) = &candidate.following_task
+                && !run
+                    .delivery_recovery_target(following)
+                    .is_some_and(|window| {
+                        window.same_delivery_window(&candidate.destination)
+                            && run.has_earlier_pending_cancellation(
+                                window,
+                                Some(following),
+                                |notice, _| notice == &candidate.delivery,
+                            )
+                    })
             {
                 return Ok(false);
             }

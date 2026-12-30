@@ -777,6 +777,9 @@ async fn submit_body(
         input
     };
     submit_current(native, async {
+        if reconnect_message_check(offer) {
+            return Ok(SubmissionOutcome::Uncertain);
+        }
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
             return Ok(SubmissionOutcome::Unavailable);
         }
@@ -955,8 +958,22 @@ async fn submit_current(
 #[derive(Default)]
 pub(super) struct DirectWindows(Mutex<HashMap<String, Arc<DirectWindow>>>);
 
+#[cfg(unix)]
+fn reconnect_message_check(offer: &Delivery) -> bool {
+    offer.retransmission
+        && offer.action.as_known() == Some(DeliveryAction::DirectHandOff)
+        && offer.delivery_id.starts_with("delivery:message:")
+        && !offer.short_reference.is_empty()
+        && offer
+            .message
+            .as_option()
+            .is_some_and(|message| message.message_id.starts_with("message:"))
+}
+
 #[derive(Default)]
 struct DirectWindow {
+    #[cfg(unix)]
+    reconnect_check: tokio::sync::Mutex<()>,
     id: Option<String>,
     closed: tokio::sync::watch::Sender<bool>,
     uncertain: Mutex<HashMap<String, HashSet<String>>>,
@@ -1540,9 +1557,10 @@ impl DirectDeliveries {
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
         #[cfg(unix)]
-        if attempt.codex_unconfirmed
-            && attempt.retransmission
-            && !attempt.offer.delivery_id.starts_with("non-delivery:")
+        if reconnect_message_check(&attempt.offer)
+            || (attempt.codex_unconfirmed
+                && attempt.retransmission
+                && !attempt.offer.delivery_id.starts_with("non-delivery:"))
         {
             // History-only reads never write input. Notice retries still use the slot.
             self.start(attempt, submit, false);
@@ -1609,6 +1627,16 @@ impl DirectDeliveries {
             },
         );
         self.events.spawn(async move {
+            #[cfg(unix)]
+            let delivery = async {
+                // Limit old reads independently of the pane's fresh input slot.
+                let _check = if reconnect_message_check(&attempt.offer) {
+                    Some(attempt.window.reconnect_check.lock().await)
+                } else {
+                    None
+                };
+                delivery.await
+            };
             let outcome = if release_slot {
                 delivery.await
             } else {
@@ -5283,3 +5311,6 @@ mod tests {
         assert!(reconnected.events.is_empty());
     }
 }
+
+#[cfg(all(test, unix))]
+mod reconnect_queue_tests;

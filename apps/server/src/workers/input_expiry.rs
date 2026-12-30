@@ -89,6 +89,7 @@ impl InputExpirySweep {
             match outcome {
                 Ok(InputExpiryOutcome::Finished(sender)) => {
                     workers.connections.forget_input_admission(delivery);
+                    workers.connections.wake_observation_order(None);
                     self.pending.pop_back();
                     if let Some(sender) = sender {
                         workers.wake_direct(sender);

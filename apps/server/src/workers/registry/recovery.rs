@@ -15,6 +15,7 @@ pub(super) struct RecoveryCheck {
     pub result: Option<Option<Delivery>>,
     pub processing: bool,
     pub capacity_destination: Option<SeatBinding>,
+    observation_position: Option<i64>,
     pub(super) publication: Option<Arc<TaskPublication>>,
 }
 
@@ -278,6 +279,9 @@ impl WorkerConnections {
         if ready && let Ok(connection) = current(&mut self.nodes(), node, generation) {
             connection.observations_changed.send_replace(());
         }
+        if !ready && outcome != DeliveryRecoveryOutcome::AtCapacity {
+            self.wake_observation_order(Some(&check.candidate.destination));
+        }
         self.wake_delivery_recovery(node, Some(generation));
         DropGuard::dismiss(completion);
         Ok(notice)
@@ -317,6 +321,30 @@ impl DeliveryRecovery {
         if let Some(check) = &completed
             && !matches!(check.result, Some(Some(_)))
         {
+            if check.result.is_none() {
+                if let Some(after) = check.observation_position {
+                    if check.candidate.deferral
+                        == Some(DeliveryDeferralReason::ObservationUnavailable)
+                        && !check.candidate.has_fenced_offer
+                    {
+                        // This read-only check supplied no outcome. The next
+                        // matching observation still earns an initial check.
+                        self.deferred.due.remove(&check.candidate.delivery);
+                    }
+                    self.deferred.observation_scan_positions.insert(after);
+                }
+                // A missing read-only reply does not consume the capacity wake.
+                if check.capacity_destination.is_some()
+                    && let Ok(connection) =
+                        current(&mut self.connections.nodes(), &self.node, &self.generation)
+                    && connection
+                        .capacity_reoffer
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &check.candidate.delivery)
+                {
+                    connection.finish_capacity_check(true);
+                }
+            }
             self.connections.release_capacity_offer(
                 &self.node,
                 &self.generation,
@@ -433,47 +461,70 @@ impl DeliveryRecovery {
             DeferredScan::Capacity => self.deferred.queued_scan_after.unwrap_or(0),
             DeferredScan::Observation(after) => after,
         };
-        let probe = self.connections.task_order_probe();
-        #[cfg(test)]
-        self.connections
-            .deferred_page_reads
-            .fetch_add(1, Ordering::Relaxed);
-        let (mut cursor, mut candidates) = self
-            .storage
-            .deferred_delivery_candidates(
-                &self.node,
-                &self.generation,
-                Some(&probe),
-                start,
-                &mut self.unreadable_teams,
+        let order_revision = if matches!(scan, DeferredScan::Observation(_)) {
+            Some(
+                current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                    .observation_order_revision,
             )
-            .await
-            .map_err(recovery_error)?;
-        if (first_check_due || self.deferred.next_first_check.is_some())
-            && cursor == 0
-            && start != 0
-            && matches!(scan, DeferredScan::Regular)
-        {
-            // A pending first check may now have a usable observation. Finish
-            // wrapping the scan on this wake when there are no later pages.
+        } else {
+            None
+        };
+        let (cursor, candidates) = {
+            let probe = self.connections.task_order_probe();
             #[cfg(test)]
             self.connections
                 .deferred_page_reads
                 .fetch_add(1, Ordering::Relaxed);
-            (cursor, candidates) = self
+            let (mut cursor, mut candidates) = self
                 .storage
                 .deferred_delivery_candidates(
                     &self.node,
                     &self.generation,
                     Some(&probe),
-                    0,
+                    start,
                     &mut self.unreadable_teams,
                 )
                 .await
                 .map_err(recovery_error)?;
-        }
+            if (first_check_due || self.deferred.next_first_check.is_some())
+                && cursor == 0
+                && start != 0
+                && matches!(scan, DeferredScan::Regular)
+            {
+                // A pending first check may now have a usable observation. Finish
+                // wrapping the scan on this wake when there are no later pages.
+                #[cfg(test)]
+                self.connections
+                    .deferred_page_reads
+                    .fetch_add(1, Ordering::Relaxed);
+                (cursor, candidates) = self
+                    .storage
+                    .deferred_delivery_candidates(
+                        &self.node,
+                        &self.generation,
+                        Some(&probe),
+                        0,
+                        &mut self.unreadable_teams,
+                    )
+                    .await
+                    .map_err(recovery_error)?;
+            }
+            (cursor, candidates)
+        };
         let mut next_cursor = cursor;
-        for candidate in candidates {
+        for mut candidate in candidates {
+            if matches!(scan, DeferredScan::Observation(_))
+                && let Some(notice) = candidate.blocking_cancellation.take()
+            {
+                let capabilities = self
+                    .connections
+                    .capabilities(&self.node, &self.generation)?;
+                if let Some(offer) = self.offer_cancellation(notice, &capabilities, true).await? {
+                    // The parked Task still needs this scan position after the
+                    // cancellation is published. The ordinary scan can stay put.
+                    return Ok(Some(offer));
+                }
+            }
             let unchecked_on_connection = self
                 .deferred
                 .due
@@ -568,6 +619,27 @@ impl DeliveryRecovery {
             let initial_observation_wait = first_check
                 && !candidate.has_fenced_offer
                 && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
+            if initial_observation_wait
+                && waits_for_order
+                && let Some(revision) = order_revision
+            {
+                let mut nodes = self.connections.nodes();
+                let connection = current(&mut nodes, &self.node, &self.generation)?;
+                let after = candidate.registration_sequence.saturating_sub(1);
+                if connection.observation_order_revision == revision {
+                    // Park outside this batch. Timer and observation wakes do not
+                    // retry the position until earlier work makes progress.
+                    connection
+                        .observation_order_waits
+                        .entry(candidate.destination.clone())
+                        .or_default()
+                        .insert(after);
+                } else {
+                    // The earlier work changed while the page was being read.
+                    connection.observation_scan_positions.insert(after);
+                    connection.observations_changed.send_replace(());
+                }
+            }
             let before_retry = !capacity_triggered && now < due.0;
             let early = before_retry && !initial_observation_wait;
             let binding = &candidate.destination;
@@ -669,6 +741,9 @@ impl DeliveryRecovery {
             }
             self.deferred
                 .advance_cursor(scan, next_cursor, candidate.registration_sequence);
+            let observation_position = (initial_observation_wait
+                || matches!(scan, DeferredScan::Observation(_)))
+            .then(|| candidate.registration_sequence.saturating_sub(1));
             self.connections.recovery_checks.lock().unwrap().insert(
                 self.node.clone(),
                 RecoveryCheck {
@@ -680,6 +755,7 @@ impl DeliveryRecovery {
                     result: None,
                     processing: false,
                     capacity_destination,
+                    observation_position,
                     publication: None,
                 },
             );

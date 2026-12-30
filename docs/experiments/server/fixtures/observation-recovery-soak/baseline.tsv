@@ -1,0 +1,369 @@
+config	600	12	4762	5000	100
+cancel-before	0	task:soak:0:0
+restored	0	0	waits={} positions={14597, 14600, 14603, 14606} capacity=Idle queued_after=None capacity_offer=None
+check	0	task:soak:0:1	289462	1
+handoff	0	task:soak:0:1	2	400661	291947
+check	0	task:soak:0:2	396946	2
+handoff	0	task:soak:0:2	3	504696	398530
+check	0	task:soak:0:3	502476	3
+handoff	0	task:soak:0:3	4	608121	503728
+cancel-after	0	task:soak:0:1
+cancel-after	0	task:soak:0:2
+cancel-after	0	task:soak:0:3
+restored	1	21	waits={} positions={14637, 14638, 14640, 14641, 14643, 14644, 14646, 14647} capacity=Idle queued_after=None capacity_offer=None
+check	1	task:soak:1:0	3460	10
+handoff	1	task:soak:1:0	5	135675	18622
+check	1	task:soak:1:1	150652	11
+handoff	1	task:soak:1:1	6	269081	156009
+check	1	task:soak:1:2	269345	12
+handoff	1	task:soak:1:2	7	382134	273403
+check	1	task:soak:1:3	387013	13
+handoff	1	task:soak:1:3	8	497049	391206
+cancel-after	1	task:soak:1:0
+cancel-after	1	task:soak:1:1
+cancel-after	1	task:soak:1:2
+cancel-after	1	task:soak:1:3
+cancel-before	2	task:soak:2:0
+restored	2	44	waits={} positions={14681, 14682, 14684, 14685, 14687, 14688, 14690, 14691} capacity=Idle queued_after=None capacity_offer=None
+check	2	task:soak:2:1	2745	10
+handoff	2	task:soak:2:1	10	116568	4561
+check	2	task:soak:2:2	112348	11
+handoff	2	task:soak:2:2	11	223164	114208
+check	2	task:soak:2:3	230013	12
+handoff	2	task:soak:2:3	1	337619	231664
+cancel-after	2	task:soak:2:1
+cancel-after	2	task:soak:2:2
+cancel-after	2	task:soak:2:3
+restored	3	67	waits={} positions={14721, 14722, 14724, 14725, 14727, 14728, 14730, 14731} capacity=Idle queued_after=None capacity_offer=None
+check	3	task:soak:3:0	3457	10
+handoff	3	task:soak:3:0	2	118712	5690
+check	3	task:soak:3:1	115036	11
+handoff	3	task:soak:3:1	3	227131	117082
+check	3	task:soak:3:2	226800	12
+handoff	3	task:soak:3:2	4	335407	228643
+check	3	task:soak:3:3	338939	13
+handoff	3	task:soak:3:3	5	444948	340852
+cancel-after	3	task:soak:3:0
+cancel-after	3	task:soak:3:1
+cancel-after	3	task:soak:3:2
+cancel-after	3	task:soak:3:3
+cancel-before	4	task:soak:4:0
+restored	4	90	waits={} positions={14765, 14766, 14768, 14769, 14771, 14772, 14774, 14775} capacity=Idle queued_after=None capacity_offer=None
+check	4	task:soak:4:1	2243	10
+handoff	4	task:soak:4:1	7	117191	3627
+check	4	task:soak:4:2	114310	11
+handoff	4	task:soak:4:2	8	226774	116141
+check	4	task:soak:4:3	226841	12
+handoff	4	task:soak:4:3	9	336861	229151
+cancel-after	4	task:soak:4:1
+cancel-after	4	task:soak:4:2
+cancel-after	4	task:soak:4:3
+restored	5	114	waits={} positions={14805, 14806, 14808, 14809, 14811, 14812, 14814, 14815} capacity=Idle queued_after=None capacity_offer=None
+check	5	task:soak:5:0	2930	10
+handoff	5	task:soak:5:0	10	120898	5923
+check	5	task:soak:5:1	118812	11
+handoff	5	task:soak:5:1	11	232502	120615
+check	5	task:soak:5:2	234055	12
+handoff	5	task:soak:5:2	1	343904	235870
+check	5	task:soak:5:3	346994	13
+handoff	5	task:soak:5:3	2	453838	349174
+cancel-after	5	task:soak:5:0
+cancel-after	5	task:soak:5:1
+cancel-after	5	task:soak:5:2
+cancel-after	5	task:soak:5:3
+cancel-before	6	task:soak:6:0
+restored	6	137	waits={} positions={14849, 14850, 14852, 14853, 14855, 14856, 14858, 14859} capacity=Idle queued_after=None capacity_offer=None
+check	6	task:soak:6:1	2829	10
+handoff	6	task:soak:6:1	4	116286	5102
+check	6	task:soak:6:2	118757	11
+handoff	6	task:soak:6:2	5	228389	120383
+check	6	task:soak:6:3	232925	12
+handoff	6	task:soak:6:3	6	339760	234575
+cancel-after	6	task:soak:6:1
+cancel-after	6	task:soak:6:2
+cancel-after	6	task:soak:6:3
+restored	7	160	waits={} positions={14889, 14890, 14892, 14893, 14895, 14896, 14898, 14899} capacity=Idle queued_after=None capacity_offer=None
+check	7	task:soak:7:0	2699	10
+handoff	7	task:soak:7:0	7	119753	4497
+check	7	task:soak:7:1	119107	11
+handoff	7	task:soak:7:1	8	233145	120901
+check	7	task:soak:7:2	235219	12
+handoff	7	task:soak:7:2	9	345748	237087
+check	7	task:soak:7:3	351945	13
+handoff	7	task:soak:7:3	10	458630	353742
+cancel-after	7	task:soak:7:0
+cancel-after	7	task:soak:7:1
+cancel-after	7	task:soak:7:2
+cancel-after	7	task:soak:7:3
+cancel-before	8	task:soak:8:0
+restored	8	180	waits={} positions={14933, 14934, 14936, 14937, 14939, 14940, 14942, 14943} capacity=Idle queued_after=None capacity_offer=None
+check	8	task:soak:8:1	2277	10
+handoff	8	task:soak:8:1	1	116437	4594
+check	8	task:soak:8:2	118613	11
+handoff	8	task:soak:8:2	2	229046	120194
+check	8	task:soak:8:3	234544	12
+handoff	8	task:soak:8:3	3	342522	236390
+cancel-after	8	task:soak:8:1
+cancel-after	8	task:soak:8:2
+cancel-after	8	task:soak:8:3
+restored	9	199	waits={} positions={14971, 14972, 14974, 14975, 14977, 14978, 14980, 14981} capacity=Idle queued_after=None capacity_offer=None
+check	9	task:soak:9:0	2604	10
+handoff	9	task:soak:9:0	4	116324	4318
+check	9	task:soak:9:1	120349	11
+handoff	9	task:soak:9:1	5	231485	121826
+check	9	task:soak:9:2	237076	12
+handoff	9	task:soak:9:2	6	346254	238942
+check	9	task:soak:9:3	355704	13
+handoff	9	task:soak:9:3	7	462633	357770
+cancel-after	9	task:soak:9:0
+cancel-after	9	task:soak:9:1
+cancel-after	9	task:soak:9:2
+cancel-after	9	task:soak:9:3
+cancel-before	10	task:soak:10:0
+restored	10	219	waits={} positions={15011, 15012, 15014, 15015, 15017, 15018, 15020, 15021} capacity=Idle queued_after=None capacity_offer=None
+check	10	task:soak:10:1	2623	10
+handoff	10	task:soak:10:1	9	120579	4637
+check	10	task:soak:10:2	127201	11
+handoff	10	task:soak:10:2	10	240120	129432
+check	10	task:soak:10:3	248827	12
+handoff	10	task:soak:10:3	11	358936	251639
+cancel-after	10	task:soak:10:1
+cancel-after	10	task:soak:10:2
+cancel-after	10	task:soak:10:3
+restored	11	238	waits={} positions={15049, 15050, 15052, 15053, 15055, 15056, 15058, 15059} capacity=Idle queued_after=None capacity_offer=None
+check	11	task:soak:11:0	2654	10
+handoff	11	task:soak:11:0	1	121938	4303
+check	11	task:soak:11:1	124408	11
+handoff	11	task:soak:11:1	2	239269	127037
+check	11	task:soak:11:2	248820	12
+handoff	11	task:soak:11:2	3	359135	251253
+check	11	task:soak:11:3	374712	13
+handoff	11	task:soak:11:3	4	482513	378015
+cancel-after	11	task:soak:11:0
+cancel-after	11	task:soak:11:1
+cancel-after	11	task:soak:11:2
+cancel-after	11	task:soak:11:3
+cancel-before	12	task:soak:12:0
+restored	12	259	waits={} positions={15089, 15090, 15092, 15093, 15095, 15096, 15098, 15099} capacity=Idle queued_after=None capacity_offer=None
+check	12	task:soak:12:1	3386	10
+handoff	12	task:soak:12:1	6	122603	6445
+check	12	task:soak:12:2	133557	11
+handoff	12	task:soak:12:2	7	248598	137717
+check	12	task:soak:12:3	263839	12
+handoff	12	task:soak:12:3	8	373705	266574
+cancel-after	12	task:soak:12:1
+cancel-after	12	task:soak:12:2
+cancel-after	12	task:soak:12:3
+restored	13	278	waits={} positions={15127, 15128, 15130, 15131, 15133, 15134, 15136, 15137} capacity=Idle queued_after=None capacity_offer=None
+check	13	task:soak:13:0	2873	10
+handoff	13	task:soak:13:0	9	121814	5247
+check	13	task:soak:13:1	128138	11
+handoff	13	task:soak:13:1	10	243145	130024
+check	13	task:soak:13:2	251153	12
+handoff	13	task:soak:13:2	11	361822	252932
+check	13	task:soak:13:3	375483	13
+handoff	13	task:soak:13:3	1	482760	377615
+cancel-after	13	task:soak:13:0
+cancel-after	13	task:soak:13:1
+cancel-after	13	task:soak:13:2
+cancel-after	13	task:soak:13:3
+cancel-before	14	task:soak:14:0
+restored	14	298	waits={} positions={15167, 15168, 15170, 15171, 15173, 15174, 15176, 15177} capacity=Idle queued_after=None capacity_offer=None
+check	14	task:soak:14:1	1746	10
+handoff	14	task:soak:14:1	3	119003	3793
+pending	14	task:soak:14:2	5016	18	None	Some(false)	[]
+pending	14	task:soak:14:3	5018	18	None	Some(false)	[]
+check	14	task:soak:14:2	94077808	129
+handoff	14	task:soak:14:2	4	94192176	94080688
+check	14	task:soak:14:3	94205319	130
+handoff	14	task:soak:14:3	5	94315225	94207237
+cancel-after	14	task:soak:14:1
+cancel-after	14	task:soak:14:2
+cancel-after	14	task:soak:14:3
+restored	15	428	waits={} positions={15219, 15220, 15222, 15223, 15225, 15226, 15228, 15229} capacity=Idle queued_after=None capacity_offer=None
+check	15	task:soak:15:0	3135	10
+handoff	15	task:soak:15:0	6	134351	5141
+check	15	task:soak:15:1	134756	11
+handoff	15	task:soak:15:1	7	252789	136776
+check	15	task:soak:15:2	261409	12
+handoff	15	task:soak:15:2	8	373804	263107
+check	15	task:soak:15:3	385126	13
+handoff	15	task:soak:15:3	9	492035	387021
+cancel-after	15	task:soak:15:0
+cancel-after	15	task:soak:15:1
+cancel-after	15	task:soak:15:2
+cancel-after	15	task:soak:15:3
+cancel-before	16	task:soak:16:0
+restored	16	449	waits={} positions={15259, 15260, 15262, 15263, 15265, 15266, 15268, 15269} capacity=Idle queued_after=None capacity_offer=None
+check	16	task:soak:16:1	2547	10
+handoff	16	task:soak:16:1	11	117367	4598
+check	16	task:soak:16:2	128324	11
+handoff	16	task:soak:16:2	1	239835	130101
+check	16	task:soak:16:3	253108	12
+handoff	16	task:soak:16:3	2	361907	254998
+cancel-after	16	task:soak:16:1
+cancel-after	16	task:soak:16:2
+cancel-after	16	task:soak:16:3
+restored	17	468	waits={} positions={15297, 15298, 15300, 15301, 15303, 15304, 15306, 15307} capacity=Idle queued_after=None capacity_offer=None
+check	17	task:soak:17:0	2976	10
+handoff	17	task:soak:17:0	3	119725	4734
+check	17	task:soak:17:1	129846	11
+handoff	17	task:soak:17:1	4	243873	131937
+check	17	task:soak:17:2	263280	12
+handoff	17	task:soak:17:2	5	375222	266783
+check	17	task:soak:17:3	397459	13
+handoff	17	task:soak:17:3	6	504574	399012
+cancel-after	17	task:soak:17:0
+cancel-after	17	task:soak:17:1
+cancel-after	17	task:soak:17:2
+cancel-after	17	task:soak:17:3
+cancel-before	18	task:soak:18:0
+restored	18	488	waits={} positions={15337, 15338, 15340, 15341, 15343, 15344, 15346, 15347} capacity=Idle queued_after=None capacity_offer=None
+check	18	task:soak:18:1	4437	10
+handoff	18	task:soak:18:1	8	125124	8371
+check	18	task:soak:18:2	144850	11
+handoff	18	task:soak:18:2	9	259643	147034
+pending	18	task:soak:18:3	5023	21	None	Some(false)	[]
+check	18	task:soak:18:3	101138652	131
+handoff	18	task:soak:18:3	10	101252561	101144149
+cancel-after	18	task:soak:18:1
+cancel-after	18	task:soak:18:2
+cancel-after	18	task:soak:18:3
+restored	19	619	waits={} positions={15387, 15388, 15390, 15391, 15393, 15394, 15396, 15397} capacity=Idle queued_after=None capacity_offer=None
+check	19	task:soak:19:0	4154	10
+handoff	19	task:soak:19:0	11	134754	6958
+check	19	task:soak:19:1	172649	11
+handoff	19	task:soak:19:1	1	289114	176621
+check	19	task:soak:19:2	332429	12
+handoff	19	task:soak:19:2	2	447086	338078
+check	19	task:soak:19:3	509799	13
+handoff	19	task:soak:19:3	3	617384	511924
+cancel-after	19	task:soak:19:0
+cancel-after	19	task:soak:19:1
+cancel-after	19	task:soak:19:2
+cancel-after	19	task:soak:19:3
+cancel-before	20	task:soak:20:0
+restored	20	638	waits={} positions={15427, 15428, 15430, 15431, 15433, 15434, 15436, 15437} capacity=Idle queued_after=None capacity_offer=None
+check	20	task:soak:20:1	3739	9
+handoff	20	task:soak:20:1	5	123165	5861
+check	20	task:soak:20:2	154089	10
+handoff	20	task:soak:20:2	6	272777	159898
+check	20	task:soak:20:3	299936	11
+handoff	20	task:soak:20:3	7	410637	302523
+cancel-after	20	task:soak:20:1
+cancel-after	20	task:soak:20:2
+cancel-after	20	task:soak:20:3
+restored	21	656	waits={} positions={15461, 15462, 15464, 15465, 15467, 15468, 15470, 15471} capacity=Idle queued_after=None capacity_offer=None
+check	21	task:soak:21:0	5853	10
+handoff	21	task:soak:21:0	8	123393	8371
+check	21	task:soak:21:1	145654	11
+handoff	21	task:soak:21:1	9	259987	147962
+check	21	task:soak:21:2	280855	12
+handoff	21	task:soak:21:2	10	392283	283139
+pending	21	task:soak:21:3	5017	25	None	Some(false)	[]
+check	21	task:soak:21:3	65195623	147
+handoff	21	task:soak:21:3	11	65302422	65197458
+cancel-after	21	task:soak:21:0
+cancel-after	21	task:soak:21:1
+cancel-after	21	task:soak:21:2
+cancel-after	21	task:soak:21:3
+cancel-before	22	task:soak:22:0
+restored	22	804	waits={} positions={15513, 15514, 15516, 15517, 15519, 15520, 15522, 15523} capacity=Idle queued_after=None capacity_offer=None
+check	22	task:soak:22:1	2657	11
+handoff	22	task:soak:22:1	2	124254	4142
+check	22	task:soak:22:2	146372	12
+handoff	22	task:soak:22:2	3	258124	148439
+check	22	task:soak:22:3	284848	13
+handoff	22	task:soak:22:3	4	392455	286587
+cancel-after	22	task:soak:22:1
+cancel-after	22	task:soak:22:2
+cancel-after	22	task:soak:22:3
+restored	23	830	waits={} positions={15547, 15548, 15550, 15551, 15553, 15554, 15556, 15557} capacity=Idle queued_after=None capacity_offer=None
+check	23	task:soak:23:0	3213	11
+handoff	23	task:soak:23:0	5	121407	5742
+check	23	task:soak:23:1	138941	12
+handoff	23	task:soak:23:1	6	253876	141026
+check	23	task:soak:23:2	273856	13
+handoff	23	task:soak:23:2	7	386414	277320
+check	23	task:soak:23:3	410694	14
+handoff	23	task:soak:23:3	8	518214	412912
+cancel-after	23	task:soak:23:0
+cancel-after	23	task:soak:23:1
+cancel-after	23	task:soak:23:2
+cancel-after	23	task:soak:23:3
+cancel-before	24	task:soak:24:0
+restored	24	851	waits={} positions={15587, 15588, 15590, 15591, 15593, 15594, 15596, 15597} capacity=Idle queued_after=None capacity_offer=None
+check	24	task:soak:24:1	2498	8
+handoff	24	task:soak:24:1	10	120767	5090
+pending	24	task:soak:24:2	5023	21	None	Some(false)	[]
+pending	24	task:soak:24:3	5025	21	None	Some(false)	[]
+check	24	task:soak:24:2	92186980	127
+handoff	24	task:soak:24:2	11	92301411	92189740
+check	24	task:soak:24:3	92325019	128
+handoff	24	task:soak:24:3	1	92434497	92326937
+cancel-after	24	task:soak:24:1
+cancel-after	24	task:soak:24:2
+cancel-after	24	task:soak:24:3
+restored	25	981	waits={} positions={15639, 15640, 15642, 15643, 15645, 15646, 15648, 15649} capacity=Idle queued_after=None capacity_offer=None
+check	25	task:soak:25:0	3276	10
+handoff	25	task:soak:25:0	2	139528	5621
+check	25	task:soak:25:1	144444	11
+handoff	25	task:soak:25:1	3	260825	146269
+check	25	task:soak:25:2	282248	12
+handoff	25	task:soak:25:2	4	393742	284094
+check	25	task:soak:25:3	420938	13
+handoff	25	task:soak:25:3	5	527911	422880
+cancel-after	25	task:soak:25:0
+cancel-after	25	task:soak:25:1
+cancel-after	25	task:soak:25:2
+cancel-after	25	task:soak:25:3
+cancel-before	26	task:soak:26:0
+restored	26	1002	waits={} positions={15677, 15678, 15680, 15681, 15683, 15684, 15686, 15687} capacity=Idle queued_after=None capacity_offer=None
+check	26	task:soak:26:1	2670	10
+handoff	26	task:soak:26:1	7	119183	4369
+check	26	task:soak:26:2	139963	11
+handoff	26	task:soak:26:2	8	253071	141984
+check	26	task:soak:26:3	278409	12
+handoff	26	task:soak:26:3	9	387541	280177
+cancel-after	26	task:soak:26:1
+cancel-after	26	task:soak:26:2
+cancel-after	26	task:soak:26:3
+restored	27	1021	waits={} positions={15713, 15714, 15716, 15717, 15719, 15720, 15722, 15723} capacity=Idle queued_after=None capacity_offer=None
+check	27	task:soak:27:0	3427	10
+handoff	27	task:soak:27:0	10	124898	7260
+check	27	task:soak:27:1	158382	11
+handoff	27	task:soak:27:1	11	275451	161154
+check	27	task:soak:27:2	304830	12
+handoff	27	task:soak:27:2	1	417233	307121
+pending	27	task:soak:27:3	5022	20	None	Some(false)	[]
+check	27	task:soak:27:3	125184332	146
+handoff	27	task:soak:27:3	2	125292812	125186922
+cancel-after	27	task:soak:27:0
+cancel-after	27	task:soak:27:1
+cancel-after	27	task:soak:27:2
+cancel-after	27	task:soak:27:3
+cancel-before	28	task:soak:28:0
+restored	28	1167	waits={} positions={15765, 15766, 15768, 15769, 15771, 15772, 15774, 15775} capacity=Idle queued_after=None capacity_offer=None
+check	28	task:soak:28:1	3363	10
+handoff	28	task:soak:28:1	4	130362	5782
+check	28	task:soak:28:2	151207	11
+handoff	28	task:soak:28:2	5	273529	154969
+check	28	task:soak:28:3	303824	12
+handoff	28	task:soak:28:3	6	419442	305769
+cancel-after	28	task:soak:28:1
+cancel-after	28	task:soak:28:2
+cancel-after	28	task:soak:28:3
+restored	29	1187	waits={} positions={15801, 15802, 15804, 15805, 15807, 15808, 15810, 15811} capacity=Idle queued_after=None capacity_offer=None
+check	29	task:soak:29:0	3666	10
+handoff	29	task:soak:29:0	7	124280	6253
+check	29	task:soak:29:1	157863	11
+handoff	29	task:soak:29:1	8	274215	159874
+check	29	task:soak:29:2	309418	12
+handoff	29	task:soak:29:2	9	421584	311764
+check	29	task:soak:29:3	465294	13
+handoff	29	task:soak:29:3	10	574176	468337
+cancel-after	29	task:soak:29:0
+cancel-after	29	task:soak:29:1
+cancel-after	29	task:soak:29:2
+cancel-after	29	task:soak:29:3
+summary	30	105	15	120	600044	0	0
