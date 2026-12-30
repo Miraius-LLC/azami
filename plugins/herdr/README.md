@@ -7,8 +7,8 @@ Run `herdr` in its own terminal and leave it open. For the local SQLite trial,
 use its environment and set `HERDR_SESSION=azami-preview` in the Herdr and
 plugin setup terminals. Enable the integration by selecting the Herdr plugin
 in `azami setup` or by running `azami plugin install herdr`.
-After upgrading with Homebrew, run `azami plugin install herdr` to migrate an older registration or refresh the bundled plugin files. A migrated registration remains loadable across upgrades.
-Picker uses the `azami` executable on Herdr's PATH.
+After upgrading, run `azami plugin install herdr` to refresh the bundled
+plugin files. Picker uses the `azami` executable on Herdr's PATH.
 For Herdr's own plugin commands, use its registered ID `azami`, for example
 `herdr plugin list --plugin azami`.
 
@@ -57,13 +57,14 @@ conversation starts. Picker keeps your choices while it refreshes.
 
 ### Create a Team
 
-From any pane in the working directory, open the
+From an agent window or shell in the working directory, open the
 [Herdr picker](../../docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker).
 Use `formation.toml` and name the Team `first-review`. Focus the `lead`
-window and press C to select the coordinator. Press L to switch to
+window after the list finishes loading and press C to select the coordinator.
+Press L to switch to
 **Other locations on this machine** and find the reviewer. Focus the
-reviewer and press Space, then review and confirm. The shell can open
-Picker. The selected agent window takes the coordinator seat and receives
+reviewer and press Space, then review and confirm. The selected agent window
+takes the coordinator seat and receives
 the seating notice. Picker shows the Team name and gives the delivery
 check command for a queued or unconfirmed notice.
 
@@ -113,9 +114,17 @@ loses its reply, press Enter to check the outcome in Picker.
 Use Left or Right while the window list has focus to switch views. Teams
 groups visible Teams by the coordinator's machine. From a Team you coordinate,
 you can add an eligible Codex window even before its conversation starts.
-Settings shows the local
-machine name, whether the Worker is running and starts at login, the Worker
-build, and agent Hook and skill status.
+Settings shows the local machine, Worker state and build, and agent Hook and
+skill status.
+
+If Picker cannot find a window, compare the socket reported by
+`azami node show` with `herdr status server --json` in the intended Herdr
+session. A new managed Worker uses an absolute `socket` under
+`[plugins.herdr.worker]`, then `provider_socket` under `[worker]` in the
+deployment file, then the discovered default. To change a saved socket, set
+`[plugins.herdr.worker].socket` in trusted user configuration, start Herdr
+at the new address, run `azami worker restart`, and verify with
+`azami node show`.
 
 ## Send one Task and read the Result
 
@@ -139,7 +148,8 @@ the existing Task with `azami task list --team first-review --json`.
 
 In `reviewer`, send the Result on standard input using the delivered
 `azami task write` command. On an eligible route the Result arrives in
-`lead` with the command to close the Task. If you need to reread the Result,
-use `azami task read TASK_ID --team first-review`.
-
-The Herdr Server restart scene checks command success and single delivery around replacement. The stopped-Server refusal and write recovery are covered in `apps/azami/tests/shared_entry_compat.rs`.
+`lead`. From that seat, confirm the recorded Result with
+`azami task read TASK_ID --team first-review`, then accept it with
+`azami task close TASK_ID --team first-review`. Use the Task ID returned by
+the create command in both commands. When the Team's work is complete, run
+`azami team close first-review` from `lead`.
