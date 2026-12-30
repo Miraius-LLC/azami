@@ -68,6 +68,19 @@ pub enum WorkerState {
     Unavailable,
 }
 
+impl WorkerState {
+    /// Display the Worker's reported service state.
+    pub fn from_status(installed: bool, running: bool, ready: Option<bool>) -> Self {
+        match (installed, running, ready) {
+            (false, false, _) => Self::Unconfigured,
+            (_, false, _) => Self::Stopped,
+            (_, _, Some(true)) => Self::Ready,
+            (_, _, Some(false)) => Self::Preparing,
+            (_, _, None) => Self::Unavailable,
+        }
+    }
+}
+
 pub struct AgentSettings {
     pub name: String,
     pub hooks: IntegrationState,
@@ -82,6 +95,31 @@ pub enum IntegrationState {
     Disabled,
     Missing,
     Unavailable,
+}
+
+impl IntegrationState {
+    /// Interpret the stable receipt-hook status code reported by Azami.
+    pub fn from_hook_status(status: &str) -> Self {
+        match status {
+            "configured" => Self::Current,
+            "not_configured" => Self::Missing,
+            "needs_update" => Self::NeedsUpdate,
+            _ => Self::Unavailable,
+        }
+    }
+
+    /// Choose the displayed skill status for one agent.
+    pub fn from_skills<'a>(mut entries: impl Iterator<Item = (&'a str, bool)> + Clone) -> Self {
+        if entries.clone().any(|(_, disabled)| disabled) {
+            Self::Disabled
+        } else if entries.clone().all(|(state, _)| state == "absent") {
+            Self::Missing
+        } else if entries.all(|(state, _)| state == "current") {
+            Self::Current
+        } else {
+            Self::NeedsUpdate
+        }
+    }
 }
 
 #[derive(Default)]
@@ -387,4 +425,65 @@ pub struct Copy<'a> {
     pub plain: fn(&str) -> String,
     pub wrap: fn(&str, u16) -> Vec<String>,
     pub member_label: fn(&str) -> String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IntegrationState, WorkerState};
+
+    #[test]
+    fn settings_actions_follow_reported_hook_and_skill_states() {
+        assert!(matches!(
+            IntegrationState::from_hook_status("configured"),
+            IntegrationState::Current
+        ));
+        assert!(matches!(
+            IntegrationState::from_hook_status("needs_update"),
+            IntegrationState::NeedsUpdate
+        ));
+        assert!(matches!(
+            IntegrationState::from_hook_status("not_configured"),
+            IntegrationState::Missing
+        ));
+        assert!(matches!(
+            IntegrationState::from_hook_status("unknown"),
+            IntegrationState::Unavailable
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("current", true)].into_iter()),
+            IntegrationState::Disabled
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("absent", false)].into_iter()),
+            IntegrationState::Missing
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("current", false)].into_iter()),
+            IntegrationState::Current
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("current", false), ("absent", false)].into_iter()),
+            IntegrationState::NeedsUpdate
+        ));
+    }
+
+    #[test]
+    fn worker_settings_keep_starting_distinct_from_ready_and_unavailable() {
+        for (installed, running, ready, expected) in [
+            (false, false, None, "unconfigured"),
+            (true, false, Some(true), "stopped"),
+            (true, true, Some(false), "preparing"),
+            (true, true, Some(true), "ready"),
+            (true, true, None, "unavailable"),
+        ] {
+            let actual = match WorkerState::from_status(installed, running, ready) {
+                WorkerState::Unconfigured => "unconfigured",
+                WorkerState::Stopped => "stopped",
+                WorkerState::Preparing => "preparing",
+                WorkerState::Ready => "ready",
+                WorkerState::Unavailable => "unavailable",
+            };
+            assert_eq!(actual, expected);
+        }
+    }
 }
