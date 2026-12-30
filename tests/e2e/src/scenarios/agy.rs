@@ -143,10 +143,8 @@ pub async fn first_turn_delivery(
     let before = reviewer.provider_event("window-status").await?;
     assert!(before["conversation_id"].is_null(), "{before}");
     assert_eq!(before["attached"], true, "{before}");
-    let status = lead
-        .invoke(&["member", "show", "--team", team], None)
-        .await?;
-    let member = status["result"]["contexts"][0]["result"]["member_overview"]["members"]
+    let status = lead.invoke(&["member", "list", team], None).await?;
+    let member = status["result"]["member_overview"]["members"]
         .as_array()
         .into_iter()
         .flatten()
