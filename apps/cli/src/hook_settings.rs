@@ -12,10 +12,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, quote_shell_word, write_json,
+    Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, quote_shell_word,
+    skills::Agent, write_json,
 };
-
-const CLAUDE: &str = "Claude Code settings.json";
 
 /// Hook sources that can confirm an owned conversation at launch.
 pub const CLAUDE_LAUNCH_START_MATCHER: &str = "startup|resume";
@@ -328,12 +327,7 @@ impl Action<'_> {
         }
     }
 
-    fn settings_failure(
-        self,
-        provider: &'static str,
-        cause: SettingsFailure,
-        partial: bool,
-    ) -> Failure {
+    fn settings_failure(self, agent: Agent, cause: SettingsFailure, partial: bool) -> Failure {
         let failure = match (&cause, self, partial) {
             (SettingsFailure::Locked | SettingsFailure::Changed, Self::Install(_), false) => {
                 Failure::HookInstallConflict
@@ -351,7 +345,10 @@ impl Action<'_> {
         };
         Failure::HookSettings {
             failure: Box::new(failure),
-            provider,
+            provider: match agent {
+                Agent::Claude => "Claude Code settings.json",
+                Agent::Codex => "Codex hooks.json",
+            },
             cause,
             partial,
         }
@@ -373,7 +370,7 @@ enum EditError {
 }
 
 fn edit(
-    claude_lifecycle: bool,
+    agent: Agent,
     mut settings: Value,
     action: Action<'_>,
     executable: Option<&Path>,
@@ -395,7 +392,7 @@ fn edit(
         ("SessionEnd", Some("clear")),
         ("SessionStart", Some("startup|resume|fork")),
     ] {
-        if matcher.is_some() && !claude_lifecycle {
+        if matcher.is_some() && agent != Agent::Claude {
             continue;
         }
         let status = edit_event(hooks, event, matcher, action, executable, releases)?;
@@ -680,13 +677,9 @@ fn load_settings(
     Ok((original, settings))
 }
 
-pub(super) fn inspect_agent_settings(agent: crate::skills::Agent) -> Result<(), Failure> {
+pub(super) fn inspect_agent_settings(agent: Agent) -> Result<(), Failure> {
     let path = provider_path(agent).ok_or(Failure::HookInstallFailed)?;
-    let provider = match agent {
-        crate::skills::Agent::Claude => CLAUDE,
-        crate::skills::Agent::Codex => "Codex hooks.json",
-    };
-    let failure = |cause| Action::Install("").settings_failure(provider, cause, false);
+    let failure = |cause| Action::Install("").settings_failure(agent, cause, false);
     let (_, settings) = load_settings(&path, failure)?;
     if !settings.is_object() {
         return Err(failure(SettingsFailure::Structure));
@@ -696,29 +689,25 @@ pub(super) fn inspect_agent_settings(agent: crate::skills::Agent) -> Result<(), 
 
 fn prepare(
     path: &Path,
-    provider: &'static str,
+    agent: Agent,
     action: Action<'_>,
     executable: Option<&Path>,
     result: &mut HookSettingsResult,
 ) -> Result<Option<Change>, Failure> {
-    let failure = |cause| action.settings_failure(provider, cause, false);
+    let failure = |cause| action.settings_failure(agent, cause, false);
     let (original, settings) = load_settings(path, failure)?;
     if original.is_none() && matches!(action, Action::Uninstall(_)) {
         return Ok(None);
     }
-    let edit = edit(
-        provider == CLAUDE,
-        settings,
-        action,
-        executable,
-        RELEASE_EXECUTABLES,
-    )
-    .map_err(|error| match error {
-        EditError::Invalid(_) => failure(SettingsFailure::Structure),
-        EditError::OwnershipConflict => Failure::HookOwnershipConflict {
-            path: format!("{path:?}"),
-        },
-    })?;
+    let edit =
+        edit(agent, settings, action, executable, RELEASE_EXECUTABLES).map_err(
+            |error| match error {
+                EditError::Invalid(_) => failure(SettingsFailure::Structure),
+                EditError::OwnershipConflict => Failure::HookOwnershipConflict {
+                    path: format!("{path:?}"),
+                },
+            },
+        )?;
     if edit.unverified_legacy {
         result.unverified_legacy.push(path.to_owned());
     }
@@ -827,17 +816,22 @@ fn apply_to_files(
     executable: Option<&Path>,
     mut publish: impl FnMut(&Path, &Change) -> Result<(), PublishError>,
 ) -> Result<HookSettingsResult, Failure> {
-    const CODEX: &str = "Codex hooks.json";
     let mut result = HookSettingsResult::default();
-    let claude_change = prepare(claude, CLAUDE, claude_action, executable, &mut result)?;
-    let codex_change = prepare(codex, CODEX, codex_action, executable, &mut result)?;
+    let claude_change = prepare(
+        claude,
+        Agent::Claude,
+        claude_action,
+        executable,
+        &mut result,
+    )?;
+    let codex_change = prepare(codex, Agent::Codex, codex_action, executable, &mut result)?;
     if let Some(change) = &claude_change {
         publish(claude, change)
-            .map_err(|error| claude_action.settings_failure(CLAUDE, error.into(), false))?;
+            .map_err(|error| claude_action.settings_failure(Agent::Claude, error.into(), false))?;
     }
     if let Some(change) = &codex_change {
         publish(codex, change).map_err(|error| {
-            codex_action.settings_failure(CODEX, error.into(), claude_change.is_some())
+            codex_action.settings_failure(Agent::Codex, error.into(), claude_change.is_some())
         })?;
     }
     for (provider, path, action, changed) in [
@@ -859,8 +853,7 @@ fn apply_to_files(
     Ok(result)
 }
 
-pub(super) fn provider_path(agent: crate::skills::Agent) -> Option<PathBuf> {
-    use crate::skills::Agent;
+pub(super) fn provider_path(agent: Agent) -> Option<PathBuf> {
     let (variable, directory, file) = match agent {
         Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
         Agent::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
@@ -886,11 +879,10 @@ fn hook_executable() -> io::Result<(PathBuf, Option<PathBuf>)> {
 }
 
 pub(super) fn provider_hook_status(
-    agent: crate::skills::Agent,
+    agent: Agent,
     path: &Path,
     codex_socket: Option<&Path>,
 ) -> &'static str {
-    use crate::skills::Agent;
     let probe = || {
         let Some(bytes) = read_settings(path).ok()? else {
             return Some("not_configured");
@@ -904,7 +896,7 @@ pub(super) fn provider_hook_status(
         .ok()?;
         let inspect = |settings, action| {
             edit(
-                agent == Agent::Claude,
+                agent,
                 settings,
                 action,
                 legacy.as_deref(),
@@ -928,7 +920,7 @@ pub(super) fn provider_hook_status(
 pub(super) fn apply_agent_hooks(
     codex_socket: Option<&Path>,
     install: bool,
-    agent: Option<crate::skills::Agent>,
+    agent: Option<Agent>,
 ) -> Result<HookSettingsResult, Failure> {
     let failure = || {
         if install {
@@ -937,7 +929,6 @@ pub(super) fn apply_agent_hooks(
             Failure::HookUninstallFailed
         }
     };
-    use crate::skills::Agent;
     let (executable, legacy_executable) = hook_executable().map_err(|_| failure())?;
     let command = receipt_hook_command(&executable).map_err(|_| failure())?;
     let codex_command = |path: &Path| match codex_socket {
@@ -951,22 +942,22 @@ pub(super) fn apply_agent_hooks(
     };
     if let Some(agent) = agent {
         let path = provider_path(agent).ok_or_else(failure)?;
-        let (label, hook) = match agent {
-            Agent::Claude => (CLAUDE, command),
-            Agent::Codex => ("Codex hooks.json", codex_command(&path)?),
+        let hook = match agent {
+            Agent::Claude => command,
+            Agent::Codex => codex_command(&path)?,
         };
         let action = action(&hook);
         let mut result = HookSettingsResult::default();
         let change = prepare(
             &path,
-            label,
+            agent,
             action,
             legacy_executable.as_deref(),
             &mut result,
         )?;
         if let Some(change) = &change {
             persist(&path, change)
-                .map_err(|error| action.settings_failure(label, error.into(), false))?;
+                .map_err(|error| action.settings_failure(agent, error.into(), false))?;
         }
         result.installed.push((path, change.is_some()));
         return Ok(result);
@@ -1048,7 +1039,7 @@ mod tests {
         };
 
         let installed = edit(
-            false,
+            Agent::Codex,
             settings(&[legacy]),
             Action::Install(&command),
             Some(&canonical),
@@ -1061,7 +1052,7 @@ mod tests {
         commands.push(&command);
         assert!(matches!(
             edit(
-                false,
+                Agent::Codex,
                 settings(&commands),
                 Action::Install(&command),
                 Some(&canonical),
@@ -1070,7 +1061,7 @@ mod tests {
             Err(EditError::OwnershipConflict)
         ));
         let uninstalled = edit(
-            false,
+            Agent::Codex,
             settings(&commands),
             Action::Uninstall(&command),
             Some(&canonical),
@@ -1155,7 +1146,7 @@ mod tests {
         for (old_command, new_command) in [(generic.as_str(), &new_generic), (&routed, &new_routed)]
         {
             let result = edit(
-                false,
+                Agent::Codex,
                 settings(old_command),
                 Action::Install(new_command),
                 None,
@@ -1167,7 +1158,7 @@ mod tests {
         let changed_route = routed.replace("123-hooks", "456-hooks");
         assert!(matches!(
             edit(
-                false,
+                Agent::Codex,
                 settings(&changed_route),
                 Action::Install(&new_routed),
                 None,
@@ -1190,7 +1181,7 @@ mod tests {
             );
             assert!(matches!(
                 edit(
-                    false,
+                    Agent::Codex,
                     settings(&pinned_command),
                     Action::Install(&new_routed),
                     None,
@@ -1205,7 +1196,7 @@ mod tests {
         std::os::unix::fs::symlink(&pinned_copy, &old_entry).unwrap();
         assert!(matches!(
             edit(
-                false,
+                Agent::Codex,
                 settings(&routed),
                 Action::Install(&new_routed),
                 None,
@@ -1230,7 +1221,7 @@ exit 0
         );
         assert!(matches!(
             edit(
-                false,
+                Agent::Codex,
                 settings(&wrapped),
                 Action::Install(&new_routed),
                 None,
@@ -1241,7 +1232,7 @@ exit 0
         std::fs::write(&old_keg, &wrapper_bytes).unwrap();
         assert!(matches!(
             edit(
-                false,
+                Agent::Codex,
                 settings(&routed),
                 Action::Install(&new_routed),
                 None,
