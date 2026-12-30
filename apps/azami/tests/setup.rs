@@ -2917,6 +2917,51 @@ mod executable_fixture;
 
 #[test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+fn unqualified_hook_commands_keep_claude_and_codex_independent_of_antigravity() {
+    let root = setup_root();
+    let home = root.path().join("home");
+    let hooks = home.join(".gemini/config/hooks.json");
+    let marker = home.join(".gemini/.azami-configured-antigravity.json");
+    let command = |args: &[&str]| {
+        env(root.path(), &["agy", "claude", "codex"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let install = ["hooks", "install", "--json"];
+    let config = ["config", "show", "--json"];
+
+    result(&command(&install));
+    assert!(!hooks.exists());
+    assert!(!marker.exists());
+
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "{broken").unwrap();
+    result(&command(&install));
+    let settings = result(&command(&config));
+    for key in ["hooks.claude.user_settings", "hooks.codex.user_settings"] {
+        assert_eq!(settings["settings"][key]["value"], "configured", "{key}");
+    }
+
+    let failure = command(&["hooks", "uninstall", "--json"]);
+    assert!(!failure.status.success(), "{failure:?}");
+    assert!(
+        String::from_utf8_lossy(&failure.stderr).contains("Antigravity CLI"),
+        "{failure:?}"
+    );
+    let settings = result(&command(&config));
+    for key in ["hooks.claude.user_settings", "hooks.codex.user_settings"] {
+        assert_eq!(
+            settings["settings"][key]["value"], "not_configured",
+            "{key}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "{broken");
+    assert!(!hooks.exists());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn antigravity_setup_round_trips_only_owned_settings() {
     let root = setup_root();
     let profile = root

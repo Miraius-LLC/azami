@@ -4,9 +4,11 @@
 
 Azami setup SHALL offer the shared server setting and a silent title
 callback only for absent settings. It SHALL include the delivery hooks
-with the title option. It SHALL preserve status lines and existing values.
-It SHALL remove only unchanged values it wrote. Azami SHALL leave user receivers
-and shared servers running under the user's control.
+with the title option. A standalone hooks install SHALL
+modify Antigravity settings only when explicitly targeting Antigravity.
+Azami SHALL preserve status lines and existing values and remove only
+unchanged values it wrote. Azami SHALL leave user receivers and shared
+servers running under the user's control.
 
 #### Scenario: Use an ordinary terminal after setup
 

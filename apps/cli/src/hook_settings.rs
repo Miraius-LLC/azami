@@ -1000,14 +1000,9 @@ pub(super) fn apply_agent_hooks(
         legacy_executable.as_deref(),
         persist,
     )?;
+    // Complete the Claude and Codex removals before inspecting Antigravity ownership.
     if !install {
         antigravity::uninstall(&mut result)?;
-    } else if cfg!(any(target_os = "macos", target_os = "linux"))
-        && crate::skills::executable_on_path(Agent::Agy.name()).is_some()
-    {
-        result
-            .installed
-            .extend(antigravity::install_hooks()?.installed);
     }
     Ok(result)
 }
