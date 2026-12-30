@@ -4026,15 +4026,38 @@ async fn team_start_records_a_verified_window_without_a_delivery_subscription() 
 
 #[tokio::test]
 async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
+    sqlite_worker_replacement_and_window_loss(false).await;
+}
+
+#[tokio::test]
+async fn native_window_loss_retries_on_heartbeat() {
+    sqlite_worker_replacement_and_window_loss(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_native_window_loss_retries_on_heartbeat() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_worker_replacement_and_window_loss(database.url(), true).await;
+}
+
+async fn sqlite_worker_replacement_and_window_loss(heartbeat_only: bool) {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
+    check_worker_replacement_and_window_loss(sqlite_fixture.url(), heartbeat_only).await;
+    sqlite_fixture
+        .close()
+        .expect("remove the closed SQLite fixture");
+}
+
+async fn check_worker_replacement_and_window_loss(url: &str, heartbeat_only: bool) {
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::DeliveryAction;
 
     Fixture::with_notice_renderer(
-        sqlite_fixture.url(),
+        url,
         Some(|tag, _, member, _, tasks| {
             assert_eq!(tag, Some("ja"));
             Some(format!(
@@ -4096,6 +4119,7 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
                 ..Default::default()
             });
         }
+        formation.push_str("[[roles]]\nid = 'late'\n");
         let (_, lead, binding) = seats[0].placement().unwrap();
         let principal = RunPrincipal::Member {
             run: run.clone(),
@@ -4392,7 +4416,179 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         azami_storage::test_fixtures::hide_fixture_seated_windows(storage, false).await;
         assert_eq!(pending().await.len(), 1, "only the Herdr notice exists");
         panes.retain(|pane| pane.pane_id != native);
-        observe("replacement", 423, snapshot(panes.clone())).await;
+        let heartbeat = async |bearer: &str, generation: &str| {
+            fixture
+                .rpc("WorkerService/WorkerHeartbeat", bearer)
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: generation.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        if heartbeat_only {
+            azami_storage::test_fixtures::seed_enrolled_worker(
+                storage,
+                "other-node",
+                &fixture.origin,
+                &digest("other-worker"),
+            )
+            .await
+            .unwrap();
+            fixture.transport.connections.connect(
+                "other-node",
+                "other-generation",
+                WorkerResources::default(),
+                Default::default(),
+            );
+            let (pause, mut reads) = tokio::sync::mpsc::unbounded_channel();
+            *fixture.transport.before_window_notice_read.lock().unwrap() = Some(pause);
+            let (pause, stale_read) = tokio::sync::oneshot::channel();
+            *fixture.transport.after_window_notice_read.lock().unwrap() = Some(pause);
+            let heartbeat_returned = tokio::sync::Notify::new();
+            tokio::join!(
+                async {
+                    heartbeat("directory-worker", "replacement").await;
+                    heartbeat_returned.notify_one();
+                },
+                async {
+                    let (node, release) =
+                        tokio::time::timeout(Duration::from_secs(5), reads.recv())
+                            .await
+                            .expect("the native loss retry must reach the seat read")
+                            .unwrap();
+                    assert_eq!(node, "node");
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        heartbeat("other-worker", "other-generation"),
+                    )
+                    .await
+                    .expect("another Node's heartbeat must pass while the seat read is paused");
+                    tokio::time::timeout(Duration::from_secs(2), heartbeat_returned.notified())
+                        .await
+                        .expect("the original heartbeat must reply while the seat read is paused");
+                    assert_eq!(
+                        pending().await.len(),
+                        1,
+                        "the native notice is still pending"
+                    );
+                    *fixture.transport.before_window_notice_read.lock().unwrap() = None;
+                    release.send(()).unwrap();
+                },
+            );
+            let (release, completed) = tokio::time::timeout(Duration::from_secs(5), stale_read)
+                .await
+                .expect("the native loss retry must finish its seat read")
+                .unwrap();
+            let late = "tty:boot:8802:a:45";
+            let changes = [SeatingChange::Add {
+                role: RoleId("late".into()),
+                member: MemberId("late".into()),
+                binding: SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: late.into(),
+                    window_id: Some(late.into()),
+                    session_id: "late-session".into(),
+                },
+            }];
+            let revision = storage
+                .with_run_history(&run, |run, _| run.seating_revision(&changes))
+                .await
+                .unwrap()
+                .unwrap();
+            lifecycle
+                .apply_seating_plan(
+                    &SeatingCommand {
+                        run: &run,
+                        command_id: "seat-after-retry-read",
+                        occurred_at: 40,
+                        actor: &actor,
+                    },
+                    &revision,
+                    &changes,
+                    |_| true,
+                )
+                .await
+                .unwrap();
+            lifecycle
+                .create_task(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "loss-late",
+                        occurred_at: 41,
+                    },
+                    &principal,
+                    Task {
+                        id: TaskId("task:loss-late".into()),
+                        member: MemberId("late".into()),
+                        summary: "Continue the assigned work".into(),
+                        touching: Vec::new(),
+                        acceptance: vec!["Report the result".into()],
+                    },
+                )
+                .await
+                .unwrap();
+            observe(
+                "replacement",
+                423,
+                report_observations_request::Report::PaneUpdated(Box::new(ObservedPane {
+                    pane_id: late.into(),
+                    window_id: Some(late.into()),
+                    target_kind: azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
+                        .into(),
+                    session: Some(ObservedSession {
+                        session_id: "late-session".into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                    ..Default::default()
+                })),
+            )
+            .await;
+            // Run the close reconciliation and writer inline so the write has
+            // failed before letting the old heartbeat use its seat snapshot.
+            let connections = &fixture.transport.connections;
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "replacement".into(),
+                        sequence: 424,
+                        report: Some(report_observations_request::Report::PaneRemovedId(
+                            late.into(),
+                        )),
+                        native_window_closed: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let seated = storage.seated_window_ids("node").await.unwrap();
+            let windows = connections
+                .reconcile_window_report("node", "replacement", 424, Some(&seated))
+                .unwrap();
+            assert_eq!(windows, [late]);
+            azami_storage::test_fixtures::hide_fixture_seated_windows(storage, true).await;
+            fixture
+                .transport
+                .notice_lost_windows("node", "replacement", 424, windows)
+                .await;
+            azami_storage::test_fixtures::hide_fixture_seated_windows(storage, false).await;
+            assert_eq!(pending().await.len(), 1, "the late close write failed");
+            release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), completed)
+                .await
+                .expect("the stale retry must finish")
+                .unwrap();
+            heartbeat("directory-worker", "replacement").await;
+        } else {
+            observe("replacement", 423, snapshot(panes.clone())).await;
+        }
         let native_offer = tokio::time::timeout(
             Duration::from_secs(5),
             futures_util::StreamExt::next(&mut replacement),
@@ -4403,6 +4599,25 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         .unwrap();
         assert_ne!(native_offer.delivery_id, offer.delivery_id);
         assert_eq!(native_offer.member_id, "lead");
+        if heartbeat_only {
+            let late_offer = tokio::time::timeout(
+                Duration::from_secs(5),
+                futures_util::StreamExt::next(&mut replacement),
+            )
+            .await
+            .expect("the late native close must survive the stale seat read")
+            .unwrap()
+            .unwrap();
+            assert_ne!(late_offer.delivery_id, native_offer.delivery_id);
+            assert_eq!(late_offer.member_id, "lead");
+            let bodies = [&native_offer.message.body, &late_offer.message.body];
+            for task in ["task:loss-work-2", "task:loss-late"] {
+                assert_eq!(bodies.iter().filter(|body| body.contains(task)).count(), 1);
+            }
+            heartbeat("directory-worker", "replacement").await;
+            assert_eq!(pending().await.len(), 3, "one notice per lost window");
+            return;
+        }
         let author = RunPrincipal::Member {
             run: run.clone(),
             role: RoleId("work-5".into()),
@@ -4470,9 +4685,6 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         );
     })
     .await;
-    sqlite_fixture
-        .close()
-        .expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]

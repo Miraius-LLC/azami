@@ -136,8 +136,14 @@ impl MemberSeatSnapshot {
 }
 
 #[cfg(test)]
-type WindowNoticeWriteGate =
+type WindowNoticeGate =
     tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<()>)>;
+
+#[cfg(test)]
+type WindowNoticeReadPause = tokio::sync::oneshot::Sender<(
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+)>;
 
 /// Handles the authenticated Worker protocol and its durable enrollment boundary.
 pub(crate) struct WorkerTransport {
@@ -160,7 +166,11 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     window_follow_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
-    before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
+    before_window_notice_write: Mutex<Option<WindowNoticeGate>>,
+    #[cfg(test)]
+    before_window_notice_read: Mutex<Option<WindowNoticeGate>>,
+    #[cfg(test)]
+    after_window_notice_read: Mutex<Option<WindowNoticeReadPause>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
@@ -214,6 +224,10 @@ impl WorkerTransport {
             window_follow_reads: Default::default(),
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
+            #[cfg(test)]
+            before_window_notice_read: Mutex::default(),
+            #[cfg(test)]
+            after_window_notice_read: Mutex::default(),
             direct_dispatch: Arc::default(),
             managed_launches: Mutex::default(),
             lifetimes,
@@ -1028,7 +1042,73 @@ impl WorkerService for WorkerTransport {
         let node = self.authenticate_credential(origin, &digest).await?;
         let generation = request.to_owned_message().connection_generation;
         self.connections.renew(&node, &generation)?;
+        let notice_transport = ctx
+            .extensions()
+            .get::<Arc<WorkerTransport>>()
+            .filter(|transport| transport.window_task_notice_renderer.is_some())
+            .and_then(|transport| {
+                let sequence = self
+                    .connections
+                    .with_active_projection(&node, |current, projection| {
+                        if current == generation {
+                            projection.native_loss_retry_sequence()
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten()?;
+                Some((transport, sequence))
+            });
         drop(admission);
+        if let Some((transport, sequence)) = notice_transport {
+            let (transport, node, generation) =
+                (Arc::clone(transport), node.clone(), generation.clone());
+            tokio::spawn(async move {
+                #[cfg(test)]
+                {
+                    let pause = transport.before_window_notice_read.lock().unwrap().clone();
+                    if let Some(pause) = pause {
+                        let (release, wait) = tokio::sync::oneshot::channel();
+                        if pause.send((node.clone(), release)).is_ok() {
+                            let _ = wait.await;
+                        }
+                    }
+                }
+                match transport.storage.seated_window_ids(&node).await {
+                    Ok(seated) => {
+                        #[cfg(test)]
+                        let finished = {
+                            let pause = transport.after_window_notice_read.lock().unwrap().take();
+                            if let Some(pause) = pause {
+                                let (release, wait) = tokio::sync::oneshot::channel();
+                                let (finished, completed) = tokio::sync::oneshot::channel();
+                                if pause.send((release, completed)).is_ok() {
+                                    let _ = wait.await;
+                                }
+                                Some(finished)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((sequence, windows)) = transport
+                            .connections
+                            .retry_native_window_losses(&node, &generation, sequence, &seated)
+                        {
+                            transport
+                                .notice_lost_windows(&node, &generation, sequence, windows)
+                                .await;
+                        }
+                        #[cfg(test)]
+                        if let Some(finished) = finished {
+                            let _ = finished.send(());
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not retry seated window loss checks")
+                    }
+                }
+            });
+        }
         // A ReportObservations RPC can be dropped after publishing the view
         // but before its seat writes finish. Check the current view even when
         // the next observation is identical.

@@ -57,7 +57,12 @@ pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
             let delivery = message
                 .delivery_id
                 .strip_prefix(azami_storage::messages::SOCKET_START_NOTICE_PREFIX)?;
-            let (key, reference) = if *task {
+            let (key, reference) = if delivery.starts_with("delivery:report:") {
+                (
+                    "formation-report-start-unconfirmed",
+                    ShortReference::from_task_id(id),
+                )
+            } else if *task {
                 (
                     "formation-task-start-unconfirmed",
                     ShortReference::from_task_id(id),

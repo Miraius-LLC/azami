@@ -553,6 +553,14 @@ fn validate_paths(paths: &Paths) -> Result<(), Error> {
 }
 
 fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Option<Job>), Error> {
+    inspect_owned(paths, manager, false)
+}
+
+fn inspect_owned(
+    paths: &Paths,
+    manager: &impl Manager,
+    allow_unmanaged_setup: bool,
+) -> Result<(Option<Manifest>, Option<Job>), Error> {
     validate_paths(paths)?;
     // Read-only status never creates files. Validate ancestors before opening.
     if paths.state.exists() {
@@ -566,7 +574,17 @@ fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Opt
         systemd::check_link_ownership(paths, manifest.is_some())?;
     }
     let saved = read_private(&paths.plist, paths.uid)?;
-    let job = manager.inspect(paths)?;
+    let job = match manager.inspect(paths) {
+        Err(Error::ManagerUnavailable)
+            if allow_unmanaged_setup
+                && paths.platform == Platform::Linux
+                && manifest.is_none()
+                && saved.is_none() =>
+        {
+            None
+        }
+        result => result?,
+    };
     match manifest.as_ref() {
         None if saved.is_some() || job.is_some() => return Err(Error::DefinitionConflict),
         Some(manifest) => {
@@ -2502,7 +2520,14 @@ fn display_name_context(plan: Option<&Plan>) -> (Option<PathBuf>, Option<PathBuf
 pub(super) fn setup_name_context() -> Result<(Option<PathBuf>, Option<PathBuf>, bool), Failure> {
     let paths = service_paths()?;
     let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
-    let (saved, _) = owned(&paths, &manager).map_err(Failure::Service)?;
+    setup_name_context_for(&paths, &manager).map_err(Failure::Service)
+}
+
+fn setup_name_context_for(
+    paths: &Paths,
+    manager: &impl Manager,
+) -> Result<(Option<PathBuf>, Option<PathBuf>, bool), Error> {
+    let (saved, _) = inspect_owned(paths, manager, true)?;
     let (config, xdg) = display_name_context(saved.as_ref().map(|saved| &saved.plan));
     Ok((config, xdg, saved.is_some()))
 }

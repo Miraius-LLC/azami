@@ -22,6 +22,12 @@ describe the window loss and leave the status of the work open.
 - **AND** the placement and Team remain current and have unfinished Tasks
 - **THEN** Azami uses the existing direct Message route when a current coordinator seat can be addressed and otherwise retains a minimal pending fact
 
+#### Scenario: A native closure was accepted but the Ledger could not be read
+
+- **WHEN** a live native observer confirms a closure and a temporary Ledger error prevents checking its seat
+- **THEN** the next heartbeat that can read the seat retries the same closure while the observation generation remains current
+- **AND** the retry uses the original notice identity and does not duplicate an earlier notice
+
 #### Scenario: Continuity is interrupted or the window moves
 
 - **WHEN** observations disconnect and recover, a Worker or Server is replaced, the window moves, or its prior placement or Team ends before the write

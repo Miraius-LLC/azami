@@ -11,11 +11,17 @@ struct FakeManager {
     unknown_after_kill: Cell<bool>,
     replace_on_bootout: RefCell<Option<(PathBuf, Vec<u8>)>>,
     inspections: Cell<usize>,
+    #[cfg(target_os = "linux")]
+    unavailable: Cell<bool>,
     replace_on_inspection: RefCell<Option<(usize, Job)>>,
 }
 
 impl Manager for FakeManager {
     fn inspect(&self, _: &Paths) -> Result<Option<Job>, Error> {
+        #[cfg(target_os = "linux")]
+        if self.unavailable.get() {
+            return Err(Error::ManagerUnavailable);
+        }
         let count = self.inspections.get() + 1;
         self.inspections.set(count);
         let mut replacement = self.replace_on_inspection.borrow_mut();
@@ -1476,4 +1482,26 @@ async fn worker_status_distinguishes_delivery_and_supervisor_builds() {
             .get("delivery_build")
             .is_none()
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_display_name_works_without_a_user_service_manager() {
+    let (_temp, paths, plan) = fixture();
+    let paths = Paths::linux(paths.home, paths.uid);
+    let manager = FakeManager {
+        unavailable: Cell::new(true),
+        ..FakeManager::default()
+    };
+
+    let (config, _, managed) = setup_name_context_for(&paths, &manager).unwrap();
+    assert!(config.is_none());
+    assert!(!managed);
+
+    let _guard = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    assert!(matches!(
+        setup_name_context_for(&paths, &manager),
+        Err(Error::ManagerUnavailable)
+    ));
 }

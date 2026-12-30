@@ -1123,6 +1123,7 @@ cli-setup-name-prompt =
     Name of this machine
 cli-setup-name-none = (Enter to leave unnamed)
 cli-setup-name-saved = Machine name saved
+cli-setup-name-save-conflict = The Worker configuration is being updated or has changed. Review it and run setup again.
 cli-setup-name-foreground = Restart the foreground Worker with the same command and configuration.
 cli-error-setup-terminal-required = Setup requires terminal input and a terminal for prompts. Use --yes to apply the local plan without prompting.
 cli-error-setup-input-closed = Setup stopped because its input ended. Restart setup in a terminal. Components already installed are kept.
@@ -1239,6 +1240,7 @@ formation-notice-assign = Assign work: azami task create --team { $team } { $mem
 formation-notice-role-changed = Your role changed to { $role } in Team { $team }. Use azami skills read { $guide }.
 formation-message-start-unconfirmed = Message { $id }: The conversation accepted this Message, but its process exited before Azami could confirm it started reading. Check azami message list and look for the original Message in the recipient’s conversation before resending. (Delivery { $delivery })
 formation-task-start-unconfirmed = Task { $id }: The conversation accepted this Task, but its process exited before Azami could confirm it started reading. Check azami task list and look for the original Task in the assignee’s conversation before sending it again. (Delivery { $delivery })
+formation-report-start-unconfirmed = Your Report for Task { $id } is saved in Task history. The coordinator’s conversation accepted it, but its process exited before Azami could confirm it started reading. Check the original conversation with the coordinator before sending again. (Delivery { $delivery })
 formation-notice-closure = Team { $team } has closed. Your seat was removed, and this conversation stays open. No reply needed.
 
 cli-message-notice-awaiting-first-turn = Seat assigned. Waiting for the conversation to start.

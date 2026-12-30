@@ -4947,6 +4947,23 @@ enum DirectReportCase<'a> {
     Handover,
     ChangedWindow(&'a str),
     CodexPickup,
+    ClaudeSocketStart,
+}
+
+#[tokio::test]
+async fn report_socket_handoff_confirms_start_or_notifies_author() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::ClaudeSocketStart).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_report_socket_handoff_confirms_start_or_notifies_author() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::ClaudeSocketStart).await;
 }
 
 #[tokio::test]
@@ -5084,7 +5101,9 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                     .clone()
                     .or_else(|| Some(format!("window-{}", seat.pane_id))),
                 session: ObservedSession {
-                    agent_runtime_id: (changed_window.is_some() && seat.pane_id == "lead")
+                    agent_runtime_id: ((changed_window.is_some()
+                        || matches!(case, DirectReportCase::ClaudeSocketStart))
+                        && seat.pane_id == "lead")
                         .then(|| "claude-code".into()),
                     session_id: if changed_window.is_some() && seat.pane_id == "lead" {
                         "new-conversation".into()
@@ -5167,6 +5186,67 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             .send()
             .await
     };
+    if matches!(case, DirectReportCase::ClaudeSocketStart) {
+        use azami_formation::message::MessageEndpoint;
+
+        let storage = &transport.storage;
+        let worker = digest("directory-worker");
+        let credential = (fixture.origin.as_str(), &worker);
+        let proof = format!("123:456:{}", "a".repeat(64));
+        for (command, late_receipt) in [(command, true), ("report-without-start", false)] {
+            let id = format!("delivery:report:{command}");
+            let notice_id = format!("start-unconfirmed:{id}");
+            submit(command, body).await.unwrap().error_for_status().unwrap();
+            let offer = next_for(&mut subscription, &id).await;
+            assert_eq!(offer.member_id, "lead");
+            assert!(offer.message.body.ends_with(body));
+            fixture
+                .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    connection_generation: "reports".into(),
+                    delivery_id: id.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    socket_process: Some(proof.clone()),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+            assert_eq!(
+                storage.socket_start_page(&Default::default()).await.unwrap(),
+                vec![("reports".into(), "author".into(), notice_id.clone(), format!("node/{proof}"))],
+                "the accepted Report must remain eligible for start confirmation"
+            );
+            let mut wakes = Vec::new();
+            for _ in 0..2 {
+                storage.confirm_socket_exit(&id, "node", &proof, credential, |recipient| wakes.push(recipient))
+                    .await.unwrap();
+            }
+            assert_eq!(wakes, [MessageEndpoint { team: team.clone(), member: MemberId("author".into()) }]);
+            if late_receipt {
+                let started = storage.record_direct_start(
+                    &digest(&offer.short_reference), "node", "lead", credential, |_| None,
+                ).await.unwrap();
+                assert_eq!(started, Some((id.clone(), true)));
+            }
+            let for_author = storage.waiting_direct_messages("node", Some("author")).await.unwrap();
+            assert_eq!(
+                for_author.iter().filter(|row| row.delivery_id == notice_id).count(),
+                usize::from(!late_receipt)
+            );
+            assert!(storage.waiting_direct_messages("node", Some("lead"))
+                .await.unwrap().iter().all(|row| row.delivery_id != id));
+            if !late_receipt {
+                transport.push_direct_to(&wakes[0]).await;
+                let notice = next_for(&mut subscription, &notice_id).await;
+                assert_eq!(notice.member_id, "author");
+                assert!(!notice.message.body.contains(body));
+            }
+        }
+        return;
+    }
     if matches!(case, DirectReportCase::CodexPickup) {
         use azami_protocol::azami::v1::DirectDeliveryRoute;
 

@@ -884,6 +884,31 @@ fn setup_stops_on_eof_at_each_input_prompt() {
 
 #[test]
 #[cfg(unix)]
+fn setup_stops_on_eof_at_the_machine_name_prompt() {
+    let root = setup_root();
+    let worker = root.path().join("home/.config/azami/worker.toml");
+    let (mut terminal, mut child) =
+        spawn_setup(env(root.path(), &[]).args(["--lang", "en", "setup"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\r");
+    terminal.wait_output(&mut child, "Name of this machine");
+    assert!(!worker.exists());
+    terminal.send(b"\x04");
+    let (result, diagnostic) = terminal.finish_capturing(child);
+    terminal.assert_modes_restored();
+    assert!(
+        !worker.exists(),
+        "EOF saved a name; exit={:?}",
+        result.status.code()
+    );
+    assert_eq!(result.status.code(), Some(2), "{diagnostic}");
+    assert!(diagnostic.contains("setup_input_closed"), "{diagnostic}");
+    assert!(diagnostic.contains("azami --lang en setup"), "{diagnostic}");
+}
+
+#[test]
+#[cfg(unix)]
 fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
     let root = setup_root();
     let (mut terminal, mut child) = interactive(root.path(), &["claude"]);

@@ -177,7 +177,10 @@ impl WaitingRow {
     fn into_message(mut self) -> Result<DirectMessage, MalformedDirectDelivery> {
         let notice = self.delivery_notice();
         let socket_start_notice = self.delivery_id.starts_with(socket_start::PREFIX).then(|| {
-            let task = self.report_event.is_some();
+            let task = self.report_event.is_some()
+                && !self
+                    .delivery_id
+                    .starts_with("start-unconfirmed:delivery:report:");
             (self.communication_language(), self.command_id.clone(), task)
         });
         let (body, report) = match self.read_content() {
@@ -1095,10 +1098,9 @@ impl Storage {
                          outcome_ms = COALESCE(outcome_ms, $2), reason = NULL, input_unknown = 0
                      WHERE delivery_id = $1 AND offer_route = 'direct'
                        AND CASE WHEN $8 THEN $6
-                                WHEN d.kind = 'message' AND ((d.state = 'waiting' AND d.input_unknown <> 2)
-                                    OR EXISTS (SELECT 1 FROM azami_direct_deliveries n
-                                        WHERE n.delivery_id = 'start-unconfirmed:' || d.delivery_id))
-                                THEN $6
+                                WHEN d.kind = 'message' AND d.state = 'waiting' AND d.input_unknown <> 2 THEN $6
+                                WHEN d.kind IN ('message', 'report') AND EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                                    WHERE n.delivery_id = 'start-unconfirmed:' || d.delivery_id) THEN $6
                                 ELSE EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                              AND s.node_id = $3 AND s.window_id = $4) END
@@ -1181,8 +1183,9 @@ impl Storage {
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
         let socket_notice = delivery.strip_prefix(socket_start::PREFIX);
-        let socket_task =
-            socket_notice.filter(|original| !original.starts_with("delivery:message:"));
+        let socket_task = socket_notice.filter(|original| {
+            !original.starts_with("delivery:message:") && !original.starts_with("delivery:report:")
+        });
         // Replay against one committed reader snapshot before taking the writer.
         let task_notice = if let Some(key) =
             delivery.strip_prefix(TASK_FAILURE_PREFIX).or(socket_task)

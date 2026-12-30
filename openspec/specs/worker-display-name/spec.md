@@ -121,7 +121,7 @@ Full `azami setup` SHALL offer a display name after interactive review and befor
 #### Scenario: Choose a name with a default
 
 - **WHEN** full interactive setup reaches the name prompt
-- **THEN** Enter or end of input retains a configured value, including an explicit empty value
+- **THEN** Enter retains a configured value, including an explicit empty value
 - **AND** when the key is absent, the default is the OS machine name with a trailing `.local` removed, if the result is a valid nonempty display name
 - **AND** the user may enter a different valid nonempty name
 
@@ -136,6 +136,11 @@ Full `azami setup` SHALL offer a display name after interactive review and befor
 - **THEN** interactive setup offers entry without a default
 - **AND** a blank answer, or setup with automatic consent, leaves the key absent
 
+#### Scenario: The name prompt receives end of input
+
+- **WHEN** the name prompt receives end of input before any bytes are read
+- **THEN** setup reports that input was closed and stops before saving a name or applying the plan
+
 ### Requirement: Save the chosen name for the selected Worker
 
 Setup SHALL edit only `[worker].display_name` in the configuration selected for the Worker. It SHALL preserve other settings, comments, and file permissions and leave unreadable, malformed, or unchanged files untouched.
@@ -145,6 +150,12 @@ Setup SHALL edit only `[worker].display_name` in the configuration selected for 
 - **WHEN** an unregistered user accepts the OS default or enters a name
 - **THEN** setup saves the choice in the implicit `worker.toml` before showing the existing `node add` guidance
 - **AND** the Worker publishes the name when it first connects with the new enrollment
+
+#### Scenario: Linux setup has no user service manager
+
+- **WHEN** the Linux user service manager is unavailable and there is no saved service or unit definition
+- **THEN** setup can save the name in the implicit Worker configuration and continue installing the selected agent integrations
+- **AND** setup still requires verification of an existing managed service
 
 #### Scenario: Rename an existing machine
 

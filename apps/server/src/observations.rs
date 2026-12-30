@@ -285,7 +285,7 @@ impl ObservationProjection {
         &self,
         present: impl Iterator<Item = &'a str>,
     ) -> bool {
-        if !self.native_loss_retries.is_empty() {
+        if self.has_pending_native_loss() {
             return true;
         }
         if self.snapshot_windows.is_empty() {
@@ -297,8 +297,48 @@ impl ObservationProjection {
             .any(|window| !present.contains(window.as_str()))
     }
 
-    /// Compare observed windows with current seats. Only a complete view can
-    /// reconsider native closures whose seating read or notice write failed.
+    pub(crate) fn has_pending_native_loss(&self) -> bool {
+        !self.native_loss_retries.is_empty()
+    }
+
+    pub(crate) fn native_loss_retry_sequence(&self) -> Option<u64> {
+        let sequence = self.last.as_ref()?.sequence;
+        (self.current && self.has_pending_native_loss()).then_some(sequence)
+    }
+
+    pub(crate) fn retry_native_window_losses(
+        &mut self,
+        sequence: u64,
+        seated: &HashSet<String>,
+    ) -> Option<(u64, Vec<String>)> {
+        // The seating read cannot account for closures from a newer view.
+        if self.native_loss_retry_sequence() != Some(sequence) {
+            return None;
+        }
+        let present = self
+            .panes()
+            .filter_map(|pane| pane.observation.window_id.clone())
+            .collect();
+        let windows = self.reserve_native_window_losses(sequence, seated, &present);
+        (!windows.is_empty()).then_some((sequence, windows))
+    }
+
+    fn reserve_native_window_losses(
+        &mut self,
+        sequence: u64,
+        seated: &HashSet<String>,
+        present: &HashSet<String>,
+    ) -> Vec<String> {
+        self.native_loss_retries
+            .drain()
+            .filter(|window| seated.contains(window) && !present.contains(window))
+            .inspect(|window| {
+                self.window_notices.insert(window.clone(), (sequence, true));
+            })
+            .collect()
+    }
+
+    /// Compare complete views, including any native closures that still need a seat check.
     pub(crate) fn reconcile_window_report(
         &mut self,
         sequence: u64,
@@ -329,11 +369,7 @@ impl ObservationProjection {
             .retain(|window| seated.contains(window));
         self.window_notices
             .retain(|window, _| seated.contains(window));
-        for window in self.native_loss_retries.drain() {
-            if seated.contains(&window) && !present.contains(&window) {
-                self.window_notices.insert(window, (sequence, true));
-            }
-        }
+        self.reserve_native_window_losses(sequence, seated, &present);
         let mut absent = if self.panes().any(|pane| pane.observation.may_hide_window()) {
             Vec::new()
         } else {

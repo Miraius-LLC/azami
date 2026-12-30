@@ -723,7 +723,8 @@ async fn submit_body(
                 reconciliation,
                 tracking.codex_unconfirmed
                     || (reconciliation != CodexReconciliation::None
-                        && message.message_id.starts_with("message:")),
+                        && (message.message_id.starts_with("message:")
+                            || offer.delivery_id.starts_with("delivery:report:"))),
                 &tracking.history_scans,
                 Some(worker),
             ),
@@ -1376,7 +1377,8 @@ impl DirectDeliveries {
                         AttemptOutcome::AwaitCodexEndpoint | AttemptOutcome::AwaitCodexTurn => {
                             if outcome == AttemptOutcome::AwaitCodexTurn {
                                 attempt.endpoint_wait_deadline = None;
-                            } else if attempt.offer.message.message_id.starts_with("message:")
+                            } else if (attempt.offer.message.message_id.starts_with("message:")
+                                || attempt.offer.delivery_id.starts_with("delivery:report:"))
                                 && !attempt
                                     .queue_reported
                                     .load(std::sync::atomic::Ordering::Relaxed)
@@ -2260,9 +2262,23 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn direct_delivery_passes_the_full_text_and_reports_once() {
-        use azami_plugin::{HandoffEvidence, HostFuture, HostUnavailable, ObservationSubscription};
+        check_direct_terminal_delivery(false).await;
+    }
 
-        struct Terminal;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retransmitted_report_never_falls_back_to_terminal_input() {
+        check_direct_terminal_delivery(true).await;
+    }
+
+    #[cfg(unix)]
+    async fn check_direct_terminal_delivery(report_recheck: bool) {
+        use azami_plugin::{HandoffEvidence, HostFuture, HostUnavailable, ObservationSubscription};
+        use buffa::Message as _;
+
+        struct Terminal {
+            report_recheck: bool,
+        }
 
         impl WorkerHost for Terminal {
             fn window_id_at<'a>(
@@ -2303,6 +2319,10 @@ mod tests {
                 window_id: &'a str,
             ) -> HostFuture<'a, SubmissionOutcome> {
                 Box::pin(async move {
+                    assert!(
+                        !self.report_recheck,
+                        "a Report recheck must not enter the terminal"
+                    );
                     assert_eq!(submission.target.0, "target");
                     assert_eq!(window_id, "current-window");
                     assert_eq!(
@@ -2347,9 +2367,16 @@ mod tests {
             ..Default::default()
         };
         offer.message.get_or_insert_default().body = "first line\nsecond line".into();
-        submit(
+        if report_recheck {
+            offer.delivery_id = "delivery:report:fixture".into();
+            offer.retransmission = true;
+        }
+        let disposition = submit(
             &worker,
-            Some((&Terminal, &AgentCatalog::bundled().unwrap())),
+            Some((
+                &Terminal { report_recheck },
+                &AgentCatalog::bundled().unwrap(),
+            )),
             offer,
             false,
             DirectTracking::default(),
@@ -2358,6 +2385,17 @@ mod tests {
         .unwrap();
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 1);
+        if report_recheck {
+            assert_eq!(disposition, AttemptOutcome::RecheckOnReconnect);
+            let report =
+                ReportDirectDeliveryOutcomeRequest::decode_from_slice(&requests[0]).unwrap();
+            assert_eq!(
+                report.outcome.as_known(),
+                Some(DirectDeliveryOutcome::InputUnknown)
+            );
+            return;
+        }
+        assert_eq!(disposition, AttemptOutcome::Complete);
         let mut expected = Vec::new();
         crate::delivery::tests::append_fixture_field(&mut expected, 0x0a, b"delivery");
         crate::delivery::tests::append_fixture_field(
@@ -3888,6 +3926,118 @@ mod tests {
         ];
         for (last_read, expected) in cases {
             assert_codex_final_read(last_read, expected).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_report_without_pickup_ends_once_after_the_accepted_turn() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        const DELIVERY: &str = "delivery:report:fixture";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+            .collect();
+        let (worker, server) = connect_fixture_worker_with_capabilities(
+            vec![(RPC, "200 OK", "application/proto", Vec::new()); 2],
+            &capabilities,
+        )
+        .await;
+        let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut deliveries =
+            DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
+        let turn_ended = AtomicBool::new(false);
+        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            let worker = worker.clone();
+            let outcome = if retrying {
+                assert!(tracking.retransmission && tracking.codex_unconfirmed);
+                assert!(
+                    offer.message.body.is_empty(),
+                    "a recheck must never submit the body"
+                );
+                if turn_ended.load(Ordering::Relaxed) {
+                    DirectFailure::CodexEndpointUnavailable
+                } else {
+                    DirectFailure::CodexTurnPending
+                }
+            } else {
+                assert_eq!(offer.message.body, "Original Report");
+                DirectFailure::CodexTurnPending
+            };
+            async move {
+                report_attempt(
+                    &worker,
+                    offer,
+                    retrying,
+                    &tracking,
+                    (DirectDeliveryRoute::SessionQueue, Err(outcome)),
+                )
+                .await
+            }
+        };
+        let mut offer = Delivery {
+            delivery_id: DELIVERY.into(),
+            short_reference: "1234abcd".into(),
+            direct_offer_reference: Some("original-offer".into()),
+            ..Default::default()
+        };
+        let message = offer.message.get_or_insert_default();
+        message.message_id = "report:fixture".into();
+        message.body = "Original Report".into();
+        deliveries.push(offer, &submit);
+        deliveries.advance(&submit).await.unwrap();
+
+        heartbeat.send_replace(true);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert!(
+            deliveries.waiting_for_codex[DELIVERY]
+                .endpoint_wait_deadline
+                .is_none()
+        );
+
+        turn_ended.store(true, Ordering::Relaxed);
+        heartbeat.send_replace(true);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        let waiting = deliveries.waiting_for_codex.get_mut(DELIVERY).unwrap();
+        assert!(
+            waiting.endpoint_wait_deadline.is_some(),
+            "a Report with no history after its accepted turn must get a deadline"
+        );
+        // Move the cutoff without advancing the real RPC fixture's clock.
+        waiting.endpoint_wait_deadline = Some(tokio::time::Instant::now());
+        heartbeat.send_replace(true);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert!(deliveries.offers.is_empty());
+        assert!(deliveries.waiting_for_codex.is_empty());
+        assert!(!deliveries.has_work());
+
+        let reports = server.await.unwrap();
+        assert_eq!(reports.len(), 2);
+        for (bytes, pending) in reports.into_iter().zip([true, false]) {
+            let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+            assert_eq!(report.delivery_id, DELIVERY);
+            assert_eq!(report.reconciliation_pending, Some(pending));
+            assert_eq!(
+                report.outcome.as_known(),
+                Some(DirectDeliveryOutcome::InputUnknown)
+            );
+            if !pending {
+                assert_eq!(
+                    report.reason,
+                    azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED
+                );
+            }
         }
     }
 

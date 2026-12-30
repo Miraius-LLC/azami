@@ -21,6 +21,7 @@
 - Recover a Member at a new window address without moving its seat away from a live conversation.
 - Skip already seated windows when choosing the only available window for a Member addition.
 - Show retained Member observations as stale while the window cannot be checked.
+- The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
@@ -48,6 +49,9 @@
 - An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
 - After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
 - `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
+- Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
+- A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
+- A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads
@@ -72,6 +76,9 @@
 ### Setup and operations
 
 - Report a failed Worker restart when plugin removal or saving its settings also fails.
+- Closing input at the Worker name prompt cancels setup before saving or installing anything.
+- Linux setup can install agent integrations without a systemd user manager when no managed Worker is configured.
+- Setup preserves concurrent Worker configuration changes when saving the display name.
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` now checks the Ledger URL, PostgreSQL CA file,
   and enrollment socket path without opening the Ledger.
