@@ -7,8 +7,8 @@
    or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
    choose your agent’s skills and, on macOS or Linux, its receipt hooks. Windows setup skips receipt hooks.
 3. [Open Codex for seating](#open-codex-for-seating). Check the Worker with
-   `azami node show` and look for `is_self: true` and `seating.status: ready`
-   in `azami --json pane list`.
+   `azami node show`. In the intended agent window, run `azami --json pane list`
+   and look for a row with `is_self: true` and a `seating.status` of `ready`.
 4. To join an existing Team, ask its coordinator to seat your agent. On
    macOS or Linux, follow [Create a Team and finish a Task](#create-a-team-and-finish-a-task)
    to start your first Team. For Windows, follow the
@@ -37,9 +37,11 @@ too.
    see [resume a partial registration](worker-service-linux.md#resume-a-partial-registration)
    if registration succeeds and service setup reports an error. Run
    `azami setup` to install local agent integrations. Check the Worker service
-   with `azami node show`, then [start a Team](#create-a-team-and-finish-a-task). Check the
-   [Worker connection notices](operations/server.md#worker-connection-notices)
-   if the panes are unavailable.
+   with `azami node show`. On macOS and Linux, [start a Team](#create-a-team-and-finish-a-task)
+   once the Worker and window are ready. On Windows, follow the
+   [installed Worker walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+   For a missing pane or stalled delivery, see
+   [Check a stalled Worker or missing delivery](worker-service.md#check-a-stalled-worker-or-missing-delivery).
 
 Run the same command to resume an interrupted request. If the Server
 rejects the saved credential, `yes` in the requesting terminal starts a
@@ -60,9 +62,9 @@ account that will run the Worker. Stop any foreground Worker with Ctrl+C
 before installing the login task. The task starts the Worker at each
 interactive sign-in. Keep the executable at its recorded path.
 The default working directory is your Windows user profile.
-On Windows 11 24H2 and later, the Worker starts at sign-in without opening
-a terminal window. Its diagnostics are written to the Worker log shown by
-`azami node show`.
+Use Windows 11 24H2 or later for startup without a terminal window. Check
+diagnostics in the Worker log shown by `azami node show`. The interactive
+sign-in walkthrough still needs verification on Windows.
 For a separate Worker deployment file, pass its path with
 `azami node add SERVER --config <file>`.
 
@@ -70,8 +72,11 @@ Status shows the Task Scheduler login task state. The Worker PID and
 connection state come from the live Worker in the same Windows logon. When
 checking from SSH, a running task can be visible even if the Worker PID and
 connection cannot be verified. Run `azami node show` in the interactive
-Windows session and check for `Connected` before asking a coordinator to seat
-a Member.
+Windows session and check for `Connected` beside the Worker PID. If the
+task is running but the Worker is disconnected, check the printed log and
+the Server origin. After [opening Codex](#open-codex-for-seating), check that
+the intended window appears ready in `azami --json pane list` from that
+window before asking a coordinator to seat it.
 
 ```powershell
 azami worker restart
@@ -165,7 +170,7 @@ From a second terminal in the same directory, run
 
 If setup rejects skills because `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory, unset that override to use the default location and rerun `azami setup`.
 
-Select the skills and hooks for your agent. Stop the managed Worker before
+Run `azami setup` and select the skills and hooks for your agent. Stop the managed Worker before
 starting the foreground Worker, which inherits the trial CA:
 
 ```sh
@@ -317,7 +322,7 @@ Check the installed version with `azami --version`.
 
 On x86-64 GNU Linux, install [mise](https://mise.jdx.dev/installing-mise.html)
 2026.12.11 or later and
-[activate it in your shell](https://mise.jdx.dev/getting-started.html#activate-mise).
+[activate it in your shell](https://mise.jdx.dev/shell-setup.html).
 Set `AZAMI_VERSION` to the published version used by your deployment.
 This walkthrough requires v0.0.3 or later. Use
 [Build from source](#build-from-source) if your deployment uses a
@@ -335,7 +340,7 @@ command -v azami
 azami --version
 ```
 
-Use [mise's global link](https://mise.jdx.dev/ide-integration.html#a-fixed-path-to-the-global-version)
+Use [mise's global link](https://mise.jdx.dev/ide-integration.html)
 for your first Worker registration and setup. A plain `azami` invocation can
 save a version-specific path, so the login service can keep starting the old
 Worker after a mise update.

@@ -1,7 +1,7 @@
 # Wait for Task reports
 
 If Reports arrive in your conversation, end your turn while waiting.
-Use `azami task read TASK_ID` to reread a Result or check
+Use `azami task read TASK_ID --history` to reread a Result or check
 for a Report when delivery is uncertain. From a coordinator
 seat without direct delivery, or in a script, wait for all readable open
 Tasks, including added and inherited work.
@@ -41,9 +41,9 @@ Teams with more than 16 open Tasks and returns one match at a time.
 
 ## Wait for named Tasks
 
-On Unix, both wait modes use the prepared Report reader. If the Server
-lacks that support, wait returns `client_protocol_incompatible` (exit 13).
-Use matching CLI and Server builds to continue.
+Both wait modes require prepared Report reads on macOS, Linux, and Windows.
+Use matching CLI and Server builds if wait returns
+`client_protocol_incompatible` (exit 13).
 
 Supply explicit Task IDs from any verified seat authorized to read their
 Reports. Use `--team` to narrow a multi-seat caller.

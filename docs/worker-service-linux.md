@@ -62,7 +62,10 @@ with the saved non-secret allowlist. It neither starts Herdr nor installs
 hooks. Keep the same XDG_RUNTIME_DIR used by your foreground Worker. If
 Herdr is unavailable when the service starts, the Worker retries its saved,
 approved socket. Seats and delivery recover when Herdr starts at that socket.
-There is no crash respawn; inspect the failure and explicitly restart.
+If the service supervisor exits, systemd leaves it stopped. A live
+supervisor can [recover its delivery process once](worker-service.md#replace-a-development-build).
+For a stopped Worker or stalled delivery, follow
+[Check a stalled Worker or missing delivery](worker-service.md#check-a-stalled-worker-or-missing-delivery).
 
 ## Inspect and replace a build
 
@@ -105,7 +108,8 @@ Verify and extract the new archive in a staging directory using the
 [release asset instructions](release.md#release-assets). Complete the
 [coordinated replacement](operations/upgrade-v0-0-3.md#replace-a-development-build)
 when changing builds. Stop the Worker with `azami worker stop`. Use
-`azami --json node show` to confirm `"state": "stopped"` and `"pid": null`.
+`azami --json node show` to confirm `result.state` is `"stopped"` and
+`result.pid` is `null`.
 Keep a rollback copy, then place the new archive contents at the same
 absolute path so the login service and agent integrations can find them.
 Keep the bundled `popup/` directory alongside the binary. Run `azami --version`,
@@ -205,9 +209,9 @@ Worker before restarting the service or ending the login session.
 
 Install, approval-code registration, login startup, same-build replacement,
 and removal were verified in an Ubuntu 22.04 x86-64 VM using a local release
-archive and a real systemd user session. Maintainers can follow the
-[disposable Linux VM procedure](reviews/worker-autostart-linux.md#maintainer-verification-in-a-disposable-linux-vm)
-to test service startup, restart, and recovery.
+archive and a real systemd user session. See the
+[verification record](reviews/worker-autostart-linux.md#maintainer-verification-in-a-disposable-linux-vm)
+for the setup and observed results from that test.
 
 ## Saved PATH and Codex delivery
 
