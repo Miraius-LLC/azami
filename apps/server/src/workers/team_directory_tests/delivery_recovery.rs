@@ -1852,8 +1852,11 @@ async fn verify_unanswered_observation(attempts: u32, disappears: bool) {
             }
             *connections.recovery_clock.lock().unwrap() =
                 Some(clock + (NORMAL_WAIT + Duration::from_secs(1)) * attempt);
+            assert!(
+                step().await.unwrap().is_none(),
+                "the expiry pass must let other work go first"
+            );
             if disappears {
-                assert!(step().await.unwrap().is_none());
                 fixture.observe_generation(generation, 5, "a", false).await;
             }
             let retry = step()
@@ -1876,6 +1879,204 @@ async fn verify_unanswered_observation(attempts: u32, disappears: bool) {
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn unanswered_observation_checks_do_not_starve_another_window() {
+    Fixture::sqlite(async |fixture| verify_recovery_after_unanswered_check(fixture, true).await)
+        .await;
+}
+
+#[tokio::test]
+async fn unanswered_observation_checks_do_not_starve_the_regular_scan() {
+    Fixture::sqlite(async |fixture| verify_recovery_after_unanswered_check(fixture, false).await)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_unanswered_observation_checks_do_not_starve_ready_work() {
+    for restored_peer in [true, false] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(async |fixture| {
+                verify_recovery_after_unanswered_check(fixture, restored_peer).await
+            })
+            .await;
+    }
+}
+
+async fn verify_recovery_after_unanswered_check(fixture: &Fixture, restored_peer: bool) {
+    use azami_formation::DeliveryDeferralReason as Reason;
+
+    if restored_peer {
+        seed_completed_registrations(fixture, 0, 96).await;
+    }
+    for run in ["a", "b"] {
+        fixture.seed(run, "owner").await;
+    }
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let generation = "recovery-fairness";
+    connect(
+        fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let _subscription = connections.subscribe("node", generation).unwrap();
+    fixture.observe_generation(generation, 2, "a", true).await;
+    let issue = async |run: &str, command: &str, reason| {
+        let run = RunId(run.into());
+        let mut source = principal(&run);
+        let RunPrincipal::Member { binding, .. } = &mut source else {
+            unreachable!();
+        };
+        binding.pane_id.clone_from(&run.0);
+        binding.session_id.clone_from(&run.0);
+        let binding = binding.clone();
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: command,
+                    occurred_at: now_ms().unwrap(),
+                },
+                &source,
+                Task {
+                    id: TaskId(format!("task:{command}")),
+                    member: MemberId("leader".into()),
+                    summary: command.into(),
+                    touching: vec![],
+                    acceptance: vec![],
+                },
+                |_, _| Err(reason),
+            )
+            .await
+            .unwrap();
+        if reason == Reason::ObservationUnavailable {
+            let position = transport
+                .storage
+                .delivery_registration_sequence(&DeliveryId(format!("delivery:{command}")))
+                .await
+                .unwrap()
+                .unwrap();
+            connections.wake_observation_task_recovery(&binding, position);
+        }
+    };
+    issue("a", "unanswered", Reason::ObservationUnavailable).await;
+    issue("a", "same-window", Reason::ObservationUnavailable).await;
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+    let mut step = connections.step_deferred_recovery(
+        Arc::clone(&transport.storage),
+        Arc::clone(&transport.lifecycle),
+        generation,
+    );
+    if restored_peer {
+        issue("b", "peer", Reason::ObservationUnavailable).await;
+    }
+    connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence: 3,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: ["a", "b"]
+                            .map(|pane| ObservedPane {
+                                pane_id: pane.into(),
+                                session: ObservedSession {
+                                    session_id: pane.into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let unanswered = step().await.unwrap().unwrap();
+    assert_eq!(unanswered.delivery_id, "delivery:unanswered");
+    assert_eq!(
+        unanswered.action.as_known(),
+        Some(DeliveryAction::CheckRecovery)
+    );
+    if !restored_peer {
+        issue("b", "peer", Reason::WorkerQueueFull).await;
+    }
+    let before_expiry = transport
+        .storage
+        .read_run_events(&RunId("a".into()))
+        .await
+        .unwrap();
+
+    *connections.recovery_clock.lock().unwrap() = Some(clock + NORMAL_WAIT);
+    let peer = step()
+        .await
+        .unwrap()
+        .expect("another window must progress at expiry");
+    assert_eq!(peer.delivery_id, "delivery:peer");
+    assert_eq!(peer.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    let ready = async |check: &azami_protocol::azami::v1::Delivery| {
+        connections
+            .complete_recovery_check(
+                &transport.storage,
+                "node",
+                (generation, &check.recovery_check_id, &check.delivery_id),
+                azami_formation::DeliveryRecoveryOutcome::Ready,
+                (&fixture.origin, &digest("directory-worker")),
+            )
+            .await
+            .unwrap()
+    };
+    assert!(ready(&unanswered).await.is_none());
+    assert_eq!(
+        transport
+            .storage
+            .read_run_events(&RunId("a".into()))
+            .await
+            .unwrap(),
+        before_expiry,
+        "a late read-only reply cannot authorize input"
+    );
+    ready(&peer).await;
+    let handoff = step().await.unwrap().unwrap();
+    assert_eq!(handoff.assignment_id, "task:peer");
+    assert_eq!(
+        handoff.action.as_known(),
+        Some(DeliveryAction::FencedHandOff)
+    );
+    let settled = transport
+        .storage
+        .read_run_events(&RunId("b".into()))
+        .await
+        .unwrap();
+    assert!(ready(&peer).await.is_none());
+    assert_eq!(
+        transport
+            .storage
+            .read_run_events(&RunId("b".into()))
+            .await
+            .unwrap(),
+        settled,
+        "a duplicate read-only reply cannot authorize another handoff"
+    );
+    let retry = step()
+        .await
+        .unwrap()
+        .expect("the unanswered Task must keep its position");
+    assert_eq!(retry.delivery_id, unanswered.delivery_id);
+    assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_ne!(retry.recovery_check_id, unanswered.recovery_check_id);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

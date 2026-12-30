@@ -72,3 +72,5 @@ the existing recovery and input admission rules.
 - **WHEN** a recovery check expires without a Worker response
 - **THEN** the Server retains the Task's observation recovery position or the capacity evidence still owned by that check
 - **AND** the expired check cannot authorize input
+- **AND** the remaining observation checks and the ordinary scan can advance before retrying the unanswered check
+- **AND** during recovery, a later Task for the same window cannot overtake an earlier Task awaiting its first offer after an observation gap
