@@ -1129,7 +1129,9 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                     touching: vec![],
                     acceptance: vec!["One result".into()],
                 },
-                |_, _| Err(DeliveryDeferralReason::ObservationUnavailable),
+                // Begin on the scheduled path. The first check supplies the
+                // observation refusal these tests are exercising.
+                |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
             )
             .await
             .unwrap();
@@ -1360,7 +1362,6 @@ async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
                         report: Some(report_observations_request::Report::Snapshot(Box::new(
                             ObservationSnapshot {
                                 panes: vec![
-                                    pane("a", "a-window".into()),
                                     pane("b", "b-window".into()),
                                     pane("unrelated", format!("unrelated-{sequence}")),
                                 ],
