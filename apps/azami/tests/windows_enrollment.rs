@@ -889,7 +889,10 @@ async fn windows_cli_resumes_the_same_node_across_both_commit_boundaries() {
         match after {
             AfterComplete::WithdrawInspection => {
                 assert!(published.is_none());
-                assert!(!origin_file.exists());
+                assert_eq!(
+                    fs::read_to_string(&origin_file).unwrap(),
+                    format!("{}\n", fixture.peer.origin)
+                );
                 assert_eq!(record["active"], false);
                 fixture
                     .peer

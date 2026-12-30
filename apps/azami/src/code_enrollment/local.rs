@@ -215,7 +215,9 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             return Err(LocalError::Origin.into());
         }
         // Node deletion finds an interrupted registration through this origin.
-        save_worker_origin(worker, self.origin).map_err(|_| LocalError::Store)?;
+        if load_worker_origin(worker).is_err() {
+            save_worker_origin(worker, self.origin).map_err(|_| LocalError::Store)?;
+        }
         Ok(())
     }
 
