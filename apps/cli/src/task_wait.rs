@@ -662,6 +662,7 @@ mod tests {
         let mut args = state(false, None).args;
         args.actor.run = "run:example".into();
         for (name, encoded) in [
+            ("lead", "lead"),
             ("A B", r"A\u0020B"),
             ("A'B", "A''B"),
             ("A\"B", r"A\u0022B"),
