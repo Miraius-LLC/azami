@@ -8,6 +8,8 @@ use super::*;
 #[cfg(test)]
 tokio::task_local! {
     pub(in crate::ledger) static TEST_EVENT_COPIES: std::cell::Cell<(u64, u64)>;
+    // Runs on the blocking thread immediately before one replay starts.
+    static TEST_REPLAY_PAUSE: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>>;
 }
 
 const MAX_WEIGHT: usize = 512 * 1024 * 1024;
@@ -250,7 +252,6 @@ impl WriterHistories {
         through: Option<i64>,
     ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         let last = through.unwrap_or(i64::MAX);
-        let read_only = transaction.writer.is_none();
         if let Some(prefix) = self.prefix(id, last) {
             let sequence = prefix.sequence();
             let suffix = match through {
@@ -277,17 +278,10 @@ impl WriterHistories {
             if suffix.is_empty() {
                 return Ok(Some(prefix));
             }
-            let mut history = self
+            return self
                 .replay_read_snapshot(Some(prefix), suffix, transaction)
-                .await?;
-            if read_only {
-                history.compact_tail();
-            }
-            let history = Arc::new(history);
-            if read_only {
-                self.remember(history.clone());
-            }
-            return Ok(Some(history));
+                .await
+                .map(Some);
         }
 
         // A missing or newer prefix cannot supply this snapshot.
@@ -307,12 +301,9 @@ impl WriterHistories {
         }
         #[cfg(feature = "test-fixtures")]
         let row_count = rows.len();
-        let history = Arc::new(self.replay_read_snapshot(None, rows, transaction).await?);
+        let history = self.replay_read_snapshot(None, rows, transaction).await?;
         #[cfg(feature = "test-fixtures")]
         crate::test_fixtures::record_cold_snapshot_replay(row_count);
-        if transaction.writer.is_none() {
-            self.remember(history.clone());
-        }
         Ok(Some(history))
     }
 
@@ -321,15 +312,35 @@ impl WriterHistories {
         prefix: Option<Arc<TeamHistory>>,
         rows: Vec<EventRow>,
         transaction: &mut LedgerTransaction,
-    ) -> Result<TeamHistory, LedgerError> {
+    ) -> Result<Arc<TeamHistory>, LedgerError> {
         #[cfg(test)]
         let row_count = rows.len();
-        let replay = move || replay_snapshot_rows(prefix, rows);
+        #[cfg(test)]
+        let pause = TEST_REPLAY_PAUSE
+            .try_with(|pause| pause.borrow_mut().take())
+            .ok()
+            .flatten();
+        let replay = move || {
+            #[cfg(test)]
+            if let Some(pause) = pause {
+                pause();
+            }
+            replay_snapshot_rows(prefix, rows)
+        };
         let outcome = if transaction.writer.is_none() {
-            Self::run_blocking_replay(transaction.replay_slot.clone(), replay).await?
+            let cache = self.clone();
+            Self::run_blocking_replay(transaction.replay_slot.clone(), move || {
+                let mut history = replay()?;
+                history.compact_tail();
+                let history = Arc::new(history);
+                // Retain the finished replay even if its caller has timed out.
+                cache.remember(history.clone());
+                Ok(history)
+            })
+            .await?
         } else {
             // Do not wait for replay capacity while holding the Ledger writer.
-            replay()
+            replay().map(Arc::new)
         };
         #[cfg(test)]
         member_discovery_tests::count_history_rows(row_count);
@@ -680,6 +691,59 @@ mod tests {
             .unwrap();
         assert!(!executed.load(Ordering::Relaxed));
         assert_eq!(cache.replay_slots.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_history_read_leaves_its_replay_for_the_next_attempt() {
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let mut storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        storage.writer_histories = one_replay_slot();
+        let id = RunId("abandoned-replay".into());
+        let binding = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        member_discovery_tests::seed(&storage, &id.0, &binding, false).await;
+        storage.writer_histories.forget_fixture_prefixes();
+
+        let (busy, started) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let pause: Box<dyn FnOnce() + Send> = Box::new(move || {
+            busy.send(()).unwrap();
+            blocked.recv().unwrap();
+        });
+        let read = TEST_REPLAY_PAUSE.scope(
+            std::cell::RefCell::new(Some(pause)),
+            storage.with_run_history(&id, |run, _| run.id().clone()),
+        );
+        // The maintenance deadline drops its read in the same way.
+        tokio::time::timeout(TEST_DEADLINE, async {
+            tokio::select! {
+                started = started => started.unwrap(),
+                _ = read => panic!("the read must wait for its paused replay"),
+            }
+        })
+        .await
+        .unwrap();
+        release.send(()).unwrap();
+
+        // The only replay slot is free again once the abandoned job completes.
+        let (retried, _, replayed) = tokio::time::timeout(
+            TEST_DEADLINE,
+            member_discovery_tests::counted_rows(
+                storage.with_run_history(&id, |run, _| run.id().clone()),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(retried.unwrap(), Some(id));
+        assert_eq!(replayed, 0, "the next attempt must not start over");
     }
 
     #[tokio::test]
