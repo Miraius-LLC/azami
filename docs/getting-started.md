@@ -3,16 +3,143 @@
 ## Start with the CLI
 
 1. [Install Azami](#install-azami). Use matching Server, Worker, and CLI builds.
-2. [Register with an existing HTTPS server](#register-with-a-live-approval-code)
-   or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
-   choose your agent’s skills and, on macOS or Linux, its receipt hooks. Windows setup skips receipt hooks.
-3. [Open Codex for seating](#open-codex-for-seating). Check the Worker with
-   `azami node show` and look for `is_self: true` and `seating.status: ready`
-   in `azami --json pane list`.
-4. To join an existing Team, ask its coordinator to seat your agent. On
-   macOS or Linux, follow [Create a Team and finish a Task](#create-a-team-and-finish-a-task)
-   to start your first Team. For Windows, follow the
-   [installed Windows Worker walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+2. Use an existing HTTPS Server, [set up your own deployment](operations/server.md),
+   or [try a local SQLite Server](#try-a-local-sqlite-server) on macOS or Linux.
+   A Windows client uses an existing HTTPS Server.
+3. Install and sign in to the Codex CLI for this walkthrough. On Windows,
+   also put native Herdr on PATH. [Register this computer](#register-with-a-live-approval-code)
+   and run `azami setup` to choose agent integrations. The local SQLite
+   walkthrough includes these steps.
+4. [Open Codex for seating](#open-codex-for-seating). In the conversation,
+   ask Codex to run `azami --json pane list` and check that its own row has
+   `is_self: true` and `seating.status: ready`.
+5. To join a Team, ask its coordinator to give your conversation a seat.
+   To make a Team and read your first Result, follow the
+   [CLI walkthrough](#create-a-team-and-finish-a-task) on macOS or Linux or
+   the [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+
+## Install Azami
+
+Choose [Homebrew](#use-homebrew) on Apple silicon macOS,
+[mise](#use-mise-on-linux) on x86-64 GNU Linux, or the
+[release ZIP](#use-a-release-zip-on-windows) on Windows x64. Use a matching
+[source build](#build-from-source) while a release package is unavailable.
+
+This guide uses v0.0.3 features, including setup and approval-code
+registration. If your installation channel has an older version, use its
+versioned guide or build a compatible development revision.
+[Getting started with v0.0.2](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md)
+covers the prior release. For an existing deployment, follow the
+[v0.0.3 upgrade guide](operations/upgrade-v0-0-3.md).
+
+For a manual installation, follow the
+[release archive verification steps](release.md#release-assets). Keep the
+extracted directory at a stable path if the Worker starts at login.
+On Linux, see [manual archive replacement](worker-service-linux.md#replace-a-manual-installation)
+before updating it.
+
+### Build from source
+
+Install Git, Rust through rustup, and a native linker. Check out the same
+revision used by the deployment, then run these commands from the checkout
+root:
+
+```sh
+cargo build --locked --package azami
+export PATH="$PWD/target/debug:$PATH"
+azami --version
+```
+
+On Windows, use the [native Windows toolchain](development.md#verify-on-native-windows).
+From the checkout root in PowerShell:
+
+```powershell
+cargo build --locked --package azami
+$env:Path = "$(Join-Path (Get-Location) 'target\debug');$env:Path"
+Get-Command azami
+azami --version
+```
+
+Use that same absolute build directory on PATH in every terminal
+and agent window. Compare the full commit shown by
+`azami --version` when matching development builds.
+
+### Use Homebrew
+
+On Apple silicon macOS, install with `brew install miraius-llc/tap/azami`.
+Check the installed version with `azami --version`. If the Worker will start
+at login, see [registering a Homebrew Worker](worker-service.md#install-and-inspect)
+for a stable executable path.
+
+### Use a release ZIP on Windows
+
+For a published Windows x64 build, download
+`azami-x86_64-pc-windows-msvc.zip` and its checksum from the matching
+[release](https://github.com/Miraius-LLC/azami/releases). Follow the
+[archive verification instructions](release.md#release-assets), extract the
+ZIP into a stable location, and add the directory containing `azami.exe` to
+your user PATH. In a new PowerShell window, check:
+
+```powershell
+Get-Command azami
+azami --version
+```
+
+### Use mise on Linux
+
+On x86-64 GNU Linux, install [mise](https://mise.jdx.dev/installing-mise.html)
+2026.12.11 or later and
+[activate it in your shell](https://mise.jdx.dev/shell-setup.html).
+Set `AZAMI_VERSION` to the published version used by your deployment.
+This walkthrough requires v0.0.3 or later. Use
+[Build from source](#build-from-source) if your deployment uses a
+development build or the required release is unavailable.
+
+```sh
+mise use --global "github:Miraius-LLC/azami@${AZAMI_VERSION:?Set AZAMI_VERSION to the deployment version}"
+```
+
+Open a new shell and check that it resolves the mise-installed executable
+and the version you selected:
+
+```sh
+command -v azami
+azami --version
+```
+
+Use [mise's global link](https://mise.jdx.dev/ide-integration.html#a-fixed-path-to-the-global-version)
+for your first Worker registration and setup. If you changed mise's data
+directory, adjust the example path. A plain `azami` invocation can
+save a version-specific path, so the login service can keep starting the old
+Worker after a mise update.
+
+```sh
+AZAMI="$HOME/.local/share/mise/installs/github-miraius-llc-azami/global/azami"
+"$AZAMI" node add https://server.example:8443
+"$AZAMI" setup
+```
+
+Follow the [approval-code steps](#register-with-a-live-approval-code) during
+`node add`. If you use Herdr, launch it from a shell with the same mise
+configuration so its panes and hooks can find `azami`.
+
+To update, set `AZAMI_VERSION` to the new version used by your deployment.
+In a new shell, set `AZAMI` to the global link as shown above.
+
+```sh
+mise use --global "github:Miraius-LLC/azami@${AZAMI_VERSION:?Set AZAMI_VERSION to the deployment version}"
+"$AZAMI" worker restart
+azami node show --json
+```
+
+Check `result.running_build` for the running Worker's version and commit.
+
+If the login service uses a version-specific path, keep the old package installed.
+Run `node delete` and then `hooks uninstall` with that old Azami executable.
+Register and run setup again using the global link above.
+
+This installation path was verified on x86-64 GNU Linux with mise 2026.12.11.
+Published archives include GitHub artifact attestations starting with v0.0.2.
 
 ## Register with a live approval code
 
@@ -29,17 +156,17 @@ too.
 1. Run `azami node add https://server.example:8443` in the account that will run
    the Worker. Use your Server's verified HTTPS origin.
 2. Ask the Server administrator to run
-   `azami server node add --config server.toml` on the Server host.
-   Enter the request code and review the origin, the self-reported machine
-   name, and the effects. Type `y` or `Y` only for a registration you started on
-   the intended machine.
+   `azami server node add --config server.toml` as the Server account, using
+   the actual deployment file. Share the code shown on the requesting computer.
+   The administrator enters it, verifies the origin and machine name, and
+   confirms the request. Leave the requesting terminal open for confirmation.
 3. The registration command configures the Worker to start at login. On Linux,
    see [resume a partial registration](worker-service-linux.md#resume-a-partial-registration)
    if registration succeeds and service setup reports an error. Run
-   `azami setup` to install local agent integrations. Check the Worker service
-   with `azami node show`, then [start a Team](#create-a-team-and-finish-a-task). Check the
-   [Worker connection notices](operations/server.md#worker-connection-notices)
-   if the panes are unavailable.
+   `azami setup` in the Worker account to choose agent skills and, on macOS
+   or Linux, receipt hooks. Check the Worker service with `azami node show`,
+   then [open Codex for seating](#open-codex-for-seating). If the Worker fails
+   to connect, check the [Worker connection notices](operations/server.md#worker-connection-notices).
 
 Run the same command to resume an interrupted request. If the Server
 rejects the saved credential, `yes` in the requesting terminal starts a
@@ -57,14 +184,14 @@ To name the Worker before or after enrollment, see
 
 [Register with the Server](#register-with-a-live-approval-code) from the Windows
 account that will run the Worker. Stop any foreground Worker with Ctrl+C
-before installing the login task. The task starts the Worker at each
+before registering. Registration creates a task that starts the Worker at each
 interactive sign-in. Keep the executable at its recorded path.
 The default working directory is your Windows user profile.
-On Windows 11 24H2 and later, the Worker starts at sign-in without opening
-a terminal window. Its diagnostics are written to the Worker log shown by
-`azami node show`.
-For a separate Worker deployment file, pass its path with
-`azami node add SERVER --config <file>`.
+The Worker is configured for background startup. After signing in, check
+the Worker status and its log with `azami node show`.
+For a separate Worker deployment file, use
+`azami node add SERVER --config WORKER-CONFIG` with its path in place of
+`WORKER-CONFIG`. Quote the path if it contains spaces.
 
 Status shows the Task Scheduler login task state. The Worker PID and
 connection state come from the live Worker in the same Windows logon. When
@@ -91,19 +218,25 @@ Use a disposable HTTPS origin and a fresh local profile to keep existing
 Client, Worker, and pending enrollment state separate. On Linux or macOS,
 open a shell outside any Git checkout. Pick a free localhost API port that
 you have never used for Azami in this OS account. Credentials in an OS
-keyring are keyed by origin, including the port. Choose a different free
-port for the loopback health listener. Set `trial_port` and `health_port`
-in the Server terminal before running the commands below.
+keyring are keyed by origin, including the port. Choose a separate free
+port for the local health check and set both ports in the Server terminal.
+For example, if 8443 and 8444 are free:
+
+```sh
+trial_port=8443
+health_port=8444
+```
 
 ### Start a local server
 
-Have OpenSSL on your PATH. Create a private runtime directory and a
-localhost certificate, then leave the Server running in this terminal.
+Use OpenSSL with support for `openssl req -addext`. Create a private runtime
+directory and a localhost certificate, then leave the Server running in this terminal.
 
 ```sh
 (
   set -e
   umask 077
+  unset AZAMI_DATABASE_URL AZAMI_LISTEN AZAMI_HEALTH_PORT AZAMI_TLS_CERT AZAMI_TLS_KEY
   : "${trial_port:?Choose a new API port}" "${health_port:?Choose a separate health port}"
   mkdir azami-preview
   cd -P azami-preview
@@ -142,7 +275,7 @@ In the requesting terminal, change to `azami-preview`, select an isolated
 configuration and data directory. Use the trial CA for these processes with
 `SSL_CERT_FILE`. This leaves the OS trust store alone. Enrollment requires
 HTTPS even when the Server listens on loopback. Use the following environment
-in every trial terminal, including the approval and Worker terminals. Keep any previous launch environment for rollback.
+in every trial terminal, including the approval and Worker terminals.
 
 ```sh
 cd -P /path/to/azami-preview
@@ -159,11 +292,14 @@ azami server show --config server.toml &&
   azami node add "$AZAMI_SERVER_URL"
 ```
 
-From a second terminal in the same directory, run
+If readiness has not been reached, check the Server terminal and repeat
+when the Server is ready. From a second terminal in the same directory, run
 `azami server node add --config server.toml` and follow the
 [approval steps](#register-with-a-live-approval-code).
 
-If setup rejects skills because `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory, unset that override to use the default location and rerun `azami setup`.
+Run `azami setup` in the requesting terminal. If setup rejects skills because
+`CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory,
+fix the override or unset it to use the disposable account’s default location.
 
 Select the skills and hooks for your agent. Stop the managed Worker before
 starting the foreground Worker, which inherits the trial CA:
@@ -181,12 +317,13 @@ For the local trial, use the foreground Worker with the trial CA.
 
 ## Open Codex for seating
 
-Use an authenticated Codex CLI. Seating requires a connected, enrolled Worker.
+Use a signed-in Codex CLI. Seating requires a connected, enrolled Worker.
 
 - On macOS and Linux, use an ordinary terminal or Herdr.
 - On Windows, open Codex in the Herdr session used by the enrolled Worker.
-  Without Herdr, a Windows Codex window cannot take a Member seat or receive
-  Tasks in v0.0.3. See [Windows Worker setup](#start-the-worker-at-sign-in-on-windows).
+  Run the command below without extra Codex arguments. Without Herdr, a
+  Windows Codex window cannot take a Member seat or receive Tasks in v0.0.3.
+  See [Windows Worker setup](#start-the-worker-at-sign-in-on-windows).
 
 In the working directory, run:
 
@@ -208,8 +345,9 @@ supplies this default, honors explicit `-c` overrides, and leaves your file unch
 To return to an earlier seated Codex conversation on macOS or Linux, see
 [Resume managed Codex](seated-run-commands.md#resume-managed-codex-in-another-window).
 
-For Windows manual Task pickup, see the
+For Windows manual Task pickup, follow the
 [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+It uses an enrolled Windows Worker and a coordinator window on macOS or Linux.
 
 ## Create a Team and finish a Task
 
@@ -226,10 +364,10 @@ A [unique pane label](../plugins/herdr/README.md) also works. If exactly one
 window is eligible, `azami member add --new-role reviewer` can omit the window.
 
 ```sh
-azami team create first-review
-azami member add --new-role 'reviewer@REVIEWER_WINDOW'
-azami --json task create reviewer \
-  --summary 'Calculate 2 + 2. Report the sum.'
+azami team create first-review &&
+  azami member add --new-role 'reviewer@REVIEWER_WINDOW' &&
+  azami --json task create reviewer \
+    --summary 'Calculate 2 + 2. Report the sum.' </dev/null
 ```
 
 Azami seats the current window as `lead` and creates a Formation with that
@@ -240,20 +378,23 @@ Keep the `result.task_id` from the final command. If the reviewer's Herdr
 Codex window has no conversation yet, the Task body can start one as soon as
 Herdr reports the window idle. Answer any confirmation in the reviewer's window
 to let delivery proceed. See [Herdr seating and first delivery](../plugins/herdr/README.md#create-a-team).
-If a seated reviewer does not see the Task, have them check `azami task list`.
+If the reviewer does not see the Task, ask them to run `azami task list` in their
+seated conversation. Use the existing Task ID to check its status.
 In the reviewer seat, write the Result, replacing `TASK_ID` with the returned ID:
 
 ```sh
 printf '%s\n' '2 + 2 = 4.' | azami task write TASK_ID --kind result
 ```
 
-From the lead seat, read the Result and close the Task once you have
-checked the Result:
+From the lead seat, read the Result. If it has not arrived, wait for the
+reviewer to report and read the same Task again. See [Task wait](task-wait.md)
+for waiting without delivery to the current conversation.
 
 ```sh
 azami task read TASK_ID
-azami task close TASK_ID
 ```
+
+After checking the Result, run `azami task close TASK_ID`.
 
 ## Uninstall Azami
 
@@ -274,96 +415,3 @@ in place, so mise can still report Azami as missing. For other package managers,
 remove Azami through its original installation channel. For a manual archive,
 remove the extracted directory and its entry on `PATH`. For a local trial, stop
 the Server when finished. The Ledger stays in `azami-preview/`.
-
-## Install Azami
-
-The release channels are Homebrew on Apple silicon macOS, mise on x86-64 GNU Linux, and WinGet on Windows x64 once the package is listed. Use a matching source build while a release package is unavailable.
-
-This guide uses v0.0.3 features, including setup and approval-code
-registration. If your installation channel has an older version, use its
-versioned guide or build a compatible development revision.
-[Getting started with v0.0.2](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/getting-started.md)
-covers the prior release. For an existing deployment, follow the
-[v0.0.3 upgrade guide](operations/upgrade-v0-0-3.md).
-
-For a manual installation, follow the
-[release archive verification steps](release.md#release-assets). Keep the
-extracted directory at a stable path if the Worker starts at login.
-On Linux, see [manual archive replacement](worker-service-linux.md#replace-a-manual-installation)
-before updating it.
-
-### Build from source
-
-Install Git, Rust through rustup, and a native linker. Check out the same
-revision used by the deployment, then run these commands from the checkout
-root:
-
-```sh
-cargo build --locked --package azami
-export PATH="$PWD/target/debug:$PATH"
-azami --version
-```
-
-Use that same absolute `target/debug` directory on PATH in every terminal
-and agent window. Compare the full commit shown by
-`azami --version` when matching development builds.
-
-### Use Homebrew
-
-On Apple silicon macOS, install with `brew install miraius-llc/tap/azami`.
-Check the installed version with `azami --version`.
-
-### Use mise on Linux
-
-On x86-64 GNU Linux, install [mise](https://mise.jdx.dev/installing-mise.html)
-2026.12.11 or later and
-[activate it in your shell](https://mise.jdx.dev/getting-started.html#activate-mise).
-Set `AZAMI_VERSION` to the published version used by your deployment.
-This walkthrough requires v0.0.3 or later. Use
-[Build from source](#build-from-source) if your deployment uses a
-development build or the required release is unavailable.
-
-```sh
-mise use --global "github:Miraius-LLC/azami@${AZAMI_VERSION:?Set AZAMI_VERSION to the deployment version}"
-```
-
-Open a new shell and check that it resolves the mise-installed executable
-and the version you selected:
-
-```sh
-command -v azami
-azami --version
-```
-
-Use [mise's global link](https://mise.jdx.dev/ide-integration.html#a-fixed-path-to-the-global-version)
-for your first Worker registration and setup. A plain `azami` invocation can
-save a version-specific path, so the login service can keep starting the old
-Worker after a mise update.
-
-```sh
-AZAMI="$HOME/.local/share/mise/installs/github-miraius-llc-azami/global/azami"
-"$AZAMI" node add https://server.example:8443
-"$AZAMI" setup
-```
-
-Follow the [approval-code steps](#register-with-a-live-approval-code) during
-`node add`. If you use Herdr, launch it from a shell with the same mise
-configuration so its panes and hooks can find `azami`.
-
-To update, set `AZAMI_VERSION` to the new version used by your deployment.
-In a new shell, set `AZAMI` to the global link as shown above.
-
-```sh
-mise use --global "github:Miraius-LLC/azami@${AZAMI_VERSION:?Set AZAMI_VERSION to the deployment version}"
-"$AZAMI" worker restart
-azami node show --json
-```
-
-Check `result.running_build` for the running Worker's version and commit.
-
-If the login service uses a version-specific path, keep the old package installed.
-Run `node delete` and then `hooks uninstall` with that old Azami executable.
-Register and run setup again using the global link above.
-
-This installation path was verified on x86-64 GNU Linux with mise 2026.12.11.
-Published archives include GitHub artifact attestations starting with v0.0.2.

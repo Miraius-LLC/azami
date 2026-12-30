@@ -14,19 +14,20 @@
 </div>
 
 [Azami](https://github.com/Miraius-LLC/azami) is an open-source project for
-coordinating Claude Code and Codex agents across machines. A coordinator
-assigns bounded work through one self-hosted server, with a Worker on each
-machine. A reusable Formation file defines team roles and work defaults.
-Use the CLI directly or add the optional [Herdr integration](plugins/herdr/README.md)
-for terminal workspaces and the Formation picker.
+coordinating Claude Code and Codex from the terminals you already use. Assign
+a Task, follow its delivery, and read the Member's Result in a shared Team
+history. One self-hosted Server keeps that history, and a Worker on each
+machine connects its local agent conversations. Reuse a Formation file to
+define Team Roles and Task defaults. Use the CLI directly or add the optional
+[Herdr integration](plugins/herdr/README.md) for terminal workspaces and seating.
 
 <a id="try-it"></a>
 
 ## Quick start
 
 Follow [Getting started](docs/getting-started.md#start-with-the-cli) to
-install Azami, register a Worker, and run a first Task. The guide also
-links to the Windows walkthrough and the uninstall steps.
+install Azami, connect to a Server or start a local trial, and read the
+Result of your first Task. It includes the Windows client requirements.
 
 ## One Formation across many machines
 
@@ -39,7 +40,7 @@ stores Team history in SQLite or PostgreSQL 19.
 In one [two-machine trial](docs/experiments/formation/live-formation-with-server-replacement.md),
 both Workers reconnected after the server was replaced, and the
 coordinator read both Reports. Workers also reconnected in a
-[separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
+[v0.0.2 VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
 See [Message status](docs/conventions/cli.md#team-messages) for the
 difference between waiting, input acceptance, and a confirmed start.
@@ -56,8 +57,7 @@ and [conversation recovery](docs/seated-run-commands.md#switching-claude-code-co
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Claude Code and Codex Member windows and delivers Messages to eligible sessions. Receipt hooks report turn starts where supported." width="840">
 
-The Server recovers Team history from its Ledger on restart. See the
-[release criteria](docs/roadmap/v0-0-3.md#completion-criteria) for the checks.
+The Server recovers Team history from its Ledger on restart.
 
 ## A Formation makes team roles explicit
 
