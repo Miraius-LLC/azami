@@ -397,17 +397,26 @@ async fn review_second_seat(
     candidate: &str,
     coordinator: &mut Member,
 ) -> Result<()> {
-    select_candidate(host, pane, "picker-c").await?;
+    const LABEL: &str = "picker-c";
     let ready = copy("herdr-picker-unselected")?;
+    focus_candidate(host, pane, LABEL).await?;
     visible(
         host,
         pane,
         "--regex",
-        &format!("❯[^\\n]*picker-c[^\\n]*{ready}"),
+        &format!("❯[^\\n]*{LABEL}[^\\n]*{ready}"),
     )
     .await?;
     host.invoke(&["pane", "send-keys", pane, "space"]).await?;
-    if let Err(error) = visible(host, pane, "--match", copy("herdr-picker-mark-member")?).await {
+    let marked = copy("herdr-picker-mark-member")?;
+    if let Err(error) = visible(
+        host,
+        pane,
+        "--regex",
+        &format!("❯[^\\n]*{LABEL}[^\\n]*{marked}"),
+    )
+    .await
+    {
         capture_candidate(host, pane, candidate, coordinator, "seat draft").await;
         return Err(error);
     }
@@ -498,6 +507,11 @@ async fn picker_selection_uses_the_complete_frame() {
 }
 
 async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()> {
+    focus_candidate(host, pane, label).await?;
+    visible(host, pane, "--regex", &format!("❯[^\\n]*{label}")).await
+}
+
+async fn focus_candidate(host: &Session, pane: &str, label: &str) -> Result<()> {
     let frame = completed_screen(host, pane, "--match", label).await?;
     let (current, target) = selection_positions(&frame, label)?;
     if current != target {
@@ -506,7 +520,7 @@ async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()>
         keys.extend(std::iter::repeat_n(direction, current.abs_diff(target)));
         host.invoke(&keys).await?;
     }
-    visible(host, pane, "--regex", &format!("❯[^\\n]*{label}")).await
+    Ok(())
 }
 
 pub(super) async fn screen(host: &Session, pane: &str) -> Result<String> {
