@@ -653,6 +653,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) after_first_input_claim: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) after_direct_claim: Mutex<Option<WaitingDirectRead>>,
+    #[cfg(test)]
     pub(super) before_recipient_seat_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) direct_read_done: AtomicBool,
@@ -1528,13 +1530,46 @@ impl DirectDispatcher {
                 }
                 // For a Claude offer, Report, or notice, the claim matched
                 // this session against the committed placement.
+                let unsent_claim = (!retransmission
+                    && (message.delivery_id.starts_with("delivery:message:")
+                        || message.delivery_id.starts_with("delivery:report:")))
+                .then(|| {
+                    (
+                        message.delivery_id.clone(),
+                        reference.clone(),
+                        placement.clone(),
+                        window.to_owned(),
+                    )
+                });
                 let mut offer = wire_offer(message, session, reference, retransmission, action);
                 if let Some(revision) = owned {
                     offer.owned_binding_revision = Some(revision.clone());
                     offer.owned_message_placement = Some(placement.clone());
                 }
-                self.connections
-                    .send_direct(node, generation, placement, offer, expiry);
+                #[cfg(test)]
+                {
+                    let pause = self.state.after_direct_claim.lock().unwrap().take();
+                    if let Some(pause) = pause {
+                        let (resume, waiting) = tokio::sync::oneshot::channel();
+                        pause.send(resume).unwrap();
+                        waiting.await.unwrap();
+                    }
+                }
+                if !self
+                    .connections
+                    .send_direct(node, generation, placement, offer, expiry)
+                    && let Some((delivery, reference, placement, window)) = unsent_claim
+                    && let Err(error) = self
+                        .storage
+                        .record_unsent_direct_claim(
+                            (&delivery, &reference),
+                            (node, &window, session, &placement),
+                        )
+                        .await
+                {
+                    tracing::debug!(%error, "Could not record an unsent direct claim");
+                    failed = true;
+                }
             } else if !blocked {
                 let notice = async {
                     #[cfg(test)]

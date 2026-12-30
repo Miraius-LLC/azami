@@ -1482,6 +1482,42 @@ impl Storage {
         Ok(claim)
     }
 
+    /// Record that the Server could not enqueue this fresh direct offer.
+    /// A later claim, receipt, or seat change takes precedence.
+    ///
+    /// # Errors
+    /// Returns a storage error if the outcome cannot be recorded.
+    pub async fn record_unsent_direct_claim(
+        &self,
+        (delivery, reference): (&str, &str),
+        (node, window, session, placement): (&str, &str, &str, &str),
+    ) -> Result<(), MessageError> {
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let result = async {
+            let now = database_time_ms(&mut tx).await?;
+            execute!(&mut tx, |conn| {
+                sqlx::query(
+                    "UPDATE azami_direct_deliveries AS d SET input_unknown = 2, outcome_ms = $7
+                     WHERE d.delivery_id = $1 AND d.kind IN ('message', 'report')
+                       AND d.state = 'waiting' AND d.offer_route = 'direct'
+                       AND d.input_unknown = 0 AND d.outcome_ms IS NULL AND d.started_ms IS NULL
+                       AND EXISTS (
+                           SELECT 1 FROM azami_delivery_references r
+                           JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
+                           WHERE r.delivery_id = d.delivery_id AND r.direct_reference = $2
+                             AND r.direct_node = $3 AND r.direct_window = $4 AND r.direct_session = $5
+                             AND s.node_id = $3 AND s.window_id = $4 AND s.session_id = $5
+                             AND s.placement_event_id = $6)",
+                )
+                .bind(delivery).bind(reference).bind(node).bind(window)
+                .bind(session).bind(placement).bind(now).execute(conn)
+            })?;
+            Ok(())
+        }
+        .await;
+        finish(tx, result, true).await
+    }
+
     /// Queue a sender notice after the authenticated legacy route records a deferral.
     ///
     /// # Errors
