@@ -67,17 +67,28 @@ fn message_payload(input: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn has_message_input(member: &Member, body: &str) -> Result<bool> {
-    member
+    let inline = member
         .has_matching_input(|input| {
             message_payload(providers::input_body(member, input))
                 .is_some_and(|(actual, _reference)| actual == body)
         })
-        .map_err(|error| io::Error::other(format!("Message input {body:?}: {error}")).into())
+        .map_err(|error| io::Error::other(format!("Message input {body:?}: {error}")))?;
+    let read = member
+        .has_notice_body(Some(crate::team::NoticeKind::Message), None, body)?
+        .unwrap_or(false);
+    crate::team::one_input(usize::from(inline) + usize::from(read))
 }
 
 pub(crate) async fn await_message_input(member: &Member, body: &str) -> Result<()> {
     member
-        .await_input(|| has_message_input(member, body), body)
+        .await_input(
+            || {
+                member
+                    .has_notice_body(Some(crate::team::NoticeKind::Message), None, body)?
+                    .map_or_else(|| has_message_input(member, body), Ok)
+            },
+            body,
+        )
         .await
 }
 
@@ -111,9 +122,203 @@ pub async fn run(action: &str, world: &mut World) -> Result<()> {
         "message/write" if controlled => write::run(world).await,
         "message/list" if controlled => list::run(world).await,
         "message/read" => read::run(world).await,
-        "message/write" | "message/list" => basic(action, world).await,
+        "message/write" => {
+            let team = providers::available(world.agents())?;
+            if let [sender, recipient] = team.as_slice()
+                && recipient.reads_notices()
+            {
+                reopen_after_shared_server_loss(world, sender, recipient).await?;
+            }
+            basic(action, world).await
+        }
+        "message/list" => basic(action, world).await,
         _ => Err(io::Error::other(format!("Unknown Message scene: {action}")).into()),
     }
+}
+
+async fn reopen_after_shared_server_loss(
+    world: &mut World,
+    sender: &Provider,
+    recipient: &Provider,
+) -> Result<()> {
+    use crate::{providers::agy::STARTUP_ATTEMPTS, team::NoticeKind, trace::Signal};
+
+    let mut lead = sender.start(world, "shared-server-lead").await?;
+    let mut reviewer = recipient.start(world, "shared-server-reviewer").await?;
+    let session = reviewer
+        .session_id()
+        .ok_or_else(|| io::Error::other("No conversation to resume"))?
+        .to_owned();
+    let pane = ready_seating_target(world, &mut reviewer).await?;
+    let team = starts_team(&mut lead, "shared-server-reopen").await?;
+    let original = seat_at(world, &mut lead, &mut reviewer, &team, "reviewer").await?;
+    world.stop_shared_agent_server().await?;
+    let visible = Signal::begin("disconnected agent remains visible and requires reopening");
+    lead.await_team_targets(&team, |targets| {
+        targets.iter().any(|row| {
+            row["target_id"] == pane
+                && row["seating"]["status"] == "shared_server_disconnected"
+                && row["eligible"] == false
+                && row["seating"]["guidance"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Reopen"))
+        })
+    })
+    .await
+    .inspect_err(|_| visible.missing())?;
+    visible.seen("pane list reports the disconnected shared server");
+
+    let body = "Keep this Message waiting across loss of the shared agent server.";
+    let message = lead.sends_to(&format!("id={original}"), body).await?;
+    let row = list::sent_message(&mut lead, &team, &message).await?;
+    assert_eq!(row["delivery_stage"], "waiting");
+    assert!(!has_message_input(&reviewer, body)?);
+    let attempts = world.root().join(STARTUP_ATTEMPTS);
+    let startup_count = || -> Result<usize> {
+        let recorded = match std::fs::read_to_string(&attempts) {
+            Ok(recorded) => recorded,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let mut count = 0;
+        for line in recorded.lines() {
+            let notice: String = serde_json::from_str(line)?;
+            if providers::agy::notice::names_item(&notice, NoticeKind::Message, &message) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    };
+    assert_eq!(startup_count()?, 0);
+    Signal::begin("Message waiting while the shared server is down")
+        .seen("recorded with zero notice sender launches");
+
+    let terminal = reviewer.end_agent().await?;
+    world.start_shared_agent_server().await?;
+    let mut reopened = recipient
+        .resume(world, "shared-server-reopened", Some(terminal), &session)
+        .await?;
+    let published = ready_seating_target(world, &mut reopened).await?;
+    assert_eq!(published, pane);
+    assert_eq!(
+        crate::world::departure::own_pane(&mut reopened, &team, &original).await?,
+        pane
+    );
+    Signal::begin("shared receiver reopened").seen("same pane and Member seat");
+    let notice = Signal::begin("one startup notice for the original waiting Message");
+    reopened
+        .await_input(
+            || reopened.has_delivery_notice(NoticeKind::Message, &message),
+            &message,
+        )
+        .await
+        .inspect_err(|_| notice.missing())?;
+    assert_eq!(startup_count()?, 1);
+    notice.seen("original reference reached the reopened conversation");
+    let input = await_message_input(&reopened, body).await;
+    assert_eq!(startup_count()?, 1);
+    assert!(reopened.has_delivery_notice(NoticeKind::Message, &message)?);
+    input?;
+    crate::world::departure::confirm_delivery(&mut lead, &team, &original, &message).await?;
+    assert_eq!(startup_count()?, 1);
+    Signal::begin("original waiting Message read").seen("one notice sender launch and one read");
+    Ok(())
+}
+
+/// Record or drop the provider's first injection response before checking its Receipt.
+pub async fn agy_hook_response(
+    binary: &std::path::Path,
+    peer: &std::path::Path,
+    coordinator: &Provider,
+    record: bool,
+) -> Result<()> {
+    use crate::{providers::agy as fixture, team::NoticeKind};
+
+    let mut world = World::start(binary, peer).await?;
+    let outcome = async {
+        world.start_worker().await?;
+        world.stop_shared_agent_server().await?;
+        let mut lead = coordinator.start(&world, "agy-hook-loss-lead").await?;
+        let session = uuid::Uuid::new_v4().to_string();
+        let mut receiver = fixture::start_daemon_owner(&world, &session).await?;
+        let team = starts_team(&mut lead, "agy-hook-loss").await?;
+        let member = seat_at(&world, &mut lead, &mut receiver, &team, "reviewer").await?;
+        let body = "Keep the original Message when its hook response is lost.";
+        let message = lead.sends_to(&format!("id={member}"), body).await?;
+        receiver
+            .await_input(
+                || receiver.has_delivery_notice(NoticeKind::Message, &message),
+                &message,
+            )
+            .await?;
+        let inputs = receiver.inputs()?;
+        let notice = inputs
+            .iter()
+            .find(|input| fixture::notice::names_item(input, NoticeKind::Message, &message))
+            .ok_or("missing original notice")?;
+        crate::team::check_teams(async {
+            let foreign = uuid::Uuid::new_v4().to_string();
+            for (conversation, input) in [
+                (foreign.as_str(), notice.as_str()),
+                (session.as_str(), "A different invocation"),
+            ] {
+                let rejected =
+                    fixture::invoke_notice_hook(&world, conversation, input, false).await?;
+                assert!(
+                    rejected["response"].is_null(),
+                    "an unrelated invocation could obtain the pending Message"
+                );
+            }
+            let first = fixture::invoke_notice_hook(&world, &session, notice, record).await?;
+            assert_eq!(
+                first["response"]["injectSteps"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|step| step["userMessage"].as_str())
+                    .filter(|text| text.lines().any(|line| line == body))
+                    .count(),
+                1,
+                "the original notice did not return its Message body"
+            );
+            let repeat = fixture::invoke_notice_hook(&world, &session, notice, false).await?;
+            assert!(
+                repeat["response"]["injectSteps"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "the replay returned an injection after an uncertain first response"
+            );
+            if record {
+                receiver
+                    .await_input(|| has_message_input(&receiver, body), body)
+                    .await?;
+                list::started(&mut lead, &team, &[&message]).await?;
+            } else {
+                list::unknown(&mut lead, &team, &message, world.deadline.at()).await?;
+                lead.await_input(|| lead.check_input_count(body), body)
+                    .await?;
+                assert!(!has_message_input(&receiver, body)?);
+            }
+            assert_eq!(
+                receiver
+                    .inputs()?
+                    .iter()
+                    .filter(|input| fixture::notice::names_item(
+                        input,
+                        NoticeKind::Message,
+                        &message
+                    ))
+                    .count(),
+                1
+            );
+            Ok(())
+        })
+        .await?;
+        receiver.stop().await?;
+        lead.stop().await
+    }
+    .await;
+    outcome.and(world.finish().await)
 }
 
 async fn basic(action: &str, world: &mut World) -> Result<()> {
@@ -149,7 +354,14 @@ async fn basic(action: &str, world: &mut World) -> Result<()> {
         (&seats.author_id, &mut author),
         TeamCheck::new(&seats.team),
     )
-    .await
+    .await?;
+    if action == "message/write"
+        && let Some(approval) = recipient.arm_tool_approval(&mut reviewer).await?
+    {
+        write::leaves_tool_approval_unanswered(world, &mut lead, &mut reviewer, &seats, approval)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn start_author_with_held_receipts(provider: &Provider, world: &World) -> Result<Member> {

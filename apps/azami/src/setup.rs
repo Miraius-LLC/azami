@@ -6,7 +6,7 @@ use std::{
 };
 
 use azami_cli::{
-    Failure, Language, PluginCommand, SuccessReport, setup_message,
+    AntigravitySetting, Failure, HookAgent, Language, PluginCommand, SuccessReport, setup_message,
     skills::{self, Agent, SkillsCommand},
     write_json,
 };
@@ -27,9 +27,17 @@ mod terminal;
 #[serde(tag = "component", content = "agent", rename_all = "snake_case")]
 enum Component {
     Skills(Agent),
-    Hooks(Agent),
+    Hooks(HookAgent),
+    Antigravity(AntigravitySetting),
     Plugin,
     WorkerService,
+}
+
+fn antigravity_setting_label(setting: AntigravitySetting) -> &'static str {
+    match setting {
+        AntigravitySetting::SharedServer => "agy-shared-server",
+        AntigravitySetting::Title => "agy-title",
+    }
 }
 
 impl Component {
@@ -40,14 +48,15 @@ impl Component {
 
     fn label(self, language: Language) -> String {
         let (key, agent) = match self {
-            Self::Skills(agent) => ("skills", Some(agent)),
-            Self::Hooks(agent) => ("hooks", Some(agent)),
+            Self::Skills(agent) => ("skills", Some(agent.name())),
+            Self::Hooks(agent) => ("hooks", Some(agent.name())),
+            Self::Antigravity(setting) => (antigravity_setting_label(setting), None),
             Self::Plugin => ("plugin", None),
             Self::WorkerService => ("worker", None),
         };
         let label = setup_message(language, key);
         match agent {
-            Some(agent) => format!("{label} ({})", agent.name()),
+            Some(agent) => format!("{label} ({agent})"),
             None => label,
         }
     }
@@ -56,6 +65,7 @@ impl Component {
         match self {
             Self::Skills(agent) => format!("azami skills install --agent {}", agent.name()),
             Self::Hooks(agent) => format!("azami hooks install --agent {}", agent.name()),
+            Self::Antigravity(_) => "azami setup --agent agy".into(),
             Self::Plugin => "azami setup".into(),
             Self::WorkerService => "azami node add SERVER".into(),
         }
@@ -64,6 +74,7 @@ impl Component {
     fn path(self) -> Option<PathBuf> {
         match self {
             Self::Hooks(agent) => azami_cli::agent_hook_settings_path(agent),
+            Self::Antigravity(_) => azami_cli::antigravity_settings_path(),
             Self::Skills(_) | Self::WorkerService | Self::Plugin => None,
         }
     }
@@ -73,6 +84,7 @@ impl Component {
             Self::Skills(agent) => skills::inspect_agent_skills(agent).map_err(Failure::from),
             Self::Hooks(_) if cfg!(windows) => Err(Failure::HookInstallUnsupported),
             Self::Hooks(agent) => azami_cli::inspect_agent_hook_settings(agent),
+            Self::Antigravity(_) => Ok(()),
             Self::Plugin => Ok(()),
             Self::WorkerService => {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -107,6 +119,20 @@ impl Component {
                         .write(io::stderr().lock(), false, language)
                         .map_err(|error| install_error(Failure::OutputFailed(error)))?;
                 }
+            }
+            Self::Antigravity(setting) => {
+                if setting == AntigravitySetting::Title {
+                    super::install_hooks(Some(HookAgent::Agy)).map_err(install_error)?;
+                }
+                let changed =
+                    azami_cli::install_antigravity_setting(setting).map_err(install_error)?;
+                let outcome = if changed {
+                    Outcome::Ready
+                } else {
+                    Outcome::Preserved
+                };
+                let next = if changed { "agy" } else { "azami config show" };
+                return Ok(Applied::from((outcome, Some(next.into()))));
             }
             Self::Plugin => unreachable!("plugin applies through its declaration"),
             Self::WorkerService => {
@@ -355,7 +381,10 @@ impl Step {
     }
 
     fn available(&self) -> bool {
-        !matches!(self.outcome, Outcome::Unavailable | Outcome::NotApplicable)
+        !matches!(
+            self.outcome,
+            Outcome::Unavailable | Outcome::NotApplicable | Outcome::Preserved
+        )
     }
 
     fn fail(&mut self, operation: Operation, error: Failure) {
@@ -791,6 +820,19 @@ fn write_step(step: &Step, mut output: impl Write, language: Language) -> Result
                 .map_err(Failure::OutputFailed)?;
         }
     }
+    let guidance = match (step.component, step.outcome) {
+        (Component::Antigravity(_), Outcome::Ready) => Some("agy-reopen"),
+        (Component::Antigravity(AntigravitySetting::SharedServer), Outcome::Preserved) => {
+            Some("agy-shared-preserved")
+        }
+        (Component::Antigravity(AntigravitySetting::Title), Outcome::Preserved) => {
+            Some("agy-title-preserved")
+        }
+        _ => None,
+    };
+    if let Some(key) = guidance {
+        writeln!(output, "  {}", setup_message(language, key)).map_err(Failure::OutputFailed)?;
+    }
     if let Some(guide) = step.guide {
         writeln!(
             output,
@@ -855,7 +897,7 @@ struct Report {
     os: &'static str,
     service_manager: Option<&'static str>,
     getting_started: &'static str,
-    detected_agents: Vec<Agent>,
+    detected_agents: Vec<HookAgent>,
     steps: Vec<Step>,
     registration_commands: Vec<String>,
     #[serde(
@@ -1099,9 +1141,42 @@ fn select_windows(
     Ok((apply == Some(true)).then_some(selected))
 }
 
+fn antigravity_steps() -> Vec<Step> {
+    let hooks = Component::Hooks(HookAgent::Agy);
+    let plan = match azami_cli::inspect_agent_hook_settings(HookAgent::Agy) {
+        Ok(()) => azami_cli::inspect_antigravity_settings().map_err(|error| {
+            (
+                Component::Antigravity(AntigravitySetting::SharedServer),
+                error,
+            )
+        }),
+        Err(error) => Err((hooks, error)),
+    };
+    match plan {
+        Ok(settings) => settings
+            .into_iter()
+            .map(|(setting, absent)| {
+                let mut step = Step::new(Component::Antigravity(setting));
+                if !absent {
+                    step.applied(Applied::from((
+                        Outcome::Preserved,
+                        Some("azami config show".into()),
+                    )));
+                }
+                step
+            })
+            .collect(),
+        Err((component, error)) => {
+            let mut step = Step::new(component);
+            step.fail(Operation::Detect, error);
+            vec![step]
+        }
+    }
+}
+
 pub(super) async fn run(
     yes: bool,
-    agent: Option<Agent>,
+    agent: Option<HookAgent>,
     json: bool,
     selected_language: &mut Language,
     plugins: &[&dyn Plugin],
@@ -1146,15 +1221,30 @@ pub(super) async fn run(
         registration_commands: Vec::new(),
         registration_diagnostics: Vec::new(),
     };
-    for provider in [Agent::Claude, Agent::Codex]
+    for provider in HookAgent::ALL
         .into_iter()
         .filter(|provider| agent.is_none_or(|agent| *provider == agent))
     {
-        match skills::probe_agent(provider) {
+        let Some(skill_agent) = provider.skill_agent() else {
+            if !cfg!(any(target_os = "macos", target_os = "linux")) {
+                if agent.is_some() {
+                    return Err(Failure::HookInstallUnsupported);
+                }
+                continue;
+            }
+            if skills::executable_on_path(provider.name()).is_some() {
+                report.detected_agents.push(provider);
+                report.steps.extend(antigravity_steps());
+            } else if agent.is_some() {
+                return Err(Failure::SetupAgentUnavailable);
+            }
+            continue;
+        };
+        match skills::probe_agent(skill_agent) {
             Ok(true) => {
                 report.detected_agents.push(provider);
                 report.steps.extend([
-                    Step::new(Component::Skills(provider)),
+                    Step::new(Component::Skills(skill_agent)),
                     Step::new(Component::Hooks(provider)),
                 ]);
             }
@@ -1162,7 +1252,7 @@ pub(super) async fn run(
             Ok(false) => {}
             Err(error) => {
                 // An inaccessible configuration is different from an absent provider.
-                let mut step = Step::new(Component::Skills(provider));
+                let mut step = Step::new(Component::Skills(skill_agent));
                 step.fail(Operation::Detect, error.into());
                 report.steps.push(step);
                 report.steps.push(Step::new(Component::Hooks(provider)));
@@ -1287,6 +1377,11 @@ pub(super) async fn run(
             }
         }
     }
+    let skill_agents: Vec<_> = report
+        .detected_agents
+        .iter()
+        .filter_map(|agent| agent.skill_agent())
+        .collect();
     for (step, selected) in report.steps.iter_mut().zip(selected) {
         if !selected || !step.available() {
             continue;
@@ -1300,9 +1395,7 @@ pub(super) async fn run(
                 .copied()
                 .find(|plugin| Some(plugin.name()) == step.plugin_id)
                 .expect("setup offer belongs to a declared plugin");
-            if let Err(error) =
-                apply_plugin(step, plugin, Action::Enable, &report.detected_agents).await
-            {
+            if let Err(error) = apply_plugin(step, plugin, Action::Enable, &skill_agents).await {
                 step.fail_plugin(error);
             }
             continue;
@@ -1620,7 +1713,7 @@ mod windows_setup_tests {
 
     #[test]
     fn windows_setup_selects_available_steps_and_confirms_the_review() {
-        let mut hook = Step::new(Component::Hooks(Agent::Claude));
+        let mut hook = Step::new(Component::Hooks(azami_cli::HookAgent::Claude));
         hook.fail(Operation::Detect, Failure::HookInstallUnsupported);
         let steps = [Step::new(Component::Skills(Agent::Claude)), hook];
         let mut output = Vec::new();

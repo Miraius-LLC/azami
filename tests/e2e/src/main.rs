@@ -11,6 +11,10 @@ const SCENARIOS: &[&str] = &[
     "task/write",
     "task/write-while-closed",
     "member/add",
+    "member/add-ordinary-agy",
+    "member/add-resumed-agy",
+    "member/add-embedded-agy",
+    "member/agy-hook-ancestry",
     "member/delete",
     "member/move",
     "member/show",
@@ -20,6 +24,8 @@ const SCENARIOS: &[&str] = &[
     "message/list",
     "message/read",
     "message/write",
+    "message/write-agy-hook-loss",
+    "message/write-agy-hook",
     "message/write-steer-receipt",
     "message/write-reconnect-before-commit",
     "message/write-reconnect-after-commit",
@@ -60,6 +66,17 @@ fn main() -> ExitCode {
             ) {
                 print!("\t@fixture");
             }
+            if matches!(
+                *scenario,
+                "member/add-ordinary-agy"
+                    | "member/add-resumed-agy"
+                    | "member/add-embedded-agy"
+                    | "member/agy-hook-ancestry"
+                    | "message/write-agy-hook-loss"
+                    | "message/write-agy-hook"
+            ) {
+                print!("\t@fixture\t@fixture-recipient\t@substitute");
+            }
             if scenario.starts_with("task/") && *scenario != "task/create-conversation-changed" {
                 print!("\t@members");
             }
@@ -79,7 +96,16 @@ fn main() -> ExitCode {
             if *scenario == "task/write-while-closed" {
                 print!("\t@real");
             }
-            if *scenario == "member/move" {
+            if matches!(
+                *scenario,
+                "member/move"
+                    | "member/add-ordinary-agy"
+                    | "member/add-resumed-agy"
+                    | "member/add-embedded-agy"
+                    | "member/agy-hook-ancestry"
+                    | "message/write-agy-hook-loss"
+                    | "message/write-agy-hook"
+            ) {
                 print!("\t@distinct");
             }
             if matches!(*scenario, "message/list" | "message/write") {
@@ -128,6 +154,27 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
+                if selection == "member/agy-hook-ancestry" {
+                    use azami_e2e::scenarios::agy;
+                    agy::preserve_seats_across_daemon_hook(binary, &peer, agy::coordinator(&available)?).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "message/write-agy-hook" | "message/write-agy-hook-loss") {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_hook_response(binary, &peer, coordinator, selection == "message/write-agy-hook").await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "member/add-ordinary-agy" | "member/add-resumed-agy" | "member/add-embedded-agy") {
+                    use azami_e2e::scenarios::agy;
+                    let coordinator = agy::coordinator(&available)?;
+                    let case = match selection {
+                        "member/add-embedded-agy" => agy::SeatCase::Embedded,
+                        "member/add-resumed-agy" => agy::SeatCase::Resumed,
+                        _ => agy::SeatCase::Fresh,
+                    };
+                    agy::seat_via_cli(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if selection == "worker/reconnect-admission" {
                     if mode != AgentMode::Substitute {
                         println!("SKIP {selection}: this scene uses substitute providers");

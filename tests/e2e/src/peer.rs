@@ -198,7 +198,7 @@ async fn serve_control_stream(
     Ok(())
 }
 
-async fn invoke_cli(
+pub(super) async fn invoke_cli(
     request: &Value,
     start: Option<&Barrier>,
     configure: &impl Fn(&mut Command),

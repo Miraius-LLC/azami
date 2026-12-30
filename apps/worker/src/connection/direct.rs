@@ -749,6 +749,7 @@ async fn submit_body(
                             || offer.delivery_id.starts_with("delivery:report:"))),
                 &tracking.history_scans,
                 Some(worker),
+                Some((tracking.cancelled.subscribe(), tracking.started.as_ref())),
             ),
             (
                 |session: &str, route| {

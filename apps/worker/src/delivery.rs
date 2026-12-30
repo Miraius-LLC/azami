@@ -914,6 +914,13 @@ pub mod native_input {
 
     mod codex;
     mod input_write;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod startup_notice;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) use startup_notice::SENDER as STARTUP_NOTICE_SENDER;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub use startup_notice::startup_notice_child;
 
     use input_write::{InputDeadline, InputWriteOutcome, InputWriter};
 
@@ -1304,6 +1311,11 @@ pub mod native_input {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
     }
 
+    type DirectStartWatch<'a> = (
+        tokio::sync::watch::Receiver<bool>,
+        &'a azami_client::DirectStart,
+    );
+
     /// Submit the body to the route of the agent currently at the target.
     pub(crate) async fn try_direct_input<
         F: Future<Output = Result<(), DirectWindowError>> + Send,
@@ -1313,12 +1325,13 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, history_scans, worker): (
+        (deadline, reconciliation, codex_unconfirmed, history_scans, worker, cancellation): (
             Instant,
             CodexReconciliation,
             bool,
             &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
+            Option<DirectStartWatch<'_>>,
         ),
         (watch, check_receipt): (
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1337,6 +1350,7 @@ pub mod native_input {
                 codex_unconfirmed,
                 history_scans,
                 worker,
+                cancellation,
             ),
             (codex_queue, watch, check_receipt),
         )
@@ -1350,12 +1364,13 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, history_scans, worker): (
+        (deadline, reconciliation, codex_unconfirmed, history_scans, worker, cancellation): (
             Instant,
             CodexReconciliation,
             bool,
             &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
+            Option<DirectStartWatch<'_>>,
         ),
         (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
@@ -1397,9 +1412,84 @@ pub mod native_input {
         if identity.agent_label.is_empty() {
             return Ok(unobserved());
         }
-        let route = agents
-            .resolve(&identity.agent_label)
-            .and_then(|agent| agent.native_routes.first());
+        let agent = agents.resolve(&identity.agent_label);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = cancellation;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if agent.is_some_and(|agent| agent.shared_server_conversations) {
+            if reconciliation != CodexReconciliation::None || notice_recheck || codex_unconfirmed {
+                return Ok(DirectInput::SocketInputUnconfirmed);
+            }
+            let Some(message) = offer.message.as_option() else {
+                return Ok(DirectInput::Unobserved);
+            };
+            let Some(notice) = startup_notice::message_notice(&message.message_id) else {
+                return Ok(DirectInput::Unobserved);
+            };
+            if target.0 != expected_window || offer.expected_session_id != identity.binding.0 {
+                return Err(DirectWindowError::Changed);
+            }
+            check_receipt().await?;
+            let Some(receiver) = until(deadline, crate::antigravity::for_window(target))
+                .await
+                .flatten()
+                .filter(|receiver| receiver.conversation.as_deref() == Some(identity.id.as_str()))
+            else {
+                return Ok(DirectInput::Unobserved);
+            };
+            let outcome = match until(deadline, receiver.sender_location()).await.flatten() {
+                Some((executable, directory))
+                    if until(deadline, crate::antigravity::for_window(target))
+                        .await
+                        .flatten()
+                        .as_ref()
+                        == Some(&receiver)
+                        && Instant::now() < deadline
+                        && watch(&identity.id, Route::SessionSocket) =>
+                {
+                    let Some(((cancelled, started), worker)) = cancellation.zip(worker) else {
+                        return Ok(DirectInput::Native(
+                            Route::SessionSocket,
+                            SubmissionOutcome::Unavailable,
+                        ));
+                    };
+                    let Some(reservation) = crate::antigravity::reserve_notice(
+                        receiver,
+                        notice,
+                        (text, &message.message_id),
+                        &offer.short_reference,
+                        deadline,
+                        cancelled,
+                        worker,
+                    ) else {
+                        return Ok(DirectInput::Native(
+                            Route::SessionSocket,
+                            SubmissionOutcome::Unavailable,
+                        ));
+                    };
+                    match startup_notice::launch(
+                        &executable,
+                        &directory,
+                        &identity.id,
+                        reservation.notice(),
+                    ) {
+                        Ok(()) => {
+                            // Preserve the original offer while the hook response
+                            // and its conversation evidence can still arrive.
+                            let _ = until(deadline, started.wait_for_start()).await;
+                            return Ok(DirectInput::SocketInputUnconfirmed);
+                        }
+                        Err(_) => {
+                            reservation.abort();
+                            SubmissionOutcome::Unavailable
+                        }
+                    }
+                }
+                _ => SubmissionOutcome::Unavailable,
+            };
+            return Ok(DirectInput::Native(Route::SessionSocket, outcome));
+        }
+        let route = agent.and_then(|agent| agent.native_routes.first());
         if !offer.recovery_check_id.is_empty() && !matches!(route, Some(NativeRoute::SessionQueue))
         {
             return Err(DirectWindowError::Changed);
@@ -5293,6 +5383,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         already_possible,
                         &CodexDeliveryProbe::default(),
                         None,
+                        None,
                     ),
                     (
                         async |session: &str, _| {
@@ -5347,6 +5438,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         CodexReconciliation::None,
                         false,
                         &CodexDeliveryProbe::default(),
+                        None,
                         None,
                     ),
                     (
@@ -5404,6 +5496,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     CodexReconciliation::None,
                     false,
                     &CodexDeliveryProbe::default(),
+                    None,
                     None,
                 ),
                 (
@@ -5598,6 +5691,7 @@ done
                             CodexReconciliation::None,
                             false,
                             &CodexDeliveryProbe::default(),
+                            None,
                             None,
                         ),
                         (
@@ -6844,6 +6938,7 @@ done
                         true,
                         &history_scans,
                         None,
+                        None,
                     ),
                     (
                         |_, _| panic!("a Claude reoffer must not mark another input"),
@@ -6922,6 +7017,7 @@ done
                         reconciliation,
                         false,
                         &CodexDeliveryProbe::default(),
+                        None,
                         None,
                     ),
                     (|_, _| true, || std::future::ready(Ok(()))),
@@ -7050,6 +7146,7 @@ done
                     false,
                     &CodexDeliveryProbe::default(),
                     None,
+                    None,
                 ),
                 (
                     |_, _| panic!("confirmation must not attempt input"),
@@ -7116,6 +7213,7 @@ done
                             false,
                             &history_scans,
                             None,
+                            None,
                         ),
                         (
                             |session: &str, route| {
@@ -7161,6 +7259,7 @@ done
                     false,
                     &history_scans,
                     None,
+                    None,
                 ),
                 (
                     |_: &str, _| panic!("an uncertain Task notice must not start another input"),
@@ -7191,6 +7290,7 @@ done
                             CodexReconciliation::None,
                             false,
                             &history_scans,
+                            None,
                             None,
                         ),
                         (|_: &str, _| true, || std::future::ready(Ok(()))),
@@ -11341,6 +11441,10 @@ pub mod hook_receipts {
         ResolveTargets {
             resolve_targets: crate::target_resolution::Request,
         },
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Antigravity {
+            antigravity_invocation: azami_agent_runtime::agy::NoticeInvocation,
+        },
         Owned {
             owned_receipt: ReceiptPayload,
         },
@@ -11351,6 +11455,8 @@ pub mod hook_receipts {
         Use(HookUseReport),
         Reconnect(crate::reconnect::Request),
         ResolveTargets(crate::target_resolution::Request),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Antigravity(azami_agent_runtime::agy::NoticeInvocation),
         OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
     }
 
@@ -11425,6 +11531,46 @@ pub mod hook_receipts {
             connect_to_worker(path).await
         })
         .await
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub const ANTIGRAVITY_HOOK_RESPONSE_LIMIT: usize = 127 * 1024;
+
+    /// Ask the local Worker about this exact Antigravity invocation.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub async fn antigravity_response(
+        invocation: azami_agent_runtime::agy::NoticeInvocation,
+        deadline: Instant,
+    ) -> Option<Vec<u8>> {
+        let report = serde_json::to_vec(&serde_json::json!({
+            "antigravity_invocation": invocation
+        }))
+        .ok()?;
+        if report.len() > MAX_REPORT_BYTES {
+            return None;
+        }
+        let socket = socket_path().ok()?;
+        timeout_at(deadline, async {
+            let mut peer = connect_to_worker(&socket).await.ok()?;
+            if !is_same_user(&peer, local_uid()) {
+                return None;
+            }
+            peer.write_all(&report).await.ok()?;
+            peer.shutdown().await.ok()?;
+            let mut bytes = Vec::new();
+            peer.take((ANTIGRAVITY_HOOK_RESPONSE_LIMIT + 1) as u64)
+                .read_to_end(&mut bytes)
+                .await
+                .ok()?;
+            if bytes.is_empty() || bytes.len() > ANTIGRAVITY_HOOK_RESPONSE_LIMIT {
+                return None;
+            }
+            serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+            Some(bytes)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn forward_with_connector(
@@ -12439,7 +12585,8 @@ pub mod hook_receipts {
         }
     }
 
-    pub(crate) fn local_caller_pid(stream: &UnixStream) -> Option<u32> {
+    /// Identify the same-user peer from the local socket, independent of its request.
+    pub fn local_caller_pid(stream: &UnixStream) -> Option<u32> {
         is_same_user(stream, local_uid())
             .then(|| hook_peer_pid(stream))
             .flatten()
@@ -12484,6 +12631,10 @@ pub mod hook_receipts {
             HookWireReport::ResolveTargets { resolve_targets } if resolve_targets.valid() => {
                 Ok(LocalHookReport::ResolveTargets(resolve_targets))
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            HookWireReport::Antigravity {
+                antigravity_invocation,
+            } => Ok(LocalHookReport::Antigravity(antigravity_invocation)),
             _ => Err(ReportReadError::Malformed),
         }
     }
@@ -12528,6 +12679,19 @@ pub mod hook_receipts {
             .into(),
             require_input_admission: short.is_some(),
             ..Default::default()
+        })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn antigravity_start(
+        conversation: &str,
+        reference: &str,
+    ) -> Option<RecordDeliveryReceiptRequest> {
+        azami_formation::ShortReference::parse(reference)?;
+        request_from_report(HookReport {
+            delivery_id: Cow::Borrowed(reference),
+            session_id: Cow::Borrowed(conversation),
+            correlation_token: Cow::Borrowed(reference),
         })
     }
 

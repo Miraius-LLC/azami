@@ -411,6 +411,8 @@ pub enum ObservedTargetKind {
     OBSERVED_TARGET_KIND_ADAPTER = 0i32,
     OBSERVED_TARGET_KIND_NATIVE_TERMINAL = 1i32,
     OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH = 2i32,
+    /// A live terminal without its verified shared server connection.
+    OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL = 3i32,
 }
 impl ObservedTargetKind {
     ///Idiomatic alias for [`Self::OBSERVED_TARGET_KIND_ADAPTER`]; `Debug` prints the variant name.
@@ -422,6 +424,9 @@ impl ObservedTargetKind {
     ///Idiomatic alias for [`Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const IndependentLaunch: Self = Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH;
+    ///Idiomatic alias for [`Self::OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const DisconnectedSharedTerminal: Self = Self::OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL;
 }
 impl ::core::default::Default for ObservedTargetKind {
     fn default() -> Self {
@@ -440,6 +445,11 @@ impl ::buffa::Enumeration for ObservedTargetKind {
                     Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH,
                 )
             }
+            3i32 => {
+                ::core::option::Option::Some(
+                    Self::OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -454,6 +464,9 @@ impl ::buffa::Enumeration for ObservedTargetKind {
             }
             Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH => {
                 "OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH"
+            }
+            Self::OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL => {
+                "OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL"
             }
         }
     }
@@ -470,6 +483,11 @@ impl ::buffa::Enumeration for ObservedTargetKind {
                     Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH,
                 )
             }
+            "OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL" => {
+                ::core::option::Option::Some(
+                    Self::OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -478,6 +496,7 @@ impl ::buffa::Enumeration for ObservedTargetKind {
             Self::OBSERVED_TARGET_KIND_ADAPTER,
             Self::OBSERVED_TARGET_KIND_NATIVE_TERMINAL,
             Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH,
+            Self::OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL,
         ]
     }
 }
@@ -2041,6 +2060,7 @@ impl ::buffa::Enumeration for InboxEntryKind {
 pub enum SeatingIssueReason {
     SEATING_ISSUE_REASON_UNSPECIFIED = 0i32,
     SEATING_ISSUE_REASON_IDENTITY_PENDING = 1i32,
+    SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED = 2i32,
 }
 impl SeatingIssueReason {
     ///Idiomatic alias for [`Self::SEATING_ISSUE_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -2049,6 +2069,9 @@ impl SeatingIssueReason {
     ///Idiomatic alias for [`Self::SEATING_ISSUE_REASON_IDENTITY_PENDING`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const IdentityPending: Self = Self::SEATING_ISSUE_REASON_IDENTITY_PENDING;
+    ///Idiomatic alias for [`Self::SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const SharedServerDisconnected: Self = Self::SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED;
 }
 impl ::core::default::Default for SeatingIssueReason {
     fn default() -> Self {
@@ -2062,6 +2085,11 @@ impl ::buffa::Enumeration for SeatingIssueReason {
             1i32 => {
                 ::core::option::Option::Some(Self::SEATING_ISSUE_REASON_IDENTITY_PENDING)
             }
+            2i32 => {
+                ::core::option::Option::Some(
+                    Self::SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -2074,6 +2102,9 @@ impl ::buffa::Enumeration for SeatingIssueReason {
             Self::SEATING_ISSUE_REASON_IDENTITY_PENDING => {
                 "SEATING_ISSUE_REASON_IDENTITY_PENDING"
             }
+            Self::SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED => {
+                "SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED"
+            }
         }
     }
     fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -2084,6 +2115,11 @@ impl ::buffa::Enumeration for SeatingIssueReason {
             "SEATING_ISSUE_REASON_IDENTITY_PENDING" => {
                 ::core::option::Option::Some(Self::SEATING_ISSUE_REASON_IDENTITY_PENDING)
             }
+            "SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED" => {
+                ::core::option::Option::Some(
+                    Self::SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -2091,6 +2127,7 @@ impl ::buffa::Enumeration for SeatingIssueReason {
         &[
             Self::SEATING_ISSUE_REASON_UNSPECIFIED,
             Self::SEATING_ISSUE_REASON_IDENTITY_PENDING,
+            Self::SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED,
         ]
     }
 }

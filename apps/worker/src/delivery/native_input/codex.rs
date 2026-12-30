@@ -933,6 +933,7 @@ mod tests {
                         false,
                         &super::super::CodexDeliveryProbe::default(),
                         None,
+                        None,
                     ),
                     (
                         async |_: &str, _: Instant| panic!("must not select the shared route"),

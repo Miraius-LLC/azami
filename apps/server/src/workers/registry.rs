@@ -27,7 +27,7 @@ use azami_protocol::{
     WORKER_OBSERVATIONS_CAPABILITY, WORKER_OWNED_OBSERVATIONS_CAPABILITY,
     azami::v1::{
         Delivery, ObservationContinuityReason, ObservationFreshness, ObservedPane, ObservedSession,
-        OwnedLaunchProvider, PickerPaneObservation, ReportObservationsRequest,
+        ObservedTargetKind, OwnedLaunchProvider, PickerPaneObservation, ReportObservationsRequest,
         ReportObservationsResponse, SeatingIssue, SeatingIssueReason, SeatingRecoveryAction,
         WorkerResources, report_observations_request, report_observations_response,
     },
@@ -1984,7 +1984,20 @@ impl WorkerConnections {
                     .into(),
                     freshness: freshness.into(),
                     binding_revision: (current && eligible).then(|| pane.revision.opaque_token()),
-                    seating_issue: (current && !eligible).then(identity_pending_issue).into(),
+                    seating_issue: (current && !eligible)
+                        .then(|| {
+                            if observation.target_kind
+                                == ObservedTargetKind::DisconnectedSharedTerminal
+                            {
+                                SeatingIssue {
+                                    reason: SeatingIssueReason::SharedServerDisconnected.into(),
+                                    ..Default::default()
+                                }
+                            } else {
+                                identity_pending_issue()
+                            }
+                        })
+                        .into(),
                     ..Default::default()
                 })
             }));
@@ -2772,6 +2785,13 @@ fn projectable_pane(
         .target_kind
         .as_known()
         .ok_or_else(|| ConnectError::invalid_argument("Invalid Worker target kind"))?;
+    if target_kind == ObservedTargetKind::DisconnectedSharedTerminal
+        && (pane.session.is_set() || pane.window_seatable)
+    {
+        return Err(ConnectError::invalid_argument(
+            "Disconnected shared terminal cannot attest a session or seat",
+        ));
+    }
     let window_id = pane.window_id.filter(|id| !id.is_empty());
     let alternate = pane.alternate_target_id.filter(|id| {
         id != &pane.pane_id

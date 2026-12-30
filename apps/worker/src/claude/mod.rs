@@ -153,6 +153,11 @@ type ReadSelection = dyn Fn(
     + Send
     + Sync;
 
+struct LocalConversation {
+    window_id: Option<String>,
+    identity: Option<NativeSessionIdentity>,
+}
+
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
     plain: plain::PlainClaude,
@@ -366,6 +371,32 @@ impl ClaudeHost {
         Ok((socket, identity))
     }
 
+    async fn local_conversation(
+        &self,
+        target: &TargetId,
+        native: &TargetId,
+    ) -> Option<LocalConversation> {
+        if let Ok((_, identity)) = self.local_socket(target, native).await {
+            let window_id = if target == native {
+                Some(target.0.clone())
+            } else {
+                self.windows.alias(target).map(|(_, proof)| proof.window)
+            };
+            return Some(LocalConversation {
+                window_id,
+                identity: Some(identity),
+            });
+        }
+        if native != target {
+            return None;
+        }
+        let receiver = crate::antigravity::for_window(native).await?;
+        receiver.attached().then(|| LocalConversation {
+            window_id: Some(receiver.target.0.clone()),
+            identity: receiver.into_delivery_identity(),
+        })
+    }
+
     fn plugin_session(&self, session: &str) -> bool {
         let identities = self.plain.identities();
         !self
@@ -501,13 +532,10 @@ impl WorkerHost for ClaudeHost {
     ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
         Box::pin(async move {
             if let Some(native) = self.native_target(target) {
-                if self.local_socket(target, &native).await.is_err() {
-                    return Ok(None);
-                }
-                if &native == target {
-                    return Ok(Some(target.0.clone()));
-                }
-                return Ok(self.windows.alias(target).map(|(_, proof)| proof.window));
+                return Ok(self
+                    .local_conversation(target, &native)
+                    .await
+                    .and_then(|observation| observation.window_id));
             }
             match self.plugin_target(target) {
                 Some(terminal) => terminal.window_id_at(target).await,
@@ -524,10 +552,10 @@ impl WorkerHost for ClaudeHost {
         Box::pin(async move {
             if let Some(native) = self.native_target(target) {
                 return Ok(self
-                    .local_socket(target, &native)
+                    .local_conversation(target, &native)
                     .await
-                    .ok()
-                    .map(|(_, identity)| identity.binding)
+                    .and_then(|observation| observation.identity)
+                    .map(|identity| identity.binding)
                     .filter(|binding| expected.is_none_or(|expected| expected == binding)));
             }
             match self.plugin_target(target) {
@@ -562,10 +590,9 @@ impl WorkerHost for ClaudeHost {
         Box::pin(async move {
             if let Some(native) = self.native_target(target) {
                 return Ok(self
-                    .local_socket(target, &native)
+                    .local_conversation(target, &native)
                     .await
-                    .ok()
-                    .map(|(_, identity)| identity)
+                    .and_then(|observation| observation.identity)
                     .into_iter()
                     .collect());
             }

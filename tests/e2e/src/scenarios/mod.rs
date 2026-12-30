@@ -2,6 +2,7 @@ use std::{io, path::Path};
 
 use crate::{Result, providers::Provider};
 
+pub mod agy;
 mod member;
 pub use member::delete::delete_from_fixture;
 pub use member::r#move::replace_live_agent;

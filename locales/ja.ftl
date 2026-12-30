@@ -458,6 +458,7 @@ cli-worker-stopping = Worker を停止しています…
 cli-worker-keep-open = この端末を開いたままにしてください。停止するには Ctrl+C を押してください。
 cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。Worker の接続と対象のペインを確認してから、一覧を更新してください。
 cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。
+cli-pane-shared-server-disconnected = この窓は共用サーバーへの接続を確認できません。agy を開き直し、同じ会話を再開してください。待っている便りや仕事は保存されています。
 
 cli-error-worker-input-cancelled = Worker の登録入力を取り消しました。やり直す前に登録状態を確認してください。
 cli-error-worker-input-failed = Worker の登録入力の読み取り、または端末設定の復元に失敗しました。やり直す前に端末と登録状態を確認してください。
@@ -1424,3 +1425,11 @@ cli-error-report-task-required = 報告は送っていません。--command-id �
 
 cli-message-waiting-inbox = 受け取りを確認できていない便りが { $count } 通あります。本文は { $command } で読めます。
 cli-message-history-reference = 後で同じ番号の便りが会話に入ったら、同じ便りです。
+
+cli-setup-agy-shared-server = 次の agy 起動で共用サーバーを有効にする（通知を受け取れます）
+cli-setup-agy-title = Antigravity の無出力タイトルコールバックと配送フックを追加する
+cli-setup-group-agy = Antigravity CLI
+cli-setup-agy-reopen = agy で窓を開き直すと共用サーバーに接続します。
+cli-setup-agy-shared-preserved = 既存の共用サーバー設定を保持しました。共用サーバーにつながる窓を明示的に開くには agy agentview を実行してください。
+cli-setup-agy-title-preserved = 既存のタイトルとステータス行を保持しました。独自のタイトルを使っている場合は、Antigravity の設定を控え、title を設定ファイルから外して azami setup --agent agy を再実行してください。
+cli-hook-agy-settings-removed = Antigravity CLI: Azami が追加した設定を削除しました。

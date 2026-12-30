@@ -656,6 +656,8 @@ enum ObservedTargetKind {
   OBSERVED_TARGET_KIND_ADAPTER = 0;
   OBSERVED_TARGET_KIND_NATIVE_TERMINAL = 1;
   OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH = 2;
+  // A live terminal without its verified shared server connection.
+  OBSERVED_TARGET_KIND_DISCONNECTED_SHARED_TERMINAL = 3;
 }
 
 message ObservedSession {
@@ -1684,6 +1686,7 @@ message SeatingIssue {
 enum SeatingIssueReason {
   SEATING_ISSUE_REASON_UNSPECIFIED = 0;
   SEATING_ISSUE_REASON_IDENTITY_PENDING = 1;
+  SEATING_ISSUE_REASON_SHARED_SERVER_DISCONNECTED = 2;
 }
 
 enum SeatingRecoveryAction {

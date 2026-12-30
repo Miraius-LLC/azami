@@ -1,4 +1,6 @@
 //! Verify local process ownership after the terminal reports its foreground facts.
+pub mod antigravity;
+mod shared;
 
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt as _;
@@ -19,6 +21,11 @@ pub fn foreground_conversation(
     use azami_plugin::claude_process::{process_arguments, process_stamp, worker_effective_uid};
 
     let uid = worker_effective_uid()?;
+    if claude.is_none()
+        && let Some(conversation) = antigravity::conversation(pid)
+    {
+        return Some(conversation);
+    }
     let (generation, parent) = process_stamp(pid, uid)?;
     let terminal = process_terminal(pid, uid)?;
     if terminal.1 == 0 || terminal.1 != terminal.2 || terminal.3 {

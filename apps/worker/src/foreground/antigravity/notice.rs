@@ -1,0 +1,396 @@
+//! Consume a body only for the exact invocation of an admitted notice.
+
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    io::{Read as _, Seek as _, SeekFrom},
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
+
+use azami_agent_runtime::agy::NoticeInvocation;
+use tokio::{io::AsyncWriteExt as _, net::UnixStream, sync::watch};
+
+use super::{SharedReceiver, for_window, process_info, role, shared, worker_effective_uid};
+
+struct PendingNotice {
+    receiver: SharedReceiver,
+    notice: String,
+    response: Mutex<Option<serde_json::Value>>,
+    deadline: Instant,
+    cancelled: watch::Receiver<bool>,
+    reference: String,
+    history: PathBuf,
+    worker: azami_client::ConnectedWorker,
+    releasable_invocation: AtomicU64,
+}
+
+static PENDING: LazyLock<Mutex<HashMap<String, Arc<PendingNotice>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) struct NoticeReservation(Arc<PendingNotice>);
+
+impl NoticeReservation {
+    pub(crate) fn notice(&self) -> &str {
+        &self.0.notice
+    }
+
+    pub(crate) fn abort(self) {
+        PENDING
+            .lock()
+            .expect("pending notice")
+            .retain(|_, pending| !Arc::ptr_eq(pending, &self.0));
+    }
+}
+
+pub(crate) fn reserve_notice(
+    receiver: SharedReceiver,
+    notice: String,
+    (body, message_id): (&str, &str),
+    reference: &str,
+    deadline: Instant,
+    cancelled: watch::Receiver<bool>,
+    worker: &azami_client::ConnectedWorker,
+) -> Option<NoticeReservation> {
+    let conversation = receiver.conversation.clone()?;
+    let history = history_path(&conversation)?;
+    let marker = azami_message::DeliveryFrame::append_reference("", reference);
+    let response = serde_json::json!({
+        "injectSteps": [
+            {"systemMessage": {"systemMessage": marker.trim_start()}},
+            {"userMessage": body},
+        ],
+    });
+    let fits = serde_json::to_vec(&response).ok()?.len()
+        <= crate::hook_receipts::ANTIGRAVITY_HOOK_RESPONSE_LIMIT;
+    let notice = if fits {
+        notice
+    } else {
+        format!("{notice} Read it with `azami message read {message_id}`.")
+    };
+    let mut notices = PENDING.lock().expect("pending notice");
+    let uid = worker_effective_uid()?;
+    let status_directory = super::scope()?;
+    notices.retain(|id, pending| {
+        let receiver = &pending.receiver;
+        let daemon_live = receiver.connection.as_ref().is_some_and(|connection| {
+            shared::Process::read(connection.daemon.pid, uid) == Some(connection.daemon)
+        });
+        let receiver_live =
+            shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver);
+        if !daemon_live || !receiver_live {
+            return false;
+        }
+        if pending.deadline <= Instant::now() || *pending.cancelled.borrow() {
+            pending
+                .response
+                .lock()
+                .expect("pending notice reply")
+                .take();
+        }
+        let invocation = pending.releasable_invocation.load(Ordering::Acquire);
+        if id != &conversation || invocation == 0 {
+            return true;
+        }
+        !super::read_status(&status_directory, receiver.receiver, uid).is_some_and(|status| {
+            status.idle
+                && status.callback_started.get() > invocation
+                && status.conversation_id.as_deref() == Some(id.as_str())
+        })
+    });
+    let Entry::Vacant(entry) = notices.entry(conversation) else {
+        return None;
+    };
+    let pending = Arc::new(PendingNotice {
+        receiver,
+        notice,
+        response: Mutex::new(fits.then_some(response)),
+        deadline,
+        cancelled,
+        reference: reference.to_owned(),
+        history,
+        worker: worker.clone(),
+        releasable_invocation: AtomicU64::new(0),
+    });
+    entry.insert(Arc::clone(&pending));
+    if fits {
+        let expires = Arc::downgrade(&pending);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            if let Some(pending) = expires.upgrade() {
+                pending
+                    .response
+                    .lock()
+                    .expect("pending notice reply")
+                    .take();
+            }
+        });
+    }
+    Some(NoticeReservation(pending))
+}
+
+/// Return the already offered body to the authenticated daemon hook at most once.
+pub async fn reply_to_invocation(invocation: NoticeInvocation, mut peer: UnixStream) {
+    let Some(pid) = crate::hook_receipts::local_caller_pid(&peer) else {
+        return;
+    };
+    let Some(response) = take_response(invocation, pid).await else {
+        return;
+    };
+    write_response(&mut peer, response).await;
+}
+
+/// Write the scoped result on the waiting hook connection.
+pub async fn write_response(peer: &mut UnixStream, response: serde_json::Value) {
+    let Ok(response) = serde_json::to_vec(&response) else {
+        return;
+    };
+    let _ = tokio::time::timeout(
+        crate::hook_receipts::HOOK_RECEIPT_BUDGET,
+        peer.write_all(&response),
+    )
+    .await;
+}
+
+/// Consume the response after checking the lifetime of an authenticated local peer.
+pub async fn take_response(invocation: NoticeInvocation, pid: u32) -> Option<serde_json::Value> {
+    let caller = shared::Process::read(pid, worker_effective_uid()?)?;
+    let conversation = invocation.conversation_id();
+    let pending = PENDING.lock().ok()?.get(conversation)?.clone();
+    let daemon = pending.receiver.connection.as_ref()?.daemon;
+    if !invocation.matches(pending.receiver.conversation.as_deref()?, &pending.notice)
+        || !hook_from_daemon(caller, daemon)
+        || for_window(&pending.receiver.target).await.as_ref() != Some(&pending.receiver)
+        || !hook_from_daemon(caller, daemon)
+    {
+        return None;
+    }
+    let notices = PENDING.lock().ok()?;
+    if !Arc::ptr_eq(notices.get(conversation)?, &pending)
+        || pending.deadline <= Instant::now()
+        || *pending.cancelled.borrow()
+    {
+        return None;
+    }
+    let response = pending.response.lock().ok()?.take()?;
+    let body: Arc<str> = response["injectSteps"][1]["userMessage"].as_str()?.into();
+    drop(notices);
+    tokio::spawn(confirm_history(pending, body, caller.generation.get()));
+    Some(response)
+}
+
+fn history_path(conversation: &str) -> Option<PathBuf> {
+    if conversation.len() != 36
+        || !conversation
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+    {
+        return None;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    home.is_absolute().then(|| {
+        home.join(".gemini/antigravity-cli/brain")
+            .join(conversation)
+            .join(".system_generated/logs/transcript.jsonl")
+    })
+}
+
+fn tail(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 256 * 1024;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+        .ok()?;
+    let info = file.metadata().ok()?;
+    if !info.is_file() || info.uid() != worker_effective_uid()? {
+        return None;
+    }
+    let offset = info.len().saturating_sub(LIMIT);
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT).read_to_end(&mut bytes).ok()?;
+    let mut lines = bytes.as_slice();
+    if offset != 0 {
+        lines = &lines[lines.iter().position(|byte| *byte == b'\n')? + 1..];
+    }
+    let end = lines.iter().rposition(|byte| *byte == b'\n')?;
+    String::from_utf8(lines[..end].to_vec()).ok()
+}
+
+async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation: u64) {
+    let Some(conversation) = pending.receiver.conversation.as_deref() else {
+        return;
+    };
+    let Some(request) = crate::hook_receipts::antigravity_start(conversation, &pending.reference)
+    else {
+        return;
+    };
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+    while !*pending.cancelled.borrow()
+        && tokio::time::timeout_at(pending.deadline.into(), interval.tick())
+            .await
+            .is_ok()
+    {
+        let observation = Arc::clone(&pending);
+        let body = Arc::clone(&body);
+        let proof = tokio::task::spawn_blocking(move || {
+            tail(&observation.history).map(|history| {
+                inspect_history(&history, &observation.notice, &observation.reference, &body)
+            })
+        })
+        .await;
+        let Ok(Some(proof)) = proof else {
+            continue;
+        };
+        if proof.finished {
+            // A completed notice turn can release the conversation even when
+            // the hook response was lost. Completion alone proves no receipt.
+            pending
+                .releasable_invocation
+                .store(invocation, Ordering::Release);
+        }
+        if proof.delivered
+            && for_window(&pending.receiver.target).await.as_ref() == Some(&pending.receiver)
+            && !*pending.cancelled.borrow()
+            && pending
+                .worker
+                .record_delivery_receipt(request.clone())
+                .await
+                .is_ok()
+        {
+            pending
+                .releasable_invocation
+                .store(invocation, Ordering::Release);
+            return;
+        }
+    }
+}
+
+fn hook_from_daemon(caller: shared::Process, daemon: shared::Process) -> bool {
+    let Some(uid) = worker_effective_uid() else {
+        return false;
+    };
+    if shared::Process::read(caller.pid, uid) != Some(caller) {
+        return false;
+    }
+    let mut pid = caller.pid;
+    for _ in 0..8 {
+        let Some(info) = process_info(pid).filter(|info| info.uid == uid && !info.exited) else {
+            return false;
+        };
+        if pid == daemon.pid {
+            return info.generation == daemon.generation && role(pid) == Some(true);
+        }
+        if pid <= 1 || role(pid).is_some() {
+            return false;
+        }
+        pid = info.parent;
+    }
+    false
+}
+
+#[derive(Default)]
+struct HistoryProof {
+    delivered: bool,
+    finished: bool,
+}
+
+/// Inspect only the exact notice in the independently verified conversation.
+fn inspect_history(history: &str, notice: &str, reference: &str, body: &str) -> HistoryProof {
+    let marker = azami_message::DeliveryFrame::append_reference("", reference);
+    let mut proof = HistoryProof::default();
+    let mut selected = false;
+    let mut annotated = false;
+    for line in history.lines() {
+        let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
+            selected = false;
+            annotated = false;
+            continue;
+        };
+        let Some(content) = row["content"].as_str() else {
+            continue;
+        };
+        match row["type"].as_str() {
+            Some("USER_INPUT") => {
+                let input = content
+                    .strip_prefix("<USER_REQUEST>\n")
+                    .and_then(|wrapped| wrapped.strip_suffix("\n</USER_REQUEST>"))
+                    .unwrap_or(content);
+                if annotated && matches_body(input, body) {
+                    proof.delivered = true;
+                } else {
+                    selected = input == notice;
+                }
+                annotated = false;
+            }
+            Some("SYSTEM_MESSAGE") if selected && content == marker.trim_start() => {
+                annotated = true;
+            }
+            Some("PLANNER_RESPONSE") => {
+                proof.finished |= selected;
+                selected = false;
+                annotated = false;
+            }
+            _ => {}
+        }
+    }
+    proof
+}
+
+fn matches_body(observed: &str, expected: &str) -> bool {
+    if observed == expected {
+        return true;
+    }
+    let Some((head, omitted)) = observed.split_once("<truncated ") else {
+        return false;
+    };
+    let Some((bytes, tail)) = omitted.split_once(" bytes>") else {
+        return false;
+    };
+    let Ok(bytes) = bytes.parse::<usize>() else {
+        return false;
+    };
+    !head.is_empty()
+        && !tail.is_empty()
+        && expected
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_suffix(tail))
+            .is_some_and(|middle| middle.len() == bytes && bytes > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inspect_history;
+    use serde_json::json;
+
+    #[test]
+    fn a_notice_and_annotation_alone_do_not_confirm_delivery() {
+        let notice = "Azami Message 1234abcd.";
+        let reference = "1bcdef12";
+        let body = "Beginning. Private middle. End.";
+        let marker = azami_message::DeliveryFrame::append_reference("", reference);
+        let input = json!({"type":"USER_INPUT","content":notice});
+        let marker = json!({"type":"SYSTEM_MESSAGE","content":marker.trim_start()});
+        let delivered = json!({"type":"USER_INPUT","content":body});
+        let clipped = json!({"type":"USER_INPUT","content":"Beginning. <truncated 15 bytes> End."});
+        let intervening = json!({"type":"PLANNER_RESPONSE","content":"A separate turn"});
+        let recorded_in_history =
+            |history: &str| inspect_history(history, notice, reference, body).delivered;
+        assert!(!recorded_in_history(&format!("{input}\n{marker}")));
+        assert!(!recorded_in_history(&format!("{input}\n{delivered}")));
+        let lost = format!("{input}\n{marker}\n{intervening}\n{delivered}");
+        assert!(!recorded_in_history(&lost));
+        assert!(inspect_history(&lost, notice, reference, body).finished);
+        assert!(recorded_in_history(&format!(
+            "{input}\n{marker}\n{delivered}"
+        )));
+        assert!(recorded_in_history(&format!(
+            "{input}\n{marker}\n{clipped}"
+        )));
+    }
+}

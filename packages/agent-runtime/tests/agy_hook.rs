@@ -1,4 +1,25 @@
-use azami_agent_runtime::agy::{HookEvent, HookObservation, HookReadError};
+use azami_agent_runtime::agy::{HookEvent, HookObservation, HookReadError, NoticeInvocation};
+
+#[test]
+fn matches_only_the_exact_first_top_level_input() {
+    let input = r#"{"hookEventName":"PreInvocation","conversationId":"current","rootConversationId":"current","invocationNum":0,"lastUserInput":"Azami Message 1234abcd."}"#;
+    let observation = NoticeInvocation::read(input.as_bytes()).unwrap();
+    assert!(observation.matches("current", "Azami Message 1234abcd."));
+    assert!(!observation.matches("other", "Azami Message 1234abcd."));
+    assert!(!observation.matches("current", "Azami Message 1234abcd.\n"));
+    for (old, new) in [
+        ("PreInvocation", "Stop"),
+        (r#""invocationNum":0"#, r#""invocationNum":1"#),
+        (r#""invocationNum":0,"#, ""),
+        (r#""rootConversationId":"current","#, ""),
+        (
+            r#""rootConversationId":"current""#,
+            r#""rootConversationId":"parent""#,
+        ),
+    ] {
+        assert!(NoticeInvocation::read(input.replace(old, new).as_bytes()).is_err());
+    }
+}
 
 #[test]
 fn reads_supported_events_as_identity_only() {

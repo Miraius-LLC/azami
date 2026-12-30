@@ -217,7 +217,7 @@ pub struct World {
     pub deadline: SceneDeadline,
     origin: String,
     agents: AgentMode,
-    _fixture_server: Option<crate::providers::agy::Server>,
+    fixture_server: Option<crate::providers::agy::Server>,
     pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
     root: std::sync::Arc<tempfile::TempDir>,
@@ -278,7 +278,7 @@ impl World {
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
         let fixture_server = if agents == AgentMode::Substitute {
-            crate::providers::stage_substitutes(&path, &peer)?
+            crate::providers::stage_substitutes(&path, &peer).await?
         } else {
             None
         };
@@ -336,7 +336,7 @@ impl World {
             deadline,
             origin,
             agents,
-            _fixture_server: fixture_server,
+            fixture_server,
             member_launcher: None,
             postgres,
             root: root.into(),
@@ -359,7 +359,7 @@ impl World {
         let binary = stage(&self.binary, path.join("bin/azami"))?;
         let peer = stage(&self.peer, path.join("bin/peer"))?;
         let fixture_server = if self.agents == AgentMode::Substitute {
-            crate::providers::stage_substitutes(path, &peer)?
+            crate::providers::stage_substitutes(path, &peer).await?
         } else {
             None
         };
@@ -372,7 +372,7 @@ impl World {
             deadline: self.deadline.clone(),
             origin: self.origin.clone(),
             agents: self.agents,
-            _fixture_server: fixture_server,
+            fixture_server,
             member_launcher: None,
             postgres: None,
             root: root.into(),
@@ -736,6 +736,24 @@ impl World {
         Ok(())
     }
 
+    pub(crate) async fn stop_shared_agent_server(&mut self) -> Result<()> {
+        let server = self
+            .fixture_server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("No shared agent fixture server"))?;
+        server.stop_daemon().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn start_shared_agent_server(&mut self) -> Result<()> {
+        let server = self
+            .fixture_server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("No shared agent fixture server"))?;
+        server.start_daemon().await?;
+        Ok(())
+    }
+
     pub async fn stop_server(&mut self) -> Result<()> {
         let server = self
             .server
@@ -786,6 +804,9 @@ impl World {
 
     pub async fn finish(mut self) -> Result<()> {
         self.stop_worker().await?;
+        if let Some(fixture) = &mut self.fixture_server {
+            fixture.stop_daemon().await?;
+        }
         if let Some(server) = &mut self.server
             && server.id().is_some()
         {
@@ -1393,9 +1414,13 @@ impl Member {
             }
         }
     }
-    pub fn with_identity(mut self, provider: &'static str, session_id: String) -> Self {
+    pub fn with_identity(
+        mut self,
+        provider: &'static str,
+        session_id: impl Into<Option<String>>,
+    ) -> Self {
         self.provider = Some(provider);
-        self.session_id = Some(session_id);
+        self.session_id = session_id.into();
         self
     }
 
@@ -1776,7 +1801,7 @@ impl Member {
         .await
     }
 
-    async fn await_inventory<T>(
+    pub(crate) async fn await_inventory<T>(
         &mut self,
         deadline: Instant,
         team_id: Option<&str>,
@@ -1964,13 +1989,26 @@ impl Member {
     }
 
     pub async fn conversation_shows_once(&self, body: &str) -> Result<()> {
-        self.await_input(|| self.check_input_count(body), body)
-            .await
+        self.await_input(
+            || {
+                self.has_notice_body(None, None, body)?
+                    .map_or_else(|| self.check_input_count(body), Ok)
+            },
+            body,
+        )
+        .await
     }
 
     /// Wait for a whole one-line payload, including within a formatted input.
     pub async fn await_input_line(&self, body: &str) -> Result<()> {
-        self.await_input(|| self.has_input_line(body), body).await
+        self.await_input(
+            || {
+                self.has_notice_body(None, None, body)?
+                    .map_or_else(|| self.has_input_line(body), Ok)
+            },
+            body,
+        )
+        .await
     }
 
     pub(crate) async fn hold_model_response(
@@ -2019,7 +2057,10 @@ impl Member {
 
     pub async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
         self.await_input(
-            || crate::providers::has_task_input(self, task, summary),
+            || {
+                self.has_notice_body(Some(crate::team::NoticeKind::Task), Some(task), summary)?
+                    .map_or_else(|| crate::providers::has_task_input(self, task, summary), Ok)
+            },
             summary,
         )
         .await
@@ -2088,6 +2129,59 @@ impl Member {
         self.check_input(|input| usize::from(matches(input)))
     }
 
+    pub(crate) fn has_delivery_notice(
+        &self,
+        kind: crate::team::NoticeKind,
+        id: &str,
+    ) -> Result<bool> {
+        if !crate::providers::reads_notices(self) {
+            return Ok(false);
+        }
+        self.has_matching_input(|input| crate::providers::agy::notice::names_item(input, kind, id))
+    }
+
+    pub(crate) fn observed_notice_read(
+        &self,
+        kind: crate::team::NoticeKind,
+        id: &str,
+    ) -> Result<Option<Value>> {
+        if !crate::providers::reads_notices(self) {
+            return Ok(None);
+        }
+        let reads = crate::providers::agy::notice::observed(&self.substitute()?.directory)?;
+        let mut matching = reads
+            .iter()
+            .filter(|read| read.kind == kind && read.id == id);
+        let first = matching
+            .next()
+            .ok_or_else(|| io::Error::other(format!("the recipient did not read notice {id}")))?;
+        if matching.next().is_some() {
+            return Err(
+                io::Error::other(format!("the recipient read notice {id} more than once")).into(),
+            );
+        }
+        if !crate::providers::agy::notice::has_notice(&self.inputs()?, &reads, first)? {
+            return Err(io::Error::other(format!(
+                "no single matching notice in the conversation for {id}"
+            ))
+            .into());
+        }
+        Ok(Some(first.response.clone()))
+    }
+
+    pub(crate) fn has_notice_body(
+        &self,
+        kind: Option<crate::team::NoticeKind>,
+        id: Option<&str>,
+        body: &str,
+    ) -> Result<Option<bool>> {
+        if !crate::providers::reads_notices(self) {
+            return Ok(None);
+        }
+        let reads = crate::providers::agy::notice::observed(&self.substitute()?.directory)?;
+        crate::providers::agy::notice::has_body(&self.inputs()?, &reads, kind, id, body).map(Some)
+    }
+
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
         self.check_input(|input| usize::from(input.contains(body)))
     }
@@ -2106,7 +2200,10 @@ impl Member {
 
     /// Check a one-line payload without counting excerpts in delivery notices.
     pub fn has_input_line(&self, body: &str) -> Result<bool> {
-        self.check_input(|input| input.lines().filter(|line| *line == body).count())
+        let inline =
+            self.check_input(|input| input.lines().filter(|line| *line == body).count())?;
+        let read = self.has_notice_body(None, None, body)?.unwrap_or(false);
+        crate::team::one_input(usize::from(inline) + usize::from(read))
     }
 
     pub(crate) fn input_containing_line(&self, marker: &str) -> Result<String> {

@@ -263,6 +263,14 @@ pub async fn received_once(
         .chain([&*sender])
         .collect();
     check_delivery(recipient, body, &other_windows).await?;
+    for window in other_windows {
+        if window.has_delivery_notice(crate::team::NoticeKind::Message, &message.id)? {
+            return Err(
+                std::io::Error::other("Message notice entered an unrelated conversation").into(),
+            );
+        }
+    }
+    recipient.observed_notice_read(crate::team::NoticeKind::Message, &message.id)?;
     Ok(message.id)
 }
 
@@ -344,6 +352,50 @@ pub async fn waits_for_disappeared(
         window_has_no_input(window, body)?;
     }
     Ok(message.id)
+}
+
+/// Observe approval separately from delivery acceptance or a provider's input route.
+pub(super) async fn leaves_tool_approval_unanswered(
+    world: &crate::World,
+    sender: &mut Member,
+    reviewer: &mut Member,
+    seats: &super::Seating,
+    approval: tokio::net::UnixListener,
+) -> Result<()> {
+    let envelope = Envelope {
+        team: &seats.team,
+        sender: &seats.lead_id,
+        recipient: &seats.reviewer_id,
+        body: "Review this Message without answering the pending approval.",
+    };
+    send(sender, &envelope, Destination::Member(&seats.reviewer_id)).await?;
+    let deadline = world.deadline.within(std::time::Duration::from_secs(8));
+    if deadline <= tokio::time::Instant::now() {
+        return Err(
+            std::io::Error::other("the scene ran out of time to observe tool approval").into(),
+        );
+    }
+    assert_approval_unanswered(&approval, deadline).await?;
+    let status = reviewer.provider_event("approval-status").await?;
+    if status["confirmation_pending"] != true {
+        return Err(
+            std::io::Error::other("Message delivery answered a pending tool approval").into(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) async fn assert_approval_unanswered(
+    signal: &tokio::net::UnixListener,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    match tokio::time::timeout_at(deadline, signal.accept()).await {
+        Ok(result) => {
+            result?;
+            Err(std::io::Error::other("Message delivery answered a pending tool approval").into())
+        }
+        Err(_) => Ok(()),
+    }
 }
 
 pub(super) async fn independent_receipts(

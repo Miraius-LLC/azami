@@ -16,6 +16,9 @@ name = "azami-e2e-peer"
 path = "src/bin/peer.rs"
 test = false
 
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 axum.workspace = true
 axum-server.workspace = true

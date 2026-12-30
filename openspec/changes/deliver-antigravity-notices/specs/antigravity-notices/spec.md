@@ -1,0 +1,94 @@
+## ADDED Requirements
+
+### Requirement: Configure shared attachment with consent
+
+Azami setup SHALL offer the shared server setting and a silent title
+callback only for absent settings. It SHALL include the delivery hooks
+with the title option. It SHALL preserve status lines and existing values.
+It SHALL remove only unchanged values it wrote. Azami SHALL leave user receivers
+and shared servers running under the user's control.
+
+#### Scenario: Use an ordinary terminal after setup
+
+- **WHEN** a user agrees to enable an absent shared server setting
+- **THEN** setup writes `sharedServer: "auto-start"` and explains how to reopen with `agy`
+- **AND** an ordinary attached terminal is eligible by the same checks as an Antigravity terminal opened by `azami agent create agy`
+
+#### Scenario: Existing user settings
+
+- **WHEN** the shared server or title already has a value
+- **THEN** setup leaves that value unchanged and gives applicable guidance
+
+#### Scenario: Identify a conversation without changing a custom status line
+
+- **WHEN** the user keeps a custom status line and agrees to add a callback to an absent `title` setting
+- **THEN** setup adds a silent title callback and preserves the status line
+- **AND** the callback reports the foreground conversation, including after an idle switch
+- **AND** uninstall removes the added callback only while its setting is unchanged
+
+#### Scenario: The terminal title already has a user setting
+
+- **WHEN** the terminal title has a user setting
+- **THEN** setup preserves the title and status line and explains how to make the title setting available
+
+### Requirement: Seat a verified shared Antigravity window
+
+Azami SHALL offer ordinary Antigravity windows in the pane list and use
+the same eligibility rules in `azami member add` and the Herdr Picker.
+Eligibility SHALL require a same-user current receiver window, receiver
+process generation and a verified live connection to the shared server's
+current generation. Delivery SHALL also require the current verified
+conversation and the admitted placement and offer.
+
+#### Scenario: The shared window is verified before the conversation
+
+- **WHEN** an authorized caller explicitly selects a shared receiver window with unresolved conversation identity
+- **THEN** Azami can seat the window and keep work recorded while waiting for its first verified conversation
+- **AND** Azami sends no notice while conversation identity is unresolved
+
+#### Scenario: An embedded or detached window is visible
+
+- **WHEN** an Antigravity window has no verified live shared attachment
+- **THEN** Azami shows the window and explains why it cannot receive work and how to reopen the same conversation
+- **AND** the window is ineligible for a new seat and causes no notice sender to launch
+
+### Requirement: Deliver a reference without terminal keys
+
+Azami SHALL use a reference-only startup notice for the matched
+conversation. It SHALL send no terminal keys and put no work body in
+arguments. It SHALL retain the original delivery identity through possible
+submission, crash and reconciliation.
+
+#### Scenario: Approval or an unsent draft is present
+
+- **WHEN** a notice is admitted while approval is pending or a draft is present
+- **THEN** the notice leaves the approval and draft intact
+- **AND** queue acceptance alone does not establish start
+
+#### Scenario: The notice starts a turn
+
+- **WHEN** the exact notice starts its first top-level invocation in the verified receiving conversation and the original placement still matches
+- **THEN** the Worker returns the original offer's Message, Task or Report through the provider hook once
+- **AND** Azami records the existing start Receipt only after the conversation history records the matching injected body
+- **AND** the hook does not grant access to another offer or conversation
+
+#### Scenario: The hook result is lost or exceeds the provider limit
+
+- **WHEN** the hook result might have been returned but there is no matching body in the conversation history
+- **THEN** Azami keeps delivery unconfirmed and reconciles against the same original Delivery without returning the body again
+- **WHEN** the body is too large for the provider's hook response
+- **THEN** Azami retains the reference and existing read guidance without returning a partial body
+
+#### Scenario: The receiver switches or loses its shared connection
+
+- **WHEN** fresh verification cannot match the receiving window, shared connection and conversation before submission
+- **THEN** Azami leaves the work recorded and starts no sender
+- **AND** after possible submission it reconciles the original attempt without sending the notice again or redirecting it
+
+#### Scenario: The user reopens after loss of the shared server
+
+- **WHEN** a seated Antigravity window stays open after losing its shared server
+- **THEN** the pane list and Picker explain the lost connection and tell the user to reopen the same conversation with `agy`
+- **AND** Azami keeps the Message waiting without launching a sender or starting a shared server
+- **WHEN** the user reopens the conversation and Azami verifies its current attachment and original placement
+- **THEN** a waiting Message that was never submitted is delivered to that conversation once

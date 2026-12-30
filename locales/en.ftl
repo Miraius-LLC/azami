@@ -458,6 +458,7 @@ cli-worker-stopping = Stopping Worker...
 cli-worker-keep-open = { " " }Keep this terminal open. Press Ctrl+C to stop.
 cli-pane-seating-stale = Current seating cannot be confirmed from this stale observation. Check the Worker connection and inspect the intended pane, then refresh the pane list.
 cli-pane-seating-unknown = Seating readiness and its reason cannot be determined from this observation. Inspect the intended pane, then refresh the pane list.
+cli-pane-shared-server-disconnected = This window has no verified shared server connection. Reopen agy and resume the same conversation. Waiting work stays saved.
 
 cli-error-worker-input-cancelled = Worker registration input was cancelled. Check the registration state before trying again.
 cli-error-worker-input-failed = Could not read Worker registration input or restore terminal settings. Check the terminal and registration state before trying again.
@@ -1427,3 +1428,11 @@ cli-message-waiting-inbox = { $count ->
    *[other] Receipt is unconfirmed for { $count } Messages. Use { $command } to read them.
     }
 cli-message-history-reference = If a Message with the same number enters the conversation later, it is the same Message.
+
+cli-setup-agy-shared-server = Enable the shared server on next agy launch (allows notice delivery)
+cli-setup-agy-title = Add a silent Antigravity title callback and delivery hooks
+cli-setup-group-agy = Antigravity CLI
+cli-setup-agy-reopen = Reopen Antigravity with agy to connect the window to the shared server.
+cli-setup-agy-shared-preserved = Kept the existing shared server setting. To open a shared window explicitly, run agy agentview.
+cli-setup-agy-title-preserved = Kept the existing title and status line. If the title is custom, back up the Antigravity settings and remove title before running azami setup --agent agy again.
+cli-hook-agy-settings-removed = Antigravity CLI: Removed the settings added by Azami.

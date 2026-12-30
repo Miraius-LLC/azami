@@ -702,14 +702,22 @@ fn observed_pane(
     connection_generation: &str,
 ) -> ObservedPane {
     let mut result = ObservedPane {
-        window_seatable: pane.kind == azami_plugin::worker::TargetKind::AdapterWithWindowSeating,
+        window_seatable: matches!(
+            pane.kind,
+            azami_plugin::worker::TargetKind::AdapterWithWindowSeating
+                | azami_plugin::worker::TargetKind::AttachedSharedTerminal
+        ),
         target_kind: match pane.kind {
             azami_plugin::worker::TargetKind::Adapter
             | azami_plugin::worker::TargetKind::AdapterWithWindowSeating => {
                 azami_client::ObservedTargetKind::Adapter
             }
-            azami_plugin::worker::TargetKind::NativeTerminal => {
+            azami_plugin::worker::TargetKind::NativeTerminal
+            | azami_plugin::worker::TargetKind::AttachedSharedTerminal => {
                 azami_client::ObservedTargetKind::NativeTerminal
+            }
+            azami_plugin::worker::TargetKind::DisconnectedSharedTerminal => {
+                azami_client::ObservedTargetKind::DisconnectedSharedTerminal
             }
             azami_plugin::worker::TargetKind::IndependentLaunch => {
                 azami_client::ObservedTargetKind::IndependentLaunch

@@ -1,3 +1,4 @@
 version = 1
 id = "agy"
 display_name = "Antigravity CLI"
+shared_server_conversations = true

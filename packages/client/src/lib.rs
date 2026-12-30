@@ -1640,13 +1640,37 @@ impl ConnectedWorker {
             return Err(ClientError::ProtocolIncompatible);
         }
         request.connection_generation = Some(self.generation.clone());
-        self.delivery_command(async |client, options| {
-            client
-                .record_delivery_receipt_with_options(request.clone(), options)
-                .await
-                .map(|response| response.into_owned().event_id)
-        })
+        let deadline = deadline_after(self.unary_budget)?;
+        let result = self.record_receipt_before(request.clone(), deadline).await;
+        let event_id = if matches!(&result, Err(ClientError::Unavailable))
+            && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
+        {
+            sleep(UNARY_RETRY_DELAY).await;
+            self.record_receipt_before(request, deadline).await?
+        } else {
+            result?
+        };
+        if event_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(event_id)
+    }
+
+    async fn record_receipt_before(
+        &self,
+        request: RecordDeliveryReceiptRequest,
+        deadline: Instant,
+    ) -> Result<String, ClientError> {
+        let options = call_options(&self.bearer, deadline)?;
+        timeout_at(
+            deadline,
+            self.client
+                .record_delivery_receipt_with_options(request, options),
+        )
         .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned().event_id)
+        .map_err(delivery_rpc_error)
     }
 
     async fn delivery_command(
