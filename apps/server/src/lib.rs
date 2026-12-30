@@ -909,43 +909,53 @@ async fn serve_inner(
         result = &mut signal => return result.map(|_| ProcessExit::Stop),
         result = migrate_at_startup(database_url) => result?,
     };
-    storage.configure_enrollment_registry(
-        config.enrollment_authority().as_ref(),
-        enrollment_code_key.as_ref(),
-        config.enrollment_recovery_required,
-    ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
-    let storage = Arc::new(storage);
-
-    let listener = match api_listener {
-        Some(listener) => listener,
-        None => TcpListener::bind(&addresses[..]).await?,
+    let startup = async {
+        storage.configure_enrollment_registry(
+            config.enrollment_authority().as_ref(),
+            enrollment_code_key.as_ref(),
+            config.enrollment_recovery_required,
+        ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
+        let storage = Arc::new(storage);
+        let listener = match api_listener {
+            Some(listener) => listener,
+            None => TcpListener::bind(&addresses[..]).await?,
+        };
+        tracing::info!("Registering the ledger reader");
+        let mut registration_stage = "starting";
+        let reader = timeout(STARTUP_BUDGET, async {
+            #[cfg(test)]
+            tests::pause_registration().await;
+            storage
+                .register_ledger_reader_with_progress(|stage| {
+                    registration_stage = stage;
+                    tracing::debug!(stage, "Ledger reader registration progress");
+                })
+                .await
+        })
+        .await
+        .map_err(|source| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                LedgerReaderRegistrationTimeout {
+                    budget: STARTUP_BUDGET,
+                    stage: registration_stage,
+                    source,
+                },
+            )
+        })?
+        .map(Arc::new)
+        .map_err(io::Error::other)?;
+        Ok::<_, io::Error>((storage, listener, reader))
+    };
+    // A shutdown signal stays pending until the registered reader can drain.
+    let (storage, listener, reader) = tokio::select! {
+        result = &mut probe_server => return result.map(|_| ProcessExit::Stop),
+        result = startup => result?,
     };
     let listen = listener.local_addr()?;
     let api_handle: Handle<SocketAddr> = Handle::new();
     let api_handle_for_server = api_handle.clone();
     let listener = listener.into_std()?;
-    tracing::info!("Registering the ledger reader");
-    let mut registration_stage = "starting";
-    let reader = timeout(
-        STARTUP_BUDGET,
-        storage.register_ledger_reader_with_progress(|stage| {
-            registration_stage = stage;
-            tracing::debug!(stage, "Ledger reader registration progress");
-        }),
-    )
-    .await
-    .map_err(|source| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            LedgerReaderRegistrationTimeout {
-                budget: STARTUP_BUDGET,
-                stage: registration_stage,
-                source,
-            },
-        )
-    })?
-    .map(Arc::new)
-    .map_err(io::Error::other)?;
     ledger.get_or_init(|| (Arc::clone(&storage), Arc::clone(&reader)));
     let workers = Arc::new(
         workers::WorkerTransport::new(
@@ -1169,6 +1179,160 @@ mod tests {
             );
             assert_eq!(unix_epoch_milliseconds(overflow), None);
         }
+    }
+
+    type RegistrationPause = (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    );
+
+    tokio::task_local! {
+        static REGISTRATION_PAUSE: std::cell::RefCell<Option<RegistrationPause>>;
+    }
+
+    pub(super) async fn pause_registration() {
+        let pause = REGISTRATION_PAUSE
+            .try_with(|pause| pause.borrow_mut().take())
+            .ok()
+            .flatten();
+        if let Some((entered, resume)) = pause {
+            entered.send(()).unwrap();
+            resume.await.unwrap();
+        }
+    }
+
+    // A process signal reaches every Server in this test binary.
+    static PAUSED_SERVERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct PausedServer {
+        health: String,
+        resume: tokio::sync::oneshot::Sender<()>,
+        started: Arc<AtomicBool>,
+        task: tokio::task::JoinHandle<io::Result<ProcessExit>>,
+        _database: azami_storage::test_fixtures::SqliteFixture,
+        _serial: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    /// Start a Server and hold it inside the budgeted reader registration.
+    async fn server_paused_at_registration() -> PausedServer {
+        let serial = PAUSED_SERVERS.lock().await;
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let health = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let health_address = health.local_addr().unwrap();
+        let config = Config::resolve(
+            azami_config::ServerFileConfig {
+                listen: Some(api.local_addr().unwrap().to_string()),
+                health_port: Some(health_address.port()),
+                database_url: Some(database.url().to_owned()),
+                ..Default::default()
+            },
+            None,
+            None,
+            |_| Ok(None),
+        )
+        .unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let mut hooks = Hooks::default();
+        let marker = Arc::clone(&started);
+        hooks
+            .server_started
+            .add(0, Box::new(move |_| marker.store(true, Ordering::SeqCst)));
+        let (entered, paused) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(REGISTRATION_PAUSE.scope(
+            std::cell::RefCell::new(Some((entered, resumed))),
+            async move {
+                serve_inner(
+                    config,
+                    &hooks,
+                    Some((api, health)),
+                    ProcessControl::Disabled,
+                )
+                .await
+            },
+        ));
+        timeout(Duration::from_secs(10), paused)
+            .await
+            .unwrap()
+            .unwrap();
+        PausedServer {
+            health: format!("http://{health_address}"),
+            resume,
+            started,
+            task,
+            _database: database,
+            _serial: serial,
+        }
+    }
+
+    async fn assert_starting(server: &PausedServer) {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let get = |path| client.get(format!("{}{path}", server.health)).send();
+        let live = get("/livez").await.expect("liveness must answer");
+        assert_eq!(live.status(), StatusCode::OK);
+        let ready = get("/readyz").await.expect("readiness must answer");
+        assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(ready.headers()[READINESS_PHASE_HEADER], STARTING_PHASE);
+        assert!(!server.started.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn health_probes_answer_while_the_ledger_reader_registers() {
+        let server = server_paused_at_registration().await;
+        assert_starting(&server).await;
+        server.task.abort();
+        assert!(server.task.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn stalled_reader_registration_keeps_its_timeout_diagnostic() {
+        let server = server_paused_at_registration().await;
+        tokio::time::pause();
+        let began = Instant::now();
+        let error = server.task.await.unwrap().unwrap_err();
+        assert!(began.elapsed() <= STARTUP_BUDGET + Duration::from_secs(1));
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            error.to_string(),
+            "Ledger reader registration timed out after 10 seconds during starting. \
+             If the SQLite ledger is busy, wait for the active transaction to finish before retrying."
+        );
+        assert!(!server.started.load(Ordering::SeqCst));
+        drop(server.resume);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn termination_during_reader_registration_drains_after_startup() {
+        let server = server_paused_at_registration().await;
+        let mut observed =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+        let sent = tokio::process::Command::new("kill")
+            .args(["-TERM", &std::process::id().to_string()])
+            .status()
+            .await
+            .unwrap();
+        assert!(sent.success());
+        timeout(Duration::from_secs(5), observed.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!server.task.is_finished());
+        server.resume.send(()).unwrap();
+        let exit = timeout(SHUTDOWN_BUDGET * 2, server.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(exit, ProcessExit::Stop));
+        assert!(server.started.load(Ordering::SeqCst));
     }
 
     async fn start_router(router: Router) -> (String, tokio::task::JoinHandle<io::Result<()>>) {

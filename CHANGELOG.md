@@ -83,6 +83,7 @@
 
 ### Setup and operations
 
+- Health probes keep answering while the Server prepares its Ledger after migrations. Readiness still waits for startup to finish.
 - Report a failed Worker restart when plugin removal or saving its settings also fails.
 - Closing input at the Worker name prompt cancels setup before saving or installing anything.
 - Linux setup can install agent integrations without a systemd user manager when no managed Worker is configured.

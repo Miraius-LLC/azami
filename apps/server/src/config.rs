@@ -265,7 +265,7 @@ impl Config {
     }
 
     #[cfg(test)]
-    fn resolve(
+    pub(crate) fn resolve(
         file: ServerFileConfig,
         listen: Option<String>,
         bind_address: Option<IpAddr>,
