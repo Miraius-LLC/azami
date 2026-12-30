@@ -366,10 +366,6 @@ async fn report_attempt(
     {
         return Ok(AttemptOutcome::RetryUnconfirmed);
     }
-    #[cfg(unix)]
-    if tracking.socket_recheck_deadline.is_some() && outcome.is_ok() {
-        tracking.window.clear_socket_deadline(&offer);
-    }
     let message = offer
         .message
         .as_option()
@@ -983,11 +979,11 @@ impl DirectWindow {
     }
 
     #[cfg(unix)]
-    fn clear_socket_deadline(&self, offer: &Delivery) {
+    fn clear_socket_deadline(&self, delivery: String, reference: String) {
         self.socket_deadlines
             .lock()
             .unwrap()
-            .remove(&(offer.delivery_id.clone(), offer.short_reference.clone()));
+            .remove(&(delivery, reference));
     }
 
     #[cfg(any(unix, test))]
@@ -999,7 +995,7 @@ impl DirectWindow {
             .or_default()
             .insert(offer.short_reference.clone());
         #[cfg(unix)]
-        self.clear_socket_deadline(offer);
+        self.clear_socket_deadline(offer.delivery_id.clone(), offer.short_reference.clone());
     }
 
     fn was_uncertain(&self, offer: &Delivery) -> bool {
@@ -1229,7 +1225,7 @@ impl DirectDeliveries {
             return;
         }
         if window.was_uncertain(&offer) {
-            self.report_end(unconfirmed_end(&offer));
+            self.report_end(unconfirmed_end(&offer), None);
             return;
         }
         self.finish_offer(&offer.delivery_id);
@@ -1505,15 +1501,34 @@ impl DirectDeliveries {
             self.waiting_for_codex.remove(delivery);
             if let Some(report) = offer.end_report {
                 let report = report.lock().unwrap().clone();
-                self.report_end(report);
+                self.report_end(report, Some((offer.window, offer.reference)));
             }
         }
     }
 
-    fn report_end(&mut self, report: ReportDirectDeliveryOutcomeRequest) {
+    fn report_end(
+        &mut self,
+        report: ReportDirectDeliveryOutcomeRequest,
+        socket_attempt: Option<(Arc<DirectWindow>, String)>,
+    ) {
+        #[cfg(not(unix))]
+        let _ = socket_attempt;
         if let Some(worker) = self.worker.clone() {
             self.events.spawn(async move {
-                Event::OfferEnded(worker.report_direct_delivery_outcome(report).await)
+                #[cfg(unix)]
+                let confirmed = report.outcome.as_known() == Some(DirectDeliveryOutcome::HandedOff);
+                #[cfg(unix)]
+                let delivery = report.delivery_id.clone();
+                let result = worker.report_direct_delivery_outcome(report).await;
+                // Reconnect must keep the original deadline when the outcome reply is lost.
+                #[cfg(unix)]
+                if result.is_ok()
+                    && confirmed
+                    && let Some((window, reference)) = socket_attempt
+                {
+                    window.clear_socket_deadline(delivery, reference);
+                }
+                Event::OfferEnded(result)
             });
         }
     }
@@ -4315,6 +4330,174 @@ mod tests {
         );
         assert_eq!(report.reconciliation_pending, Some(false));
         tokio::time::resume();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lost_confirmed_socket_outcome_does_not_restart_the_recheck_budget() {
+        check_lost_socket_confirmation(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lost_socket_confirmation_reply_does_not_report_unknown_before_the_deadline() {
+        check_lost_socket_confirmation(true).await;
+    }
+
+    #[cfg(unix)]
+    async fn check_lost_socket_confirmation(reconfirm_before_deadline: bool) {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_reply_gate,
+        };
+        use buffa::Message as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let rpc = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let capabilities = [
+            FIXTURE_DELIVERY_CAPABILITIES,
+            &[azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY],
+        ]
+        .concat();
+        let (worker, server) = connect_fixture_worker_with_reply_gate(
+            vec![(rpc, "disconnect", "application/proto", Vec::new())],
+            &capabilities,
+            |_| Duration::ZERO,
+            "original-generation",
+            |_| async {},
+            90_000,
+        )
+        .await;
+        let windows = Arc::new(DirectWindows::default());
+        let budget = Duration::from_secs(30);
+        let mut offer = Delivery {
+            delivery_id: "delivery:report:history-confirmed".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            short_reference: "1234abcd".into(),
+            direct_offer_reference: Some("first-offer".into()),
+            retransmission: true,
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "report:history-confirmed".into();
+        let history_restored = Arc::new(AtomicBool::new(false));
+        let submit = |offer: Delivery, retrying, tracking: DirectTracking| {
+            let worker = worker.clone();
+            let history_restored = Arc::clone(&history_restored);
+            async move {
+                assert!(offer.retransmission);
+                assert!(offer.message.body.is_empty());
+                let outcome = if offer.direct_offer_reference.as_deref() == Some("first-offer")
+                    || history_restored.load(Ordering::Relaxed)
+                {
+                    tracking
+                        .socket_process
+                        .set("123:456:observed-launch".into())
+                        .unwrap();
+                    Ok(())
+                } else {
+                    // The original transcript is temporarily unavailable after reconnect.
+                    Err(DirectFailure::Uncertain)
+                };
+                report_attempt(
+                    &worker,
+                    offer,
+                    retrying,
+                    &tracking,
+                    (DirectDeliveryRoute::SessionSocket, outcome),
+                )
+                .await
+            }
+        };
+        let mut original = DirectDeliveries {
+            windows: Arc::clone(&windows),
+            delivery_budget: budget,
+            worker: Some(worker.clone()),
+            ..DirectDeliveries::default()
+        };
+        original.push(offer.clone(), &submit);
+        original.advance(&submit).await.unwrap();
+        original.advance(&submit).await.unwrap();
+        let rpc_result = tokio::time::timeout(Duration::from_secs(5), original.advance(&submit))
+            .await
+            .expect("the fixture must disconnect without acknowledging HandedOff");
+        assert!(rpc_result.is_err());
+        drop(original);
+
+        let received = server.await.unwrap();
+        assert_eq!(received.len(), 1);
+        let lost = ReportDirectDeliveryOutcomeRequest::decode(&mut received[0].as_slice()).unwrap();
+        assert_eq!(
+            lost.outcome.as_known(),
+            Some(DirectDeliveryOutcome::HandedOff)
+        );
+        assert_eq!(lost.direct_offer_reference.as_deref(), Some("first-offer"));
+        assert_eq!(
+            lost.socket_process.as_deref(),
+            Some("123:456:observed-launch")
+        );
+
+        let confirmation = if reconfirm_before_deadline {
+            Some(
+                connect_fixture_worker_with_reply_gate(
+                    vec![(rpc, "200 OK", "application/proto", Vec::new())],
+                    &capabilities,
+                    |_| Duration::ZERO,
+                    "replacement-generation",
+                    |_| async {},
+                    90_000,
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+
+        tokio::time::pause();
+        tokio::time::advance(if reconfirm_before_deadline {
+            budget - REPLY_LOST_RETRY * 3
+        } else {
+            budget
+        })
+        .await;
+        offer.direct_offer_reference = Some("replacement-offer".into());
+        let mut replacement = DirectDeliveries::with_windows(Arc::clone(&windows));
+        replacement.delivery_budget = budget;
+        replacement.worker = confirmation.as_ref().map(|(worker, _)| worker.clone());
+        replacement.push(offer.clone(), &submit);
+        replacement.advance(&submit).await.unwrap();
+        replacement.advance(&submit).await.unwrap();
+
+        if let Some((_, server)) = confirmation {
+            assert!(
+                replacement.offers.contains_key(&offer.delivery_id),
+                "the replacement must not report unknown before the first deadline"
+            );
+            history_restored.store(true, Ordering::Relaxed);
+            replacement.advance(&submit).await.unwrap();
+            replacement.advance(&submit).await.unwrap();
+            assert!(replacement.offers.is_empty());
+            tokio::time::resume();
+            replacement.advance(&submit).await.unwrap();
+            let reports = server.await.unwrap();
+            assert_eq!(reports.len(), 1);
+            let report =
+                ReportDirectDeliveryOutcomeRequest::decode(&mut reports[0].as_slice()).unwrap();
+            assert_eq!(
+                report.outcome.as_known(),
+                Some(DirectDeliveryOutcome::HandedOff)
+            );
+            assert_eq!(
+                report.direct_offer_reference.as_deref(),
+                Some("replacement-offer")
+            );
+            let window = windows.window(&offer.pane_id, offer.window_id.as_deref());
+            assert!(window.socket_deadlines.lock().unwrap().is_empty());
+        } else {
+            assert!(
+                !replacement.offers.contains_key(&offer.delivery_id),
+                "the first socket budget has expired, so retrying must not start a fresh budget"
+            );
+        }
     }
 
     #[cfg(unix)]
