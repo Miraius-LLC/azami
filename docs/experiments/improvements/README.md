@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | server | Reuse Ledger history for conflicting window Heartbeats | Adopted | With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-29 | herdr | Rotate dedicated Codex observation after the shared deadline | Adopted | A single retry for shared-deadline cutoffs lets both windows advance with 100 ms remaining. Cumulative coverage held across all six cells. In the 2 s mixed trial, readiness returned after one missed sweep. | [Record](../herdr/dedicated-codex-refresh-order.md) |
 | 2026-12-29 | server | Exclude legacy Task input notices from delivery sweeps | Adopted | The high-load sweep went from 898 empty write transactions to zero and the narrow build had no requests above five seconds. | [Record](../server/worker-dispatch-admission.md#natural-dispatch) |
 | 2026-12-28 | check | Catch Windows Rust regressions during Unix workspace checks | Adopted | Caught the Windows-only type error from macOS and passed the MSVC check from Linux. | [Record](../check/windows-cross-clippy.md) |
@@ -194,7 +195,6 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-30 | server | Measure CLI contention during conflicting window Heartbeats | On hold | The three-window writer hold p95 fell from 340–364 ms to 39–80 ms. The share of deployment tail latency remains unmeasured. | [Record](../server/conflicting-window-heartbeat-cli.md#decision) |
-| 2026-12-30 | server | Reuse Ledger history for conflicting window Heartbeats | On hold | With one conflicting window, writer hold p95 changed from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. Integration review is pending. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-30 | server | Compare everyday Server CPU around the delivery history rollout | On hold | Server VM CPU fell from 81% to 3.8–4.1% of one core with 167–186 delivery starts per hour after the rollout and 145 before. Other fixes shipped together and their shares are unmeasured. | [Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout) |
 | 2026-12-30 | server | Attribute Formation read latency by phase on PostgreSQL | On hold | Warm p95 stayed below 150 ms; status projection dominates absolute show latency, while the CLI remainder and Prepare can dominate individual tails. | [Record](../server/initial-observation-and-formation-reads.md#formation-cli) |
 | 2026-12-30 | server | First observation Snapshot with 25 and 50 panes | On hold | Deferred to the next release cycle. All 80 requests were accepted, and the largest used 26.93% of the five-second RPC budget on this fixture. | [Record](../server/initial-observation-and-formation-reads.md#initial-snapshot) |
@@ -449,7 +449,6 @@ for the source format.
 
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
 - **Measure CLI contention during conflicting window Heartbeats** — Repeat the 0-, 1-, and 3-window comparison at the deployment's Heartbeat cadence and traffic, and examine writer hold and CLI p95 against the zero-window control. ([Record](../server/conflicting-window-heartbeat-cli.md#decision))
-- **Reuse Ledger history for conflicting window Heartbeats** — Compare both writer timings against the zero-window control if the implementation changes or cold-cache behavior becomes material. ([Record](../server/conflicting-window-heartbeat.md#results))
 - **Compile the concurrent writer fixture** — Retain the Team and Member identifiers and rerun the 30,000-Event fixture in disposable PostgreSQL 19. ([Record](../server/conflicting-window-heartbeat.md#setup))
 - **Seed the concurrent writer fixture in a long transaction** — Seed the same Events in batches of 256 and repeat both arms on PostgreSQL 19 without changing the timing probes. ([Record](../server/conflicting-window-heartbeat.md#setup))
 - **Compare everyday Server CPU around the delivery history rollout** — Repeat the same counters after at least one week of uptime on the same build, and compare CPU and rows returned against the three samples taken after the rollout. ([Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout))

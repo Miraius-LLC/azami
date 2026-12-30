@@ -4,8 +4,8 @@ date = "2026-12-30"
 topic = "server"
 trial_kind = "latency"
 title = "Reuse Ledger history for conflicting window Heartbeats"
-status = "On hold"
-reason = "With one conflicting window, writer hold p95 changed from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. Integration review is pending."
+status = "Adopted"
+reason = "With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks."
 revisit_when = "Compare both writer timings against the zero-window control if the implementation changes or cold-cache behavior becomes material."
 anchor = "results"
 
@@ -121,16 +121,21 @@ prototype.
 
 ## Decision
 
-Recommend the shared history change for integration review.
+Adopt the shared history change for conflicting window Heartbeats. The
+writer hold and concurrent acquisition improvements exceeded control
+variation on the 30,003-Event fixture.
 The change applies when the proof required for a rebind is missing.
 It reads the committed prefix and any new Event suffix inside the
 writer, rechecks the seat and placement, and uses the existing notice
-logic. Successful rebinds follow the original path. On a cold cache or
-after eviction, the first conflict can still require full replay.
+logic. Successful rebinds follow the original path. On a cache miss,
+the first conflicting Heartbeat reads the same Event range once and
+does extra work to build the cache entry while holding the writer.
+The cold hold time remains unmeasured.
 
 The focused verification ran the two verified rebind tests and the
 three pending-window notice tests across SQLite and PostgreSQL 19.
-The measurement workload itself had no eligible blocked Task notice.
+The measured Heartbeats had no Tasks eligible for a blocked-input notice.
+The focused tests exercise notice behavior separately.
 The controlled overlap measures the cost of this contention. Estimating
 its incidence in daily use requires observation of actual overlap and
 conflicting seats.
