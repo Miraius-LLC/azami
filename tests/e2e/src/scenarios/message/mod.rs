@@ -775,7 +775,7 @@ pub async fn agy_notice_daemon_replaced(
     use crate::{providers::agy as fixture, team::NoticeKind};
 
     let mut world = World::start(binary, peer).await?;
-    let outcome = async {
+    let outcome = crate::team::check_teams(async {
         let worker_log = world.root().join("daemon-race-worker.log");
         world.start_worker_recording(&worker_log).await?;
         world.stop_shared_agent_server().await?;
@@ -896,7 +896,7 @@ pub async fn agy_notice_daemon_replaced(
         foreign.kill().await?;
         receiver.stop().await?;
         lead.stop().await
-    }
+    })
     .await;
     outcome.and(world.finish().await)
 }
