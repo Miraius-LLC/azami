@@ -53,9 +53,9 @@ Set the client origin with `server_url` in the user or system file.
 origin with a loopback IP literal such as `127.0.0.1` or `[::1]`. Plain HTTP
 with `localhost` is rejected. A trailing slash is allowed. Omit user
 credentials, paths beyond the root slash, queries, and fragments. An
-explicit port must be in the range 1–65535. The
-[key registry](../openspec/changes/add-shared-config/keys.md) lists which
-keys each layer accepts. If a shared file is invalid, correct the version,
+explicit port must be in the range 1–65535. See
+[Server configuration](operations/server.md#configuration-files)
+for deployment settings. If a shared file is invalid, correct the version,
 key, or value at the reported position and rerun `azami config show`.
 
 ### Set the client unary deadline
@@ -69,6 +69,14 @@ any backoff, retry, or Report credential refresh for that call.
 default for replayable calls. The Server uses a separate budget for
 [startup migrations](operations/server.md#startup-migrations).
 
+### Set the delivery deadline
+
+Use `[delivery].deadline_ms` in the user or system file to set the
+Worker's per-attempt Delivery budget in milliseconds. The default is
+30000. Set it in the Worker's account and restart the Worker to apply it.
+This setting is separate from the CLI deadline and the Server's
+[native input lease](operations/server.md#configuration-files).
+
 ### Migrate unversioned global TOML
 
 Earlier builds can read server-only settings without a version in the
@@ -77,7 +85,7 @@ read and update them. When changing a shared system file, include every
 affected invocation.
 
 1. Before editing, privately resolve the effective settings for the CLI,
-   Worker start, Server start, and explicit Server migration as
+   Worker start and Server start, including its startup migrations, as
    applicable. Use each invocation's actual account, arguments,
    environment, working directory and mounted files. Server TOML layers
    apply in system, user, explicit deployment order. The `--config`
@@ -104,9 +112,9 @@ affected invocation.
    Then add integer `version = 1` at the root of each converted file.
    Leave `server_url` unset for a Worker that relies on its saved origin.
 4. Resolve the settings again in the same context before starting the
-   converted deployment or running migration. Check that the effective
+   converted deployment. Check that the effective
    Worker origin and Server database, listener and TLS choices match.
-   Verify Server startup and migration in isolation if needed. Record
+   Verify Server startup and its migrations in isolation if needed. Record
    only `same`, `changed`, or `unverified` per invocation. Resolve
    differences before proceeding.
 
@@ -115,27 +123,31 @@ moving the separate v0.0.1 working-directory deployment file.
 
 ### Keep credentials separate
 
-Keep the Node credential out of both configuration files. The protected
-store binds it to the Server origin. On macOS and Linux, owner-only files
-use mode `0600` under an owner-only directory. On Windows, Azami uses
-Credential Manager. There is no credential path to configure.
-Use the same account, data directory, and effective origin to read the
-saved credential from a new process.
+Keep credentials out of both configuration files. Azami binds them to the
+Server origin. On macOS and Linux, the Worker uses a mode `0600` file in
+the protected data directory. For the CLI, Azami can use the OS keyring
+or an owner-only file. On Windows, Azami uses Credential Manager. To reuse
+a credential, keep the account, data directory, and origin the same.
 
 Use [approval-code registration](getting-started.md#register-with-a-live-approval-code)
 to save a credential for the exact HTTPS origin.
 
 `azami --json config show` reports the Node credential kind in
 `result.credential_source` without exposing its value, location, or ID.
-On headless Linux, `protected_file` identifies the user-owned file fallback.
-If a Keychain save fails, read the reported operation and OSStatus. Restore
-access to the Keychain or Secret Service and resume the same enrollment.
+`protected_file` identifies a user-owned file. If a macOS Keychain save
+fails, use the reported operation and OSStatus to restore access and then
+resume the same enrollment. For a Linux Secret Service error, restore the
+login session's access and resume enrollment.
 
 Use `azami node delete` to remove this machine's local Worker service and
 saved Node credential. To revoke the registration, an administrator runs
 `azami server node delete NODE` on the Server host.
 
-To clean up a retired Client credential, remove the `azami` keyring entry for `client:ORIGIN` or the old `client-*` file under `$XDG_DATA_HOME/azami/credentials` (default `~/.local/share/azami/credentials`).
+Keep old Client credentials through cutover acceptance and rollback.
+When retiring an old deployment on macOS or Linux, remove only its
+`client:ORIGIN` entry in the `azami` keyring or the matching `client-*`
+file under `$XDG_DATA_HOME/azami/credentials` (default
+`$HOME/.local/share/azami/credentials`).
 
 ### Set a Worker display name
 
@@ -169,11 +181,11 @@ names out of the setting.
 
 ### Share the local Herdr endpoint
 
-Start the Worker with `azami worker start --config worker.toml` to use an
-explicit deployment file. Set `provider_socket` in its `[worker]` table
-to select a Herdr socket. Relative paths in the file start from its
-directory. Relative environment paths start from the process's working
-directory.
+On macOS and Linux with the Herdr plugin enabled, start the Worker with
+`azami worker start --config worker.toml` to use an explicit deployment
+file. Set `[worker].provider_socket` to select a Herdr socket. Relative
+paths in the file start from its directory. Relative environment paths
+start from the process's working directory.
 
 Run Member commands as the same OS user and with the same
 `XDG_RUNTIME_DIR` as the Worker so they can discover its published socket.
@@ -221,8 +233,9 @@ apply the PATH to a running Worker. A stopped Worker uses it on its next start.
 The saved socket and other service settings stay in place.
 
 Install and status find Codex with the saved environment, working directory,
-and delivery's `codex queue --help` capability check. JSON exposes
-`codex_executable`, `codex_delivery`, `minimal_service_path`, and
+and delivery's `codex queue --help` capability check.
+`azami --json node show` exposes `codex_executable`, `codex_delivery`,
+`minimal_service_path`, and
 `codex_repair_commands`. For an installed service, a null executable or an
 `unavailable` status means the saved-environment check found no usable
 executable. At delivery time, the Worker checks a window's

@@ -1,19 +1,20 @@
 # Metrics
 
-The [v0.0.3 roadmap](../roadmap/v0-0-3.md#later-releases) defers new metrics
-and dashboards. [ADR 0014](../adr/0014-keep-checks-and-shipping-outside-core.md)
-supersedes the proposed check failure and integration metrics.
-
-The Server exports readiness and Ledger counters. The planned Grafana
-dashboard links aggregates to the [planned Web UI](web-ui-and-monitoring.md).
-The external monitoring stack owns alerting.
+Azami v0.0.3 exports Server readiness and Ledger counters. Worker
+scrapes, dashboards, and additional metrics below are planned. Use your
+monitoring stack for alerting.
 
 ## Collection and export
 
 The central server uses [prometheus-client](https://docs.rs/prometheus-client/latest/prometheus_client/registry/struct.Registry.html)
 and exposes OpenMetrics at `/metrics` on its loopback health listener
 over plain HTTP without credentials. Scrape it from the same host or
-from a sidecar sharing the server container's network namespace.
+from a sidecar sharing the Server container's network namespace. For a
+direct install, use the configured health port (default 7421).
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:7421/metrics
+```
 
 ### Available server metrics
 
@@ -24,7 +25,7 @@ from a sidecar sharing the server container's network namespace.
 
 Both series in each family start at zero after a server restart. Scraping
 returns the current counters without querying the Ledger. See
-[server readiness](../operations/server.md#database-and-startup) for
+[Server readiness](../operations/server.md#check-readiness) for
 probe behavior and troubleshooting.
 
 ### Planned collection

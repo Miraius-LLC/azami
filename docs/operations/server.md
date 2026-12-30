@@ -14,15 +14,13 @@ HTTPS, or deploy a container on a Linux host.
 
 Use one database per deployment. For SQLite, use a persistent path in a
 writable directory on a local filesystem. Run one Server per SQLite Ledger.
-Server startup enables
-write-ahead logging (WAL) after verifying or initializing the Ledger.
-Keep the Ledger and its `-wal` and `-shm` sidecar files in the same directory.
-Follow the
-[backup and verification procedure](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement),
-including its SQLite CLI requirement.
-Azami requires PostgreSQL 19 for its PostgreSQL backend and will consider
-Supabase support once Supabase offers PostgreSQL 19. Keep database credentials
-in protected configuration.
+Startup enables write-ahead logging (WAL) after verifying or initializing
+the Ledger. Keep its `-wal` and `-shm` sidecars in the same directory. Use
+the [backup and verification procedure](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
+before switching builds or databases.
+
+Use PostgreSQL 19 for a PostgreSQL deployment. Keep the connection URL
+private. [Configure and start PostgreSQL deployments](#start-with-postgresql).
 
 ### Stop or restart a local Server
 
@@ -101,8 +99,10 @@ For the historical in-place upgrade and restore policy, use the
 
 The v0.0.3 Server initializes baseline 0001 on a separate empty
 SQLite or PostgreSQL destination. Startup verifies the current baseline
-before opening it. An earlier, unrelated or
-incomplete database is refused without altering its schema or records.
+before opening it. Startup refuses an incompatible, unrelated, or
+incomplete database. A matching baseline can still open an older
+deployment's Ledger, so verify the separate destination for v0.0.3
+before starting.
 See the [Ledger cutover decision](../adr/0013-fresh-ledger-release-cutover.md)
 before replacing an existing deployment.
 
@@ -140,52 +140,34 @@ Review the release upgrade instructions and back up the Ledger before replacing
 the Server. Startup applies supported migrations using that deployment's
 configuration before reporting readiness:
 
+Start the Server in one terminal and check it from a second terminal on
+the same host, using the same configuration and environment.
+
 ```sh
 azami server start --config server.toml
-azami server show --config server.toml
 ```
+
+```sh
+azami --json server show --config server.toml
+```
+
+A successful check returns `result.readiness: "ready"`.
 
 ### Coordinator guide migrations in earlier development builds
 
-Use the following procedure with the original development build and its
-Ledger. From v0.0.3, initialize the baseline at a separate empty
-destination.
-
-SQLite migration 0016 rebuilds the Message notice table. PostgreSQL
-migration 0012 replaces its Message foreign key with a command-result
-foreign key. For an existing Ledger, stop its writers, verify a
-[pre-switch backup](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement),
-and follow the original build's procedure in the migration record below.
-Use current startup for migrations supported by the current Server.
-
-The [migration verification record](https://github.com/Miraius-LLC/azami/blob/81a3aa72b8736e1f9409259e75e1fa386f02f11e/docs/operations/server.md#rehearse-coordinator-guide-migrations)
-covers one run on each backend. Both preserved existing Events, command
-results, and notices; SQLite also passed integrity and foreign-key checks.
-An older server that rejects the migrated Ledger needs a verified
-pre-switch backup restored to a separate database. Verify readiness before
-reconnecting Workers.
-
-To preserve writes made after the backup, use a Server build that accepts
-the applied migration history and activated Event versions, or reconcile
-those writes before resuming from the backup. Follow the
-[restore procedure](#restore-a-ledger-backup) before reconnecting Workers.
+Use the original development build for SQLite migration 0016 or PostgreSQL
+migration 0012. The [historical migration rehearsal](https://github.com/Miraius-LLC/azami/blob/81a3aa72b8736e1f9409259e75e1fa386f02f11e/docs/operations/server.md#rehearse-coordinator-guide-migrations)
+records the procedure and restore checks for those Ledgers.
 
 ### Roll back detailed delivery deferrals
 
-The Ledger keeps writing base deferral reasons while a live reader does not
-support `delivery_deferred` v3. Once all live readers support v3, the reader
-registry can activate it permanently during registration, renewal, or
-retirement, even before the first detailed event is written.
-After activation, use a rollback binary that supports v3 with the current
-Ledger. To return to a binary without v3 support, restore a Ledger backup
-taken before activation and account for writes made since the backup.
-
-The Codex store diagnostic adds `delivery_deferred` v4 and
-`message_notice_retry_scheduled` v2. Each uses the same permanent reader
-activation. After either activates, use a rollback binary that supports
-every active event version. To return to a binary that supports only the
-older versions, restore a Ledger backup from before the unsupported version
-activated and account for writes made since the backup.
+For an approved Ledger reuse, verify that the fallback supports all
+activated Event versions. Reader agreement can activate
+`delivery_deferred` v3 or v4 and `message_notice_retry_scheduled` v2
+before the first event of that version is written. To return to a build
+that cannot read the current Ledger, use the
+[backup restore procedure](#restore-a-ledger-backup) and reconcile writes
+made since the backup.
 
 ### Check readiness
 
@@ -195,7 +177,7 @@ server container for container deployments. The command calls `/readyz` on
 the loopback health listener. The probe succeeds after startup while the
 server has a current Ledger reader lease and a Ledger query completes
 within the probe deadline. The 30-second reader lease normally renews
-every 10 seconds. After startup, check the server log for database
+every 10 seconds. Each probe allows one second for the Ledger query. After startup, check the server log for database
 reachability and reader renewal errors when the probe fails. A later
 probe can succeed if the database recovers while the server is still
 serving. If the server exits after a failed renewal, restore database
@@ -280,10 +262,13 @@ at startup would prevent existing deployments without the matching CA
 and certificate name from starting. Configure verification explicitly
 for remote databases before deploying.
 
-Configure [local enrollment administration](#local-enrollment-administration)
-in the same Server configuration before enrolling Workers or using the
-Formation CLI. Start with `azami server start --config server.toml`, then run
-`azami server show --config server.toml` on the server host.
+Percent-encode reserved characters in the URL's user name, password, and
+query values. Keep the URL out of command arguments and shared logs.
+
+To use the Formation CLI, add the [API certificate and key](#remote-access)
+and [local enrollment settings](#local-enrollment-administration) to the
+same file. Enrollment requires HTTPS even on loopback. Follow the
+[startup and readiness checks](#startup-migrations).
 
 ### Diagnose a slow Ledger writer
 
@@ -352,8 +337,19 @@ An explicit deployment file is applied after the global files. Select
 it with `--config` or `AZAMI_CONFIG`. The command option takes
 precedence and the selected file must exist. The deployment file
 retains the standalone server format, with listener keys at the root.
-The server applies its environment and listener flags afterward. The
-container's `PORT` still changes only the API listener port.
+The deployment's working directory is the base for relative SQLite and
+PEM paths. Absolute paths make the same file easier to use from another
+terminal or service.
+
+| Setting in the deployment file | Override | Default |
+| --- | --- | --- |
+| `listen` | `AZAMI_LISTEN` or `--listen`. Use `--bind-address` to replace only the host. `PORT` replaces the port even when a listener flag is set. | `127.0.0.1:7420` |
+| `health_port` | `AZAMI_HEALTH_PORT` | `7421` on IPv4 loopback |
+| `tls_cert`, `tls_key` | `AZAMI_TLS_CERT`, `AZAMI_TLS_KEY` | Unset. Supply both for HTTPS. |
+| `database_url` | `AZAMI_DATABASE_URL` | `sqlite://azami.db?mode=rwc` for a loopback API. Other binds require an explicit URL. |
+
+The reference image sets `AZAMI_REQUIRE_POSTGRES=1` and requires a
+PostgreSQL URL. Its command supplies `--bind-address 0.0.0.0`.
 
 Deployments using the v0.0.1 working-directory lookup should move
 `.azami/config.toml` to a protected location outside the repository and
@@ -361,11 +357,16 @@ pass its path to startup. Verify readiness with the
 same file. See [repository policy](../configuration.md#repository-policy)
 for workflow and verification settings.
 
-The optional server setting `formation_entry_capacity` sets a separate limit
-per Server for outstanding delivery-write proofs, other shared-entry proofs,
-open report readers, and running delivery writes including their wake retries.
-Each limit defaults to 1024. A full group returns a temporary failure for
-that group. Expired proofs free space on subsequent issuance.
+Tuning keys belong at the root of the explicit deployment file. Keep
+their defaults unless you have a measured reason to change them.
+
+| Key | Default | Scope |
+| --- | ---: | --- |
+| `formation_entry_capacity` | 1024 | Separate limits for delivery-write proofs, other shared-entry proofs, open Report readers, and running delivery writes including wake retries. A full group returns a temporary failure. |
+| `member_credential_ttl_ms` | 1800000 | Member credential lifetime. Accepts 1–7200000 ms. |
+| `worker_lease_timeout_ms` | 20000 | Worker lease duration. Must exceed the Worker's heartbeat interval. |
+| `delivery_input_lease_ms` | 5000 | Native input admission lease. Accepts 1–60000 ms. |
+| `delivery_input_grace_ms` | 1000 | Grace after the native input lease. Accepts 0–60000 ms. |
 
 ## Metrics
 
@@ -378,10 +379,12 @@ the counter names and labels.
 
 ## Remote access
 
-A non-loopback API listener requires TLS and bearer authentication. Use a
+A non-loopback API listener requires an explicit database URL, TLS, and
+[local enrollment administration](#local-enrollment-administration). Use a
 full PEM certificate chain and its matching private key. The certificate
-must cover the DNS name in the client's origin. Keep the API and loopback
-health listeners on separate ports.
+must cover the DNS name in the client's HTTPS origin. Keep the API and
+loopback health listeners on separate ports. Client credentials are issued
+through enrollment.
 
 ### Connect a Worker on another machine
 
@@ -398,8 +401,8 @@ that will request or approve enrollment or connect to the Server.
 2. Follow [approval-code registration](../getting-started.md#register-with-a-live-approval-code)
    from the account that will run the Worker. That guide covers private CA
    trust, request approval, and registration recovery.
-3. Start the registered Worker using one foreground or
-   [managed service](../worker-service.md#install-and-inspect) path.
+3. Use `azami node show` to verify the [managed service](../worker-service.md#install-and-inspect).
+   To run a foreground Worker instead, stop the managed Worker first.
    [Open Codex for seating](../getting-started.md#open-codex-for-seating)
    and check the window from that conversation:
 
@@ -463,10 +466,9 @@ clock. The records omit server addresses and credentials.
 
 The Compose reference and long-running `docker run` example below use
 `unless-stopped` so the server returns after Docker restarts, including a
-host reboot when Docker Engine starts at boot without login. This replaces
-the examples' previous no-restart behavior. A manually stopped container
-stays stopped; resume it deliberately after maintenance. One-off migration
-and DNS-check containers do not use this policy. Docker Desktop starting
+host reboot when Docker Engine starts at boot without login. A manually stopped container
+stays stopped. Resume it after maintenance. One-off configuration and
+DNS-check containers do not use this policy. Docker Desktop starting
 at login is not login-free boot; arrange Engine startup and database/mount
 availability on the server host. Always check readiness after startup.
 See [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/).
@@ -487,9 +489,11 @@ is present. If the container runtime starts the container at boot, put
 the wait before the runtime starts. A port bind failure can prevent the
 container from starting, leaving its restart policy inactive.
 
-Before starting the server, set `db_host` to the host name from
-`database_url`. Use the lookup in your startup path below to check the
-name from a container with the server's network settings.
+Before starting the Server, set `db_host` to the host name from
+`database_url`. Use the lookup below to check that name on the container
+network. Loopback (`127.0.0.1` or `localhost`) inside a container refers
+to that container. Use a database hostname reachable from the container,
+even when the database runs on the Docker host.
 
 Keep the deployment TOML, certificate files, registry settings, host
 addresses, and credentials in protected files outside the source checkout.
@@ -506,10 +510,9 @@ mounted above. For example, put `postgres-ca.pem` there and set
 the database host name consistent with its certificate and grant the
 container user read access to the CA certificate.
 
-Before first startup, configure the
-[local enrollment administration endpoint](#local-enrollment-administration).
-Give its runtime directory to the container's service UID and publish only
-the HTTPS API port.
+Set `enrollment_admin.runtime_directory` to `/run/azami/admin` for
+either startup path. Both examples mount that directory as a private
+tmpfs for UID/GID 10001.
 
 For both startup paths below, follow the server log in a separate
 terminal. Wait for `Server listening` from the current startup, then
@@ -527,17 +530,16 @@ client or use a TCP forwarder.
 
 For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
 
-In the new profile's Node shell, run `azami node add "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
-for rollback. Approve through the local administration endpoint inside the
-running container. Once approved, run the same registration command to verify the
-saved credential, then start the registered Worker.
+Follow [approval-code registration](../getting-started.md#register-with-a-live-approval-code).
+Approve from inside the running container using its
+[local administration endpoint](#local-enrollment-administration). Use
+`azami node show` on the Worker host to check the installed service.
 
 ### Docker Compose reference
 
 Use [deploy/compose.yaml](../../deploy/compose.yaml) with the published
 release image. Obtain the version tag and SHA-256 registry digest
-from the release image reference. Set `enrollment_admin.runtime_directory`
-to `/run/azami/admin` for this Compose service. While a published image is pending,
+from the release image reference. While a published image is pending,
 follow [Build and run from source](#build-and-run-from-source).
 
 Set these values in a Compose interpolation file, such as `deployment.env`.
@@ -553,7 +555,7 @@ image reference.
 | `AZAMI_TLS_DIR` | Absolute path to the PEM certificate and key directory |
 | `AZAMI_API_HOST` | Host IP for the published port, default `127.0.0.1` |
 | `AZAMI_API_PUBLISHED_PORT` | Host API port, default `7420` |
-| `AZAMI_API_PORT` | Container API port, default `7420` |
+| `AZAMI_API_PORT` | Container API port, default `7420`. Keep it distinct from the configured health port. |
 
 The default host bind makes the API available to a local forwarder. To
 expose it directly to authorized remote clients, set `AZAMI_API_HOST` to
@@ -591,11 +593,12 @@ Before stopping the previous Server, validate the deployment configuration with
 the replacement image:
 
 ```sh
-compose_server run --rm --no-deps --pull never server show config
+compose_server run --rm --no-deps --pull never -T server show config --bind-address 0.0.0.0
 ```
 
-After stopping the previous Server and verifying its backup, start the
-replacement. Startup applies supported Ledger migrations before readiness.
+Use an empty Ledger for first startup. For a replacement, continue once
+the old Server is stopped and you have verified the backup as described in
+[container replacement](#replace-a-container-or-switch-to-a-published-image).
 Compose probes readiness inside the container.
 
 ```sh
@@ -611,27 +614,23 @@ compose_server exec -T server azami server show
 
 ### Restore a Ledger backup
 
-Stop the original Server and Workers and preserve the original Ledger and
-Worker state. Restore a complete backup to a separate destination and use
-the compatible build. Verify the restored records while Workers remain
-stopped. Compare Command IDs and receiver-side
-evidence for work after the backup cutoff before reconnecting Workers. If
-evidence is missing, keep the restored Ledger for inspection and start a
-fresh deployment for work known to be needed. Avoid replaying unresolved
-Commands or Deliveries.
+Stop the original Workers and all Server writers. Keep the original Ledger
+and Worker state. Use the [backend-specific backup and restore commands](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
+to restore to a separate destination. Point the matching Server build at
+that destination and verify the records with Workers still stopped.
 
-If the original deployment could have delivered after the backup cutoff, wait
-until five minutes have elapsed **since the cutoff** before reconnecting
-Workers. The restored Ledger can show a previously displayed private
-Message notice as pending. Waiting lets those notices expire. Reconcile
-other deliveries after the cutoff separately.
+For an older backup, compare original Command IDs and receiver-side
+evidence for work after the cutoff. If the source could still deliver
+after the cutoff, also wait until five minutes have elapsed **since the
+cutoff** so a restored pending private Message notice can expire. Reconcile
+other Deliveries separately. Keep uncertain Commands and Deliveries for
+inspection before creating any replacement work.
 
-For a planned restore, pause new work and settle any in-flight deliveries.
-Stop the Workers, then stop all Server writers before taking the backup.
-If the original deployment remains stopped and no delivery outcome is
-unresolved, verify the restored copy and reconnect its Workers without
-waiting. Restarting with the same Ledger also preserves the delivery
-records and requires no wait.
+Before reopening an unplanned restore to clients, complete the
+[enrollment recovery reset](#enrollment-after-server-replacement-or-restore).
+For a planned restore with a final backup after shutdown and no unresolved
+delivery, verify the restored copy and reconnect its existing Workers.
+Restarting on the same Ledger needs neither a restore nor a reset.
 
 ### Local enrollment administration
 
@@ -640,8 +639,17 @@ mode `0700`, owned by the account that runs the Server. Add the
 `enrollment_admin` table to the protected explicit deployment file.
 Set `runtime_directory` to that directory, `https_origin` to the public
 HTTPS origin used by requesters, and `bootstrap_sha256` to the 64-digit
-hexadecimal SHA-256 digest of a separate bootstrap credential. Keep the
-bootstrap configuration on the Server.
+hexadecimal SHA-256 digest of a separate bootstrap credential. Keep this
+value in the protected Server file. To generate a fresh digest, run
+`openssl rand -hex 32 | openssl dgst -sha256` in a private terminal and
+copy the 64 hexadecimal digits.
+
+```toml
+[enrollment_admin]
+runtime_directory = "/absolute/private/azami-admin"
+https_origin = "https://server.example.com:7420"
+bootstrap_sha256 = "REPLACE_WITH_64_HEXADECIMAL_DIGITS"
+```
 
 Use the same Server account and deployment file when administering
 enrollment. An incorrect UID, deployment file, instance, or origin
@@ -690,8 +698,9 @@ To keep unapproved codes valid across restarts or planned server
 replacements, set `enrollment_code_key` in the protected deployment
 configuration. This is the secret the server uses to look up approval
 codes. Use 32 random bytes encoded as 64 hexadecimal digits. The Ledger
-stores only the key ID. Before applying the required registry migration,
-stop all server instances that write to the database.
+stores only the key ID. Set this key before initial startup or during a
+planned replacement. Keep the same key and bootstrap configuration to
+retain unapproved requests across that replacement.
 
 For a planned replacement, stop all writers and transfer the final Ledger
 or a verified copy made after shutdown. Carry the protected configuration
@@ -800,9 +809,15 @@ If the lookup fails, configure reachable DNS or pass `--add-host` with
 the database host mapping before `"$image_id"` in each `run_local_image`
 call. Repeat the lookup with the updated settings before continuing.
 
-With the previous Server stopped, start the candidate and follow its log.
-Startup applies supported Ledger migrations before the Server reports
-readiness. This path uses the local image without accessing a registry.
+Validate the candidate using the same bind override as the image. For an
+existing deployment, first follow
+[container replacement](#replace-a-container-or-switch-to-a-published-image).
+Once the previous Server is stopped, start the candidate and follow its
+log. This path uses the local image without accessing a registry.
+
+```sh
+run_local_image --rm "$image_id" show config --bind-address 0.0.0.0
+```
 
 ```sh
 run_local_image -d --restart unless-stopped --name "$container_name" --stop-timeout 12 \
@@ -823,27 +838,14 @@ docker exec "$container_name" azami server show
    digest first. Use the candidate's deployment file, TLS and runtime
    mounts, environment, service account, and API listener overrides.
 
-   For the [local image](#build-and-run-from-source), use:
-
-   ```sh
-   run_local_image --rm "$image_id" show config --bind-address 0.0.0.0
-   ```
-
-   For Compose, use the release service with the candidate image and
-   deployment inputs selected in `deployment.env`:
-
-   ```sh
-   compose_server run --rm --no-deps --pull never -T server show config --bind-address 0.0.0.0
-   ```
-
-   Correct every reported issue before stopping the old Server. A remote
-   deployment uses TLS and the [local enrollment settings](#local-enrollment-administration)
-   `enrollment_admin.runtime_directory`, `enrollment_admin.https_origin`,
-   and `enrollment_admin.bootstrap_sha256`. Set the default container
-   runtime directory to `/run/azami/admin` and mount it as a private tmpfs
-   with `uid=10001,gid=10001,mode=0700`. The check reads the settings and
-   validates local files without starting listeners or opening the Ledger.
-   Run `azami server show` after starting the replacement to check the live Server.
+   Run `show config --bind-address 0.0.0.0` from the
+   [Compose procedure](#docker-compose-reference) or the
+   [local image procedure](#build-and-run-from-source). Correct every
+   reported issue before stopping the old Server. Preflight checks
+   listeners' settings, the API PEM files, and the enrollment runtime
+   directory. Verify the effective database URL, database CA and required
+   free ports separately. Preflight makes no database connection.
+   Use `azami server show` after startup to check the live Server.
 
    Choose the applicable replacement procedure:
    - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client
