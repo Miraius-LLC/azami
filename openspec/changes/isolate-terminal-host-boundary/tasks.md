@@ -6,7 +6,8 @@
 
 ## 4. Move bundled integration behavior behind public contracts
 
-- [ ] Finish the Picker public plugin boundary with scoped authorization, preview, writes and Command ID reconciliation in core. On the installed Picker, verify review, submission and lookup after a lost confirmation, with no input in another seat. Check that help and completion omit the private entry.
+- [x] Move Picker display, ordering, interaction and copy into the bundled plugin. Keep scoped authorization, preview, writes and Command ID reconciliation in the executable.
+- [ ] On the installed Picker, verify review, submission and lookup after a lost confirmation, with no input in another seat. Check that help and completion omit the private entry.
 - [ ] On installed Unix and Windows builds, verify bundled activation, skill ownership and Worker status. Exercise stale settings for a disabled plugin, uninstall during observation, restart, an owned process that cannot stop, and independent native delivery throughout.
 
 ## 5. Cut over public surfaces and qualify the release boundary
