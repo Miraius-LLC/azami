@@ -1810,6 +1810,9 @@ impl Storage {
                      WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind IN ('message', 'report')
                        AND d.reason IS DISTINCT FROM $6 AND d.reason IS DISTINCT FROM $11
                        AND d.input_unknown <> 2
+                       AND NOT (d.kind = 'message' AND d.input_unknown = 1
+                           AND d.outcome_ms IS NOT NULL AND EXISTS (
+                               SELECT 1 FROM azami_direct_deliveries notice WHERE notice.delivery_id = $12))
                        AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
@@ -1822,6 +1825,7 @@ impl Storage {
                 .bind(observed_session.map(|(session, _)| session.as_str()))
                 .bind(observed_session.is_some_and(|(_, kind)| *kind == DirectWindowKind::NativeTerminal))
                 .bind(CODEX_QUEUED)
+                .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
                 .execute(conn)
             })?;
             if changed == 0 {

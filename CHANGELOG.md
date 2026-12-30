@@ -58,6 +58,7 @@
 - A Herdr window can receive its first Task or Message only after its
   eligibility is verified. Pending Codex deliveries can resume when the
   conversation becomes ready, even if an earlier window check replies late.
+- Fresh Messages no longer wait for old Message checks in the same window after a Unix Worker reconnects.
 - Message writes explain a missing window, received Messages identify their sending Team, and history marks Messages whose window delivery is still unconfirmed.
 - A delayed window check keeps the Worker connected so a waiting Task can continue when its window is verified again.
 - Tasks created during an observation gap resume when their windows return, even on Nodes with long delivery histories.

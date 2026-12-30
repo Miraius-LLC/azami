@@ -919,3 +919,122 @@ async fn window_failure_keeps_its_stored_marker(url: &str) {
     );
     crate::test_fixtures::close_pool(&storage).await;
 }
+
+#[tokio::test]
+async fn sqlite_reconnect_queue_records_persistent_window_loss_once() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    reconnect_queue_records_persistent_window_loss_once(
+        Storage::connect(database.url()).await.unwrap(),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_reconnect_queue_records_persistent_window_loss_once() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    reconnect_queue_records_persistent_window_loss_once(
+        Storage::connect(database.url()).await.unwrap(),
+    )
+    .await;
+}
+
+async fn reconnect_queue_records_persistent_window_loss_once(storage: Storage) {
+    const NODE: &str = "waiting-fixture-node";
+    const ORIGIN: &str = "https://worker.example.test";
+    const WORKER: [u8; 32] = [77; 32];
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
+    let delivery: String = query!(&mut tx, |conn| sqlx::query_scalar(
+        "SELECT delivery_id FROM azami_direct_deliveries
+         WHERE kind = 'message' AND member_id = 'first' ORDER BY delivery_id LIMIT 1"
+    )
+    .fetch_one(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_direct_deliveries
+         SET offer_route = 'direct', input_unknown = 1, outcome_ms = 1, reason = $2
+         WHERE delivery_id = $1"
+    )
+    .bind(&delivery)
+    .bind(reason::CODEX_ENDPOINT_EXPIRED)
+    .execute(conn))
+    .unwrap();
+    let reference = register_direct_reference(
+        &mut tx,
+        (&delivery, &delivery),
+        (NODE, "window-1", "s1"),
+        Some("abcdef12"),
+    )
+    .await
+    .unwrap();
+    finish(tx, Ok::<(), MessageError>(()), false).await.unwrap();
+    crate::test_fixtures::seed_enrolled_worker(&storage, NODE, ORIGIN, &WORKER)
+        .await
+        .unwrap();
+
+    let unavailable = || {
+        storage.record_direct_unavailable(
+            &delivery,
+            NODE,
+            "pane-1",
+            "window-1",
+            (false, || None),
+            DIRECT_WINDOW_MISSING,
+        )
+    };
+    let sender = unavailable().await.unwrap().expect("first sender notice");
+    assert_eq!(sender.member.0, "sender");
+
+    // Avoid depending on elapsed real time between the two calls.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_direct_deliveries SET outcome_ms = 1 WHERE delivery_id = $1"
+    )
+    .bind(&delivery)
+    .execute(conn))
+    .unwrap();
+    finish(tx, Ok::<(), MessageError>(()), false).await.unwrap();
+
+    assert!(unavailable().await.unwrap().is_none());
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    let (outcome, reason, notices): (Option<i64>, Option<String>, i64) =
+        query!(&mut tx, |conn| sqlx::query_as(
+            "SELECT d.outcome_ms, d.reason,
+              (SELECT COUNT(*) FROM azami_direct_deliveries n WHERE n.delivery_id = $2)
+             FROM azami_direct_deliveries d WHERE d.delivery_id = $1"
+        )
+        .bind(&delivery)
+        .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
+        .fetch_one(conn))
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(notices, 1);
+    assert_eq!(reason.as_deref(), Some(reason::CODEX_ENDPOINT_EXPIRED));
+    assert_eq!(
+        outcome,
+        Some(1),
+        "a repeated window loss must preserve the existing outcome"
+    );
+
+    let digest = <Sha256 as sha2::Digest>::digest(reference).into();
+    assert_eq!(
+        storage
+            .record_direct_start(&digest, NODE, "s1", (ORIGIN, &WORKER), |_| None)
+            .await
+            .unwrap(),
+        Some((delivery.clone(), true)),
+        "a late Receipt must still settle the original delivery"
+    );
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    let (started, notice_route): (String, Option<String>) = query!(&mut tx, |conn| sqlx::query_as(
+        "SELECT d.state, n.offer_route FROM azami_direct_deliveries d
+         JOIN azami_direct_deliveries n ON n.delivery_id = $2 WHERE d.delivery_id = $1"
+    )
+    .bind(&delivery)
+    .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
+    .fetch_one(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(started, "handed_off");
+    assert_eq!(notice_route.as_deref(), Some("suppressed"));
+}
