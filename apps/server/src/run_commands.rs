@@ -1328,7 +1328,7 @@ pub(crate) async fn close_task_with_authority(
     let run = RunId(request.run_id);
     let task = TaskId(request.assignment_id);
     let abandoned = std::sync::Mutex::new(Vec::new());
-    lifecycle
+    let closed = lifecycle
         .close_task_with_entry(
             &RunCommand {
                 run: &run,
@@ -1358,6 +1358,7 @@ pub(crate) async fn close_task_with_authority(
     for delivery in abandoned.into_inner().expect("Task close lease mutex") {
         workers.forget_input_admission(&delivery);
     }
+    wake_observation_order_after_task_change(workers, &closed, &task);
     Ok(Response::new(CloseAssignmentResponse {
         run_id: run.0,
         assignment_id: task.0,
@@ -1404,6 +1405,7 @@ pub(crate) async fn cancel_task_with_authority(
         }
         Err(other) => return Err(command_error(other)),
     };
+    wake_observation_order_after_task_change(workers, &result, &task);
     let notice = result
         .projection
         .cancellation_notice_summaries()
@@ -1417,6 +1419,19 @@ pub(crate) async fn cancel_task_with_authority(
         assignment_id: task.0,
         ..Default::default()
     }))
+}
+
+fn wake_observation_order_after_task_change(
+    workers: &WorkerConnections,
+    result: &azami_storage::LedgerCommandResult,
+    task: &TaskId,
+) {
+    if !result.sequences.is_empty()
+        && let Some(task) = result.projection.task(task)
+        && let Some(binding) = result.projection.seat_binding(&task.task().member)
+    {
+        workers.wake_observation_order(Some(binding));
+    }
 }
 
 pub(super) async fn submit_report_with_authority(

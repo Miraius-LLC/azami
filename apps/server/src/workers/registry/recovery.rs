@@ -278,6 +278,9 @@ impl WorkerConnections {
         if ready && let Ok(connection) = current(&mut self.nodes(), node, generation) {
             connection.observations_changed.send_replace(());
         }
+        if !ready && outcome != DeliveryRecoveryOutcome::AtCapacity {
+            self.wake_observation_order(Some(&check.candidate.destination));
+        }
         self.wake_delivery_recovery(node, Some(generation));
         DropGuard::dismiss(completion);
         Ok(notice)
@@ -433,6 +436,14 @@ impl DeliveryRecovery {
             DeferredScan::Capacity => self.deferred.queued_scan_after.unwrap_or(0),
             DeferredScan::Observation(after) => after,
         };
+        let order_revision = if matches!(scan, DeferredScan::Observation(_)) {
+            Some(
+                current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                    .observation_order_revision,
+            )
+        } else {
+            None
+        };
         let probe = self.connections.task_order_probe();
         #[cfg(test)]
         self.connections
@@ -568,6 +579,27 @@ impl DeliveryRecovery {
             let initial_observation_wait = first_check
                 && !candidate.has_fenced_offer
                 && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
+            if initial_observation_wait
+                && waits_for_order
+                && let Some(revision) = order_revision
+            {
+                let mut nodes = self.connections.nodes();
+                let connection = current(&mut nodes, &self.node, &self.generation)?;
+                let after = candidate.registration_sequence.saturating_sub(1);
+                if connection.observation_order_revision == revision {
+                    // Park outside this batch. Timer and observation wakes do not
+                    // retry the position until earlier work makes progress.
+                    connection
+                        .observation_order_waits
+                        .entry(candidate.destination.clone())
+                        .or_default()
+                        .insert(after);
+                } else {
+                    // The earlier work changed while the page was being read.
+                    connection.observation_scan_positions.insert(after);
+                    connection.observations_changed.send_replace(());
+                }
+            }
             let before_retry = !capacity_triggered && now < due.0;
             let early = before_retry && !initial_observation_wait;
             let binding = &candidate.destination;

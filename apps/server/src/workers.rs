@@ -1792,7 +1792,7 @@ impl WorkerService for WorkerTransport {
         }
         let timing = self.delivery_input_timing.millis();
         let delivery = DeliveryId(request.delivery_id);
-        let mut observed = false;
+        let mut observed = None;
         let mark_observed = &mut observed;
         let id = &delivery;
         let committed = self
@@ -1835,13 +1835,13 @@ impl WorkerService for WorkerTransport {
                         // is later, and the writer still excludes abandonment
                         // until the reservation and this observation are visible.
                         self.connections.note_input_admission(id, Instant::now());
-                        *mark_observed = true;
+                        *mark_observed = Some(destination);
                         Ok(gate)
                     }
                 },
             )
             .await;
-        if observed && committed.is_err() {
+        if observed.is_some() && committed.is_err() {
             // A failed Begin cannot return a usable permit. A later Begin
             // samples its own time, and an uncertain commit can rediscover
             // the durable reservation through the normal conservative check.
@@ -1855,6 +1855,9 @@ impl WorkerService for WorkerTransport {
                 error => delivery_receipt_error(error.into()),
             })?
             .ok_or_else(|| delivery_receipt_error(DeliveryReceiptError::UnknownDelivery))?;
+        if let Some(binding) = &observed {
+            self.connections.wake_observation_order(Some(binding));
+        }
         // The Worker anchors this duration before requesting admission. The
         // notice deadline already caps it. A requested body's remaining lifetime
         // can only shorten it further.
@@ -2100,6 +2103,7 @@ impl WorkerService for WorkerTransport {
             command_id: &request.command_id,
             occurred_at: now_ms()?,
         };
+        let destination = std::sync::OnceLock::new();
         let (event_id, notice) = self
             .lifecycle
             .defer_delivery_with_credential(
@@ -2110,8 +2114,11 @@ impl WorkerService for WorkerTransport {
                 (
                     non_submission,
                     Some(&|binding| {
-                        self.connections
-                            .verify_delivery_route(binding, &request.connection_generation)
+                        let route = self
+                            .connections
+                            .verify_delivery_route(binding, &request.connection_generation)?;
+                        let _ = destination.set(binding.clone());
+                        Ok(route)
                     }),
                 ),
                 || {
@@ -2143,6 +2150,9 @@ impl WorkerService for WorkerTransport {
             &id,
             worker_at_capacity,
         );
+        if !worker_at_capacity && let Some(binding) = destination.get() {
+            self.connections.wake_observation_order(Some(binding));
+        }
         drop(_admission);
         if let Some(notice) = notice {
             self.push_direct_to(&notice).await;
@@ -2317,6 +2327,7 @@ impl WorkerService for WorkerTransport {
             delivery: &delivery,
             occurred_at: now_ms()?,
         };
+        let destination = std::sync::OnceLock::new();
         let event_id = self
             .lifecycle
             .record_delivery_receipt_with_credential(
@@ -2324,7 +2335,13 @@ impl WorkerService for WorkerTransport {
                 &command,
                 source_at,
                 evidence,
-                Some(&|binding| self.connections.verify_delivery_route(binding, generation)),
+                Some(&|binding| {
+                    let route = self
+                        .connections
+                        .verify_delivery_route(binding, generation)?;
+                    let _ = destination.set(binding.clone());
+                    Ok(route)
+                }),
                 || {
                     self.connections
                         .confirm_delivery_generation(&node, generation)
@@ -2345,6 +2362,9 @@ impl WorkerService for WorkerTransport {
         self.connections.forget_input_admission(&delivery);
         self.connections
             .delivery_capacity_progress(&node, generation, &delivery, false);
+        if let Some(binding) = destination.get() {
+            self.connections.wake_observation_order(Some(binding));
+        }
         Response::ok(RecordDeliveryReceiptResponse {
             event_id,
             ..Default::default()

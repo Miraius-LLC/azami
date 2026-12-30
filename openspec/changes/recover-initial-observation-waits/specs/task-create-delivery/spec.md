@@ -52,3 +52,11 @@ the existing recovery and input admission rules.
 - **THEN** the Server checks those known positions without walking the intervening history
 - **AND** new observation wakes wait for the current batch of positions to settle
 - **AND** the ordinary history and capacity scan positions retain their progress
+
+#### Scenario: Earlier work still holds a restored window
+
+- **WHEN** a Task's destination has been verified again and earlier work still holds its Delivery order
+- **THEN** the Server keeps the waiting registration position and revisits it when earlier work makes progress or the seat changes
+- **AND** the ordering wait does not cause the Server to reread that position on each timer tick
+- **AND** ready work in other windows can proceed
+- **AND** the Task still requires the existing recovery and input admission checks

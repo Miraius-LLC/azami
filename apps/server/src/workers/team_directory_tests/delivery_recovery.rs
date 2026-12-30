@@ -2103,3 +2103,206 @@ async fn seed_completed_registrations(fixture: &Fixture, start: usize, end: usiz
         );
     }
 }
+
+#[path = "delivery_soak.rs"]
+mod soak;
+
+#[tokio::test]
+async fn an_observation_wake_survives_waiting_for_an_earlier_cancellation() {
+    Fixture::sqlite(async |fixture| verify_observation_order_wait(fixture).await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_an_observation_wake_survives_waiting_for_an_earlier_cancellation() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| verify_observation_order_wait(fixture).await)
+        .await;
+}
+
+async fn verify_observation_order_wait(fixture: &Fixture) {
+    use azami_protocol::azami::v1::DeliveryPurpose;
+    use std::sync::atomic::Ordering;
+
+    seed_completed_registrations(fixture, 0, 512).await;
+    let run = RunId("a".into());
+    let other = RunId("b".into());
+    fixture.seed(&run.0, "owner").await;
+    fixture.seed(&other.0, "owner").await;
+    let generation = "ordered-observation";
+    connect(
+        fixture,
+        generation,
+        &[
+            azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+            azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
+        ],
+    )
+    .await;
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let _subscription = connections.subscribe("node", generation).unwrap();
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+    let observe = |sequence, panes: &[&str]| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: panes
+                                .iter()
+                                .map(|pane| ObservedPane {
+                                    pane_id: (*pane).into(),
+                                    session: ObservedSession {
+                                        session_id: (*pane).into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    observe(2, &[]);
+    let issue = async |run: &RunId, command: &str| {
+        let mut actor = principal(run);
+        if let RunPrincipal::Member { binding, .. } = &mut actor {
+            binding.pane_id.clone_from(&run.0);
+            binding.session_id.clone_from(&run.0);
+        }
+        let response = crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            connections,
+            actor,
+            CreateAssignmentRequest {
+                run_id: run.0.clone(),
+                command_id: command.into(),
+                member_id: "leader".into(),
+                summary: command.into(),
+                acceptance_criteria: vec!["Receive the Task once".into()],
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap()
+        .body;
+        assert_eq!(
+            response.delivery_deferral_reason.as_known(),
+            Some(azami_protocol::azami::v1::DeliveryDeferralReason::ObservationUnavailable)
+        );
+    };
+    issue(&run, "earlier").await;
+    transport
+        .lifecycle
+        .cancel_task(
+            &RunCommand {
+                run: &run,
+                command_id: "close-earlier",
+                occurred_at: now_ms().unwrap(),
+            },
+            &principal(&run),
+            TaskId("task:earlier".into()),
+            "Use the next Task.".into(),
+        )
+        .await
+        .unwrap();
+    issue(&run, "later").await;
+    issue(&other, "other-window").await;
+
+    let mut step = connections.step_deferred_recovery(
+        Arc::clone(&transport.storage),
+        Arc::clone(&transport.lifecycle),
+        generation,
+    );
+    assert!(step().await.unwrap().is_none());
+    observe(3, &["a", "b"]);
+    let other_check = step().await.unwrap().expect("another window can proceed");
+    assert_eq!(other_check.assignment_id, "task:other-window");
+    let digest = digest("directory-worker");
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (
+                generation,
+                &other_check.recovery_check_id,
+                &other_check.delivery_id,
+            ),
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            (&fixture.origin, &digest),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        step().await.unwrap().unwrap().assignment_id,
+        "task:other-window"
+    );
+    assert!(
+        step().await.unwrap().is_none(),
+        "the earlier notice still owns the order"
+    );
+    let reads = connections.deferred_page_reads.load(Ordering::Relaxed);
+    for _ in 0..3 {
+        assert!(step().await.unwrap().is_none());
+    }
+    assert_eq!(
+        connections.deferred_page_reads.load(Ordering::Relaxed) - reads,
+        3,
+        "an unchanged ordering wait adds no page reads to the normal scan"
+    );
+
+    let mut recovery = connections.recover_deliveries(
+        Arc::clone(&transport.storage),
+        Arc::clone(&transport.lifecycle),
+        "node".into(),
+        generation.into(),
+        (fixture.origin.clone(), digest),
+        NORMAL_WAIT,
+    );
+    let notice = timeout(NORMAL_WAIT, recovery.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        notice.purpose.as_known(),
+        Some(DeliveryPurpose::TaskCancellation)
+    );
+    assert_eq!(notice.assignment_id, "task:earlier");
+    connections.finish_task_publication("node", generation, &DeliveryId(notice.delivery_id));
+    let check = step()
+        .await
+        .unwrap()
+        .expect("the restored Task keeps its registration position");
+    assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(check.assignment_id, "task:later");
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (generation, &check.recovery_check_id, &check.delivery_id),
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            (&fixture.origin, &digest),
+        )
+        .await
+        .unwrap();
+    let offer = step().await.unwrap().unwrap();
+    assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+    assert_eq!(offer.assignment_id, "task:later");
+    assert!(step().await.unwrap().is_none());
+    assert_eq!(*connections.recovery_clock.lock().unwrap(), Some(clock));
+}

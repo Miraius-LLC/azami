@@ -160,6 +160,7 @@ impl Drop for TaskPublication {
                 .is_some_and(|binding| Arc::ptr_eq(binding, &self.binding))
         {
             connection.queued_task_windows.remove(delivery);
+            connection.resume_observation_order(Some(&self.binding));
             connection.observations_changed.send_replace(());
         }
     }
@@ -241,6 +242,8 @@ struct Connection {
     queued_task_scan_after: Option<i64>,
     observation_task_waits: HashMap<SeatBinding, BTreeSet<i64>>,
     observation_scan_positions: BTreeSet<i64>,
+    observation_order_waits: HashMap<SeatBinding, BTreeSet<i64>>,
+    observation_order_revision: u64,
     ordered_capacity_waiting: bool,
     cancellation_scan_requested: bool,
     worker_capacity: WorkerCapacity,
@@ -252,6 +255,23 @@ struct Connection {
 }
 
 impl Connection {
+    fn resume_observation_order(&mut self, window: Option<&SeatBinding>) {
+        self.observation_order_revision = self.observation_order_revision.wrapping_add(1);
+        let ready = &mut self.observation_scan_positions;
+        let before = ready.len();
+        self.observation_order_waits.retain(|binding, positions| {
+            if window.is_none_or(|window| binding.same_delivery_window(window)) {
+                ready.append(positions);
+                false
+            } else {
+                true
+            }
+        });
+        if ready.len() != before {
+            self.observations_changed.send_replace(());
+        }
+    }
+
     fn finish_capacity_check(&mut self, observation_unavailable: bool) {
         self.worker_capacity = match self.worker_capacity {
             WorkerCapacity::CheckingIdle if observation_unavailable => WorkerCapacity::Idle,
@@ -586,6 +606,8 @@ impl WorkerConnections {
             queued_task_scan_after: None,
             observation_task_waits: HashMap::new(),
             observation_scan_positions: BTreeSet::new(),
+            observation_order_waits: HashMap::new(),
+            observation_order_revision: 0,
             ordered_capacity_waiting: false,
             cancellation_scan_requested: false,
             worker_capacity: WorkerCapacity::default(),
@@ -822,6 +844,17 @@ impl WorkerConnections {
 
     pub(crate) fn wake_observation_task_recovery(&self, destination: &SeatBinding, sequence: i64) {
         self.remember_observation_task_wait(destination, sequence, None);
+    }
+
+    pub(crate) fn wake_observation_order(&self, window: Option<&SeatBinding>) {
+        let mut nodes = self.nodes();
+        for (node_id, node) in nodes.iter_mut() {
+            if window.is_none_or(|window| window.node_id == *node_id)
+                && let Some(connection) = &mut node.connection
+            {
+                connection.resume_observation_order(window);
+            }
+        }
     }
 
     fn remember_observation_task_wait(
@@ -1203,8 +1236,9 @@ impl WorkerConnections {
         delivery: &DeliveryId,
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
-            && connection.queued_task_windows.remove(delivery).is_some()
+            && let Some(binding) = connection.queued_task_windows.remove(delivery)
         {
+            connection.resume_observation_order(Some(&binding));
             connection.observations_changed.send_replace(());
         }
     }
