@@ -23,7 +23,6 @@ use rustix::{
     process::{Pid, getpgrp},
     termios::{OptionalActions, Termios, isatty, tcgetattr, tcgetpgrp, tcsetattr, tcsetpgrp},
 };
-use serde::Deserialize;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
@@ -95,11 +94,10 @@ fn child_entry(
     std::process::ExitCode::FAILURE
 }
 
-#[derive(Deserialize)]
-struct StartupReport {
-    hook_event_name: String,
-    source: String,
-    session_id: String,
+fn launch_session(bytes: &[u8]) -> Option<String> {
+    let session = azami_cli::read_claude_launch_start(bytes)?;
+    Uuid::parse_str(&session).ok()?;
+    Some(session)
 }
 
 fn report_start() -> io::Result<()> {
@@ -108,16 +106,12 @@ fn report_start() -> io::Result<()> {
     };
     let mut bytes = Vec::new();
     io::stdin().lock().take(16_385).read_to_end(&mut bytes)?;
-    let report: StartupReport = serde_json::from_slice(&bytes)?;
-    if report.hook_event_name != "SessionStart" || report.source != "startup" {
+    let Some(session) = launch_session(&bytes) else {
         return Ok(());
-    }
-    if Uuid::parse_str(&report.session_id).is_err() {
-        return Ok(());
-    }
+    };
     let mut socket = std::os::unix::net::UnixStream::connect(path)?;
     socket.set_write_timeout(Some(FRAME_BUDGET))?;
-    socket.write_all(report.session_id.as_bytes())?;
+    socket.write_all(session.as_bytes())?;
     socket.shutdown(std::net::Shutdown::Write)?;
     // Keep the reporting process alive until the parent has read its peer
     // credentials and frame. Closing the stream acknowledges that read.
@@ -225,6 +219,7 @@ struct Launch {
     child: Child,
     group: Pid,
     reports: UnixListener,
+    process: Option<Process>,
     private: tempfile::TempDir,
 }
 
@@ -240,7 +235,7 @@ impl Launch {
         let socket = private.path().join("start.sock");
         let reports = UnixListener::bind(&socket)?;
         let settings = serde_json::json!({
-            "hooks": {"SessionStart": [{"matcher": "startup", "hooks": [{
+            "hooks": {"SessionStart": [{"matcher": azami_cli::CLAUDE_LAUNCH_START_MATCHER, "hooks": [{
                 "type": "command",
                 "command": format!("{} {HOOK}", azami_cli::quote_shell_word(executable_text)),
             }]}]}
@@ -255,6 +250,7 @@ impl Launch {
             .and_then(|pid| i32::try_from(pid).ok())
             .and_then(Pid::from_raw)
             .ok_or_else(|| io::Error::other("Claude child has no process group"))?;
+        let process = process_at(group.as_raw_pid()).ok();
         if let Err(error) = terminal.give_foreground_to(group) {
             // The helper cannot exec Claude before it has foreground control.
             let _ = child.wait().await;
@@ -264,16 +260,20 @@ impl Launch {
             child,
             group,
             reports,
+            process,
             private,
         })
     }
 }
 
-async fn startup_verified(reports: &UnixListener, group: Pid, uuid: Uuid) -> bool {
+async fn startup_verified(reports: &UnixListener, process: Option<Process>, uuid: Uuid) -> bool {
+    let Some(process) = process else {
+        return false;
+    };
     let deadline = Instant::now() + STARTUP_BUDGET;
     timeout_at(deadline, async {
         while let Ok((stream, _)) = reports.accept().await {
-            if verify_report(stream, group, uuid).await {
+            if verify_report(stream, process, uuid).await {
                 return true;
             }
         }
@@ -283,39 +283,41 @@ async fn startup_verified(reports: &UnixListener, group: Pid, uuid: Uuid) -> boo
     .unwrap_or(false)
 }
 
-async fn verify_report(stream: UnixStream, group: Pid, uuid: Uuid) -> bool {
-    let allowed = stream.peer_cred().ok().is_some_and(|peer| {
-        peer.uid() == rustix::process::geteuid().as_raw()
-            && peer
-                .pid()
-                .is_some_and(|pid| is_child_reporter(pid, group.as_raw_pid()))
-    });
-    if !allowed {
+async fn verify_report(stream: UnixStream, child: Process, uuid: Uuid) -> bool {
+    let Some(reporter) = stream.peer_cred().ok().and_then(|peer| {
+        if peer.uid() != rustix::process::geteuid().as_raw() {
+            return None;
+        }
+        child_reporter(peer.pid()?, child.pid)
+    }) else {
+        return false;
+    };
+    let mut frame = Vec::new();
+    if !matches!(
+        timeout(FRAME_BUDGET, stream.take(37).read_to_end(&mut frame)).await,
+        Ok(Ok(36))
+    ) {
         return false;
     }
-    let mut frame = Vec::new();
-    matches!(
-        timeout(FRAME_BUDGET, stream.take(37).read_to_end(&mut frame)).await,
-        Ok(Ok(36)) if frame == uuid.to_string().as_bytes()
-    )
+    std::str::from_utf8(&frame).is_ok_and(|session| {
+        azami_worker::matches_claude_session(&child, &reporter, &uuid.to_string(), session)
+    })
 }
 
-fn is_child_reporter(mut process: i32, child: i32) -> bool {
+fn child_reporter(mut process: i32, child: i32) -> Option<Process> {
     // Claude can run hooks in separate process groups. Verify ancestry while
     // the owned child and its waiting hook are still alive.
     for _ in 0..16 {
+        let current = process_at(process).ok()?;
         if process == child {
-            return true;
+            return Some(current);
         }
-        let Some(parent) = parent_pid(process) else {
-            return false;
-        };
-        if parent <= 1 || parent == process {
-            return false;
+        if current.parent <= 1 || current.parent == process {
+            return None;
         }
-        process = parent;
+        process = current.parent;
     }
-    false
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,10 +335,6 @@ fn process_at(pid: i32) -> io::Result<Process> {
         parent: info.parent.try_into().map_err(io::Error::other)?,
         birth: info.generation.get(),
     })
-}
-
-fn parent_pid(pid: i32) -> Option<i32> {
-    Some(process_at(pid).ok()?.parent)
 }
 
 fn owns_child(parent: Process, child: Process) -> bool {
@@ -791,10 +789,11 @@ pub async fn run(target: Option<TargetId>) -> Result<(), LaunchError> {
             mut child,
             group,
             reports,
+            process,
             private,
         } = launched?;
         let establish = async {
-            let verified = startup_verified(&reports, group, uuid).await;
+            let verified = startup_verified(&reports, process, uuid).await;
             drop(reports);
             drop(private);
             if verified
@@ -979,6 +978,56 @@ pub(super) async fn request_restart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_session_start_and_resume_require_a_concrete_conversation() {
+        let session = Uuid::new_v4().to_string();
+        let hook = |event: &str, source: &str, id: &str| {
+            serde_json::json!({"hook_event_name": event, "source": source, "session_id": id})
+                .to_string()
+        };
+        for source in ["startup", "resume"] {
+            let payload = hook("SessionStart", source, &session);
+            assert_eq!(
+                launch_session(payload.as_bytes()),
+                Some(session.clone()),
+                "{source}"
+            );
+        }
+        for (event, source, id) in [
+            ("SessionStart", "clear", session.as_str()),
+            ("SessionStart", "fork", session.as_str()),
+            ("UserPromptSubmit", "startup", session.as_str()),
+            ("SessionStart", "resume", ""),
+            ("SessionStart", "startup", "unknown"),
+        ] {
+            assert!(launch_session(hook(event, source, id).as_bytes()).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_report_requires_the_current_launch_and_conversation() {
+        let stem = tempfile::tempdir_in("/tmp").unwrap();
+        let path = stem.path().join("start");
+        let reports = UnixListener::bind(&path).unwrap();
+        let current = process_at(i32::try_from(std::process::id()).unwrap()).unwrap();
+        let stale = Process {
+            birth: current.birth - 1,
+            ..current
+        };
+        let session = Uuid::new_v4();
+        for (launch, report, accepted) in [
+            (current, session, true),
+            (current, Uuid::new_v4(), false),
+            (stale, session, false),
+        ] {
+            let mut hook = UnixStream::connect(&path).await.unwrap();
+            hook.write_all(report.to_string().as_bytes()).await.unwrap();
+            hook.shutdown().await.unwrap();
+            let (stream, _) = reports.accept().await.unwrap();
+            assert_eq!(verify_report(stream, launch, session).await, accepted);
+        }
+    }
 
     fn observed(generation: u64) -> Option<azami_plugin::unix_process::ProcessInfo> {
         Some(azami_plugin::unix_process::ProcessInfo {

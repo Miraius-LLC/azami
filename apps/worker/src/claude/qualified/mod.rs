@@ -1173,8 +1173,14 @@ impl ClaudeObservation {
         session: &str,
     ) -> Option<ForegroundClaudePrompt> {
         (!self.continuity_only
-            && self.identity.id == session
-            && ancestry.contains(&self.generation())
+            && ancestry.iter().any(|caller| {
+                crate::matches_claude_session(
+                    &self.generation(),
+                    caller,
+                    &self.identity.id,
+                    session,
+                )
+            })
             && self.version.as_deref() == Some(VERIFIED_CLAUDE_VERSION))
         .then_some(ForegroundClaudePrompt {
             anchor_target: self.identity.target.clone(),

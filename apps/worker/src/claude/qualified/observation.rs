@@ -661,10 +661,19 @@ mod tests {
         assert!(!launches.observes(&TargetId("other".into()), "first"));
         launches.record(
             &Panes::from([(name.clone(), pane("next"))]),
-            &BTreeMap::from([(name, proof)]),
+            &BTreeMap::from([(name.clone(), proof)]),
         );
         assert!(!launches.observes(&target, "first"));
         assert!(launches.observes(&target, "next"));
+        let retained = ClaudeEvidence {
+            continuity_only: true,
+            ..proof
+        };
+        launches.record(
+            &Panes::from([(name.clone(), pane("next"))]),
+            &BTreeMap::from([(name, retained)]),
+        );
+        assert!(!launches.observes(&target, "next"));
         launches.record(&Panes::new(), &BTreeMap::new());
         assert!(!launches.observes(&target, "next"));
     }

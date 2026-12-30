@@ -59,7 +59,9 @@ pub use formation::{
     write_run_status, write_task_create_result, write_task_report_result, write_task_reports,
     write_team_rename_result,
 };
-pub use hook_settings::HookSettingsResult;
+pub use hook_settings::{
+    CLAUDE_LAUNCH_START_MATCHER, HookSettingsResult, read_claude_launch_start,
+};
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
 pub use worker_registration::{node_registration_command, write_node_deleted};
@@ -1898,20 +1900,19 @@ pub fn read_claude_hook(input: impl std::io::Read) -> Option<ClaudeHook> {
         event.fields.get(field).and_then(serde_json::Value::as_str) == Some("clear")
             && !event.session_id.is_empty()
     };
-    match event.hook_event_name.as_str() {
-        "SessionStart" if clear("source") => return Some(ClaudeHook::ClearStart(event.session_id)),
-        "SessionStart"
-            if event
-                .fields
-                .get("source")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|source| matches!(source, "startup" | "resume" | "fork"))
-                && !event.session_id.is_empty() =>
-        {
+    match hook_settings::claude_session_start(&event) {
+        Some(hook_settings::ClaudeSessionStart::Clear) => {
+            return Some(ClaudeHook::ClearStart(event.session_id));
+        }
+        Some(
+            hook_settings::ClaudeSessionStart::Launch | hook_settings::ClaudeSessionStart::Fork,
+        ) => {
             return Some(ClaudeHook::Observed(event.session_id));
         }
-        "SessionEnd" if clear("reason") => return Some(ClaudeHook::ClearEnd(event.session_id)),
-        _ => {}
+        None if event.hook_event_name == "SessionEnd" && clear("reason") => {
+            return Some(ClaudeHook::ClearEnd(event.session_id));
+        }
+        None => {}
     }
     parse_hook_submission(event).map(ClaudeHook::Prompt)
 }

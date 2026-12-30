@@ -17,6 +17,37 @@ use crate::{
 
 const CLAUDE: &str = "Claude Code settings.json";
 
+/// Hook sources that can confirm an owned conversation at launch.
+pub const CLAUDE_LAUNCH_START_MATCHER: &str = "startup|resume";
+
+pub(crate) enum ClaudeSessionStart {
+    Launch,
+    Fork,
+    Clear,
+}
+
+pub(crate) fn claude_session_start(event: &crate::HookInput) -> Option<ClaudeSessionStart> {
+    if event.hook_event_name != "SessionStart" || event.session_id.trim().is_empty() {
+        return None;
+    }
+    match event.fields.get("source")?.as_str()? {
+        "startup" | "resume" => Some(ClaudeSessionStart::Launch),
+        "fork" => Some(ClaudeSessionStart::Fork),
+        "clear" => Some(ClaudeSessionStart::Clear),
+        _ => None,
+    }
+}
+
+/// Read a launch or resume report. The caller must still verify its live launch.
+pub fn read_claude_launch_start(input: impl Read) -> Option<String> {
+    let event = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
+    matches!(
+        claude_session_start(&event),
+        Some(ClaudeSessionStart::Launch)
+    )
+    .then_some(event.session_id)
+}
+
 const LEGACY_COMMAND: &str = "azami hook-receipt";
 const COMMAND_TAIL: &str = " hook-receipt >/dev/null 2>&1 || :";
 const OWNERSHIP_MARKER: &str = " # azami-delivery-receipt:v1";
