@@ -956,6 +956,7 @@ struct SteerEvidence {
     deadline: Instant,
     acknowledged: bool,
     consumed: bool,
+    consumed_other_turn: bool,
 }
 
 impl SteerEvidence {
@@ -966,7 +967,8 @@ impl SteerEvidence {
         if message["id"].as_u64() == Some(self.request) && message["method"].is_null() {
             if azami_worker::codex_steer_refusal(Some(message), &self.turn).is_some() {
                 // Contradictory evidence does not authorize another input attempt.
-                return Some(if self.acknowledged || self.consumed {
+                let has_evidence = self.acknowledged || self.consumed || self.consumed_other_turn;
+                return Some(if has_evidence {
                     DeliveryOutcome::Unknown
                 } else {
                     DeliveryOutcome::NotSubmitted
@@ -977,8 +979,9 @@ impl SteerEvidence {
             }
             self.acknowledged = true;
         }
-        if consumed_message(thread, &self.reference, message) == Some(self.turn.as_str()) {
-            self.consumed = true;
+        if let Some(turn) = consumed_message(thread, &self.reference, message) {
+            self.consumed |= turn == self.turn;
+            self.consumed_other_turn |= turn != self.turn;
         }
         (self.acknowledged && self.consumed).then_some(DeliveryOutcome::MessageReceived)
     }
@@ -1439,6 +1442,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                                     deadline: Instant::now() + TURN_START_CORRELATION,
                                     acknowledged: false,
                                     consumed: false,
+                                    consumed_other_turn: false,
                                 });
                                 continue;
                             }
@@ -1521,6 +1525,7 @@ mod tests {
                 deadline: Instant::now() + Duration::from_secs(1),
                 acknowledged: false,
                 consumed: false,
+                consumed_other_turn: false,
             };
             assert!(evidence.observe("thread", first).is_none());
             assert!(
@@ -1605,6 +1610,7 @@ mod tests {
             (true, None),
             (false, None),
             (true, Some("consumed")),
+            (true, Some("other-turn")),
             (true, Some("acknowledged")),
         ] {
             check_steer_retry(explicit_refusal, prior_evidence).await;
@@ -1668,10 +1674,15 @@ mod tests {
                 assert_eq!(steer["method"], "turn/steer");
                 assert_eq!(steer["params"]["input"][0]["text"], body);
                 if let Some(evidence) = prior_evidence {
-                    let event = if evidence == "consumed" {
-                        consumed.clone()
-                    } else {
-                        acknowledge(&steer["id"])
+                    let event = match evidence {
+                        "consumed" => consumed.clone(),
+                        "other-turn" => {
+                            let mut other = consumed.clone();
+                            other["params"]["turnId"] = "other-turn".into();
+                            other
+                        }
+                        "acknowledged" => acknowledge(&steer["id"]),
+                        _ => unreachable!(),
                     };
                     provider
                         .write_all(format!("{event}\n").as_bytes())
