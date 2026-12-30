@@ -139,6 +139,12 @@ impl MemberSeatSnapshot {
 type WindowNoticeGate =
     tokio::sync::mpsc::UnboundedSender<(String, tokio::sync::oneshot::Sender<()>)>;
 
+#[cfg(test)]
+type WindowNoticeReadPause = tokio::sync::oneshot::Sender<(
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+)>;
+
 /// Handles the authenticated Worker protocol and its durable enrollment boundary.
 pub(crate) struct WorkerTransport {
     pub(crate) formation_notice_renderer: Option<crate::FormationNoticeRenderer>,
@@ -163,6 +169,8 @@ pub(crate) struct WorkerTransport {
     before_window_notice_write: Mutex<Option<WindowNoticeGate>>,
     #[cfg(test)]
     before_window_notice_read: Mutex<Option<WindowNoticeGate>>,
+    #[cfg(test)]
+    after_window_notice_read: Mutex<Option<WindowNoticeReadPause>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
@@ -218,6 +226,8 @@ impl WorkerTransport {
             before_window_notice_write: Mutex::default(),
             #[cfg(test)]
             before_window_notice_read: Mutex::default(),
+            #[cfg(test)]
+            after_window_notice_read: Mutex::default(),
             direct_dispatch: Arc::default(),
             managed_launches: Mutex::default(),
             lifetimes,
@@ -1035,17 +1045,22 @@ impl WorkerService for WorkerTransport {
         let notice_transport = ctx
             .extensions()
             .get::<Arc<WorkerTransport>>()
-            .filter(|transport| {
-                transport.window_task_notice_renderer.is_some()
-                    && self
-                        .connections
-                        .with_active_projection(&node, |current, projection| {
-                            current == generation && projection.has_pending_native_loss()
-                        })
-                        == Some(true)
+            .filter(|transport| transport.window_task_notice_renderer.is_some())
+            .and_then(|transport| {
+                let sequence = self
+                    .connections
+                    .with_active_projection(&node, |current, projection| {
+                        if current == generation {
+                            projection.native_loss_retry_sequence()
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten()?;
+                Some((transport, sequence))
             });
         drop(admission);
-        if let Some(transport) = notice_transport {
+        if let Some((transport, sequence)) = notice_transport {
             let (transport, node, generation) =
                 (Arc::clone(transport), node.clone(), generation.clone());
             tokio::spawn(async move {
@@ -1061,13 +1076,31 @@ impl WorkerService for WorkerTransport {
                 }
                 match transport.storage.seated_window_ids(&node).await {
                     Ok(seated) => {
+                        #[cfg(test)]
+                        let finished = {
+                            let pause = transport.after_window_notice_read.lock().unwrap().take();
+                            if let Some(pause) = pause {
+                                let (release, wait) = tokio::sync::oneshot::channel();
+                                let (finished, completed) = tokio::sync::oneshot::channel();
+                                if pause.send((release, completed)).is_ok() {
+                                    let _ = wait.await;
+                                }
+                                Some(finished)
+                            } else {
+                                None
+                            }
+                        };
                         if let Some((sequence, windows)) = transport
                             .connections
-                            .retry_native_window_losses(&node, &generation, &seated)
+                            .retry_native_window_losses(&node, &generation, sequence, &seated)
                         {
                             transport
                                 .notice_lost_windows(&node, &generation, sequence, windows)
                                 .await;
+                        }
+                        #[cfg(test)]
+                        if let Some(finished) = finished {
+                            let _ = finished.send(());
                         }
                     }
                     Err(error) => {

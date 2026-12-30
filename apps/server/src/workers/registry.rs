@@ -2356,6 +2356,7 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
+        sequence: u64,
         seated: &std::collections::HashSet<String>,
     ) -> Option<(u64, Vec<String>)> {
         let mut nodes = self.nodes();
@@ -2363,7 +2364,7 @@ impl WorkerConnections {
         nodes
             .get_mut(node)?
             .projection
-            .retry_native_window_losses(seated)
+            .retry_native_window_losses(sequence, seated)
     }
 
     pub(super) fn reconcile_window_report(

@@ -294,12 +294,18 @@ impl ObservationProjection {
         !self.native_loss_retries.is_empty()
     }
 
+    pub(crate) fn native_loss_retry_sequence(&self) -> Option<u64> {
+        let sequence = self.last.as_ref()?.sequence;
+        (self.current && self.has_pending_native_loss()).then_some(sequence)
+    }
+
     pub(crate) fn retry_native_window_losses(
         &mut self,
+        sequence: u64,
         seated: &HashSet<String>,
     ) -> Option<(u64, Vec<String>)> {
-        let sequence = self.last.as_ref()?.sequence;
-        if !self.current || !self.has_pending_native_loss() {
+        // The seating read cannot account for closures from a newer view.
+        if self.native_loss_retry_sequence() != Some(sequence) {
             return None;
         }
         let present = self
