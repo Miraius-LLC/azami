@@ -6,153 +6,20 @@ Define how Operators pair and replace Worker enrollments, how foreground Workers
 
 ## Requirements
 
-### Requirement: Identify the Worker pairing result
-
-In terminal output mode, `azami worker pairing SERVER` SHALL label the
-Node ID and pairing input on standard output. The pairing input SHALL
-appear alone on the line immediately following its label. The command
-SHALL continue to reject JSON mode or nonterminal standard output before
-issuing a pairing input.
-
-#### Scenario: Copy the pairing input without its label
-
-- **WHEN** an authorized Operator issues a pairing input with standard output attached to a terminal
-- **THEN** the result identifies the Node ID and pairing input separately
-- **AND** the secret line contains only the pairing input, without a label, quote, command, indentation, or decoration
-
-#### Scenario: Reject a machine-output request
-
-- **GIVEN** the server endpoint and configuration validated before output-mode checks are valid
-- **WHEN** pairing is invoked with JSON mode or redirected standard output
-- **THEN** it returns the existing invalid-arguments failure without issuing a pairing input
-- **AND** neither output stream contains a pairing secret
-
-### Requirement: Explain the next enrollment action without secrets
-
-Pairing SHALL write next-action guidance to standard error, including
-`azami worker join SERVER` for the validated server origin and instructions
-to paste only the pairing input. Guidance SHALL contain no credential.
-Human labels, guidance, and prompts SHALL follow the existing presentation
-language rules. JSON diagnostics SHALL remain English without prose prompts.
-
-#### Scenario: Continue enrollment on the Worker machine
-
-- **WHEN** pairing succeeds in terminal output mode
-- **THEN** standard error tells the user to run the join command on the Worker machine and paste the pairing input when prompted
-- **AND** the displayed command preserves the validated origin as a single shell argument without including either the Client token or the pairing input
-- **AND** standard error contains no pairing secret even when redirected
-
-#### Scenario: Use the selected presentation language
-
-- **WHEN** the caller selects Japanese or English through the existing display preference rules
-- **THEN** labels and human guidance use the resolved language
-- **AND** command names, the Node ID, origin, and pairing input are not translated
-
-### Requirement: Hide terminal input for Worker join
-
-When join reads terminal stdin, it SHALL disable input echo and read one
-pairing input on Enter, with a prompt on standard error in terminal output
-mode. This behavior SHALL apply only to join. It SHALL restore terminal
-settings after completion, cancellation, or a handled input failure, and
-SHALL fail without enrollment if hidden input cannot be established.
-
-#### Scenario: Paste a secret on a terminal
-
-- **WHEN** join reads terminal stdin in terminal output mode
-- **THEN** it prompts on standard error to paste the pairing input and press Enter, explaining that the input will not appear on screen
-- **AND** it accepts the pairing input without echoing it
-- **AND** pressing Enter completes input without requiring EOF
-- **AND** stdout contains no prompt or submitted pairing input
-
-#### Scenario: Keep JSON diagnostics parseable
-
-- **WHEN** join uses JSON mode with terminal stdin
-- **THEN** input remains hidden and no prose prompt is written
-- **AND** any failure uses the existing JSON diagnostic contract without including the submitted input
-
-#### Scenario: Cancel or fail hidden input
-
-- **WHEN** terminal input is cancelled or a handled terminal-input operation fails
-- **THEN** join restores any terminal settings it changed and performs no enrollment
-- **AND** a reported failure has a typed code, retry safety, next command, and exit status without secret text
-- **AND** failure to disable echo does not fall back to visible input
-
-#### Scenario: Interrupt the enrollment response wait
-
-- **WHEN** terminal join has finished input and receives SIGINT, SIGTERM, SIGHUP or SIGQUIT while awaiting enrollment
-- **THEN** it stops waiting and reports a typed, non-retry-safe interrupted outcome without saving a new credential
-- **AND** it explains that registration may have completed remotely and provides verification and Operator revocation guidance rather than claiming no attempt occurred
-- **AND** the same signal receivers remain active across input and network wait
-
-#### Scenario: Terminal disappears or termination is uncatchable
-
-- **WHEN** the input terminal disappears or SIGKILL terminates join
-- **THEN** restoration is not guaranteed and documentation states this limitation
-- **AND** handled terminal disappearance does not fall back to visible input or start enrollment after an input failure
-
-#### Scenario: Preserve Operator administration input
-
-- **WHEN** an Operator invokes pairing or revoke
-- **THEN** the existing Client-token stdin behavior remains unchanged
-- **AND** the join-only hidden-input prompt is not used
-
-### Requirement: Preserve redirected Worker join input
-
-For nonterminal stdin, join SHALL preserve its existing bounded first-line
-reader, CR/LF removal, empty-input rejection, and input-size validation.
-It SHALL issue no interactive prompt, change no terminal settings, and
-open no controlling terminal. Enrollment authentication, TLS verification,
-protected storage, and recovery SHALL retain their existing contracts.
-
-#### Scenario: Read a pipe without waiting for its closure
-
-- **WHEN** a pipe supplies a complete first line and remains open
-- **THEN** join reads that line without waiting for EOF and does not combine subsequent lines with the input
-
-#### Scenario: Preserve redirected input edge cases
-
-- **WHEN** redirected stdin supplies LF, CRLF, or a nonempty first line terminated by EOF
-- **THEN** join applies the existing newline removal and size rules without trimming other whitespace
-- **AND** empty input and inputs rejected by the existing size validation still fail without enrollment
-
-#### Scenario: Retain an existing credential after rejection
-
-- **WHEN** the server rejects a supplied pairing input or TLS verification fails
-- **THEN** join preserves the prior saved credential under the existing enrollment contract
-- **AND** neither diagnostics nor guidance expose the input
-
-### Requirement: Confirm Worker administration without exposing credentials
-
-Successful join SHALL acknowledge the Node ID and validated server origin
-after saving the credential and origin. Successful revoke SHALL acknowledge
-the requested Node ID and server origin after the server confirms revocation.
-Human acknowledgments SHALL be localized. JSON SHALL contain one success
-record with `result.node_id`, `result.server_url`, and `result.status`
-(`enrolled` or `revoked`). Neither format includes credentials.
-
-#### Scenario: Reject an empty credential before enrollment or administration
-
-- **WHEN** supported stdin for pairing, join, or revoke supplies EOF or a first line containing only whitespace
-- **THEN** the CLI reports `worker_input_empty` with a command-specific next action and makes no request
-- **AND** JSON diagnostics contain no prompt or submitted value
-- **AND** pairing secrets remain restricted to intentional terminal pairing output
-
 ### Requirement: Authorize replacement of an existing Worker enrollment
 
-Worker join SHALL check for an existing local enrollment before reading
-pairing input or attempting enrollment. When found, it SHALL identify the
-previous server and, if verified, the Node and the active Teams and their
-seat counts on that Node. The inspection SHALL use the existing Worker
-credential without opening a connection generation. An unavailable
-inspection SHALL be identified as unknown.
+Approved-code join SHALL require explicit replacement when a Worker
+credential already exists at the same origin. It SHALL verify the
+existing Worker and Node without opening a connection generation before
+requesting replacement. It SHALL preserve the protected pending attempt
+across interrupted completion. Worker recovery SHALL verify the stored
+credential before repairing its saved origin.
 
 #### Scenario: Require explicit replacement
 
-- **GIVEN** the machine has a saved enrollment
-- **WHEN** the user requests a join without `--replace`
-- **THEN** an interactive terminal displays the impact and asks for explicit confirmation
-- **AND** rejection, EOF, JSON mode, or missing terminal input or diagnostics leaves the enrollment and pairing input intact
-- **AND** `worker_replacement_required` offers both join and recovery help and includes `previous_enrollments` in JSON with each prior origin, verified Node ID, and Team seat counts, using a null Node ID when verification was unavailable
+- **GIVEN** the account has a saved Worker enrollment at the requested origin
+- **WHEN** the requester starts approved-code join without explicit replacement
+- **THEN** Azami makes no enrollment change and guides the user to same-origin replacement or recovery
 
 #### Scenario: Wait for a concurrent local operation
 
@@ -161,17 +28,15 @@ inspection SHALL be identified as unknown.
 
 #### Scenario: Continue after explicit approval
 
-- **GIVEN** an existing enrollment
-- **WHEN** the user confirms replacement or passes `--replace`
-- **THEN** join proceeds through the existing pairing flow and shows how an Operator can revoke the old Node after cleanup
-- **AND** join itself does not revoke a Node or change Team seating
-- **AND** JSON includes the standard success fields `status`, `node_id`, and `server_url` and adds previous enrollment and cleanup information
+- **GIVEN** a verified Worker enrollment and an explicitly requested replacement at the same origin
+- **WHEN** the code request is approved
+- **THEN** the new credential is verified for the same Node before local promotion
+- **AND** an incomplete attempt keeps its recovery record and does not switch to a different origin
 
 #### Scenario: Join for the first time
 
-- **WHEN** there is no existing enrollment
-- **THEN** terminal and redirected pairing input retain their existing behavior
-- **AND** successful join uses the registration acknowledgment defined by the Worker pairing contract
+- **WHEN** the requester has no existing enrollment at the accepted origin and completes approved-code join
+- **THEN** Azami confirms the new Node and origin after verifying saved state
 
 ### Requirement: Worker transport progress under diagnostic backpressure
 
@@ -435,3 +300,34 @@ SHALL keep its expiry, single use, and failed-attempt limits.
 
 - **WHEN** the administrator enters anything other than `y` or `Y` after the preview
 - **THEN** the request stays unapproved
+
+### Requirement: Acknowledge enrolled Worker administration
+
+Successful approved-code join SHALL acknowledge the Node ID and validated
+server origin after confirming saved state. Successful revoke SHALL
+acknowledge the requested Node ID and origin after the Server confirms
+revocation. Human acknowledgments SHALL be localized. When JSON success
+output is supported, its single result SHALL carry `node_id`,
+`server_url`, and `status` without a credential value.
+
+#### Scenario: Revoke an enrolled Worker
+
+- **WHEN** an authorized Operator revokes a specific Worker at the configured origin
+- **THEN** the CLI reports the confirmed revocation without reading or showing a bearer
+
+### Requirement: Preserve Member exchange failure classification after pairing retirement
+
+Member exchange SHALL authenticate the enrolled Worker and require the
+requested Member capability. On authentication rejection, it SHALL use
+anonymous code-enrollment capability discovery at the verified origin
+to distinguish a supporting peer's rejection from an incompatible peer.
+This discovery SHALL grant no authority or Worker generation.
+
+#### Scenario: Distinguish valid, rejected, and incompatible exchange
+
+- **GIVEN** a current peer supports the required exchange
+- **WHEN** a valid enrolled Worker requests it
+- **THEN** exchange succeeds without legacy pairing discovery
+- **AND** a revoked or otherwise rejected Worker on that peer receives remote authentication rejection
+- **AND** a peer missing the required discovery or exchange capability is reported as incompatible
+- **AND** a trust, transport, or deadline failure keeps its own classification

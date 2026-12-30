@@ -2,7 +2,7 @@
 
 ## Why
 
-The [development replacement trial](../../../docs/experiments/server/develop-server-swap.md#results)
+The [development replacement trial](../../../../docs/experiments/server/develop-server-swap.md#results)
 lost three command attempts during an otherwise successful single-Server handoff.
 The same-build control also exposed a Member credential rejection. A candidate
 activated unused Event versions at startup and the previous reader refused to
@@ -35,7 +35,7 @@ manual recovery.
 
 CLI command entry, shared client, Server admission and member preparation,
 ledger reader registration, and SQLite/PostgreSQL append paths. Coordinate
-with [server-client](../archive/2026-12-29-add-server-client/specs/server-client/spec.md) and
-[share-formation-command-entry](../archive/2026-12-28-share-formation-command-entry/proposal.md).
+with [server-client](../2026-12-29-add-server-client/specs/server-client/spec.md) and
+[share-formation-command-entry](../2026-12-28-share-formation-command-entry/proposal.md).
 The change keeps the existing CLI commands, Ledger payloads, Worker fences,
-and public v0.0.3 [fresh Ledger policy](../../../docs/adr/0013-fresh-ledger-release-cutover.md).
+and public v0.0.3 [fresh Ledger policy](../../../../docs/adr/0013-fresh-ledger-release-cutover.md).

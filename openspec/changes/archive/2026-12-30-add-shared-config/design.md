@@ -46,7 +46,7 @@ request authentication. It takes only the resolved server URL and
 credential from `azami-config`, performs no configuration discovery or
 merge, and exposes no credential to Herdr. Implementation
 will update the dependency rules and
-[ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md) together.
+[ADR 0002](../../../../docs/adr/0002-layout-and-boundaries.md) together.
 
 ### Register configuration keys before wiring consumers
 
@@ -59,9 +59,9 @@ introducing a second configuration schema.
 
 ### Resolve repository policy separately from personal settings
 
-[ADR 0007](../../../docs/adr/0007-phase-1-scope-and-central-server.md),
-[ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md),
-and [Nodes and checks](../../../docs/architecture/nodes-and-checks.md)
+[ADR 0007](../../../../docs/adr/0007-phase-1-scope-and-central-server.md),
+[ADR 0008](../../../../docs/adr/0008-separate-formation-from-integration.md),
+and [Nodes and checks](../../../../docs/architecture/nodes-and-checks.md)
 use `azami.toml` to refer to the repository policy file. The paths
 below define its lookup. The checks section in those documents is
 `[shipping.checks]`.
@@ -132,7 +132,7 @@ is available when required.
 
 The resolver accepts and explains `shipping.automatic` and review and
 check settings. This describes the existing configuration interface.
-[ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
+[ADR 0014](../../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
 leaves check execution and shipping decisions to repository tools.
 
 ### Keep presentation, communication, and artifact languages independent
@@ -263,7 +263,7 @@ order.
 
 ### Separate credentials from settings
 
-Following [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md#authentication-and-remote-access),
+Following [ADR 0003](../../../../docs/adr/0003-protocol-transport-and-auth.md#authentication-and-remote-access),
 keep credentials outside shared TOML and argv. Client and Worker
 credentials are saved after enrollment and selected by origin and scope.
 The code-only cutover rejects the retired environment input when an
@@ -338,7 +338,7 @@ origin and scope isolation.
 
 Before implementation measurements, register a baseline, input digest,
 metric, and regression threshold using the
-[experiment guide](../../../docs/experiments/README.md). Compare
+[experiment guide](../../../../docs/experiments/README.md). Compare
 existing CLI help and Worker startup entry points before and after with
 the same absent-file fixture and equivalent output. Also characterize
 the new explain path with a fixed small valid file and a malformed file.

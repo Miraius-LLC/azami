@@ -9,7 +9,7 @@ preserves the evidence and disposition of each original row.
 | Goal | Closed rows | Evidence |
 | --- | ---: | --- |
 | Command authority and reconciliation | 12 | [Server client](../../openspec/changes/archive/2026-12-29-add-server-client/tasks.md), [Team Messages](../../openspec/changes/archive/2026-12-29-add-team-messages/tasks.md), [seated commands](../../openspec/changes/archive/2026-12-29-seated-run-commands/tasks.md), [enrolled Node operations](../../openspec/changes/use-enrolled-nodes-for-daily-operations/tasks.md) |
-| Seats, delivery, and notices | 14 | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [cancellation fixture](../experiments/worker/cancellation-notice-pty.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [notice controls](../../openspec/changes/archive/2026-12-29-notify-member-turn-ended/tasks.md), [shared configuration](../../openspec/changes/add-shared-config/tasks.md) |
+| Seats, delivery, and notices | 14 | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [cancellation fixture](../experiments/worker/cancellation-notice-pty.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [notice controls](../../openspec/changes/archive/2026-12-29-notify-member-turn-ended/tasks.md), [shared configuration](../../openspec/changes/archive/2026-12-30-add-shared-config/tasks.md) |
 | Installation, deployment, and recovery | 13 | [Installation convergence](../../openspec/changes/converge-local-installations/tasks.md), [deployment checks](../../openspec/changes/define-central-server-deployment/tasks.md), [readiness probe](../../openspec/changes/archive/2026-12-29-explain-ledger-reader-shutdown/tasks.md), [Linux installation and replacement](../experiments/server/operational-replacement-acceptance.md#installed-linux-and-server-rehearsal), [restore and Receipt controls](../experiments/server/operational-replacement-acceptance.md#linux-follow-up) |
 
 The Windows full checks passed on `e6013402c` (1,249 tests) and
@@ -40,10 +40,25 @@ Track exact-build acceptance in one checklist per outcome.
 
 | Outcome | Checklist |
 | --- | --- |
-| Installed delivery and seats | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [cancellation](../../openspec/changes/deliver-task-cancellation/tasks.md), [shared configuration](../../openspec/changes/add-shared-config/tasks.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md) |
-| Installed login, authority, repair, and removal | [Unix services](../../openspec/changes/autostart-services/tasks.md), [installation convergence](../../openspec/changes/converge-local-installations/tasks.md), [TLS enrollment](../../openspec/changes/use-code-enrollment-only/tasks.md), [Windows Worker](../../openspec/changes/support-native-windows-worker/tasks.md), [Windows coordinator](../../openspec/changes/use-enrolled-nodes-for-daily-operations/tasks.md) |
-| Replacement, restore, and publication | [Stage 1 matrix](../../openspec/changes/recover-commands-during-server-replacement/design.md#stage-1-acceptance), [Server deployment](../../openspec/changes/define-central-server-deployment/tasks.md), [release criteria](../roadmap/v0-0-3.md#completion-criteria), [publication](../release.md#prepare-and-publish-later-releases) |
+| Installed delivery and seats | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [cancellation](../../openspec/changes/deliver-task-cancellation/tasks.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md) |
+| Installed login, authority, repair, and removal | [Unix services](../../openspec/changes/autostart-services/tasks.md), [installation convergence](../../openspec/changes/converge-local-installations/tasks.md), [Windows Worker](../../openspec/changes/support-native-windows-worker/tasks.md), [Windows coordinator](../../openspec/changes/use-enrolled-nodes-for-daily-operations/tasks.md) |
+| Replacement, restore, and publication | [Stage 1 matrix](#same-build-server-replacement), [Server deployment](../../openspec/changes/define-central-server-deployment/tasks.md), [release criteria](../roadmap/v0-0-3.md#completion-criteria), [publication](../release.md#publication-checks) |
 
-Same-build replacement still requires five HTTP and five HTTPS Server swaps,
-plus the separate negative cases, on the release candidate. The old-to-new
-cohort is in [next-release verification](../roadmap/v0-0-3.md#next-release-verification).
+### Same-build Server replacement
+
+This qualification remains open. On the release candidate, use disposable
+PostgreSQL 19 with SCRAM. Complete at least five same-build Server swaps
+over local HTTP and five over remote verified HTTPS with active Workers and
+Teams. Exercise create, write, read, wait, list and show, including multi-seat
+and Operator calls, and hook intake. Require zero failed commands, missing
+or duplicate effects, or manual recovery in the routine cohorts.
+
+Cover lost read replies and continued pages, lost write replies after
+COMMIT, pending Results, and interruption between preparation and execution.
+Check that original command and Receipt identities survive. Record stages
+and keep failed runs. Run long outages, genuine authority refusal, and
+unknown write outcomes as separate negative cases. Use the approved
+fallback policy and run strict OpenSpec and workspace checks on the same
+candidate. The [trial design](../../openspec/changes/archive/2026-12-30-recover-commands-during-server-replacement/design.md#stage-1-acceptance)
+links to the earlier experiments. The old-to-new cohort remains in
+[next-release verification](../roadmap/v0-0-3.md#next-release-verification).

@@ -1,7 +1,7 @@
 ## Context
 
 The release starts with a fresh Ledger under
-[ADR 0013](../../../docs/adr/0013-fresh-ledger-release-cutover.md). In the
+[ADR 0013](../../../../docs/adr/0013-fresh-ledger-release-cutover.md). In the
 current implementation the configured Client bearer can authorize ordinary
 requests and enrollment decisions. A code-enrolled Client can authorize
 ordinary requests, while the Server still expects the configured bearer for

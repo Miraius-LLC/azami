@@ -1,13 +1,10 @@
-## ADDED Requirements
+# Future Claude attachment fencing requirements
 
-### Requirement: Explain stock Claude seat recovery in v0.0.3
+These requirements apply only to a future qualified route. The
+[next-release checklist](../../../../docs/roadmap/v0-0-3.md#next-release-verification)
+tracks qualification before enablement.
 
-The user guide SHALL explain how to inspect the current seat, review outstanding Tasks and recover a changed stock Claude Code seat under the existing authority rules.
-
-#### Scenario: A conversation changes in the same pane
-
-- **WHEN** a user switches conversations with clear or resume
-- **THEN** the guide directs them to check the intended seat and points to the authorized Member and coordinator recovery commands
+## member-identity
 
 ### Requirement: Keep Claude Member authorization current through execution
 
@@ -65,3 +62,41 @@ For a seat with attachment fencing enabled, Task read and list, each held read p
 - **GIVEN** attachment fencing is enabled and a current-seat credential was issued to an attachment that has since retired
 - **WHEN** a caller uses the credential for a protected operation through a standalone or legacy path
 - **THEN** Azami refuses the operation before releasing payload or committing a write
+
+## message-delivery
+
+### Requirement: Admit Claude Delivery input for the current attachment only
+
+The Server SHALL authorize new native input for a macOS stock Claude Code seat with attachment fencing enabled only while positive evidence verifies the exact expected conversation attachment. The attachment transition and final input admission SHALL be ordered by the same Server authorization boundary.
+
+#### Scenario: Prepare input for a retired or unverifiable attachment
+
+- **GIVEN** attachment fencing is enabled and a Delivery is offered or bound for an attachment to conversation A
+- **WHEN** that attachment is retired or cannot be verified before the Server reaches the final input decision
+- **THEN** no input admission or private Message body is issued under the old evidence
+- **AND** an offer or preparation does not authorize a new attempt after a return to the same UUID
+- **AND** the Worker reports the existing deferral with a reason that leads to rechecking or recovering the seat
+
+#### Scenario: Complete an admission before retirement
+
+- **GIVEN** attachment fencing is enabled
+- **WHEN** a valid admission commits before attachment retirement
+- **THEN** existing rules account for that original attempt and its correlated Receipt or uncertain outcome
+- **AND** a later attachment grants no authority to reuse that admission for a new input attempt
+
+### Requirement: Bind Claude provider acceptance to the admitted attachment
+
+For a seat with attachment fencing enabled, a committed admission SHALL authorize only the original attempt. The provider SHALL bind actual acceptance to the admitted attachment generation. The fence SHALL be enabled for automatic input only after that binding is verified through acceptance.
+
+#### Scenario: Return to the same UUID after admission and before sending
+
+- **GIVEN** attachment fencing is enabled and the Server has committed an admission for the first attachment to A and the attempt is paused before sending
+- **WHEN** Claude switches A to B to A with the original pane, PID, socket and UUID and the attempt resumes
+- **THEN** the new attachment receives no input and produces no Receipt for that attempt
+
+#### Scenario: Lose the provider acceptance outcome
+
+- **GIVEN** attachment fencing is enabled and input may have reached the provider under a valid admission
+- **WHEN** acceptance cannot be determined
+- **THEN** Azami SHALL keep the original attempt for existing reconciliation and SHALL NOT resend it
+- **AND** any matching Receipt reconciles the original attempt only

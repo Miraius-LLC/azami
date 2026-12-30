@@ -9,7 +9,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
   precedence. Check the independence of presentation, communication,
   and artifact language in both CLI and Herdr tests. Verify that
   repository policy rejects a presentation-language key.
-  See [shared configuration policy](../../add-shared-config/tasks.md#4-repository-policy).
+  See [shared configuration policy](../2026-12-30-add-shared-config/tasks.md#4-repository-policy).
 - [ ] 1.2 Wire picker labels, prompts and feedback through the CLI
   catalog. Test both languages and preserve selected Formation
   identity and user-authored inputs. Compare terminal message identity

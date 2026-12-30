@@ -2,7 +2,7 @@
 
 ## 1. Enroll and restart the foreground Worker
 
-- [ ] In a fresh standard-user Windows 11 x64 logon, approve `azami node add SERVER` once, verify interrupted credential writes against the Credential Manager inventory, and sign out and back in. Repeat setup and verify one owned login task, one console-free Worker on the same Node, saved enrollment and trust, and distinct registration, process, and connection status. Verify bounded cooperative restart and `azami node delete` preserve foreign tasks and configuration. Reuse [native TLS enrollment checks](../use-code-enrollment-only/tasks.md#consolidated-acceptance).
+- [ ] In a fresh standard-user Windows 11 x64 logon, approve `azami node add SERVER` once, verify interrupted credential writes against the Credential Manager inventory, and sign out and back in. Repeat setup and verify one owned login task, one console-free Worker on the same Node, saved enrollment and trust, and distinct registration, process, and connection status. Verify bounded cooperative restart and `azami node delete` preserve foreign tasks and configuration. On the installed standard-user candidate, use `azami node add SERVER` against a trusted private CA, an unknown CA, and a wrong-name endpoint. Also verify the Windows public-root path. Confirm refusal creates no registration, origins stay isolated, and recovery works through protected local Server administration.
 
 ## 2. Complete a Task from an owned Codex conversation
 
@@ -14,10 +14,7 @@ The [Windows workflow record](../../../docs/reviews/windows-manual-workflow-acce
 ## 3. Publish the manual workflow through WinGet
 
 - [ ] Retain the exact unsigned v0.0.3 candidate ZIP and record its workflow run, attempt, commit, digest and build provenance. Use the local WinGet manifest to install and upgrade it on the same standard account as the manual workflow. Verify the workflow after reboot, then uninstall. Qualify the matching macOS Homebrew and Linux mise artifacts, including Linuxbrew tap behavior.
-- [ ] Bind the approved run, attempt and digest to the annotated tag. Verify tag publication refuses mismatched run, commit, version, ZIP or attestation, then compare the retained and published ZIP and verify provenance on all three platforms.
 
-## After v0.0.3: Published channel verification
-
-- [ ] Submit the WinGet manifest for the verified stable ZIP and verify the published channel, official Homebrew tap, and public mise archives. Homebrew and mise remain available during a WinGet catalog delay.
+The [publication checklist](../../../docs/release.md#publication-checks) owns the open tag, artifact, and public channel checks.
 
 [Windows Codex outside Herdr](../../../docs/roadmap/v0-0-3.md#next-release-verification) remains a later verification item.

@@ -55,7 +55,7 @@ no independent commit or third writer acquisition.
 
 ### Conversation attachment authorization
 
-[Claude conversation attachment fencing](../../openspec/changes/fence-claude-conversation-attachments/proposal.md)
+[Claude conversation attachment fencing](../../openspec/changes/archive/2026-12-30-fence-claude-conversation-attachments/proposal.md)
 describes future application of this rule to stock Claude Code. v0.0.3
 retains the existing stock route with a documented limitation.
 

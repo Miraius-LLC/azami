@@ -43,9 +43,9 @@ Reject credentials embedded in the URL and redirects. Construct
 authorization metadata at the request boundary from the redacting token.
 The caller passes the resolved `server_url`, `client.unary_deadline_ms`,
 and scoped redacting credential to the client. The
-[shared key registry](../../add-shared-config/keys.md) defines the keys,
+[shared key registry](../2026-12-30-add-shared-config/keys.md) defines the keys,
 defaults, sources, and credential inputs. The
-[shared configuration contract](../../add-shared-config/specs/shared-config/spec.md)
+[shared configuration contract](../2026-12-30-add-shared-config/specs/shared-config/spec.md)
 owns resolution and protected storage for Client and Worker credentials
 by server origin and scope. A Member token arrives separately through the
 calling surface from the Worker connection. The client consumes the

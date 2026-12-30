@@ -16,7 +16,7 @@ and Reader leases govern the third boundary.
   classifications.
 - Keep wire identifiers and tombstones, stored event decoders and
   versions, and the baseline migrations. Follow
-  [the separate code-enrollment change](../../use-code-enrollment-only/tasks.md)
+  [the separate code-enrollment change](../2026-12-30-use-code-enrollment-only/tasks.md)
   for credential and rebind work.
 
 ## Decisions

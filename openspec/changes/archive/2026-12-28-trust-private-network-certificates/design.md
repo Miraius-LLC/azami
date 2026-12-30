@@ -1,6 +1,6 @@
 > This design records the approval-code implementation before the
 > v0.0.3 cutover. The active authority, discovery, and retirement decisions
-> are specified in [code-only enrollment](../../use-code-enrollment-only/design.md)
+> are specified in [code-only enrollment](../2026-12-30-use-code-enrollment-only/design.md)
 > and the requirements in this change.
 
 # Design
@@ -393,7 +393,7 @@ candidates for reconciliation.
 
 ### Use code registration on matching builds
 
-Use the [code enrollment contract](../../use-code-enrollment-only/proposal.md)
+Use the [code enrollment contract](../2026-12-30-use-code-enrollment-only/proposal.md)
 and the [fresh-Ledger cutover](../../../../docs/adr/0013-fresh-ledger-release-cutover.md).
 Verify approval, authorization, and Worker reconnect on matching builds.
 Distinguish unavailable capability, failed approval, and endpoint verification
