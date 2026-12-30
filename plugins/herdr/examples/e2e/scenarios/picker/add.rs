@@ -403,7 +403,14 @@ async fn review_second_seat(
 ) -> Result<()> {
     const LABEL: &str = "picker-c";
     let ready = copy("herdr-picker-unselected")?;
-    focus_candidate(host, pane, LABEL).await?;
+    let frame = matched_screen(
+        host,
+        pane,
+        "--regex",
+        &format!(r"#\d+[^\n]*{LABEL}[^\n]*{ready}"),
+    )
+    .await?;
+    move_focus(host, pane, &frame, LABEL).await?;
     visible(
         host,
         pane,
@@ -511,13 +518,13 @@ async fn picker_selection_uses_the_complete_frame() {
 }
 
 async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()> {
-    focus_candidate(host, pane, label).await?;
+    let frame = completed_screen(host, pane, "--match", label).await?;
+    move_focus(host, pane, &frame, label).await?;
     visible(host, pane, "--regex", &format!("❯[^\\n]*{label}")).await
 }
 
-async fn focus_candidate(host: &Session, pane: &str, label: &str) -> Result<()> {
-    let frame = completed_screen(host, pane, "--match", label).await?;
-    let (current, target) = selection_positions(&frame, label)?;
+async fn move_focus(host: &Session, pane: &str, frame: &str, label: &str) -> Result<()> {
+    let (current, target) = selection_positions(frame, label)?;
     if current != target {
         let direction = if current < target { "down" } else { "up" };
         let mut keys = vec!["pane", "send-keys", pane];
