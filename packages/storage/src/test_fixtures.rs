@@ -1269,6 +1269,8 @@ pub async fn seed_unkeyed_event(
     tx.finish(outcome.map(|_| ())).await
 }
 
+pub use crate::ledger::seed_unkeyed_operator_history;
+
 /// Read state, body, and start evidence for Reports in a disposable Ledger.
 ///
 /// # Errors

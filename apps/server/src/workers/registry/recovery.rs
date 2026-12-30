@@ -21,7 +21,8 @@ pub(super) struct RecoveryCheck {
 #[derive(Default)]
 pub(super) struct DeferredRecovery {
     cursor: i64,
-    capacity_scan_after: Option<i64>,
+    queued_scan_after: Option<i64>,
+    observation_scan_positions: BTreeSet<i64>,
     checks: u64,
     due: HashMap<DeliveryId, (Instant, u32, Option<BindingRevision>)>,
     next_first_check: Option<Instant>,
@@ -34,13 +35,28 @@ impl DeferredRecovery {
 }
 
 impl DeferredRecovery {
-    fn advance_cursor(&mut self, capacity_scan: bool, next: i64) {
-        if capacity_scan {
-            self.capacity_scan_after = (next != 0).then_some(next);
-        } else {
-            self.cursor = next;
+    fn advance_cursor(&mut self, scan: DeferredScan, cursor: i64, through: i64) {
+        match scan {
+            DeferredScan::Regular => self.cursor = cursor,
+            DeferredScan::Capacity => self.queued_scan_after = (cursor != 0).then_some(cursor),
+            DeferredScan::Observation(_) => {
+                while self
+                    .observation_scan_positions
+                    .first()
+                    .is_some_and(|after| through == 0 || *after < through)
+                {
+                    self.observation_scan_positions.pop_first();
+                }
+            }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum DeferredScan {
+    Regular,
+    Capacity,
+    Observation(i64),
 }
 
 impl WorkerConnections {
@@ -221,6 +237,18 @@ impl WorkerConnections {
                 handoff_action(&capabilities, offer.owned_binding_revision.is_some()).into();
             offer
         });
+        if check.capacity_destination.is_some()
+            && let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && connection
+                .capacity_reoffer
+                .as_ref()
+                .is_some_and(|(delivery, _)| delivery == &check.candidate.delivery)
+        {
+            // A check can return the wake it used only while it still owns that
+            // capacity state. Any newer queue report already replaced the state.
+            connection
+                .finish_capacity_check(outcome == DeliveryRecoveryOutcome::ObservationUnavailable);
+        }
         if outcome == DeliveryRecoveryOutcome::AtCapacity {
             // A refused check still waits for Worker capacity at its original
             // position, even though the scan already passed its registration.
@@ -336,7 +364,7 @@ impl DeliveryRecovery {
             });
             return Ok(Some(offer));
         }
-        let (subscription_has_room, worker_idle, worker_released, queued_task_scan_after) = {
+        let (subscription_has_room, worker_capacity, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
             let room = connection
@@ -344,36 +372,72 @@ impl DeliveryRecovery {
                 .as_ref()
                 .is_some_and(|sender| sender.capacity() > 0);
             let after = if room {
+                // Finish this batch before admitting newer observation wakes.
+                if self.deferred.observation_scan_positions.is_empty() {
+                    self.deferred.observation_scan_positions =
+                        std::mem::take(&mut connection.observation_scan_positions);
+                }
                 connection.queued_task_scan_after.take()
             } else {
                 None
             };
-            (
-                room,
-                connection.worker_capacity == WorkerCapacity::Idle,
-                connection.worker_capacity == WorkerCapacity::Released,
-                after,
-            )
+            (room, connection.worker_capacity, after)
         };
         if let Some(after) = queued_task_scan_after {
-            // Begin near the committed overflow rather than replaying historical pages.
-            self.deferred.capacity_scan_after = Some(
+            // Begin near the committed wait rather than replaying historical pages.
+            self.deferred.queued_scan_after = Some(
                 self.deferred
-                    .capacity_scan_after
+                    .queued_scan_after
                     .map_or(after, |pending| pending.min(after)),
             );
         }
-        let scanning_capacity = self.deferred.capacity_scan_after.is_some();
-        let first_check_due = self
-            .deferred
-            .next_first_check
-            .take_if(|deadline| *deadline <= now)
-            .is_some();
-        let start = self
-            .deferred
-            .capacity_scan_after
-            .unwrap_or(self.deferred.cursor);
+        if subscription_has_room {
+            while let Some(&after) = self.deferred.observation_scan_positions.first() {
+                if let Some(offer) = self
+                    .scan_deferred_page(
+                        now,
+                        true,
+                        worker_capacity,
+                        DeferredScan::Observation(after),
+                    )
+                    .await?
+                {
+                    return Ok(Some(offer));
+                }
+            }
+        }
+        let scan = if self.deferred.queued_scan_after.is_some() {
+            DeferredScan::Capacity
+        } else {
+            DeferredScan::Regular
+        };
+        self.scan_deferred_page(now, subscription_has_room, worker_capacity, scan)
+            .await
+    }
+
+    async fn scan_deferred_page(
+        &mut self,
+        now: Instant,
+        subscription_has_room: bool,
+        worker_capacity: WorkerCapacity,
+        scan: DeferredScan,
+    ) -> Result<Option<Delivery>, ConnectError> {
+        let first_check_due = !matches!(scan, DeferredScan::Observation(_))
+            && self
+                .deferred
+                .next_first_check
+                .take_if(|deadline| *deadline <= now)
+                .is_some();
+        let start = match scan {
+            DeferredScan::Regular => self.deferred.cursor,
+            DeferredScan::Capacity => self.deferred.queued_scan_after.unwrap_or(0),
+            DeferredScan::Observation(after) => after,
+        };
         let probe = self.connections.task_order_probe();
+        #[cfg(test)]
+        self.connections
+            .deferred_page_reads
+            .fetch_add(1, Ordering::Relaxed);
         let (mut cursor, mut candidates) = self
             .storage
             .deferred_delivery_candidates(
@@ -385,7 +449,17 @@ impl DeliveryRecovery {
             )
             .await
             .map_err(recovery_error)?;
-        if first_check_due && cursor == 0 && start != 0 && !scanning_capacity {
+        if (first_check_due || self.deferred.next_first_check.is_some())
+            && cursor == 0
+            && start != 0
+            && matches!(scan, DeferredScan::Regular)
+        {
+            // A pending first check may now have a usable observation. Finish
+            // wrapping the scan on this wake when there are no later pages.
+            #[cfg(test)]
+            self.connections
+                .deferred_page_reads
+                .fetch_add(1, Ordering::Relaxed);
             (cursor, candidates) = self
                 .storage
                 .deferred_delivery_candidates(
@@ -415,8 +489,11 @@ impl DeliveryRecovery {
                     && candidate.deferral == Some(DeliveryDeferralReason::WorkerAtCapacity));
             // A new connection cannot receive a capacity release from its
             // predecessor. Check a persisted capacity wait once on this stream.
-            let check_worker_capacity = (worker_full && worker_released)
-                || (still_at_capacity && unchecked_on_connection && worker_idle);
+            let check_worker_capacity = (worker_full
+                && worker_capacity == WorkerCapacity::Released)
+                || (still_at_capacity
+                    && unchecked_on_connection
+                    && worker_capacity == WorkerCapacity::Idle);
             if worker_full && !check_worker_capacity && !candidate.waiting_for_earlier_work {
                 // Do not skip an earlier Worker wait while scanning newer Server overflow.
                 next_cursor = next_cursor.min(candidate.registration_sequence - 1);
@@ -488,28 +565,40 @@ impl DeliveryRecovery {
                     ),
                 );
             }
-            let early = !capacity_triggered && now < due.0;
+            let initial_observation_wait = first_check
+                && !candidate.has_fenced_offer
+                && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
+            let before_retry = !capacity_triggered && now < due.0;
+            let early = before_retry && !initial_observation_wait;
             let binding = &candidate.destination;
             let window = binding.window_id.as_deref().filter(|_| {
-                early
-                    && due.2.is_some()
-                    && candidate.last_outcome
-                        == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
+                initial_observation_wait
+                    || (early
+                        && due.2.is_some()
+                        && candidate.last_outcome
+                            == Some(DeliveryRecoveryOutcome::ObservationUnavailable))
             });
-            if waits_for_order || (early && window.is_none()) {
-                if first_check && early {
+            let revision = if waits_for_order || (early && window.is_none()) {
+                None
+            } else {
+                self.connections
+                    .input_binding(binding, &self.generation, true, window)
+                    .ok()
+                    .filter(|revision| !early || Some(revision) != due.2.as_ref())
+            };
+            let Some(revision) = revision else {
+                if initial_observation_wait && !waits_for_order {
+                    self.connections.remember_observation_task_wait(
+                        binding,
+                        candidate.registration_sequence,
+                        Some(&self.generation),
+                    );
+                }
+                if first_check && before_retry {
                     let wake = self.deferred.next_first_check;
                     self.deferred.next_first_check =
                         Some(wake.map_or(due.0, |wake| wake.min(due.0)));
                 }
-                continue;
-            }
-            let Some(revision) = self
-                .connections
-                .input_binding(binding, &self.generation, true, window)
-                .ok()
-                .filter(|revision| !early || Some(revision) != due.2.as_ref())
-            else {
                 continue;
             };
             #[cfg(test)]
@@ -535,13 +624,8 @@ impl DeliveryRecovery {
                 due.0 = now + RECOVERY_RETRY_MAX;
                 continue;
             }
-            if check_worker_capacity {
-                current(&mut self.connections.nodes(), &self.node, &self.generation)?
-                    .worker_capacity = WorkerCapacity::Waiting;
-            }
-            if capacity_triggered {
-                next_cursor = next_cursor.min(candidate.registration_sequence);
-            }
+            // The response settles one registration. Resume with the remaining page.
+            next_cursor = next_cursor.min(candidate.registration_sequence);
             self.deferred.checks += 1;
             let id = format!("{}:{}", self.generation, self.deferred.checks);
             let mut offer = recovery_offer(&candidate);
@@ -567,9 +651,24 @@ impl DeliveryRecovery {
             due.2 = (!early).then(|| revision.clone());
             let capacity_destination = is_capacity_wait.then(|| candidate.destination.clone());
             if let Some(destination) = &capacity_destination {
-                current(&mut self.connections.nodes(), &self.node, &self.generation)?
-                    .capacity_reoffer = Some((candidate.delivery.clone(), destination.clone()));
+                let mut nodes = self.connections.nodes();
+                let connection = current(&mut nodes, &self.node, &self.generation)?;
+                if check_worker_capacity {
+                    match connection.worker_capacity {
+                        WorkerCapacity::Idle => {
+                            connection.worker_capacity = WorkerCapacity::CheckingIdle
+                        }
+                        WorkerCapacity::Released => {
+                            connection.worker_capacity = WorkerCapacity::CheckingReleased;
+                        }
+                        _ => {}
+                    }
+                }
+                connection.capacity_reoffer =
+                    Some((candidate.delivery.clone(), destination.clone()));
             }
+            self.deferred
+                .advance_cursor(scan, next_cursor, candidate.registration_sequence);
             self.connections.recovery_checks.lock().unwrap().insert(
                 self.node.clone(),
                 RecoveryCheck {
@@ -584,11 +683,10 @@ impl DeliveryRecovery {
                     publication: None,
                 },
             );
-            self.deferred.advance_cursor(scanning_capacity, next_cursor);
             return Ok(Some(offer));
         }
-        self.deferred.advance_cursor(scanning_capacity, next_cursor);
-        if scanning_capacity
+        self.deferred.advance_cursor(scan, next_cursor, cursor);
+        if matches!(scan, DeferredScan::Capacity)
             && next_cursor == 0
             && let Ok(connection) =
                 current(&mut self.connections.nodes(), &self.node, &self.generation)

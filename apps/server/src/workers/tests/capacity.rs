@@ -104,8 +104,40 @@ async fn batched_task_creation_with_worker_reconnect() {
     capacity_burst(28, true, false, false, BurstFault::BatchedReconnect, None).await;
 }
 
+#[tokio::test]
+async fn snapshot_recovers_four_tasks_without_advancing_retry_clock() {
+    capacity_burst(4, false, false, false, BurstFault::ObservationGap, None).await;
+}
+
+#[tokio::test]
+async fn matching_snapshot_wakes_task_deferred_during_observation_downgrade() {
+    capacity_burst(
+        1,
+        false,
+        false,
+        false,
+        BurstFault::ObservationDowngrade,
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_matching_snapshot_recovers_initial_observation_waits_without_a_window_id() {
+    for (count, fault) in [
+        (4, BurstFault::ObservationGap),
+        (1, BurstFault::ObservationDowngrade),
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        capacity_burst(count, false, false, false, fault, Some(database.url())).await;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BurstFault {
+    ObservationGap,
+    ObservationDowngrade,
     None,
     CapacityRefusal,
     ReconnectAfterRefusal,
@@ -152,6 +184,10 @@ async fn capacity_burst(
     let run = RunId("run:burst".into());
     let mut generation = "burst-generation";
     let mixed = worker_overflow && same_window;
+    let observation_gap = matches!(
+        fault,
+        BurstFault::ObservationGap | BurstFault::ObservationDowngrade
+    );
     let earlier_run = RunId("run:earlier-burst".into());
     let roles: Vec<_> = std::iter::once("lead".into())
         .chain((1..=count).map(|i| format!("member-{i}")))
@@ -175,6 +211,7 @@ async fn capacity_burst(
         });
         panes.push(ObservedPane {
             pane_id: binding.pane_id.clone(),
+            window_id: observation_gap.then(|| format!("window-{role}")),
             session: ObservedSession {
                 session_id: binding.session_id.clone(),
                 ..Default::default()
@@ -253,7 +290,7 @@ async fn capacity_burst(
             .unwrap();
     };
     connect(generation);
-    let mut subscription = if same_window {
+    let mut subscription = if same_window || observation_gap {
         transport
             .subscribe_node_deliveries(
                 node,
@@ -293,6 +330,169 @@ async fn capacity_burst(
         .unwrap()
         .body
     };
+    if observation_gap {
+        use azami_protocol::azami::v1::{ObservationContinuityLost, ObservationSnapshot};
+        use connectrpc::request::HasMessageView;
+        use report_observations_request::Report;
+
+        let report = async |sequence, report| {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                "Bearer burst-credential".parse().unwrap(),
+            );
+            let mut extensions = axum::http::Extensions::new();
+            extensions.insert(RequestOrigin(origin.into()));
+            let ctx = RequestContext::new(headers).with_extensions(extensions);
+            let body = connectrpc::codec::encode_proto(&ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence,
+                report: Some(report),
+                ..Default::default()
+            })
+            .unwrap();
+            let view = ReportObservationsRequest::decode_view(&body).unwrap();
+            transport
+                .report_observations(ctx, ServiceRequest::from_parts(&view, &body))
+                .await
+                .unwrap();
+            assert_eq!(
+                connections.with_active_projection(node, |_, projection| projection.is_current()),
+                Some(sequence == 3 || fault == BurstFault::ObservationDowngrade),
+            );
+        };
+        let lost = if fault == BurstFault::ObservationDowngrade {
+            let mut pane = panes[1].clone();
+            pane.session.as_option_mut().unwrap().continuity_only = true;
+            Report::PaneUpdated(Box::new(pane))
+        } else {
+            Report::ContinuityLost(Box::new(ObservationContinuityLost {
+                reason: ObservationContinuityReason::Gap.into(),
+                ..Default::default()
+            }))
+        };
+        report(2, lost).await;
+        let clock = tokio::time::Instant::now();
+        *connections.recovery_clock.lock().unwrap() = Some(clock);
+        let commands: Vec<_> = (1..=count).map(|i| format!("gap-task-{i}")).collect();
+        let responses = futures_util::future::join_all(
+            roles
+                .iter()
+                .skip(1)
+                .zip(&commands)
+                .map(|(role, command)| create(&run, role, command.clone())),
+        )
+        .await;
+        let rows = storage.read_run_events(&run).await.unwrap();
+        for (command, response) in commands.iter().zip(responses) {
+            assert_eq!(
+                response.delivery_status.as_known(),
+                Some(TaskCreateDeliveryStatus::Deferred)
+            );
+            let original = format!("delivery:{command}");
+            assert!(rows.iter().any(|row| matches!(
+                &row.entry.event.transition,
+                azami_formation::RunTransition::DeferDelivery {
+                    delivery,
+                    generation: None,
+                    reason: azami_formation::DeliveryDeferralReason::ObservationUnavailable,
+                    ..
+                } if delivery.0 == original
+            )));
+            assert!(rows.iter().any(|row| matches!(
+                &row.entry.event.transition,
+                azami_formation::RunTransition::RegisterDelivery {
+                    delivery, destination, ..
+                } if delivery.0 == original && destination.window_id.is_none()
+            )));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), subscription.next())
+                .await
+                .is_err(),
+            "an invalid observation must not allow an offer"
+        );
+        report(
+            3,
+            Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: panes.clone(),
+                ..Default::default()
+            })),
+        )
+        .await;
+        let mut remaining: std::collections::BTreeSet<_> = commands
+            .iter()
+            .map(|command| format!("task:{command}"))
+            .collect();
+        for index in 0..count {
+            let offer = tokio::time::timeout(Duration::from_millis(600), subscription.next())
+                .await
+                .expect("a matching observation must wake the waiting Task")
+                .unwrap()
+                .unwrap();
+            assert!(
+                remaining.remove(&offer.assignment_id),
+                "duplicate or unexpected check"
+            );
+            assert_eq!(offer.action.as_known(), Some(DeliveryAction::CheckRecovery));
+            connections
+                .complete_recovery_check(
+                    &storage,
+                    node,
+                    (generation, &offer.recovery_check_id, &offer.delivery_id),
+                    DeliveryRecoveryOutcome::Ready,
+                    (origin, &credential),
+                )
+                .await
+                .unwrap();
+            let handoff = tokio::time::timeout(Duration::from_secs(3), subscription.next())
+                .await
+                .expect("the confirmed recovery must publish the successor")
+                .unwrap()
+                .unwrap();
+            assert_eq!(handoff.assignment_id, offer.assignment_id);
+            assert_eq!(
+                handoff.action.as_known(),
+                Some(DeliveryAction::FencedHandOff)
+            );
+            assert_ne!(handoff.delivery_id, offer.delivery_id);
+            transport
+                .lifecycle
+                .record_delivery_receipt(
+                    node,
+                    &DeliveryCommand {
+                        delivery: &DeliveryId(handoff.delivery_id),
+                        command_id: &format!("gap-task-received-{index}"),
+                        occurred_at: 3,
+                    },
+                    None,
+                    DeliveryReceiptEvidence::PaneHandoff,
+                )
+                .await
+                .unwrap();
+        }
+        assert!(remaining.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), subscription.next())
+                .await
+                .is_err()
+        );
+        let rows = storage.read_run_events(&run).await.unwrap();
+        for command in commands {
+            let original = format!("delivery:{command}");
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| matches!(
+                        &row.entry.event.transition,
+                        azami_formation::RunTransition::RegisterDeliverySuccessor { predecessor, .. }
+                            if predecessor.0 == original
+                    ))
+                    .count(),
+                1
+            );
+        }
+        return;
+    }
     if no_scheduled_retry && !worker_overflow && !same_window {
         // The capacity wake must reach work beyond the first recovery scan page.
         for index in 0..33 {

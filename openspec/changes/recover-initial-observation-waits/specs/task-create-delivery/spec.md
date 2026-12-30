@@ -1,0 +1,54 @@
+## MODIFIED Requirements
+
+### Requirement: Advance deferred Task recovery after observation returns
+
+After a Task's recovery check reports unavailable observation, the
+Server SHALL advance the next read-only check when newer evidence
+verifies the same window and conversation. The Task SHALL still use
+the existing recovery and input admission rules.
+
+#### Scenario: The original destination is verified again before the retry is due
+
+- **WHEN** the Worker verifies the original window and conversation with a new binding revision
+- **THEN** the Server can recheck readiness before the prior retry deadline
+- **AND** further observations do not advance another check for that Delivery before that deadline
+- **AND** at most one successor is authorized under the existing rules
+
+#### Scenario: The Worker observes a different destination
+
+- **WHEN** the new observation identifies a different window or conversation
+- **THEN** that observation does not advance the original Task's recovery check
+
+#### Scenario: Observations arrive while recovery scans earlier Tasks
+
+- **WHEN** windows are updated while the Server scans deferred Tasks
+- **THEN** observation updates do not restart the scan or keep later pages from being read
+
+#### Scenario: Observations return for Tasks deferred before their first offer
+
+- **WHEN** multiple Tasks were deferred before any offer because their observations were unavailable
+- **AND** the Worker verifies their current destinations on its existing subscription
+- **THEN** the Server can issue the first read-only checks without waiting for the scheduled retry
+- **AND** a committed deferral and a matching restored observation wake recovery from the earliest known waiting registration
+- **AND** the next eligible Task in the same scan page can be checked as the preceding offer settles
+- **AND** each Task still requires the existing recovery and input admission checks
+
+#### Scenario: An initial observation wait has no saved window ID
+
+- **WHEN** the seat has no saved window ID and the Worker again verifies its pane and conversation on the same subscription
+- **THEN** the Server can issue the first read-only check before the scheduled retry for that seat
+- **AND** the same existing input admission checks apply to the resulting offer
+
+#### Scenario: A capacity check ends with an unavailable observation
+
+- **WHEN** a read-only capacity check ends because its destination observation is unavailable
+- **AND** no newer capacity report has replaced the evidence that triggered the check
+- **THEN** the Server may reuse that evidence to check another waiting destination on the same subscription
+- **AND** any newer capacity report still controls whether another check can proceed
+
+#### Scenario: An earlier waiting position cannot make progress
+
+- **WHEN** observation wakes include an earlier invalidated or temporarily unavailable Task and later ready Tasks
+- **THEN** the Server checks those known positions without walking the intervening history
+- **AND** new observation wakes wait for the current batch of positions to settle
+- **AND** the ordinary history and capacity scan positions retain their progress

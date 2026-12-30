@@ -219,6 +219,240 @@ async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_
     .await;
 }
 
+#[derive(Clone, Copy)]
+enum CapacityWake {
+    Reconnect,
+    Released,
+    RefusedDuringCheck,
+}
+
+#[tokio::test]
+async fn observation_gap_does_not_consume_the_reconnected_workers_capacity() {
+    Fixture::sqlite(async |fixture| {
+        verify_capacity_after_observation_gap(fixture, CapacityWake::Reconnect).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn observation_gap_preserves_a_same_connection_release() {
+    Fixture::sqlite(async |fixture| {
+        verify_capacity_after_observation_gap(fixture, CapacityWake::Released).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_newer_capacity_refusal_supersedes_a_recovery_check() {
+    Fixture::sqlite(async |fixture| {
+        verify_capacity_after_observation_gap(fixture, CapacityWake::RefusedDuringCheck).await
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_observation_gap_preserves_capacity_notifications() {
+    for wake in [
+        CapacityWake::Reconnect,
+        CapacityWake::Released,
+        CapacityWake::RefusedDuringCheck,
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(async |fixture| {
+                verify_capacity_after_observation_gap(fixture, wake).await;
+            })
+            .await;
+    }
+}
+
+async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: CapacityWake) {
+    use azami_formation::DeliveryRecoveryOutcome as Outcome;
+
+    let original = "before-capacity-reconnect";
+    let replacement = "after-capacity-reconnect";
+    let recovery = [azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+    connect(fixture, original, &recovery).await;
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let digest = digest("directory-worker");
+    let credential = (fixture.origin.as_str(), &digest);
+    let observe = |sequence, panes: &[&str]| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: replacement.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: panes
+                                .iter()
+                                .map(|name| ObservedPane {
+                                    pane_id: (*name).into(),
+                                    window_id: Some(format!("window-{name}")),
+                                    session: ObservedSession {
+                                        session_id: (*name).into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    for name in ["a", "b"] {
+        fixture.seed(name, "owner").await;
+        let run = RunId(name.into());
+        let mut source = principal(&run);
+        if let RunPrincipal::Member { binding, .. } = &mut source {
+            binding.pane_id = name.into();
+            binding.session_id = name.into();
+        }
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: name,
+                    occurred_at: now_ms().unwrap(),
+                },
+                &source,
+                Task {
+                    id: TaskId(format!("task:{name}")),
+                    member: MemberId("leader".into()),
+                    summary: format!("Work in window {name}"),
+                    touching: vec![],
+                    acceptance: vec!["Receive one Task".into()],
+                },
+                |_, _| Err(DeliveryDeferralReason::WorkerAtCapacity),
+            )
+            .await
+            .unwrap();
+    }
+    // Start the replacement with two independent, persisted capacity refusals.
+    let (_, candidates) = transport
+        .storage
+        .deferred_delivery_candidates("node", original, None, 0, &mut Default::default())
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 2);
+    for candidate in &candidates {
+        transport
+            .storage
+            .recover_deferred_delivery(
+                candidate,
+                Outcome::AtCapacity,
+                original,
+                credential,
+                None,
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+    }
+    let (_, refused) = transport
+        .storage
+        .deferred_delivery_candidates("node", original, None, 0, &mut Default::default())
+        .await
+        .unwrap();
+    assert_eq!(refused.len(), 2);
+    assert!(
+        refused
+            .iter()
+            .all(|candidate| candidate.last_outcome == Some(Outcome::AtCapacity))
+    );
+
+    connections.request_disconnect("node", original);
+    connect(fixture, replacement, &recovery).await;
+    let mut stream = transport
+        .subscribe_node_deliveries("node", replacement, (credential.0, digest), NORMAL_WAIT)
+        .unwrap();
+    observe(2, &["a", "b"]);
+    let other = DeliveryId("delivery:b".into());
+    if !matches!(wake, CapacityWake::Reconnect) {
+        connections.delivery_capacity_progress("node", replacement, &other, true);
+        connections.delivery_capacity_progress("node", replacement, &other, false);
+    }
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+
+    let first = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(first.pane_id, "a");
+    observe(3, &["b"]);
+    let refused_during_check = matches!(wake, CapacityWake::RefusedDuringCheck);
+    if refused_during_check {
+        connections.delivery_capacity_progress("node", replacement, &other, true);
+    }
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (replacement, &first.recovery_check_id, &first.delivery_id),
+            Outcome::ObservationUnavailable,
+            credential,
+        )
+        .await
+        .expect("the observation gap must leave the same Worker connected");
+
+    if refused_during_check {
+        let idle = connections.recovery_scan_idle.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        tokio::select! {
+            offer = stream.next() => panic!("the old release overrode a newer refusal: {offer:?}"),
+            result = timeout(NORMAL_WAIT, &mut idle) => result.unwrap(),
+        }
+        connections.delivery_capacity_progress("node", replacement, &other, false);
+    }
+
+    let second = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .expect("an unavailable observation must leave capacity for window b")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        second.action.as_known(),
+        Some(DeliveryAction::CheckRecovery)
+    );
+    assert_eq!(second.pane_id, "b");
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (replacement, &second.recovery_check_id, &second.delivery_id),
+            Outcome::Ready,
+            credential,
+        )
+        .await
+        .unwrap();
+    let handoff = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        handoff.action.as_known(),
+        Some(DeliveryAction::FencedHandOff)
+    );
+    assert_eq!(handoff.pane_id, "b");
+    assert_ne!(handoff.delivery_id, second.delivery_id);
+    assert_eq!(*connections.recovery_clock.lock().unwrap(), Some(clock));
+}
+
 #[tokio::test]
 async fn a_delayed_cancellation_recovers_the_next_task_on_the_same_stream() {
     cancellation_offer_order(true, true, true).await;
@@ -1129,7 +1363,9 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                     touching: vec![],
                     acceptance: vec!["One result".into()],
                 },
-                |_, _| Err(DeliveryDeferralReason::ObservationUnavailable),
+                // Begin on the scheduled path. The first check supplies the
+                // observation refusal these tests are exercising.
+                |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
             )
             .await
             .unwrap();
@@ -1360,7 +1596,6 @@ async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
                         report: Some(report_observations_request::Report::Snapshot(Box::new(
                             ObservationSnapshot {
                                 panes: vec![
-                                    pane("a", "a-window".into()),
                                     pane("b", "b-window".into()),
                                     pane("unrelated", format!("unrelated-{sequence}")),
                                 ],
@@ -1451,4 +1686,420 @@ async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
         assert_eq!(handoff.message.body, "page-33");
     })
     .await;
+}
+
+#[tokio::test]
+async fn deferred_observations_do_not_wrap_the_completed_registration_history() {
+    Fixture::sqlite(async |fixture| {
+        recovery_cursor_fixture(
+            fixture,
+            recovery_history_size(),
+            split_recovery_pages(),
+            None,
+        )
+        .await
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_deferred_observations_do_not_wrap_the_completed_registration_history() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| {
+            recovery_cursor_fixture(
+                fixture,
+                recovery_history_size(),
+                split_recovery_pages(),
+                None,
+            )
+            .await
+        })
+        .await;
+}
+
+fn recovery_history_size() -> usize {
+    if std::env::var_os("AZAMI_FULL_RECOVERY_CURSOR_TRIAL").is_some() {
+        4_762
+    } else {
+        90
+    }
+}
+
+fn split_recovery_pages() -> bool {
+    std::env::var_os("AZAMI_SPLIT_RECOVERY_CURSOR_PAGES").is_some()
+}
+
+#[tokio::test]
+async fn a_cancelled_observation_wait_does_not_rewind_later_ready_tasks() {
+    Fixture::sqlite(async |fixture| {
+        recovery_cursor_fixture(fixture, 64, false, Some(ObservationInterruption::Cancelled)).await
+    })
+    .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObservationInterruption {
+    Cancelled,
+    Flapping,
+}
+
+#[tokio::test]
+async fn a_flapping_observation_wait_does_not_starve_later_ready_tasks() {
+    Fixture::sqlite(async |fixture| {
+        recovery_cursor_fixture(fixture, 64, false, Some(ObservationInterruption::Flapping)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_stale_observation_positions_do_not_delay_ready_tasks() {
+    for interruption in [
+        ObservationInterruption::Cancelled,
+        ObservationInterruption::Flapping,
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(async |fixture| {
+                recovery_cursor_fixture(fixture, 64, false, Some(interruption)).await;
+            })
+            .await;
+    }
+}
+
+async fn recovery_cursor_fixture(
+    fixture: &Fixture,
+    count: usize,
+    split_pages: bool,
+    interruption: Option<ObservationInterruption>,
+) {
+    use std::sync::atomic::Ordering;
+
+    let storage = &fixture.transport.storage;
+    let connections = &fixture.transport.connections;
+    let generation = "cursor-generation";
+    let earlier = if interruption.is_some() {
+        0
+    } else if split_pages {
+        count - 31
+    } else {
+        count
+    };
+    seed_completed_registrations(fixture, 0, earlier).await;
+
+    let names = ["page-a", "page-b", "page-c", "page-d"];
+    for name in names {
+        fixture.seed(name, "owner").await;
+    }
+    connect(
+        fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let _subscription = connections.subscribe("node", generation).unwrap();
+    let mut idle_scan = connections.step_deferred_recovery(
+        Arc::clone(storage),
+        Arc::clone(&fixture.transport.lifecycle),
+        generation,
+    );
+    connections.deferred_page_reads.store(0, Ordering::Relaxed);
+    for _ in 0..3 {
+        assert!(idle_scan().await.unwrap().is_none());
+    }
+    let idle_pages = connections.deferred_page_reads.load(Ordering::Relaxed);
+    assert_eq!(idle_pages, 3);
+    println!("idle_scans=3 pages={idle_pages}");
+
+    let observe = |sequence, names: &[&str]| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: names
+                                .iter()
+                                .map(|&name| ObservedPane {
+                                    pane_id: name.into(),
+                                    session: ObservedSession {
+                                        session_id: name.into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    observe(2, &[]);
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+
+    for (position, name) in names.into_iter().enumerate() {
+        if split_pages && position == 2 {
+            // Put the remaining Tasks beyond the first registration page
+            // without introducing an empty page between ready candidates.
+            seed_completed_registrations(fixture, earlier, count).await;
+        }
+        let run = RunId(name.into());
+        let mut actor = principal(&run);
+        if let RunPrincipal::Member { binding, .. } = &mut actor {
+            binding.pane_id = name.into();
+            binding.session_id = name.into();
+        }
+        let created = crate::run_commands::create_task_with_authority(
+            &fixture.transport.lifecycle,
+            connections,
+            actor,
+            CreateAssignmentRequest {
+                run_id: run.0,
+                command_id: name.into(),
+                member_id: "leader".into(),
+                summary: "Resume the deferred Task".into(),
+                acceptance_criteria: vec!["Receive the original Task".into()],
+                ..Default::default()
+            },
+            None,
+            Some(&fixture.transport),
+        )
+        .await
+        .unwrap()
+        .body;
+        assert_eq!(
+            created.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Deferred)
+        );
+        let history = storage.read_run_events(&RunId(name.into())).await.unwrap();
+        assert!(history.iter().any(|row| matches!(
+            &row.entry.event.transition,
+            RunTransition::DeferDelivery {
+                generation: None,
+                reason: azami_formation::DeliveryDeferralReason::ObservationUnavailable,
+                ..
+            }
+        )));
+        if interruption == Some(ObservationInterruption::Cancelled) && position == 0 {
+            let run = RunId(name.into());
+            let mut actor = principal(&run);
+            if let RunPrincipal::Member { binding, .. } = &mut actor {
+                binding.pane_id = name.into();
+                binding.session_id = name.into();
+            }
+            fixture
+                .transport
+                .lifecycle
+                .cancel_task(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "cancel-before-observation-returns",
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    &actor,
+                    TaskId(format!("task:{name}")),
+                    "No longer needed".into(),
+                )
+                .await
+                .unwrap();
+            let projection = fixture
+                .transport
+                .lifecycle
+                .load_run(&run)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                projection
+                    .delivery_recovery_target(&DeliveryId(format!("delivery:{name}")))
+                    .is_none()
+            );
+        }
+        if interruption.is_some() && position == 0 {
+            seed_completed_registrations(fixture, 0, count).await;
+        }
+    }
+
+    let mut step = connections.step_deferred_recovery(
+        Arc::clone(storage),
+        Arc::clone(&fixture.transport.lifecycle),
+        generation,
+    );
+    // Force the post-commit wake to be consumed before the matching Snapshot.
+    assert!(step().await.unwrap().is_none());
+    let started = std::time::Instant::now();
+    observe(3, &names);
+    connections.deferred_page_reads.store(0, Ordering::Relaxed);
+    let tick = if std::env::var_os("AZAMI_RECOVERY_CURSOR_EXTRA_WAKE").is_some() {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(1)
+    };
+    let mut ticks = 0_u32;
+    let expected = if interruption.is_some() {
+        &names[1..]
+    } else {
+        &names[..]
+    };
+    let mut offers = Vec::new();
+    for scan in 0..((count / 32 + 8) * 8) {
+        if interruption == Some(ObservationInterruption::Flapping) {
+            // A wakes repeatedly, but is gone when recovery checks the report.
+            // The three later Tasks remain ready throughout.
+            let sequence = 4 + 2 * scan as u64;
+            observe(sequence, &names);
+            observe(sequence + 1, expected);
+        }
+        let Some(offer) = step().await.unwrap() else {
+            ticks += 1;
+            *connections.recovery_clock.lock().unwrap() = Some(clock + tick * ticks);
+            continue;
+        };
+        if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
+            connections
+                .complete_recovery_check(
+                    storage,
+                    "node",
+                    (generation, &offer.recovery_check_id, &offer.delivery_id),
+                    azami_formation::DeliveryRecoveryOutcome::Ready,
+                    (&fixture.origin, &digest("directory-worker")),
+                )
+                .await
+                .unwrap();
+        } else {
+            offers.push(offer.assignment_id.clone());
+            println!(
+                "offer={} assignment={} pages={} ticks={} logical_ms={} elapsed_us={}",
+                offers.len(),
+                offer.assignment_id,
+                connections.deferred_page_reads.load(Ordering::Relaxed),
+                ticks,
+                (tick * ticks).as_millis(),
+                started.elapsed().as_micros(),
+            );
+            if offers.len() == expected.len() {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        ticks, 0,
+        "all restored Tasks must be offered with the clock fixed"
+    );
+    assert_eq!(
+        offers,
+        expected
+            .iter()
+            .map(|name| format!("task:{name}"))
+            .collect::<Vec<_>>()
+    );
+    let pages = connections.deferred_page_reads.load(Ordering::Relaxed);
+    if interruption.is_some() {
+        assert!(pages <= expected.len() + 1);
+    } else {
+        assert_eq!(pages, expected.len());
+    }
+    if interruption == Some(ObservationInterruption::Flapping) {
+        let run = fixture
+            .transport
+            .lifecycle
+            .load_run(&RunId(names[0].into()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            run.delivery_recovery_target(&DeliveryId(format!("delivery:{}", names[0])))
+                .is_some()
+        );
+    }
+}
+
+async fn seed_completed_registrations(fixture: &Fixture, start: usize, end: usize) {
+    use azami_storage::{LedgerActor, NewLedgerEvent};
+
+    let storage = &fixture.transport.storage;
+    for start in (start..end).step_by(32) {
+        let indices = start..end.min(start + 32);
+        let history = RunId(format!("completed-{start}"));
+        fixture.seed(&history.0, "owner").await;
+        let member = MemberId("leader".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: history.0.clone(),
+            session_id: history.0.clone(),
+            window_id: None,
+        };
+        let mut entries = Vec::with_capacity(indices.len() * 3);
+        for index in indices {
+            let task = TaskId(format!("task:history-{index}"));
+            let delivery = DeliveryId(format!("delivery:history-{index}"));
+            for (event_id, transition) in [
+                (
+                    format!("issue-history-{index}"),
+                    RunTransition::IssueTask {
+                        by: member.clone(),
+                        task: Task {
+                            id: task.clone(),
+                            member: member.clone(),
+                            summary: "Complete the historical Task".into(),
+                            touching: vec![],
+                            acceptance: vec!["Close the historical Task".into()],
+                        },
+                    },
+                ),
+                (
+                    delivery.0.clone(),
+                    RunTransition::RegisterDelivery {
+                        delivery,
+                        task: task.clone(),
+                        destination: binding.clone(),
+                    },
+                ),
+                (
+                    format!("cancel-history-{index}"),
+                    RunTransition::CancelTask {
+                        task,
+                        reason: "Historical work is complete".into(),
+                    },
+                ),
+            ] {
+                entries.push(NewLedgerEvent {
+                    event_id,
+                    occurred_at: 2,
+                    source_at: None,
+                    actor: LedgerActor::default(),
+                    node_id: Some("node".into()),
+                    command_id: None,
+                    causation_id: None,
+                    event: azami_formation::RunEvent {
+                        run: history.clone(),
+                        transition,
+                    },
+                });
+            }
+        }
+        azami_storage::test_fixtures::seed_unkeyed_operator_history(storage, "owner", &entries)
+            .await
+            .unwrap();
+        assert!(
+            fixture
+                .transport
+                .lifecycle
+                .load_run(&history)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
 }

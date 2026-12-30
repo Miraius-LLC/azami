@@ -9,7 +9,7 @@ mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
@@ -77,6 +77,8 @@ pub struct WorkerConnections {
     pub(super) recovery_waiting_for_admission: tokio::sync::Notify,
     #[cfg(test)]
     pub(super) recovery_due_scan_finished: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) deferred_page_reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) recovery_scan_idle: tokio::sync::Notify,
     #[cfg(test)]
@@ -218,12 +220,14 @@ impl RetirementPause {
     }
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum WorkerCapacity {
     #[default]
     Idle,
     Waiting,
     Released,
+    CheckingIdle,
+    CheckingReleased,
 }
 
 struct Connection {
@@ -235,6 +239,8 @@ struct Connection {
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
+    observation_task_waits: HashMap<SeatBinding, BTreeSet<i64>>,
+    observation_scan_positions: BTreeSet<i64>,
     ordered_capacity_waiting: bool,
     cancellation_scan_requested: bool,
     worker_capacity: WorkerCapacity,
@@ -246,6 +252,38 @@ struct Connection {
 }
 
 impl Connection {
+    fn finish_capacity_check(&mut self, observation_unavailable: bool) {
+        self.worker_capacity = match self.worker_capacity {
+            WorkerCapacity::CheckingIdle if observation_unavailable => WorkerCapacity::Idle,
+            WorkerCapacity::CheckingReleased if observation_unavailable => WorkerCapacity::Released,
+            WorkerCapacity::CheckingIdle | WorkerCapacity::CheckingReleased => {
+                WorkerCapacity::Waiting
+            }
+            _ => return,
+        };
+    }
+
+    fn scan_queued_tasks_after(&mut self, after: i64) {
+        self.queued_task_scan_after = Some(
+            self.queued_task_scan_after
+                .map_or(after, |pending| pending.min(after)),
+        );
+    }
+
+    fn matching_task_observation(
+        &self,
+        projection: &ObservationProjection,
+        destination: &SeatBinding,
+    ) -> bool {
+        projection.is_current()
+            && (!ExternalSession::classify(&destination.session_id).is_native()
+                || !projection.input_observation_pending(&destination.pane_id))
+            && destination.window_id.as_deref().is_none_or(|window| {
+                unique_seating_window(projection, &destination.pane_id).as_deref() == Some(window)
+            })
+            && self.task_offer_binding(projection, destination).is_ok()
+    }
+
     fn supports_owned_task_delivery(&self) -> bool {
         self.supports_native_input()
             && self
@@ -436,6 +474,8 @@ impl WorkerConnections {
             #[cfg(test)]
             recovery_due_scan_finished: tokio::sync::Notify::new(),
             #[cfg(test)]
+            deferred_page_reads: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
             recovery_scan_idle: tokio::sync::Notify::new(),
             #[cfg(test)]
             recovery_selection_pause: Mutex::default(),
@@ -544,6 +584,8 @@ impl WorkerConnections {
             capacity_reoffer: None,
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
+            observation_task_waits: HashMap::new(),
+            observation_scan_positions: BTreeSet::new(),
             ordered_capacity_waiting: false,
             cancellation_scan_requested: false,
             worker_capacity: WorkerCapacity::default(),
@@ -771,12 +813,56 @@ impl WorkerConnections {
             .and_then(|node| node.connection.as_mut())
         {
             connection.ordered_capacity_waiting = true;
-            let after = first_sequence.map_or(0, |sequence| sequence.saturating_sub(1));
-            connection.queued_task_scan_after = Some(
-                connection
-                    .queued_task_scan_after
-                    .map_or(after, |pending| pending.min(after)),
+            connection.scan_queued_tasks_after(
+                first_sequence.map_or(0, |sequence| sequence.saturating_sub(1)),
             );
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(crate) fn wake_observation_task_recovery(&self, destination: &SeatBinding, sequence: i64) {
+        self.remember_observation_task_wait(destination, sequence, None);
+    }
+
+    fn remember_observation_task_wait(
+        &self,
+        destination: &SeatBinding,
+        sequence: i64,
+        scan_generation: Option<&str>,
+    ) {
+        let mut nodes = self.nodes();
+        let Some(node) = nodes.get_mut(&destination.node_id) else {
+            return;
+        };
+        let Some(connection) = node.connection.as_mut().filter(|connection| {
+            connection.is_live(Instant::now())
+                && connection.supports_delivery_recovery()
+                && scan_generation.is_none_or(|generation| connection.generation == generation)
+        }) else {
+            return;
+        };
+        let after = sequence.saturating_sub(1);
+        let ready = connection.matching_task_observation(&node.projection, destination);
+        if scan_generation.is_some()
+            && ready
+            && connection
+                .retirement
+                .as_ref()
+                .is_some_and(|pause| pause.active(Instant::now()))
+        {
+            return;
+        }
+        if !ready {
+            connection
+                .observation_task_waits
+                .entry(destination.clone())
+                .or_default()
+                .insert(after);
+        }
+        // A Snapshot can arrive before the initial deferral is committed, or
+        // between a failed scan and recording its hint. In both cases recheck.
+        if scan_generation.is_none() || ready {
+            connection.observation_scan_positions.insert(after);
             connection.observations_changed.send_replace(());
         }
     }
@@ -789,6 +875,7 @@ impl WorkerConnections {
                 .is_some_and(|(id, _)| id == delivery)
         {
             connection.capacity_reoffer = None;
+            connection.finish_capacity_check(false);
         }
     }
 
@@ -800,11 +887,8 @@ impl WorkerConnections {
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation) {
             connection.ordered_capacity_waiting = true;
-            let after = first_sequence.map_or(0, |sequence| sequence.saturating_sub(1));
-            connection.queued_task_scan_after = Some(
-                connection
-                    .queued_task_scan_after
-                    .map_or(after, |pending| pending.min(after)),
+            connection.scan_queued_tasks_after(
+                first_sequence.map_or(0, |sequence| sequence.saturating_sub(1)),
             );
         }
     }
@@ -827,10 +911,17 @@ impl WorkerConnections {
         if recovered {
             connection.capacity_reoffer = None;
         }
-        let released = !worker_queue_busy && connection.worker_capacity == WorkerCapacity::Waiting;
+        let checking = matches!(
+            connection.worker_capacity,
+            WorkerCapacity::CheckingIdle | WorkerCapacity::CheckingReleased
+        );
+        let released = !worker_queue_busy
+            && (checking || connection.worker_capacity == WorkerCapacity::Waiting);
         if released {
             connection.worker_capacity = WorkerCapacity::Released;
-        } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
+        } else if worker_queue_busy
+            && (checking || connection.worker_capacity == WorkerCapacity::Idle)
+        {
             connection.worker_capacity = WorkerCapacity::Waiting;
         }
         if recovered || released || connection.ordered_capacity_waiting {
@@ -2516,7 +2607,19 @@ impl WorkerConnections {
                 ));
             }
         };
-        if let Some(connection) = &node.connection {
+        if let Some(connection) = &mut node.connection {
+            if !connection.observation_task_waits.is_empty() {
+                let mut waits = std::mem::take(&mut connection.observation_task_waits);
+                waits.retain(|destination, positions| {
+                    if connection.matching_task_observation(&node.projection, destination) {
+                        connection.observation_scan_positions.append(positions);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                connection.observation_task_waits = waits;
+            }
             connection.observations_changed.send_replace(());
         }
         Ok(ReportObservationsResponse {
