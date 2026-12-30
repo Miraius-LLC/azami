@@ -947,6 +947,7 @@ pub(super) struct DirectWindows(Mutex<HashMap<String, Arc<DirectWindow>>>);
 #[derive(Default)]
 struct DirectWindow {
     id: Option<String>,
+    closed: tokio::sync::watch::Sender<bool>,
     uncertain: Mutex<HashMap<String, HashSet<String>>>,
 }
 
@@ -998,14 +999,19 @@ impl DirectWindows {
         match observation {
             ObservationPayload::Snapshot(panes) => {
                 let present: HashSet<_> = panes.iter().map(|pane| pane.pane_id.as_str()).collect();
-                self.0
-                    .lock()
-                    .unwrap()
-                    .retain(|target, _| present.contains(target.as_str()));
+                self.0.lock().unwrap().retain(|target, window| {
+                    let open = present.contains(target.as_str());
+                    if !open {
+                        window.closed.send_replace(true);
+                    }
+                    open
+                });
             }
             ObservationPayload::PaneRemoved(target)
             | ObservationPayload::NativeWindowClosed(target) => {
-                self.0.lock().unwrap().remove(target);
+                if let Some(window) = self.0.lock().unwrap().remove(target) {
+                    window.closed.send_replace(true);
+                }
             }
             _ => {}
         }
@@ -1015,6 +1021,7 @@ impl DirectWindows {
         let mut windows = self.0.lock().unwrap();
         let window = windows.entry(target.into()).or_default();
         if window.id.as_deref() != id {
+            window.closed.send_replace(true);
             *window = Arc::new(DirectWindow {
                 id: id.map(str::to_owned),
                 ..DirectWindow::default()
@@ -1473,11 +1480,20 @@ impl DirectDeliveries {
         attempt: Attempt,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
+        #[cfg(unix)]
+        if attempt.codex_unconfirmed
+            && attempt.retransmission
+            && !attempt.offer.delivery_id.starts_with("non-delivery:")
+        {
+            // History-only reads never write input. Notice retries still use the slot.
+            self.start(attempt, submit, false);
+            return;
+        }
         match self.waiting.entry(attempt.offer.pane_id.clone()) {
             Entry::Occupied(mut entry) => entry.get_mut().push_back(attempt),
             Entry::Vacant(entry) => {
                 entry.insert(VecDeque::new());
-                self.start(attempt, submit);
+                self.start(attempt, submit, true);
             }
         }
     }
@@ -1490,7 +1506,7 @@ impl DirectDeliveries {
         while let Some(attempt) = self.waiting.get_mut(target).and_then(VecDeque::pop_front) {
             if self.is_current(&attempt) {
                 if attempt.retry_delay.is_none() || self.windows.is_open(&attempt) {
-                    self.start(attempt, submit);
+                    self.start(attempt, submit, true);
                     return;
                 }
                 self.finish_offer(&attempt.offer.delivery_id);
@@ -1503,6 +1519,7 @@ impl DirectDeliveries {
         &mut self,
         attempt: Attempt,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
+        release_slot: bool,
     ) {
         if let Some(report) = &attempt.end_report {
             *report.lock().unwrap() = unconfirmed_end(&attempt.offer);
@@ -1533,10 +1550,22 @@ impl DirectDeliveries {
             },
         );
         self.events.spawn(async move {
+            let outcome = if release_slot {
+                delivery.await
+            } else {
+                let mut cancelled = attempt.cancelled.subscribe();
+                let mut closed = attempt.window.closed.subscribe();
+                tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|value| *value) => Ok(AttemptOutcome::Complete),
+                    _ = closed.wait_for(|value| *value) => Ok(AttemptOutcome::Complete),
+                    outcome = delivery => outcome,
+                }
+            };
             Event::Attempted {
                 attempt,
-                outcome: delivery.await,
-                release_slot: true,
+                outcome,
+                release_slot,
             }
         });
     }
@@ -3930,6 +3959,100 @@ mod tests {
         assert_eq!(offer, expected);
         assert!(deliveries.waiting_for_codex.is_empty());
         assert!(attempts.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_rechecks_leave_the_same_window_input_slot_free() {
+        use crate::delivery::tests::connect_fixture_worker;
+
+        let (worker, server) = connect_fixture_worker(Vec::new()).await;
+        assert!(server.await.unwrap().is_empty());
+        tokio::time::pause();
+        for finish in ["confirm", "withdraw", "remove"] {
+            let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+            let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks, None);
+            let release = Arc::new(Notify::new());
+            let (sent, mut submissions) = mpsc::unbounded_channel();
+            let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+                sent.send((offer.delivery_id.clone(), offer.message.body.clone()))
+                    .unwrap();
+                let worker = worker.clone();
+                let release = release.clone();
+                async move {
+                    if offer.delivery_id == "later" {
+                        return Ok(AttemptOutcome::Complete);
+                    }
+                    if !retrying {
+                        return Ok(AttemptOutcome::AwaitCodexEndpoint);
+                    }
+                    release.notified().await;
+                    report_attempt(
+                        &worker,
+                        offer,
+                        retrying,
+                        &tracking,
+                        (DirectDeliveryRoute::SessionQueue, Ok(())),
+                    )
+                    .await
+                }
+            };
+            let mut original = Delivery {
+                delivery_id: "original".into(),
+                pane_id: "pane".into(),
+                window_id: Some("window".into()),
+                short_reference: "1234abcd".into(),
+                ..Default::default()
+            };
+            original.message.get_or_insert_default().body = "first body".into();
+            deliveries.push(original.clone(), &submit);
+            let report = deliveries.offers["original"].end_report.clone().unwrap();
+            deliveries.advance(&submit).await.unwrap();
+            assert_eq!(
+                submissions.try_recv().unwrap(),
+                ("original".into(), "first body".into())
+            );
+            heartbeat.send_replace(true);
+            deliveries.advance(&submit).await.unwrap();
+            assert_eq!(
+                submissions.try_recv().unwrap(),
+                ("original".into(), String::new())
+            );
+
+            let mut later = Delivery {
+                delivery_id: "later".into(),
+                ..original.clone()
+            };
+            later.message.get_or_insert_default().body = "later body".into();
+            deliveries.push(later, &submit);
+            assert_eq!(
+                submissions.try_recv().ok(),
+                Some(("later".into(), "later body".into())),
+                "the pending history read held the next input in the same window"
+            );
+            deliveries.advance(&submit).await.unwrap();
+            match finish {
+                "withdraw" => deliveries.withdraw(&original),
+                "remove" => deliveries
+                    .windows()
+                    .observe(&ObservationPayload::NativeWindowClosed("pane".into())),
+                _ => {}
+            }
+            release.notify_one();
+            while deliveries.has_work() {
+                deliveries.advance(&submit).await.unwrap();
+            }
+            assert!(deliveries.offers.is_empty());
+            assert!(submissions.try_recv().is_err());
+            assert_eq!(
+                report.lock().unwrap().outcome.as_known(),
+                Some(if finish == "confirm" {
+                    DirectDeliveryOutcome::HandedOff
+                } else {
+                    DirectDeliveryOutcome::InputUnknown
+                })
+            );
+        }
     }
 
     #[cfg(unix)]
