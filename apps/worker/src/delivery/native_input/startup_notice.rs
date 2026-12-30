@@ -209,7 +209,7 @@ pub(super) fn launch(
 #[cfg(test)]
 mod tests {
     use super::{notice_text, server_status};
-    use azami_client::{Delivery, DeliveryPurpose, Message};
+    use azami_client::{Delivery, DeliveryPurpose};
 
     #[test]
     fn task_and_report_notices_exclude_the_user_selected_id() {
@@ -236,16 +236,12 @@ mod tests {
     }
 
     fn sender_notice(delivery_id: &str) -> super::NoticeText {
-        let offer = Delivery {
+        let mut offer = Delivery {
             purpose: DeliveryPurpose::TeamMessage.into(),
             delivery_id: delivery_id.into(),
-            message: Message {
-                message_id: delivery_id.into(),
-                ..Default::default()
-            }
-            .into(),
             ..Default::default()
         };
+        offer.message.get_or_insert_default().message_id = delivery_id.into();
         notice_text(&offer, "1234abcd").expect("sender notification")
     }
 
