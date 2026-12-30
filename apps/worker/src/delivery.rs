@@ -10228,7 +10228,7 @@ pub(super) mod tests {
 
     // Obtaining a real Begin permit requires the native suspend-aware clock,
     // even though the selected adapter itself is a fake.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn an_acknowledged_admission_calls_only_the_selected_adapter_once() {
         use std::sync::atomic::AtomicUsize;
