@@ -14,6 +14,7 @@ pub(super) struct RecoveryCheck {
     pub deadline: Instant,
     pub result: Option<Option<Delivery>>,
     pub processing: bool,
+    retry_after_observation_change: bool,
     pub capacity_destination: Option<SeatBinding>,
     observation_position: Option<i64>,
     pub(super) publication: Option<Arc<TaskPublication>>,
@@ -156,18 +157,23 @@ impl WorkerConnections {
         // Retire that generation before releasing its publication slot on cancellation.
         let completion = DropGuard::new((), |()| self.request_disconnect(node, generation));
         let confirm = || {
+            if self.recovery_check(node, generation, id).is_none() {
+                return Err(LedgerError::WorkerDeliveryConnectionExpired);
+            }
             // A failed observation cannot authorize input. It can still settle
             // the read-only check while the destination is unobservable.
-            let current = if outcome == DeliveryRecoveryOutcome::ObservationUnavailable {
-                self.confirm_delivery_generation(node, generation).is_ok()
-            } else {
-                self.recovery_binding(&check.candidate.destination, generation)
-                    .as_ref()
-                    == Some(&check.revision)
-            };
-            (current && self.recovery_check(node, generation, id).is_some())
-                .then_some(())
-                .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
+            if outcome == DeliveryRecoveryOutcome::ObservationUnavailable {
+                return self.confirm_delivery_generation(node, generation);
+            }
+            if self
+                .recovery_binding(&check.candidate.destination, generation)
+                .as_ref()
+                == Some(&check.revision)
+            {
+                return Ok(());
+            }
+            self.confirm_delivery_generation(node, generation)?;
+            Err(LedgerError::DeliveryObservationUnavailable)
         };
         let probe = self.task_order_probe();
         let (successor, notice) = match storage
@@ -207,6 +213,22 @@ impl WorkerConnections {
                     .unwrap()
                     .insert(check.candidate.delivery.clone());
                 (None, None)
+            }
+            Err(LedgerError::DeliveryObservationUnavailable) => {
+                // The Ledger has rolled back. Retire the read-only check on the
+                // stream, leaving its claim set so late replies cannot settle it.
+                self.confirm_delivery_generation(node, generation)
+                    .map_err(recovery_error)?;
+                self.recovery_checks
+                    .lock()
+                    .unwrap()
+                    .get_mut(node)
+                    .filter(|current| current.generation == generation && current.id == id)
+                    .ok_or_else(|| recovery_error(LedgerError::WorkerDeliveryConnectionExpired))?
+                    .retry_after_observation_change = true;
+                self.wake_delivery_recovery(node, Some(generation));
+                DropGuard::dismiss(completion);
+                return Ok(None);
             }
             Err(error) => return Err(recovery_error(error)),
         };
@@ -307,22 +329,43 @@ impl DeliveryRecovery {
                 }
                 Some(check)
                     if check.generation == self.generation
+                        && !check.retry_after_observation_change
                         && (check.processing || now < check.deadline) =>
                 {
                     return Ok(None);
                 }
-                // Losing a read-only response does not prove anything about
-                // input. Retry only this non-submitting check.
+                // A lost or stale read-only reply cannot prove input.
+                // Retry only the check.
                 Some(_) => checks.remove(&self.node),
                 None => None,
             }
         };
         let completed = completed.filter(|check| check.generation == self.generation);
+        let stale_check = completed
+            .as_ref()
+            .is_some_and(|check| check.retry_after_observation_change);
         let mut retry_observation_after = None;
         if let Some(check) = &completed
             && !matches!(check.result, Some(Some(_)))
         {
             if check.result.is_none() {
+                if stale_check {
+                    retry_observation_after =
+                        Some(check.candidate.registration_sequence.saturating_sub(1));
+                    self.connections.remember_observation_task_wait(
+                        &check.candidate.destination,
+                        check.candidate.registration_sequence,
+                        Some(&self.generation),
+                    );
+                    if let Some(due) = self.deferred.due.get_mut(&check.candidate.delivery) {
+                        due.0 = now;
+                        if check.candidate.last_outcome.is_none()
+                            || check.capacity_destination.is_some()
+                        {
+                            due.1 = 0;
+                        }
+                    }
+                }
                 if let Some(after) = check.observation_position {
                     if check.candidate.deferral
                         == Some(DeliveryDeferralReason::ObservationUnavailable)
@@ -334,7 +377,7 @@ impl DeliveryRecovery {
                     }
                     retry_observation_after = Some(after);
                 }
-                // A missing read-only reply does not consume the capacity wake.
+                // An unsettled read-only check does not consume the capacity wake.
                 if check.capacity_destination.is_some()
                     && let Ok(connection) =
                         current(&mut self.connections.nodes(), &self.node, &self.generation)
@@ -396,7 +439,9 @@ impl DeliveryRecovery {
         let (subscription_has_room, worker_capacity, queued_task_scan_after) = {
             let mut nodes = self.connections.nodes();
             let connection = current(&mut nodes, &self.node, &self.generation)?;
-            if let Some(after) = retry_observation_after {
+            if let Some(after) = retry_observation_after
+                && !stale_check
+            {
                 // Let this batch and the ordinary scan advance before retrying.
                 connection.observation_scan_positions.insert(after);
                 connection.observations_changed.send_replace(());
@@ -529,9 +574,12 @@ impl DeliveryRecovery {
         };
         let mut next_cursor = cursor;
         for mut candidate in candidates {
-            if retry_observation_after == Some(candidate.registration_sequence.saturating_sub(1)) {
+            let after = candidate.registration_sequence.saturating_sub(1);
+            if retry_observation_after == Some(after) {
                 continue;
             }
+            let observation_target =
+                matches!(scan, DeferredScan::Observation(position) if position == after);
             if matches!(scan, DeferredScan::Observation(_))
                 && let Some(notice) = candidate.blocking_cancellation.take()
             {
@@ -650,13 +698,15 @@ impl DeliveryRecovery {
             let initial_observation_wait = first_check
                 && !candidate.has_fenced_offer
                 && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
-            if initial_observation_wait
+            let before_retry = !capacity_triggered && now < due.0;
+            let early = before_retry && !initial_observation_wait;
+            let watch_observation = initial_observation_wait || (observation_target && !early);
+            if watch_observation
                 && waits_for_order
                 && let Some(revision) = order_revision
             {
                 let mut nodes = self.connections.nodes();
                 let connection = current(&mut nodes, &self.node, &self.generation)?;
-                let after = candidate.registration_sequence.saturating_sub(1);
                 if connection.observation_order_revision == revision {
                     // Park outside this batch. Timer and observation wakes do not
                     // retry the position until earlier work makes progress.
@@ -671,8 +721,6 @@ impl DeliveryRecovery {
                     connection.observations_changed.send_replace(());
                 }
             }
-            let before_retry = !capacity_triggered && now < due.0;
-            let early = before_retry && !initial_observation_wait;
             let binding = &candidate.destination;
             let window = binding.window_id.as_deref().filter(|_| {
                 initial_observation_wait
@@ -690,7 +738,7 @@ impl DeliveryRecovery {
                     .filter(|revision| !early || Some(revision) != due.2.as_ref())
             };
             let Some(revision) = revision else {
-                if initial_observation_wait && !waits_for_order {
+                if watch_observation && !waits_for_order {
                     self.connections.remember_observation_task_wait(
                         binding,
                         candidate.registration_sequence,
@@ -785,6 +833,7 @@ impl DeliveryRecovery {
                     deadline: now + self.admission_wait,
                     result: None,
                     processing: false,
+                    retry_after_observation_change: false,
                     capacity_destination,
                     observation_position,
                     publication: None,

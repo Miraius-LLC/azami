@@ -81,3 +81,10 @@ the existing recovery and input admission rules.
 - **AND** the Worker generation remains current
 - **THEN** the Server skips the stale reservation and preserves the restored Task's recovery position
 - **AND** the Server rechecks the pending cancellation and Task when usable evidence becomes available
+
+#### Scenario: The window observation changes before Task recovery commits
+
+- **WHEN** the Server detects changed window evidence before committing a Task reoffer or the result of a read-only recovery check
+- **AND** the Worker generation remains current
+- **THEN** the Server leaves the subscription open and discards only the work based on that observation
+- **AND** the Server retains the candidate or check position and checks the Task again when usable evidence returns

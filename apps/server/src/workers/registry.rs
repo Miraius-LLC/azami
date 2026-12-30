@@ -64,6 +64,9 @@ pub struct WorkerConnections {
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
     #[cfg(test)]
+    pub(super) task_recovery_reservation_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
     pub(super) recovery_commit_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
@@ -484,6 +487,8 @@ impl WorkerConnections {
             recovery_checks: Mutex::default(),
             #[cfg(test)]
             recovery_commit_pause: Mutex::default(),
+            #[cfg(test)]
+            task_recovery_reservation_pause: Mutex::default(),
             recovery_schedule: Mutex::default(),
             recovery_unavailable: Mutex::default(),
             owned_delivery_events_active: AtomicBool::new(false),
@@ -1187,6 +1192,15 @@ impl WorkerConnections {
         let pause = self.recovery_commit_pause.lock().unwrap().take();
         if let Some((committed, resume)) = pause {
             committed.notify_one();
+            resume.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    async fn pause_before_task_recovery_reservation(&self) {
+        let pause = self.task_recovery_reservation_pause.lock().unwrap().take();
+        if let Some((selected, resume)) = pause {
+            selected.notify_one();
             resume.notified().await;
         }
     }
@@ -3233,6 +3247,10 @@ impl DeliveryRecovery {
                 };
                 let probe = self.connections.task_order_probe();
                 let mut publication = None;
+                #[cfg(test)]
+                self.connections
+                    .pause_before_task_recovery_reservation()
+                    .await;
                 let result = self
                     .storage
                     .reserve_delivery_reoffer(
@@ -3241,7 +3259,11 @@ impl DeliveryRecovery {
                         (&self.credential.0, &self.credential.1),
                         Some(&probe),
                         || {
-                            confirm()?;
+                            if confirm().is_err() {
+                                self.connections
+                                    .confirm_delivery_generation(&self.node, &self.generation)?;
+                                return Err(LedgerError::DeliveryObservationUnavailable);
+                            }
                             publication = self.connections.track_task_publication(
                                 &candidate.delivery,
                                 destination,
@@ -3327,7 +3349,8 @@ impl DeliveryRecovery {
                         });
                         return Ok(Some(offer));
                     }
-                    Ok(DeliveryReofferReservation::WaitingForEarlierTask) => {
+                    Ok(DeliveryReofferReservation::WaitingForEarlierTask)
+                    | Err(LedgerError::DeliveryObservationUnavailable) => {
                         self.candidates.push_back(candidate);
                     }
                     Ok(DeliveryReofferReservation::Obsolete) => {}

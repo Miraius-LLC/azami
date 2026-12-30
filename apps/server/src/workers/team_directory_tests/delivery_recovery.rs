@@ -3169,3 +3169,221 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn sqlite_task_recovery_binding_race_during_reoffer() {
+    Fixture::sqlite(async |fixture| verify_task_recovery_binding_race(fixture, true).await).await;
+}
+
+#[tokio::test]
+async fn sqlite_task_recovery_binding_race_during_reply() {
+    Fixture::sqlite(async |fixture| verify_task_recovery_binding_race(fixture, false).await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_recovery_binding_race_during_reoffer() {
+    postgres_task_recovery_binding_race(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_recovery_binding_race_during_reply() {
+    postgres_task_recovery_binding_race(false).await;
+}
+
+async fn postgres_task_recovery_binding_race(reoffer: bool) {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| verify_task_recovery_binding_race(fixture, reoffer).await)
+        .await;
+}
+
+#[tokio::test]
+async fn sqlite_cancellation_binding_race_after_commit_reconnects() {
+    Fixture::sqlite(async |fixture| {
+        verify_cancellation_binding_race(fixture, CancellationRace::ObservationAfterCommit).await
+    })
+    .await;
+}
+
+async fn verify_task_recovery_binding_race(fixture: &mut Fixture, reoffer: bool) {
+    if !reoffer {
+        seed_completed_registrations(fixture, 0, 96).await;
+    }
+    fixture.seed("a", "owner").await;
+    let run = RunId("a".into());
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let storage = &transport.storage;
+    let credential = digest("directory-worker");
+    let capabilities = [azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+    let generation = "recovery-race";
+    let mut initial = if reoffer {
+        connect(fixture, "original", &capabilities).await;
+        Some(connections.subscribe("node", "original").unwrap())
+    } else {
+        connect(fixture, generation, &capabilities).await;
+        fixture.observe_generation(generation, 2, "a", true).await;
+        None
+    };
+    let created = crate::run_commands::create_task_with_authority(
+        &transport.lifecycle,
+        connections,
+        principal(&run),
+        CreateAssignmentRequest {
+            run_id: run.0.clone(),
+            command_id: "task-recovery-race".into(),
+            member_id: "leader".into(),
+            summary: "Deliver only after confirming the observation".into(),
+            acceptance_criteria: vec!["One receipt".into()],
+            ..Default::default()
+        },
+        None,
+        Some(transport),
+    )
+    .await
+    .unwrap()
+    .body;
+    if let Some(initial) = &mut initial {
+        assert_eq!(
+            created.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Queued)
+        );
+        let frame = timeout(NORMAL_WAIT, initial.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.delivery_id, "delivery:task-recovery-race");
+        connect(fixture, generation, &capabilities).await;
+    } else {
+        assert_eq!(
+            created.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Deferred)
+        );
+    }
+    let _subscription = connections.subscribe("node", generation).unwrap();
+    let mut recovery = connections.recover_deliveries(
+        Arc::clone(storage),
+        Arc::clone(&transport.lifecycle),
+        "node".into(),
+        generation.into(),
+        (fixture.origin.clone(), credential),
+        NORMAL_WAIT,
+    );
+    let before = storage.read_run_events(&run).await.unwrap();
+    let next = async |stream: &mut connectrpc::ServiceStream<Delivery>| {
+        timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    };
+    let complete = |check: &Delivery| {
+        fixture
+            .rpc("WorkerService/ReportDeliveryRecovery", "directory-worker")
+            .body(
+                encode_proto(&ReportDeliveryRecoveryRequest {
+                    connection_generation: generation.into(),
+                    delivery_id: check.delivery_id.clone(),
+                    check_id: check.recovery_check_id.clone(),
+                    outcome: DeliveryRecoveryOutcome::Ready.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+    };
+    let acknowledge = async |check: &Delivery| {
+        let response = complete(check).await.unwrap();
+        assert!(
+            response.status().is_success(),
+            "same-generation recovery reply must leave the subscription open: {} {}",
+            response.status(),
+            response.text().await.unwrap_or_default(),
+        );
+    };
+    if reoffer {
+        let selected = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        *connections.task_recovery_reservation_pause.lock().unwrap() =
+            Some((Arc::clone(&selected), Arc::clone(&resume)));
+        let mut frame = std::pin::pin!(recovery.next());
+        tokio::select! {
+            item = &mut frame => panic!("frame before the reoffer reservation: {item:?}"),
+            reached = timeout(NORMAL_WAIT, selected.notified()) => reached.unwrap(),
+        }
+        fixture.observe_generation(generation, 4, "a", true).await;
+        let idle = connections.recovery_scan_idle.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        resume.notify_one();
+        tokio::select! {
+            biased;
+            item = &mut frame => panic!("same-generation reoffer ended the subscription: {item:?}"),
+            reached = timeout(NORMAL_WAIT, idle) => reached.unwrap(),
+        }
+    } else {
+        fixture.observe_generation(generation, 3, "a", false).await;
+        let check = next(&mut recovery).await;
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        // The snapshot and recovery response both take the RPC admission
+        // mutex. Change the observation after selection, before replying Ready.
+        fixture.observe_generation(generation, 4, "a", true).await;
+        acknowledge(&check).await;
+        acknowledge(&check).await;
+        assert!(connections.renew("node", generation).is_ok());
+        let idle = connections.recovery_scan_idle.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        tokio::select! {
+            biased;
+            item = recovery.next() => panic!("recovery offered work while unobservable: {item:?}"),
+            reached = timeout(NORMAL_WAIT, idle) => reached.unwrap(),
+        }
+        let sequence = storage
+            .delivery_registration_sequence(&DeliveryId(check.delivery_id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(connections.observation_recovery_waits_at("node", generation, sequence));
+    }
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), before);
+    fixture.observe_generation(generation, 5, "a", false).await;
+    if !reoffer {
+        let check = next(&mut recovery).await;
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(check.delivery_id, "delivery:task-recovery-race");
+        acknowledge(&check).await;
+    }
+    let work = next(&mut recovery).await;
+    assert_eq!(work.action.as_known(), Some(DeliveryAction::FencedHandOff));
+    assert_eq!(work.assignment_id, "task:task-recovery-race");
+    if reoffer {
+        assert_eq!(work.delivery_id, "delivery:task-recovery-race");
+    }
+    let delivery = DeliveryId(work.delivery_id);
+    transport
+        .lifecycle
+        .record_delivery_receipt(
+            "node",
+            &DeliveryCommand {
+                delivery: &delivery,
+                command_id: "recovery-race-receipt",
+                occurred_at: now_ms().unwrap(),
+            },
+            None,
+            DeliveryReceiptEvidence::PaneHandoff,
+        )
+        .await
+        .unwrap();
+    let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert_eq!(projection.delivery_receipts(&delivery).len(), 1);
+    assert!(
+        timeout(Duration::from_millis(1100), recovery.next())
+            .await
+            .is_err()
+    );
+}
