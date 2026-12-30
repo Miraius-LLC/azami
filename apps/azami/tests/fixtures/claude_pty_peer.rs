@@ -15,14 +15,15 @@ async fn entry() {
     let Some(root) = std::env::var_os(ROOT).map(PathBuf::from) else {
         return;
     };
-    rustix::process::setsid().unwrap();
-    rustix::process::ioctl_tiocsctty(std::io::stdin()).unwrap();
+    rustix::process::setsid().expect("establish PTY peer session");
+    rustix::process::ioctl_tiocsctty(std::io::stdin())
+        .expect("claim PTY peer controlling terminal");
     let pid = std::process::id();
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("home/.claude"));
     let socket = managed_fixture_socket_name(&root, pid);
-    let listener = claude_peer::listen(&socket).unwrap();
+    let listener = claude_peer::listen(&socket).expect("listen on PTY peer socket");
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
     let mut published = String::new();

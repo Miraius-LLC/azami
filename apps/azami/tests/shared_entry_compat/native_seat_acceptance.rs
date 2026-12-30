@@ -48,7 +48,8 @@ async fn start_peer_in(
         .env(claude_pty_peer::ROOT, root)
         .args(["--exact", "claude_pty_peer::entry"])
         .stdin(terminal.slave.try_clone().unwrap())
-        .stdout(Stdio::null())
+        .stdout(fixture_log(fixture.directory.path(), "claude-pty-peer.log"))
+        .stderr(fixture_log(fixture.directory.path(), "claude-pty-peer.log"))
         .kill_on_drop(true);
     if record_receipts {
         command.env(claude_pty_peer::RECEIPTS, "1");
@@ -61,7 +62,9 @@ async fn start_peer_in(
             {
                 break pid;
             }
-            assert!(peer.try_wait().unwrap().is_none(), "PTY peer exited");
+            if let Some(status) = peer.try_wait().unwrap() {
+                panic!("PTY peer exited before publishing its registration ({status})");
+            }
             sleep(Duration::from_millis(25)).await;
         }
     })

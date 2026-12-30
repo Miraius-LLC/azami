@@ -90,6 +90,7 @@ impl Drop for FixtureDirectory {
             "server.stderr.log",
             "worker.log",
             "worker.stderr.log",
+            "claude-pty-peer.log",
         ] {
             let Ok(mut file) = std::fs::File::open(self.path().join(name)) else {
                 continue;
