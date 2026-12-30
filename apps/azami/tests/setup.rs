@@ -3176,7 +3176,12 @@ fn antigravity_setup_reopens_only_after_both_settings_are_applied() {
         let ready = !skip_title && !fail_install;
         assert_eq!(settings["sharedServer"], "auto-start");
         assert_eq!(settings.get("title").is_some(), ready);
-        assert_eq!(stdout.contains(": ready"), ready, "{stdout}");
+        assert!(
+            stdout.contains(
+                "Enable the shared server on next agy launch (allows notice delivery): ready"
+            ),
+            "{stdout}"
+        );
         assert_eq!(
             stdout.matches("Reopen Antigravity").count(),
             usize::from(ready),
@@ -3207,6 +3212,11 @@ fn antigravity_setup_reopens_only_after_both_settings_are_applied() {
                 "second setup must guide the completed profile: {stdout}"
             );
             assert_eq!(stdout.matches("Next command: agy").count(), 1, "{stdout}");
+            assert!(
+                stdout
+                    .contains("Add a silent Antigravity title callback and delivery hooks: ready"),
+                "{stdout}"
+            );
         }
     }
 }

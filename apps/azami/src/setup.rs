@@ -1425,7 +1425,6 @@ pub(super) async fn run(
             next_commands.push(command.clone());
         }
     }
-    let mut agy_ready = false;
     if next_commands.is_empty()
         && let Some(applied) = report.steps.iter_mut().rev().find(|step| {
             matches!(
@@ -1436,7 +1435,6 @@ pub(super) async fn run(
         && azami_cli::antigravity_launch_ready()
     {
         applied.next_command = Some("agy".into());
-        agy_ready = true;
     }
     let failure = if next_commands.is_empty() {
         None
@@ -1461,14 +1459,6 @@ pub(super) async fn run(
             .map_err(Failure::OutputFailed)?;
     }
     for step in &report.steps {
-        if !agy_ready
-            && matches!(
-                (step.component, step.outcome),
-                (Component::Antigravity(_), Outcome::Ready)
-            )
-        {
-            continue;
-        }
         write_step(step, &mut output, language)?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
