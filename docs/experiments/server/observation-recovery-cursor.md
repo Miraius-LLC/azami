@@ -123,7 +123,7 @@ load, driver and database service affect elapsed wall time.
 
 The [offer journal](fixtures/observation-recovery-cursor/offers.tsv)
 has SHA-256
-`134021c9b42ff5fc0161814fd5b8bb2cb069efbfcb620280e735c533915c6191`.
+`285117e926c88bb76b1aa49d9fe07d8a72764cd745728d119843dc62496d1785`.
 The client was arm64 macOS 27.3 on Apple M1 Max. The locked Rust 1.101.0
 debug test profile ran in the shared verification slot. PostgreSQL used an
 isolated local Linux guest and SCRAM on loopback. Other host activity
@@ -134,6 +134,21 @@ The first two attempts stopped during fixture creation. The synthetic
 cancellations lacked lifecycle actor attribution. The fixture now writes
 those events with the same Operator attribution as a real cancellation.
 This setup failure yielded no recovery observations.
+
+### Stale and changing observations
+
+The review reproduced a two-tick delay when the first recorded Task
+was cancelled and 64 finished registrations separated it from the
+three live Tasks. With the first observation repeatedly appearing and
+disappearing before each scan, the earlier cursor interrupted 80
+simulated scans without offering any of the three later Tasks.
+
+The follow-up (`0ddf182d5`) processes the known positions in batches.
+Both scenarios now offer the three later Tasks at zero logical ticks
+with four page SELECTs, including the earlier position. With 4,762
+completed registrations, the follow-up still offers all four Tasks
+with four SELECTs and zero ticks in both layouts and both backends.
+The ordinary and capacity scans retain their own positions.
 
 ## Decision
 
@@ -153,7 +168,7 @@ outputs. Apply the same acceptance threshold to the final candidate.
 
 ## Cleanup
 
-Each SQLite fixture closed its disposable Ledger. Both PostgreSQL
+Each SQLite fixture closed its disposable Ledger. The PostgreSQL
 runs finished with their container, instance, and disk removed.
 Dedicated build targets were retained for repeat verification during
 review.
