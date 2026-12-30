@@ -22,6 +22,7 @@ enum ClosureHandoff {
     Unconfirmed,
     Disconnect,
     Reconnect,
+    RenumberedPane,
     HeldBeforeInput,
     EndpointUnavailable,
 }
@@ -64,6 +65,7 @@ async fn exercise_closure_handoffs(url: &str) {
                 ClosureHandoff::Unconfirmed,
                 ClosureHandoff::Disconnect,
                 ClosureHandoff::Reconnect,
+                ClosureHandoff::RenumberedPane,
                 ClosureHandoff::HeldBeforeInput,
                 ClosureHandoff::EndpointUnavailable,
             ] {
@@ -117,7 +119,10 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     };
     let mut deliveries = connect(&generation);
     observe_closure_window(fixture, &team, &generation).await;
-    if matches!(handoff, ClosureHandoff::Reconnect) {
+    if matches!(
+        handoff,
+        ClosureHandoff::Reconnect | ClosureHandoff::RenumberedPane
+    ) {
         transport
             .connections
             .request_disconnect("node", &generation);
@@ -230,16 +235,47 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .unwrap()
             .is_empty()
     );
-    let generation = if matches!(handoff, ClosureHandoff::Reconnect) {
+    let pane = if matches!(handoff, ClosureHandoff::RenumberedPane) {
+        "renumbered-pane"
+    } else {
+        run.0.as_str()
+    };
+    let generation = if matches!(
+        handoff,
+        ClosureHandoff::Reconnect | ClosureHandoff::RenumberedPane
+    ) {
         let replacement = format!("{generation}-reconnected");
         deliveries = connect(&replacement);
-        observe_closure_window(fixture, &run.0, &replacement).await;
+        if matches!(handoff, ClosureHandoff::RenumberedPane) {
+            for (sequence, window, session) in [
+                (1, "other-window", run.0.as_str()),
+                (2, "closure-window", "other-conversation"),
+            ] {
+                report_closure_window(fixture, &replacement, sequence, &run.0, window, session)
+                    .await;
+                transport.push_direct_node("node", None).await;
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), deliveries.next())
+                        .await
+                        .is_err(),
+                    "a different window or conversation must not receive the notice"
+                );
+            }
+            report_closure_window(fixture, &replacement, 3, pane, "closure-window", &run.0).await;
+            transport.push_direct_node("node", None).await;
+        } else {
+            observe_closure_window(fixture, &run.0, &replacement).await;
+        }
         replacement
     } else {
         generation
     };
     let deliver = async {
-        let first = next(&mut deliveries).await;
+        let first = tokio::time::timeout(Duration::from_secs(3), deliveries.next())
+            .await
+            .expect("the closure notice must reach the verified window after Close")
+            .unwrap()
+            .unwrap();
         let offer = if let Some((ordinary, _)) = &ordinary_placement {
             let second = next(&mut deliveries).await;
             let (withdrawal, notice) =
@@ -259,7 +295,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         };
         assert_eq!(offer.message.body, "Team closed");
         assert_eq!(offer.run_id, run.0);
-        assert_eq!(offer.pane_id, run.0);
+        assert_eq!(offer.pane_id, pane);
         assert_eq!(offer.expected_session_id, run.0);
         assert_eq!(offer.window_id.as_deref(), Some("closure-window"));
         let offer = match handoff {
@@ -323,6 +359,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         match handoff {
             ClosureHandoff::Receipt
             | ClosureHandoff::Reconnect
+            | ClosureHandoff::RenumberedPane
             | ClosureHandoff::HeldBeforeInput
             | ClosureHandoff::EndpointUnavailable => {
                 if let Some((_, placement)) = ordinary_placement {
@@ -435,6 +472,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         ClosureHandoff::Receipt
             | ClosureHandoff::LostStartAcknowledgement
             | ClosureHandoff::Reconnect
+            | ClosureHandoff::RenumberedPane
             | ClosureHandoff::HeldBeforeInput
             | ClosureHandoff::EndpointUnavailable
     );
@@ -449,6 +487,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         handoff,
         ClosureHandoff::Receipt
             | ClosureHandoff::Reconnect
+            | ClosureHandoff::RenumberedPane
             | ClosureHandoff::HeldBeforeInput
             | ClosureHandoff::EndpointUnavailable
     ) {
@@ -566,19 +605,30 @@ async fn recover_held_closure(
 }
 
 async fn observe_closure_window(fixture: &Fixture, team: &str, generation: &str) {
+    report_closure_window(fixture, generation, 1, team, "closure-window", team).await;
+}
+
+async fn report_closure_window(
+    fixture: &Fixture,
+    generation: &str,
+    sequence: u64,
+    pane: &str,
+    window: &str,
+    session: &str,
+) {
     fixture
         .rpc("WorkerService/ReportObservations", "directory-worker")
         .body(
             encode_proto(&ReportObservationsRequest {
                 connection_generation: generation.into(),
-                sequence: 1,
+                sequence,
                 report: Some(report_observations_request::Report::Snapshot(Box::new(
                     ObservationSnapshot {
                         panes: vec![ObservedPane {
-                            pane_id: team.to_owned(),
-                            window_id: Some("closure-window".into()),
+                            pane_id: pane.to_owned(),
+                            window_id: Some(window.into()),
                             session: ObservedSession {
-                                session_id: team.to_owned(),
+                                session_id: session.to_owned(),
                                 ..Default::default()
                             }
                             .into(),
