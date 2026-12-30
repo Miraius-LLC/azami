@@ -22,6 +22,7 @@
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
   an initial observation and keep verified windows during temporary gaps.
 - The Herdr Picker identifies already seated windows and directs you to the Team coordinator’s window to add Members.
+- The Herdr Picker can show available windows when the Team lookup times out.
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
   window ID for an explicit move across Nodes and the original Command ID
