@@ -863,8 +863,9 @@ cli-example-message-write =
     同じ Team の役名に新しい Message を送る: azami message write member lead < message.txt
     azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID < reply.txt
     ほかの宛先の役名と Member ID は azami member list で確認できます。
-    送信結果の照合: azami message write -c COMMAND </dev/null
-    PowerShell では @() | azami message write -c COMMAND
+    送信結果の照合には、元の送信元 Team と Command ID を使います。
+    POSIX: azami message write --team=TEAM -c COMMAND </dev/null
+    PowerShell: @() | azami message write --team=TEAM -c COMMAND
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team に返信できるのはコーディネーターだけです。左側に表示された送信元 Team ID を宛先に指定します。
@@ -882,7 +883,7 @@ cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
     本文を送るには --command-id を外してください。
         azami message write DESTINATION --team=TEAM < message.txt
-    照合には元の Team と Command ID を使ってください。
+    POSIX シェルで照合するには、元の Team と Command ID を使ってください。
         azami message write --team=TEAM --command-id=COMMAND </dev/null
     Windows PowerShell では空のパイプラインを使ってください。
         @() | azami message write --team=TEAM --command-id=COMMAND

@@ -863,8 +863,9 @@ cli-example-message-write =
     Send a new Message to a Role on the same Team: azami message write member lead < message.txt
     Reply to the sender shown by azami message read: azami message write member id=MEMBER_ID < reply.txt
     Use azami member list to find other recipient Roles and Member IDs.
-    Check a previous write: azami message write -c COMMAND </dev/null
-    PowerShell: @() | azami message write -c COMMAND
+    Check a previous write using its original source Team and Command ID.
+    POSIX: azami message write --team=TEAM -c COMMAND </dev/null
+    PowerShell: @() | azami message write --team=TEAM -c COMMAND
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
     Only coordinators can reply across Teams. Use the source Team ID shown on the left as the destination:
@@ -882,7 +883,7 @@ cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
     To send the body, omit --command-id.
         azami message write DESTINATION --team=TEAM < message.txt
-    To look up the earlier write, use its original Team and Command ID.
+    To look up the earlier write from a POSIX shell, use its original Team and Command ID.
         azami message write --team=TEAM --command-id=COMMAND </dev/null
     In Windows PowerShell, use an empty pipeline.
         @() | azami message write --team=TEAM --command-id=COMMAND

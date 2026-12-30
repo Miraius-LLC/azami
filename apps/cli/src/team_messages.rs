@@ -417,7 +417,8 @@ mod tests {
                 .unwrap()
                 .render_long_help()
                 .to_string();
-            assert!(help.contains("</dev/null"));
+            assert!(help.contains("POSIX: azami message write --team=TEAM -c COMMAND </dev/null"));
+            assert!(help.contains("PowerShell: @() | azami message write --team=TEAM -c COMMAND"));
             assert!(help.contains("16 KiB"));
             assert!(!help.contains("--all"));
             assert!(!help.contains("--operator"));
