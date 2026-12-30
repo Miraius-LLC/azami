@@ -1237,6 +1237,12 @@ pub(super) async fn create_task_with_authority(
         {
             workers.wake_queued_task_recovery(&destination.node_id, first_sequence);
         }
+        if reason == Some(DeliveryDeferralReason::ObservationUnavailable)
+            && let Some(destination) = projection.delivery_destination(&delivery)
+            && let Some(sequence) = first_sequence
+        {
+            workers.wake_observation_task_recovery(destination, sequence);
+        }
         if reason.is_some()
             && let Some(dispatcher) = dispatcher
             && let Some(member) =

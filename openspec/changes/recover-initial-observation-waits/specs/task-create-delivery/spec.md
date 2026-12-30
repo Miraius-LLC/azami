@@ -29,5 +29,12 @@ the existing recovery and input admission rules.
 - **WHEN** multiple Tasks were deferred before any offer because their observations were unavailable
 - **AND** the Worker verifies their current destinations on its existing subscription
 - **THEN** the Server can issue the first read-only checks without waiting for the scheduled retry
+- **AND** a committed deferral and a matching restored observation wake recovery from the earliest known waiting registration
 - **AND** the next eligible Task in the same scan page can be checked as the preceding offer settles
 - **AND** each Task still requires the existing recovery and input admission checks
+
+#### Scenario: An initial observation wait has no saved window ID
+
+- **WHEN** the seat has no saved window ID and the Worker again verifies its pane and conversation on the same subscription
+- **THEN** the Server can issue the first read-only check before the scheduled retry for that seat
+- **AND** the same existing input admission checks apply to the resulting offer

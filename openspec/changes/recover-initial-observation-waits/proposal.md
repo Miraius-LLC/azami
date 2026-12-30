@@ -8,6 +8,8 @@ check also advances past other waiting Tasks in the same scan page.
 
 - Check Tasks deferred before their first offer when the Worker can verify
   the current seat again.
+- Start from the earliest waiting registration known to the connection
+  when an initial deferral commits or its matching observation returns.
 - Continue the existing scan from the checked Task so each remaining Task
   can be checked after the prior offer settles.
 

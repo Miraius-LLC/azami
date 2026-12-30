@@ -122,6 +122,18 @@ async fn matching_snapshot_wakes_task_deferred_during_observation_downgrade() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_matching_snapshot_recovers_initial_observation_waits_without_a_window_id() {
+    for (count, fault) in [
+        (4, BurstFault::ObservationGap),
+        (1, BurstFault::ObservationDowngrade),
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        capacity_burst(count, false, false, false, fault, Some(database.url())).await;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BurstFault {
     ObservationGap,

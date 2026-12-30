@@ -3510,6 +3510,34 @@ pub(crate) async fn append_worker_event_in_write(
     append(tx.connection(), event, None, None, None).await
 }
 
+/// Seeds unkeyed history for an existing Team in a disposable Ledger.
+///
+/// # Errors
+/// Returns an error if an Event is keyed or cannot be appended.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub async fn seed_unkeyed_operator_history(
+    storage: &Storage,
+    operator: &str,
+    entries: &[NewLedgerEvent],
+) -> Result<(), LedgerError> {
+    if entries.iter().any(|entry| entry.command_id.is_some()) {
+        return Err(LedgerError::InvalidCommand);
+    }
+    let actor = SeatingActor::Operator {
+        operator_id: operator.into(),
+    };
+    let mut tx = ledger_write!(storage).await?;
+    let outcome = async {
+        for entry in entries {
+            let provenance = requires_lifecycle_actor(&entry.event.transition).then_some(&actor);
+            append(tx.connection(), entry, provenance, None, None).await?;
+        }
+        Ok(())
+    }
+    .await;
+    tx.finish(outcome).await
+}
+
 #[derive(FromRow)]
 struct CommandRange {
     run_id: String,
