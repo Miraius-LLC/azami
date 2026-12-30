@@ -58,6 +58,7 @@ struct Route {
     pid: u32,
     start: NonZeroU64,
     socket_file: (u64, u64),
+    conversation_unverified: bool,
 }
 
 impl Route {
@@ -73,7 +74,7 @@ impl Route {
             } else {
                 format!("Claude Code ({})", self.pid)
             }),
-            session: Some(SessionObservation {
+            session: (!self.conversation_unverified).then(|| SessionObservation {
                 ended_predecessor: None,
                 window_rebind_verified: self.claude.is_some(),
                 id: self.identity.binding.clone(),
@@ -112,6 +113,7 @@ impl Route {
             else {
                 return false;
             };
+            self.conversation_unverified = false;
             self.identity.binding = SessionId(thread.clone());
             self.identity.id = thread;
             return true;
@@ -155,6 +157,7 @@ fn codex_route(launch: super::native_codex::Route) -> Option<Route> {
         start: launch.socket.process_generation,
         identity: launch.identity,
         socket_file: (0, 0),
+        conversation_unverified: false,
     })
 }
 
@@ -176,7 +179,23 @@ async fn verify_routes(
     }
     let verified_codex = stream::iter(codex)
         .map(|(target, mut route)| async move {
-            route.verify_observation().await.then_some((target, route))
+            if route.verify_observation().await {
+                return Some((target, route));
+            }
+            let known = previous.get(&target)?;
+            if route.managed.is_none()
+                || route.managed != known.managed
+                || route.pid != known.pid
+                || route.start != known.start
+                || route.path != known.path
+            {
+                return None;
+            }
+            // The launch still owns the terminal. Keep its window, withholding
+            // conversation authority until another probe verifies the binding.
+            route.identity = known.identity.clone();
+            route.conversation_unverified = true;
+            Some((target, route))
         })
         .buffer_unordered(CODEX_CHECKS_IN_FLIGHT)
         .filter_map(std::future::ready)
@@ -211,6 +230,7 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
         pid,
         start,
         socket_file,
+        conversation_unverified: false,
     })
 }
 
@@ -504,7 +524,8 @@ impl PlainClaude {
     ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         Box::pin(async move {
             self.recover_configs().await?;
-            let (routes, duplicates) = self.verified_routes(&HashMap::new()).await?;
+            let previous = self.current.lock().expect("Claude routes").clone();
+            let (routes, duplicates) = self.verified_routes(&previous).await?;
             let owned = self.owned_panes();
             let mut panes = observed_panes(&routes, &owned);
             follow(
@@ -590,6 +611,7 @@ impl PlainClaude {
             .lock()
             .expect("Claude routes")
             .values()
+            .filter(|route| !route.conversation_unverified)
             .map(|route| route.identity.clone())
             .collect()
     }
@@ -607,6 +629,9 @@ impl PlainClaude {
             .get(target)
             .cloned()
             .ok_or(Rejection::SocketMissing)?;
+        if known.conversation_unverified {
+            return Err(Rejection::ObservationUnavailable);
+        }
         let current = tokio::task::spawn_blocking(move || {
             let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
             let mut current = if known.identity.agent_label == "codex" {
@@ -884,6 +909,100 @@ impl ObservationUpdates for Updates {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_stalled_native_codex_probe_does_not_remove_its_window() {
+        use futures_util::StreamExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let socket = directory.path().join("app.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let (received, initialized) = tokio::sync::oneshot::channel();
+        let (release, shutdown) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
+            assert!(wire.next().await.unwrap().unwrap().is_text());
+            received.send(()).unwrap();
+            let _ = shutdown.await;
+        });
+
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let start = process_stamp(pid, uid).unwrap().0;
+        let target = TargetId("native-codex-fixture".into());
+        let route = Route {
+            claude: None,
+            managed: Some(ManagedForeground {
+                process: (pid, start),
+                resume: None,
+            }),
+            identity: NativeSessionIdentity {
+                target: target.clone(),
+                binding: SessionId("continuing-conversation".into()),
+                agent_label: "codex".into(),
+                id: "continuing-conversation".into(),
+            },
+            config: directory.path().to_owned(),
+            path: socket,
+            pid,
+            start,
+            socket_file: (0, 0),
+            conversation_unverified: false,
+        };
+        let previous = HashMap::from([(target.clone(), route.clone())]);
+        let candidates = HashMap::from([(target.clone(), route.clone())]);
+        let before = observed_panes(&previous, &HashMap::new());
+        assert!(before.contains_key(&target));
+
+        let verified =
+            tokio::time::timeout(Duration::from_secs(3), verify_routes(candidates, &previous))
+                .await
+                .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), initialized)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(process_stamp(pid, uid).unwrap().0, start);
+        assert!(!server.is_finished(), "the listener is still live");
+        release.send(()).unwrap();
+        server.await.unwrap();
+
+        let after = observed_panes(&verified, &HashMap::new());
+        assert!(
+            after.contains_key(&target),
+            "the provider timed out before replying, so emitting PaneRemoved loses a live window"
+        );
+        assert!(after[&target].session.is_none());
+        assert_eq!(after[&target].window_id, before[&target].window_id);
+        let host = PlainClaude::default();
+        *host.current.lock().unwrap() = verified.clone();
+        assert!(host.identities().is_empty());
+        assert!(matches!(
+            host.socket(&target).await,
+            Err(NativeRouteRejection::ObservationUnavailable)
+        ));
+
+        // The listener is now closed, so later probes fail immediately.
+        let same = HashMap::from([(target.clone(), route.clone())]);
+        let still_pending = verify_routes(same, &verified).await;
+        assert!(still_pending[&target].conversation_unverified);
+
+        let mut replacement = route;
+        replacement.managed.as_mut().unwrap().process.1 =
+            NonZeroU64::new(start.get().wrapping_add(1)).unwrap_or(NonZeroU64::MIN);
+        let changed = HashMap::from([(target.clone(), replacement)]);
+        assert!(verify_routes(changed, &still_pending).await.is_empty());
+        assert!(
+            verify_routes(HashMap::new(), &still_pending)
+                .await
+                .is_empty()
+        );
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn unresponsive_codex_candidates_fit_the_observation_budget() {
@@ -958,6 +1077,7 @@ mod tests {
                         pid,
                         start,
                         socket_file: (0, 0),
+                        conversation_unverified: false,
                     };
                     (target, route)
                 })
