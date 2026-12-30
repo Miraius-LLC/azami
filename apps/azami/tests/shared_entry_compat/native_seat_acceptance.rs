@@ -602,6 +602,177 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
 }
 
 #[tokio::test]
+async fn native_coordinator_receives_a_message_after_runtime_pin_cleanup() {
+    use azami_config::ExposeSecret as _;
+    use azami_formation::{SeatBinding, message::MessageRoute};
+    use azami_storage::messages::MessageScope;
+    use sha2::{Digest as _, Sha256};
+
+    const MESSAGE: &str = "Message for the original native coordinator";
+    let binary = Path::new(CURRENT);
+    let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let executable = fixture.directory.path().join("claude");
+    std::fs::hard_link(std::env::current_exe().unwrap(), &executable).unwrap();
+    let (mut peer, process) = start_peer_at(&fixture, false, &executable).await;
+    let hidden = fixture.socket.with_file_name("fixture-review-hidden");
+    std::fs::write(&hidden, b"").unwrap();
+    std::fs::write(
+        fixture.socket.with_file_name("native-delivery-windows"),
+        b"",
+    )
+    .unwrap();
+    let (foreground, observations) = tokio::sync::watch::channel(process.clone());
+    let herdr = start_fake_herdr_with_reviewer_and_process(
+        &fixture.socket,
+        "fixture",
+        REVIEW_SESSION,
+        Some(observations),
+    );
+    let config = fixture.directory.path().join("config");
+    herdr_registration::register(&config);
+    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap();
+    let enrollment = register_worker(&fixture).await;
+    let client = fixture_worker_client(&fixture);
+    let launch = azami_cli::enrolled_create_source((PANE, SESSION), &"native-coordinator").unwrap();
+    let observed = async |description: &str, accept: &dyn Fn(&PickerPaneObservation) -> bool| {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(pane) = fixture_enrolled_view(&client, &launch)
+                    .await
+                    .and_then(|view| {
+                        view.panes
+                            .into_iter()
+                            .find(|row| row.binding_revision.is_some() && accept(row))
+                    })
+                {
+                    return pane;
+                }
+                sleep(Duration::from_millis(40)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing {description}"))
+    };
+    let mut first = worker(&fixture, binary, true);
+    let source = observed("message sender", &|row| row.pane.pane_id == PANE).await;
+    let native = observed("native coordinator", &|row| {
+        row.pane.pane_id.starts_with("tty:")
+    })
+    .await;
+    let mut coordinator = seat(&native, "lead", "leader");
+    coordinator.target.get_or_insert_default().window_id = native.pane.window_id.clone();
+    let run = fixture_operator::seed_retained_team(
+        &fixture.database_url,
+        StartRunRequest {
+            team_name: "native-coordinator".into(),
+            command_id: "native-coordinator".into(),
+            formation_toml: "version = 1\nid = 'pin-cleanup'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
+            initial_seats: vec![coordinator, seat(&source, "review", "reviewer")],
+            ..Default::default()
+        },
+    )
+    .await;
+    stop(&mut first).await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let sender = SeatBinding {
+        node_id: source.node_id,
+        pane_id: source.pane.pane_id.clone(),
+        session_id: source.pane.session.session_id.clone(),
+        window_id: None,
+    };
+    let digest = Sha256::digest(enrollment.credential.expose_secret()).into();
+    let scope = MessageScope {
+        team: &run,
+        member: &MemberId("reviewer".into()),
+        binding: &sender,
+        credential: (&fixture.origin, &digest),
+        confirm_live: &|_| Ok(()),
+        commit_gate: None,
+    };
+    let pending = storage
+        .prepare_message(
+            scope,
+            MessageRoute::OwnCoordinator,
+            Sha256::digest(MESSAGE).into(),
+        )
+        .await
+        .unwrap();
+    let saved = storage
+        .submit_direct_message(
+            scope,
+            &pending.command_id,
+            MESSAGE.as_bytes(),
+            || Ok(()),
+            &|_| false,
+        )
+        .await
+        .unwrap();
+    let runtime_pins = fixture
+        .directory
+        .path()
+        .join("runtime/azami-hooks/claude-windows");
+    if runtime_pins.is_dir() {
+        std::fs::rename(runtime_pins, fixture.directory.path().join("swept-pins")).unwrap();
+    }
+    std::fs::remove_file(hidden).unwrap();
+    foreground.send_replace(process);
+    let mut published = fixture
+        .trace
+        .as_ref()
+        .unwrap()
+        .observation_replied
+        .subscribe();
+    let mut replacement = worker(&fixture, binary, true);
+    timeout(Duration::from_secs(10), published.changed())
+        .await
+        .expect("replacement Worker published after cleanup")
+        .unwrap();
+    let published = fixture_enrolled_view(&client, &launch).await.unwrap();
+    let panes: Vec<_> = published
+        .panes
+        .iter()
+        .map(|row| (&row.pane.pane_id, &row.pane.session.session_id))
+        .collect();
+    assert!(
+        published.panes.iter().any(|row| {
+            row.pane.pane_id == native.pane.pane_id
+                && row.pane.window_id == native.pane.window_id
+                && row.pane.session.session_id == native.pane.session.session_id
+        }),
+        "the native coordinator's address changed after runtime pin cleanup: {panes:?}"
+    );
+
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let sent = storage.sent_messages(scope, false).await.unwrap();
+            assert_eq!(sent.messages.len(), 1);
+            let message = &sent.messages[0];
+            assert_eq!(message.message_id, saved.receipt.id);
+            assert_ne!(
+                message.reason.as_deref(),
+                Some(azami_storage::messages::DIRECT_WINDOW_MISSING),
+                "the coordinator's old tty disappeared after temporary pin cleanup"
+            );
+            if message.stage == "handed_off" {
+                break;
+            }
+            sleep(Duration::from_millis(35)).await;
+        }
+    })
+    .await
+    .expect("handoff for the original Message");
+    input(&fixture, MESSAGE).await;
+    assert_eq!(captured(&fixture, MESSAGE).len(), 1);
+    stop(&mut replacement).await;
+    stop(&mut peer.process).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
 #[ignore = "requires a disposable controlling terminal"]
 async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_replacement() {
     let binary = Path::new(CURRENT);
