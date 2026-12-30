@@ -35,6 +35,7 @@
 
 ### Tasks and Messages
 
+- Retry a saved Result with its original Command ID after supplying the Task ID when seat verification failed.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).

@@ -784,8 +784,25 @@ fn preserve_report_retry(
     request: &azami_client::SubmitReportRequest,
     retry: String,
 ) -> Failure {
-    #[cfg(not(windows))]
-    let _ = team;
+    let retry = if request.assignment_id.is_empty() {
+        let team = if team.is_empty() {
+            String::new()
+        } else {
+            format!(" --team={}", azami_cli::quote_command_word(team))
+        };
+        let command = azami_cli::quote_command_word(&request.command_id);
+        if cfg!(windows) {
+            format!(
+                "$azamiTask = Read-Host 'Task ID'; azami task write{team} -k result -c {command} -- $azamiTask"
+            )
+        } else {
+            format!(
+                r#"printf 'Task ID: ' >&2; IFS= read -r azami_task && azami task write{team} -k result -c {command} -- "$azami_task""#
+            )
+        }
+    } else {
+        retry
+    };
     #[cfg(unix)]
     let directory =
         crate::private_state::state_home().map(|root| root.join("azami/report-retries"));
@@ -829,24 +846,30 @@ fn windows_saved_report_retry(
 ) -> String {
     use azami_cli::quote_powershell_word;
 
-    let mut args = vec![
-        "task",
-        "write",
-        &request.assignment_id,
-        "-k",
-        "result",
-        "-c",
-        &request.command_id,
-    ];
+    let inferred = request.assignment_id.is_empty();
+    let mut args = vec!["task", "write"];
+    if !inferred {
+        args.push(&request.assignment_id);
+    }
+    args.extend(["-k", "result", "-c", &request.command_id]);
     if !team.is_empty() {
         args.extend(["--team", team]);
+    }
+    if inferred {
+        args.push("--");
     }
     let args = args
         .into_iter()
         .map(windows_argument)
         .collect::<Vec<_>>()
         .join(" ");
-    let args = quote_powershell_word(&args);
+    let mut args = quote_powershell_word(&args);
+    if inferred {
+        // Start-Process takes a native argument string. Quote the Task ID read at retry time.
+        args = format!(
+            r#"({args} + ' "' + ((Read-Host 'Task ID') -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"')"#
+        );
+    }
     let path = quote_powershell_word(&path.to_string_lossy());
     format!(
         "if ((Start-Process -FilePath azami.exe -ArgumentList {args} -RedirectStandardInput {path} -NoNewWindow -Wait -PassThru -ErrorAction Stop).ExitCode -eq 0) {{ Remove-Item -LiteralPath {path} }}"
