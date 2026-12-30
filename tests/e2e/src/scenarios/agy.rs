@@ -278,7 +278,8 @@ fn assert_no_notice_for(world: &World, message: &str) -> Result<()> {
 
 async fn closed_before_first_turn(world: &World, lead: &mut Member, team: &str) -> Result<()> {
     let closing = start_ordinary(world, "agy-closing", None).await?;
-    let process = format!(" ({})", closing.provider_pid()?);
+    let pid = closing.provider_pid()?;
+    let process = format!(" ({pid})");
     let row = published_window(world, lead, |row| {
         row["label"]
             .as_str()
@@ -288,6 +289,13 @@ async fn closed_before_first_turn(world: &World, lead: &mut Member, team: &str) 
     let target = row["target_id"]
         .as_str()
         .ok_or("missing closing agy target ID")?;
+    let cache = world.root().join("runtime/azami-hooks/receipt.sock.agy");
+    let prefix = format!("{pid}-");
+    let callback = std::fs::read_dir(cache)?
+        .filter_map(std::result::Result::ok)
+        .find(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .ok_or("missing closing window's title callback record")?
+        .path();
     lead.await_seating_target(target).await?;
     let selection = format!("closing@{target}");
     let added = lead
@@ -312,6 +320,7 @@ async fn closed_before_first_turn(world: &World, lead: &mut Member, team: &str) 
             .is_some_and(|label| label.ends_with(&process))
     })
     .await?;
+    assert!(!callback.try_exists()?, "closed window's callback remains");
     let successor = row["target_id"]
         .as_str()
         .ok_or("missing replacement agy target ID")?;

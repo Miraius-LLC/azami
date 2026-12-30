@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 | I/O | Cost of Antigravity status discovery without active windows | Adopted | Missing directories skip the blocking scan, and one sweep removes every ended callback in the fixture. | [Record](../worker/antigravity-status-discovery.md) |
 | 2026-12-31 | Latency | Separate old Message rechecks from fresh input after reconnection | Adopted | Both simulated routes started fresh input with zero virtual wait while preserving FIFO and checking every old offer. | [Record](../worker/message-reconnect-input-order.md#preregistration) |
 | 2026-12-30 | Latency | Bound parallel Codex window verification | Adopted | Verification of 34 unresponsive candidates fell from 5.178 s to 0.762 s, and 50 fell from 7.616 s to 1.066 s. All candidates were still checked. | [Record](../worker/codex-window-verification.md) |
 | 2026-12-30 | Diagnosis | Retire the unused Unix owned Codex relay | Adopted | Default and seat-selected managed launches bypassed the legacy relay. The managed Worker replacement fixture covered delivery on the current path. | [Record](../worker/retired-unix-owned-codex.md) |

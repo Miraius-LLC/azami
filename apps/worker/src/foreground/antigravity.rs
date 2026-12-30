@@ -7,7 +7,7 @@ pub use notice::{reply_to_invocation, take_response, write_response};
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, DirBuilder, File, Metadata, OpenOptions},
+    fs::{DirBuilder, File, Metadata, OpenOptions},
     io::{self, Write as _},
     net::SocketAddrV4,
     num::NonZeroU64,
@@ -20,9 +20,10 @@ use azami_agent_runtime::{AgentDefinition, agy::StatusObservation, bundled_defin
 use azami_plugin::{
     PaneObservation, SessionId, SessionObservation, TargetId,
     claude_process::{process_arguments, process_ids},
-    unix_process::{process_info, worker_effective_uid},
+    unix_process::{LaunchState, launch_state, process_info, worker_effective_uid},
     worker::{NativeSessionIdentity, TargetKind, TerminalHost},
 };
+use rustix::fs::{self as unix, AtFlags, Dir, FileType, Mode, OFlags};
 use tokio::time::{Instant, timeout_at};
 
 use super::{process_terminal, shared};
@@ -400,26 +401,57 @@ pub fn caller() -> Option<SharedReceiver> {
     observed(receiver, &scope()?, &daemons(uid), uid)
 }
 
+fn status_directory() -> Option<PathBuf> {
+    scope().filter(|directory| directory.is_dir())
+}
+
 async fn receivers() -> Vec<SharedReceiver> {
-    tokio::task::spawn_blocking(|| {
-        let Some((directory, uid)) = scope().zip(worker_effective_uid()) else {
+    let Some(directory) = status_directory() else {
+        return Vec::new();
+    };
+    scan_receivers(directory).await
+}
+
+async fn scan_receivers(directory: PathBuf) -> Vec<SharedReceiver> {
+    tokio::task::spawn_blocking(move || {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let Some((cache, uid)) = unix::open(&directory, flags, Mode::empty())
+            .ok()
+            .map(File::from)
+            .zip(worker_effective_uid())
+        else {
             return Vec::new();
         };
-        let Ok(entries) = fs::read_dir(&directory) else {
+        if !cache.metadata().is_ok_and(|info| private(&info, uid)) {
+            return Vec::new();
+        }
+        let Ok(entries) = Dir::read_from(&cache) else {
             return Vec::new();
         };
         let live: Vec<_> = entries
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name();
-                let (pid, generation) = name.to_str()?.strip_suffix(".json")?.split_once('-')?;
-                let receiver = shared::Process::read(pid.parse().ok()?, uid)?;
-                if receiver.generation != generation.parse().ok()?
-                    || role(receiver.pid) != Some(false)
-                {
-                    return None;
+                let (pid, generation) =
+                    name.to_str().ok()?.strip_suffix(".json")?.split_once('-')?;
+                let pid = pid.parse().ok()?;
+                let generation = generation.parse().ok()?;
+                match launch_state((pid, generation), uid) {
+                    LaunchState::Alive if role(pid) == Some(false) => {
+                        Some(shared::Process { pid, generation })
+                    }
+                    LaunchState::Ended => {
+                        if unix::statat(&cache, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|info| {
+                            FileType::from_raw_mode(info.st_mode) == FileType::RegularFile
+                                && info.st_uid == uid
+                                && info.st_mode & 0o077 == 0
+                        }) {
+                            let _ = unix::unlinkat(&cache, name, AtFlags::empty());
+                        }
+                        None
+                    }
+                    _ => None,
                 }
-                Some(receiver)
             })
             .collect();
         if live.is_empty() {
@@ -473,14 +505,27 @@ pub(crate) fn for_window(
 
 /// Publish verified terminal identities alongside the other native windows.
 pub(crate) async fn panes() -> Vec<PaneObservation> {
+    let receivers = receivers().await;
+    if receivers.is_empty() {
+        return Vec::new();
+    }
     let Some(runtime) = shared_runtime() else {
         return Vec::new();
     };
-    receivers()
-        .await
+    receivers
         .iter()
         .map(|receiver| receiver.observation(runtime))
         .collect()
+}
+
+fn is_adapter_candidate(pane: &PaneObservation) -> bool {
+    pane.window_id.is_some()
+        && pane.session.as_ref().is_none_or(|session| {
+            !matches!(
+                session.agent_label.as_deref(),
+                Some("codex" | "claude-code")
+            )
+        })
 }
 
 /// Pair an adapter pane with the same independently verified native receiver.
@@ -489,24 +534,25 @@ pub(crate) async fn qualify_adapter_panes(
     panes: &mut BTreeMap<String, PaneObservation>,
     deadline: Instant,
 ) {
-    let Some((runtime, uid)) = shared_runtime().zip(worker_effective_uid()) else {
+    let Some(directory) = status_directory() else {
         return;
     };
-    let Ok(receivers) = timeout_at(deadline, receivers()).await else {
+    if !panes.values().any(is_adapter_candidate) {
+        return;
+    }
+    let Ok(receivers) = timeout_at(deadline, scan_receivers(directory)).await else {
         return;
     };
     if receivers.is_empty() {
         return;
     }
-    for pane in panes.values_mut().filter(|pane| {
-        pane.window_id.is_some()
-            && pane.session.as_ref().is_none_or(|session| {
-                !matches!(
-                    session.agent_label.as_deref(),
-                    Some("codex" | "claude-code")
-                )
-            })
-    }) {
+    let Some((runtime, uid)) = shared_runtime().zip(worker_effective_uid()) else {
+        return;
+    };
+    for pane in panes.values_mut() {
+        if !is_adapter_candidate(pane) {
+            continue;
+        }
         let Ok(Ok((processes, Some(_peer)))) =
             timeout_at(deadline, terminal.stamped_foreground(&pane.target, uid)).await
         else {

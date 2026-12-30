@@ -1430,7 +1430,8 @@ impl ConnectedWorker {
             ..Default::default()
         };
         // The projection returns the same outcome for an identical replay.
-        let result = with_one_retry(self.unary_budget, async |deadline| {
+        let request = &request;
+        let result = with_one_retry(self.unary_budget, |deadline| async move {
             timeout_at(
                 deadline,
                 self.client.report_observations_with_options(
@@ -1640,16 +1641,10 @@ impl ConnectedWorker {
             return Err(ClientError::ProtocolIncompatible);
         }
         request.connection_generation = Some(self.generation.clone());
-        let deadline = deadline_after(self.unary_budget)?;
-        let result = self.record_receipt_before(request.clone(), deadline).await;
-        let event_id = if matches!(&result, Err(ClientError::Unavailable))
-            && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
-        {
-            sleep(UNARY_RETRY_DELAY).await;
-            self.record_receipt_before(request, deadline).await?
-        } else {
-            result?
-        };
+        let event_id = with_one_retry(self.unary_budget, |deadline| {
+            self.record_receipt_before(request.clone(), deadline)
+        })
+        .await?;
         if event_id.is_empty() {
             return Err(ClientError::ProtocolIncompatible);
         }
@@ -1694,7 +1689,8 @@ impl ConnectedWorker {
             CallOptions,
         ) -> Result<T, ConnectError>,
     ) -> Result<T, ClientError> {
-        with_one_retry(self.unary_budget, async |deadline| {
+        let send = &send;
+        with_one_retry(self.unary_budget, |deadline| async move {
             timeout_at(
                 deadline,
                 send(&self.client, call_options(&self.bearer, deadline)?),
@@ -3044,9 +3040,9 @@ async fn retry_unavailable_with_backoff<T>(
     }
 }
 
-async fn with_one_retry<T>(
+async fn with_one_retry<T, F: Future<Output = Result<T, ClientError>>>(
     budget: Duration,
-    attempt: impl AsyncFn(Instant) -> Result<T, ClientError>,
+    attempt: impl Fn(Instant) -> F,
 ) -> Result<T, ClientError> {
     let deadline = deadline_after(budget)?;
     let result = attempt(deadline).await;
