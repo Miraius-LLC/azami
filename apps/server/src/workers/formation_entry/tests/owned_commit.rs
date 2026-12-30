@@ -14,6 +14,128 @@ enum Loss {
 }
 
 #[tokio::test]
+async fn formation_rejection_releases_the_preparation_registry() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(fixture.url()).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let (_, binding, _) = named_team_fixture_with_session(
+        &storage,
+        true,
+        "current",
+        "rejection",
+        super::super::super::digest(NAMED_WORKER_TOKEN),
+    )
+    .await;
+    let transport = Arc::new(WorkerTransport::new(
+        storage,
+        Duration::from_secs(60),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+        crate::config::TokenHashes::default(),
+    ));
+    let ctx = fixture_context(NAMED_WORKER_TOKEN);
+    connect(&transport, &binding.node_id, GENERATION);
+    observe(
+        &transport,
+        &ctx,
+        snapshot(
+            GENERATION,
+            1,
+            vec![ObservedPane {
+                pane_id: binding.pane_id.clone(),
+                session: ObservedSession {
+                    session_id: binding.session_id.clone(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+        ),
+    )
+    .await;
+
+    let (proof, issuer, _in_flight) = {
+        let now = Instant::now();
+        let mut registry = transport.formation_preparations.lock().unwrap();
+        let mut first = scope();
+        first.request.team = Some("run:rejection-lead".into());
+        first.request.route = Route::TaskWrite;
+        let proof = registry.issue(first, now, Duration::from_secs(30)).unwrap();
+        let in_flight = registry
+            .start_delivery(proof.expose_secret(), now)
+            .unwrap()
+            .unwrap();
+        (proof, registry.issuer.clone().unwrap(), in_flight)
+    };
+    let mut retry = ctx.clone();
+    retry.extensions_mut().insert(Arc::clone(&transport));
+    retry.headers_mut().insert(
+        FORMATION_PREPARATION_HEADER,
+        proof.expose_secret().parse().unwrap(),
+    );
+    let (finished, rejected) = tokio::sync::oneshot::channel();
+    let runtime = tokio::runtime::Handle::current();
+    let worker = Arc::clone(&transport);
+    // A synchronous lock stall must not block the test runtime or its deadline.
+    let attempt = std::thread::spawn(move || {
+        runtime.block_on(async move {
+            let request =
+                ExecuteFormationEntryRequestOwnedView::from_owned(&ExecuteFormationEntryRequest {
+                    command: Some(WireCommand::WriteTask(Box::default())),
+                    ..Default::default()
+                })
+                .unwrap();
+            let result = worker
+                .execute_formation_entry(
+                    retry,
+                    ServiceRequest::from_parts(request.view(), request.bytes()),
+                )
+                .await;
+            let Err(error) = result else {
+                panic!("the in-flight proof was accepted twice");
+            };
+            finished.send(error).unwrap();
+        });
+    });
+    let error = tokio::time::timeout(Duration::from_secs(2), rejected)
+        .await
+        .expect("Formation must return a rejection without retaining the preparation lock")
+        .unwrap();
+    attempt.join().unwrap();
+    assert_eq!(error.code, connectrpc::ErrorCode::PermissionDenied);
+    assert_eq!(
+        error.response_headers().get(FORMATION_ISSUER_HEADER),
+        Some(&issuer)
+    );
+
+    let intent = Intent::TaskList {
+        cursor: None,
+        open_only: true,
+    };
+    let prepared = tokio::time::timeout(
+        Duration::from_secs(2),
+        transport.prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: "run:rejection-review".into(),
+                pane_id: binding.pane_id,
+                session_id: binding.session_id,
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            },
+        ),
+    )
+    .await
+    .expect("another Team must still be able to prepare")
+    .unwrap();
+    assert!(prepared.headers.contains_key(FORMATION_PREPARATION_HEADER));
+}
+
+#[tokio::test]
 async fn native_placement_read_does_not_reserve_proofs() {
     const TOKEN: &str = "native-placement-read";
     let database = azami_storage::test_fixtures::SqliteFixture::new()

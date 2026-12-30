@@ -149,10 +149,10 @@ pub async fn finish_pane_read(
     };
     if panes == Err(SOURCE_OBSERVATION) {
         Some(SOURCE_OBSERVATION)
-    } else if panes == Err(timeout) || team == Err(timeout) {
-        Some(timeout)
     } else if panes == Ok(true) {
         None
+    } else if panes == Err(timeout) || team == Err(timeout) {
+        Some(timeout)
     } else {
         panes.err().or_else(|| team.err())
     }
@@ -217,6 +217,22 @@ mod tests {
         assert!(!directory.loaded);
         assert!(loading.is_none());
         assert!(reply.send("old page".into()).is_err());
+    }
+
+    #[tokio::test]
+    async fn vacant_window_wins_even_when_the_team_read_times_out_first() {
+        use super::READ_TIMEOUT;
+
+        let message = finish_pane_read(
+            async {
+                tokio::task::yield_now().await;
+                Ok(true)
+            },
+            async { Err(READ_TIMEOUT) },
+            READ_TIMEOUT,
+        )
+        .await;
+        assert_eq!(message, None);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
   an initial observation and keep verified windows during temporary gaps.
 - The Herdr Picker identifies already seated windows and directs you to the Team coordinator’s window to add Members.
+- The Herdr Picker can show available windows when the Team lookup times out.
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
   window ID for an explicit move across Nodes and the original Command ID
@@ -39,6 +40,8 @@
 - Retry a saved Result with its original Command ID after supplying the Task ID when seat verification failed.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - Continue Task waits from the displayed cursor in both Windows PowerShell 5.1 and PowerShell 7.
+- An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
+- After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
 - `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
