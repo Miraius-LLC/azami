@@ -7,11 +7,10 @@ separately configured provider homes. Repeat the checks from the loaded
 service environment where it differs from a shell. A machine's role
 does not determine which paths are in use.
 
-For global TOML, also include dedicated foreground Servers, containers,
-and explicit migration invocations. Compare the selected layers and
-effective destinations before and after conversion in each invocation's
-actual account, environment, and working directory, including the
-container's mounted files.
+For global TOML, include foreground Servers and containers when comparing
+the effective settings before and after conversion. Use the real service
+account, environment, working directory, and mounts. Server startup
+also performs Ledger migrations.
 
 Resolve outstanding commands and Receipts before stopping the original
 deployment, following the [upgrade
@@ -37,7 +36,7 @@ unreadable or unsafe input and record `unverified`.
 | Hook settings | Inspect the effective Claude Code `settings.json` under `CLAUDE_CONFIG_DIR` or `$HOME/.claude`, and Codex `hooks.json` under each effective `CODEX_HOME` or `$HOME/.codex`. Check the applicable provider prompt hook entries, managed ownership marker and executable identity. Compare with the [installer's ownership rules](../../apps/cli/src/hook_settings.rs). Include provider-specific routes and live processes with cached settings. | Count current, verified old and unverified entries per provider. A command that merely contains the name Azami does not establish ownership. An unknown entry remains untouched. |
 | Service definitions | On macOS inspect the user LaunchAgent at `$HOME/Library/LaunchAgents/org.azami.worker.plist` and the job in the owning GUI domain. On Linux inspect the definition under `XDG_CONFIG_HOME/systemd/user` or `$HOME/.config/systemd/user` and the loaded user unit, including overrides and enablement. Compare against the service state's `ownership.json` privately. | Report owned or unverified, compatible or legacy, loaded and active state, and whether automatic restart remains enabled. A missing file alone does not establish an unloaded job. Manager access failure is `unverified`. |
 | Managed host and child | Use the installed build's `azami node show --json` privately. Check managed state (including `recovery_pending` and `receipt_intake_fault`) and selected versus running build locally. Correlate a manager's main process and the live delivery child using the platform process view. Check for separately launched foreground Workers in the same account. Inspect service state for pending activation and the receipt endpoint in the service's runtime directory. | Report whether the old host or child is alive, whether activation is pending, and whether negotiated support is established for the intended build pair. A leftover socket, lock or pinned image is insufficient to establish a live process. Missing managed status is `unverified` until process and manager checks resolve it. |
-| Global TOML | Inspect `/etc/azami/config.toml` and the effective user file from [the configuration guide](../configuration.md#user-settings). Read the root version and only the presence of the relevant sections. Use the [global TOML migration procedure](../configuration.md#migrate-unversioned-global-toml) to compare the selected layers and effective settings of CLI, Worker start, Server start, and explicit migration privately. | Report only `same`, `changed`, or `unverified` per invocation. |
+| Global TOML | Inspect `/etc/azami/config.toml` and the effective user file from [the configuration guide](../configuration.md#user-settings). Read the root version and only the presence of the relevant sections. Use the [global TOML migration procedure](../configuration.md#migrate-unversioned-global-toml) to compare the selected layers and effective settings of the CLI, Worker start, and Server start privately. | Report only `same`, `changed`, or `unverified` per invocation. |
 
 On Linux, limit the query to the four properties below.
 
@@ -46,6 +45,10 @@ systemctl --user show \
   --property=LoadState,ActiveState,UnitFileState,MainPID \
   azami-worker.service 2>/dev/null
 ```
+
+On Windows, use the [sign-in Worker status check](../getting-started.md#start-the-worker-at-sign-in-on-windows)
+from the owning interactive logon. The Linux and macOS service and
+Receipt paths above apply only on those platforms.
 
 On macOS, inspect `launchctl print` privately from the owning GUI login.
 Look for the top-level `state` and `pid` of `gui/<UID>/org.azami.worker`.
@@ -75,11 +78,8 @@ original Ledger. A fresh Ledger cannot settle the old Command ID.
 
 Once the owning operator has completed the separately approved drain
 and upgrade, inspect again. For a retired launcher definition confirm it
-cannot respawn its process. For an owned, supported single-process
-registration use the existing restart procedure. For a supported
-managed registration verify live replacement. Check that installed
-hooks and the host/child match the supported paths and the Worker
-reconnects and handles a current Delivery and Receipt. A remaining archived transcript or an unknown
-hook is evidence to classify, not a reason to delete it. Report findings
-only. Retire a path only on the scope and schedule established by the
+cannot respawn its process. Follow the [upgrade procedure](upgrade-v0-0-3.md)
+for the installed build. Check that the installed hooks and Worker match
+the supported paths, and verify a current Delivery and Receipt. Record
+archived transcripts and unknown hooks as inspection findings. Retire a path only on the scope and schedule established by the
 [endpoint retirement design](../../openspec/changes/archive/2026-12-25-retire-legacy-endpoint-paths/design.md).

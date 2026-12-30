@@ -129,8 +129,12 @@ restore_db='azami_disposable_restore_test_only'
 createdb --host="$restore_host" --port="$restore_port" --username="$restore_user" \
   --maintenance-db=postgres "$restore_db" &&
   pg_restore --host="$restore_host" --port="$restore_port" --username="$restore_user" \
-    --exit-on-error --dbname="$restore_db" azami-cutover-backup/ledger.dump
+    --no-owner --no-privileges --exit-on-error --dbname="$restore_db" \
+    azami-cutover-backup/ledger.dump
 ```
+
+The trial restore gives the restored objects to the restore-only role, so
+the test server does not need the production roles or grants.
 
 Never name the production database as the restore-test target. Require both
 commands to succeed and retain the trial database until the backup is

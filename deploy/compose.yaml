@@ -1,3 +1,5 @@
+# Mount the standalone Server TOML and its certificate directory.
+# Store the Ledger in the external PostgreSQL database selected by the TOML.
 services:
   server:
     restart: unless-stopped
