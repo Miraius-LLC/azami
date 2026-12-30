@@ -17,6 +17,8 @@
 
 ### Teams and windows
 
+- Recover a Member at a new window address without moving its seat away from a live conversation.
+- Show retained Member observations as stale while the window cannot be checked.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
@@ -33,6 +35,7 @@
 
 ### Tasks and Messages
 
+- Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads

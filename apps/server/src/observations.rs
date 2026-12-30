@@ -94,6 +94,13 @@ impl PaneObservation {
             .map(|session| session.session_id.as_str())
     }
 
+    pub(crate) fn reports_session(&self, session: &str) -> bool {
+        self.session_id() == Some(session)
+            || self
+                .owned_codex()
+                .is_some_and(|launch| launch.session() == session)
+    }
+
     pub(crate) fn foreground_launch(&self) -> Option<&str> {
         self.session
             .as_ref()
