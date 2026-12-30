@@ -903,10 +903,25 @@ async fn sqlite_window_seating_rejects_a_reused_pane() {
 }
 
 #[tokio::test]
-async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_ended() {
+async fn sqlite_explicit_rebind_requires_fresh_evidence_that_the_source_conversation_ended() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_explicit_rebind_source(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_explicit_rebind_requires_fresh_evidence_that_the_source_conversation_ended() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_explicit_rebind_source(database.url()).await;
+}
+
+async fn exercise_explicit_rebind_source(url: &str) {
     use azami_protocol::azami::v1::RebindMember;
 
-    Fixture::sqlite(async |fixture| {
+    let exercise = async |fixture: &mut Fixture| {
         let transport = &fixture.transport;
         let connections = &transport.connections;
         connections.connect(
@@ -950,7 +965,7 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
                     start: RunStart {
                         definition: FormationDefinition::from_toml(
                             "version=1\nid='held-source'\ncoordinator='lead'\n\
-                             [[roles]]\nid='lead'\n[[roles]]\nid='reader'\n",
+                         [[roles]]\nid='lead'\n[[roles]]\nid='reader'\n",
                         )
                         .unwrap(),
                         definition_digest: "fixture".into(),
@@ -981,7 +996,7 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
             .into(),
             ..Default::default()
         };
-        let observe = |sequence, session, continuity_only| {
+        let observe = |sequence, address, session, continuity_only, destination| {
             connections
                 .report_observations(
                     "node",
@@ -992,8 +1007,8 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
                             ObservationSnapshot {
                                 panes: vec![
                                     pane(coordinator, caller, false),
-                                    pane(source, session, continuity_only),
-                                    pane(target, replacement, false),
+                                    pane(address, session, continuity_only),
+                                    pane(destination, replacement, false),
                                 ],
                                 ..Default::default()
                             },
@@ -1003,7 +1018,7 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
                 )
                 .unwrap();
         };
-        let rebind = async |command: &str| {
+        let rebind = async |command: &str, target: &str| {
             write_for_window(
                 fixture,
                 &run,
@@ -1022,11 +1037,11 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
             )
             .await
         };
-        observe(1, original, false);
-        observe(2, later, false);
+        observe(1, source, original, false, target);
+        observe(2, source, later, false, target);
         // The original conversation can reopen while Herdr cannot read this window.
-        observe(3, later, true);
-        let refused = rebind("while-held").await;
+        observe(3, source, later, true, target);
+        let refused = rebind("while-held", target).await;
         let status = refused.status();
         let reason = refused.text().await.unwrap();
         assert!(
@@ -1037,16 +1052,38 @@ async fn explicit_rebind_requires_fresh_evidence_that_the_source_conversation_en
         let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
         assert_eq!(placements[member].1, source);
 
-        observe(4, later, false);
-        rebind("after-fresh-observation")
+        observe(4, "source-new-address", original, false, target);
+        let refused = rebind("live-conversation-at-another-address", target).await;
+        let status = refused.status();
+        let body = refused.text().await.unwrap();
+        let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert!(
+            status.is_client_error() && placements[member].1 == source,
+            "rebind returned {status}, persisted pane {}: {body}",
+            placements[member].1,
+        );
+        assert!(body.contains("target_session_ineligible"), "{body}");
+
+        observe(5, source, later, false, target);
+        rebind("after-fresh-observation", target)
             .await
             .error_for_status()
             .unwrap();
         let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
         assert_eq!(placements[member].1, target);
         assert_eq!(placements[member].2.as_deref(), Some("destination-window"));
-    })
-    .await;
+
+        // The same conversation can still recover its seat at a new address.
+        let recovered = "destination-new-address";
+        observe(6, source, later, false, recovered);
+        rebind("same-conversation-address-recovery", recovered)
+            .await
+            .error_for_status()
+            .unwrap();
+        let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
+        assert_eq!(placements[member].1, recovered);
+    };
+    Fixture::with_database(url).await.run(exercise).await;
 }
 
 #[tokio::test]

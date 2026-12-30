@@ -1941,13 +1941,7 @@ impl WorkerConnections {
                 projection.is_current()
                     && !projection.panes().any(|pane| {
                         let observed = &pane.observation;
-                        observed
-                            .session
-                            .as_ref()
-                            .is_some_and(|session| session.session_id == old.session_id)
-                            || observed
-                                .owned_codex()
-                                .is_some_and(|launch| launch.session() == old.session_id)
+                        observed.reports_session(&old.session_id)
                             || ((observed.pane_id == old.pane_id
                                 || old.window_id.as_ref().is_some_and(|window| {
                                     observed.window_id.as_ref() == Some(window)
@@ -2076,7 +2070,13 @@ impl WorkerConnections {
                 }
                 PaneView::Stale(_) => false,
             };
+            // An address can disappear before the same live conversation is reseated.
+            let source_still_observed = old.session_id != new.session_id
+                && projection
+                    .panes()
+                    .any(|pane| pane.observation.reports_session(&old.session_id));
             (old_is_gone
+                && !source_still_observed
                 && projection
                     .current_seating_binding_revision(new)
                     .is_some_and(|current| current.opaque_token() == revision))
