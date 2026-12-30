@@ -11,6 +11,9 @@ const SCENARIOS: &[&str] = &[
     "task/write",
     "task/write-while-closed",
     "member/add",
+    "member/add-ordinary-agy",
+    "member/add-resumed-agy",
+    "member/add-embedded-agy",
     "member/delete",
     "member/move",
     "member/show",
@@ -60,6 +63,12 @@ fn main() -> ExitCode {
             ) {
                 print!("\t@fixture");
             }
+            if matches!(
+                *scenario,
+                "member/add-ordinary-agy" | "member/add-resumed-agy" | "member/add-embedded-agy"
+            ) {
+                print!("\t@fixture\t@fixture-recipient\t@substitute");
+            }
             if scenario.starts_with("task/") && *scenario != "task/create-conversation-changed" {
                 print!("\t@members");
             }
@@ -79,7 +88,13 @@ fn main() -> ExitCode {
             if *scenario == "task/write-while-closed" {
                 print!("\t@real");
             }
-            if *scenario == "member/move" {
+            if matches!(
+                *scenario,
+                "member/move"
+                    | "member/add-ordinary-agy"
+                    | "member/add-resumed-agy"
+                    | "member/add-embedded-agy"
+            ) {
                 print!("\t@distinct");
             }
             if matches!(*scenario, "message/list" | "message/write") {
@@ -128,6 +143,17 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
+                if matches!(selection, "member/add-ordinary-agy" | "member/add-resumed-agy" | "member/add-embedded-agy") {
+                    use azami_e2e::scenarios::agy;
+                    let coordinator = agy::coordinator(&available)?;
+                    let case = match selection {
+                        "member/add-embedded-agy" => agy::SeatCase::Embedded,
+                        "member/add-resumed-agy" => agy::SeatCase::Resumed,
+                        _ => agy::SeatCase::Fresh,
+                    };
+                    agy::seat_via_cli(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if selection == "worker/reconnect-admission" {
                     if mode != AgentMode::Substitute {
                         println!("SKIP {selection}: this scene uses substitute providers");

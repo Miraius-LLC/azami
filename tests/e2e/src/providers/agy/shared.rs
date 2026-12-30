@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, VecDeque},
     fs::{self, OpenOptions},
     io::{self, Write as _},
+    net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -14,6 +15,7 @@ use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{TcpListener, TcpStream, UnixListener, UnixStream},
     process::{Child, Command},
+    task::JoinHandle,
 };
 
 use crate::peer::invalid;
@@ -22,48 +24,92 @@ pub(super) const SOCKET: &str = "agy.sock";
 const RECORDED_BYTES: usize = 3991;
 
 pub(crate) struct Server {
-    process: Child,
+    _transport: Transport,
+    root: PathBuf,
+    daemon: Option<Child>,
 }
 
 impl Server {
     pub(crate) async fn start(root: &Path) -> io::Result<Self> {
-        let mut process = Command::new(root.join("bin/agy"))
+        let transport = Transport::start(root)?;
+        let mut server = Self {
+            _transport: transport,
+            root: root.to_owned(),
+            daemon: None,
+        };
+        server.start_daemon().await?;
+        Ok(server)
+    }
+
+    pub(crate) async fn start_daemon(&mut self) -> io::Result<()> {
+        if self.daemon.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Antigravity fixture daemon is already started",
+            ));
+        }
+        let mut daemon = Command::new(self.root.join("bin/agy"))
             .args(["server", "run"])
-            .env(super::SERVER_ENV, root.join(SOCKET))
+            .env_clear()
+            .env(super::SERVER_ENV, self.root.join(SOCKET))
+            .current_dir(&self.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let mut output = BufReader::new(process.stdout.take().ok_or_else(invalid)?);
+        let mut output = BufReader::new(daemon.stdout.take().ok_or_else(invalid)?);
         let mut ready = String::new();
         tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut ready)).await??;
         if ready.trim_end() != "Listening" {
-            return Err(invalid());
+            return Err(io::Error::other(
+                "Antigravity fixture daemon did not publish its listener",
+            ));
         }
-        Ok(Self { process })
+        self.daemon = Some(daemon);
+        Ok(())
     }
 
-    pub(crate) async fn stop(mut self, root: &Path) -> io::Result<()> {
-        self.process.kill().await?;
-        fs::remove_file(root.join(SOCKET))?;
-        fs::remove_file(root.join(SOCKET).with_extension("tcp"))
-    }
-}
-
-pub(super) async fn run(socket: &Path) -> io::Result<()> {
-    let root = socket.parent().ok_or_else(invalid)?;
-    let listener = UnixListener::bind(socket)?;
-    let loopback = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-    fs::write(socket.with_extension("tcp"), loopback.local_addr()?.to_string())?;
-    writeln!(io::stdout().lock(), "Listening")?;
-    io::stdout().flush()?;
-    tokio::select! {
-        result = serve(listener, root) => result,
-        result = hold_attachments(loopback) => result,
+    pub(crate) async fn stop_daemon(&mut self) -> io::Result<()> {
+        if let Some(mut daemon) = self.daemon.take() {
+            daemon.kill().await?;
+            fs::remove_file(self.root.join(SOCKET).with_extension("tcp"))?;
+        }
+        Ok(())
     }
 }
 
-async fn hold_attachments(listener: TcpListener) -> io::Result<()> {
+// Keep the control broker alive independently of the attachment process.
+struct Transport(JoinHandle<()>);
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Transport {
+    fn start(root: &Path) -> io::Result<Self> {
+        let listener = UnixListener::bind(root.join(SOCKET))?;
+        let root = root.to_owned();
+        Ok(Self(tokio::spawn(async move {
+            if let Err(error) = serve(listener, &root).await {
+                eprintln!("Antigravity fixture server: {error}");
+            }
+        })))
+    }
+}
+
+pub(super) async fn run_daemon(socket: &Path) -> io::Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    fs::write(
+        socket.with_extension("tcp"),
+        listener.local_addr()?.to_string(),
+    )?;
+    {
+        let mut output = io::stdout().lock();
+        writeln!(output, "Listening")?;
+        output.flush()?;
+    }
     loop {
         let (mut stream, _) = listener.accept().await?;
         tokio::spawn(async move {
@@ -73,7 +119,13 @@ async fn hold_attachments(listener: TcpListener) -> io::Result<()> {
 }
 
 pub(super) async fn attach(socket: &Path) -> io::Result<TcpStream> {
-    TcpStream::connect(fs::read_to_string(socket.with_extension("tcp"))?).await
+    let address: SocketAddrV4 = fs::read_to_string(socket.with_extension("tcp"))?
+        .parse()
+        .map_err(io::Error::other)?;
+    if *address.ip() != Ipv4Addr::LOCALHOST {
+        return Err(invalid());
+    }
+    TcpStream::connect(address).await
 }
 
 pub(super) async fn request(socket: &Path, value: Value) -> io::Result<Value> {
@@ -93,25 +145,38 @@ pub(super) async fn request(socket: &Path, value: Value) -> io::Result<Value> {
 }
 
 struct Window {
-    current: String,
+    current: Option<String>,
     attached: bool,
     draft: Option<String>,
 }
 
+struct Input {
+    body: String,
+    local_window: Option<PathBuf>,
+}
+
+impl Input {
+    fn remote(body: String) -> Self {
+        Self {
+            body,
+            local_window: None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Conversation {
-    observers: Vec<PathBuf>,
     turns: usize,
     input_gate: Option<InputGate>,
     approval: Option<Approval>,
-    pending: VecDeque<String>,
+    pending: VecDeque<Input>,
     waiting_for_modal: bool,
 }
 
 struct Approval {
     answered: bool,
     signal: PathBuf,
-    queue: Vec<String>,
+    queue: Vec<Input>,
 }
 
 impl Conversation {
@@ -133,6 +198,7 @@ struct InputGate {
 
 #[derive(Default)]
 struct Sessions {
+    shared_server_running: bool,
     windows: HashMap<PathBuf, Window>,
     conversations: HashMap<String, Conversation>,
 }
@@ -147,22 +213,19 @@ fn append(path: &Path, row: &Value) -> io::Result<()> {
 }
 
 impl Sessions {
-    fn observe(&mut self, window: &Path, conversation: &str, attached: bool) {
+    fn observe(&mut self, window: &Path, conversation: Option<&str>, attached: bool) {
         self.windows
             .entry(window.to_owned())
-            .and_modify(|window| window.current = conversation.to_owned())
+            .and_modify(|window| window.current = conversation.map(str::to_owned))
             .or_insert_with(|| Window {
-                current: conversation.to_owned(),
+                current: conversation.map(str::to_owned),
                 attached,
                 draft: None,
             });
-        let observers = &mut self
-            .conversations
-            .entry(conversation.to_owned())
-            .or_default()
-            .observers;
-        if !observers.iter().any(|observer| observer == window) {
-            observers.push(window.to_owned());
+        if let Some(conversation) = conversation {
+            self.conversations
+                .entry(conversation.to_owned())
+                .or_default();
         }
     }
 
@@ -171,20 +234,41 @@ impl Sessions {
         let conversation = || text(request, "conversation");
         match text(request, "action")? {
             "open" => {
-                let session = conversation()?;
-                uuid::Uuid::parse_str(session).map_err(io::Error::other)?;
-                self.observe(&window_path()?, session, request["attached"] == true);
-                if let (Some(prefix), Some(signal)) = (
+                let session = match &request["conversation"] {
+                    Value::Null => None,
+                    Value::String(session) => {
+                        uuid::Uuid::parse_str(session).map_err(io::Error::other)?;
+                        Some(session.as_str())
+                    }
+                    _ => return Err(invalid()),
+                };
+                let attached = request["attached"] == true;
+                let shared_server_started = attached && !self.shared_server_running;
+                self.shared_server_running |= attached;
+                self.observe(&window_path()?, session, attached);
+                if let (Some(session), Some(prefix), Some(signal)) = (
+                    session,
                     request["hold_prefix"].as_str(),
                     request["queued_signal"].as_str(),
                 ) {
-                    self.conversations.get_mut(session).ok_or_else(invalid)?.input_gate = Some(InputGate {
+                    self.conversations
+                        .get_mut(session)
+                        .ok_or_else(invalid)?
+                        .input_gate = Some(InputGate {
                         prefix: prefix.to_owned(),
                         signal: signal.into(),
                         bodies: Vec::new(),
                     });
                 }
-                Ok(json!({"conversation_id":session}))
+                Ok(json!({
+                    "conversation_id":session,
+                    "attached":attached,
+                    "shared_server_started":shared_server_started
+                }))
+            }
+            "window-status" => {
+                let window = self.windows.get(&window_path()?).ok_or_else(invalid)?;
+                Ok(json!({"conversation_id":window.current,"attached":window.attached}))
             }
             "close" => {
                 self.windows.remove(&window_path()?);
@@ -198,26 +282,41 @@ impl Sessions {
                     .draft = Some(draft.to_owned());
                 Ok(Value::Null)
             }
-            "submit-draft" => {
-                let window = self.windows.get_mut(&window_path()?).ok_or_else(invalid)?;
-                let body = window.draft.take().ok_or_else(invalid)?;
+            "local-input" | "submit-draft" => {
+                let path = window_path()?;
+                let window = self.windows.get_mut(&path).ok_or_else(invalid)?;
+                let session = window.current.as_deref().ok_or_else(invalid)?;
+                let body = if request["action"] == "submit-draft" {
+                    window.draft.take().ok_or_else(invalid)?
+                } else {
+                    text(request, "body")?.to_owned()
+                };
                 self.conversations
-                    .get_mut(&window.current)
+                    .get_mut(session)
                     .ok_or_else(invalid)?
                     .pending
-                    .push_back(body);
-                Ok(json!({"accepted":true}))
+                    .push_back(Input {
+                        body,
+                        local_window: Some(path),
+                    });
+                Ok(json!({"conversation_id":session}))
             }
             "hold-before-approval" => {
                 // The lab observed a queued notice before the modal appeared.
                 // Script that ordering without inventing a timing window.
-                let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
+                let state = self
+                    .conversations
+                    .get_mut(conversation()?)
+                    .ok_or_else(invalid)?;
                 state.waiting_for_modal = true;
                 Ok(state.status(conversation()?))
             }
             "approval-pending" => {
                 let window = window_path()?;
-                let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
+                let state = self
+                    .conversations
+                    .get_mut(conversation()?)
+                    .ok_or_else(invalid)?;
                 let signal = window.join("approval-answer.sock");
                 state.waiting_for_modal = false;
                 state.approval = Some(Approval {
@@ -230,8 +329,15 @@ impl Sessions {
                 Ok(status)
             }
             "receiver-allow" | "receiver-deny" => {
-                let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
-                let approval = state.approval.as_mut().filter(|approval| !approval.answered).ok_or_else(invalid)?;
+                let state = self
+                    .conversations
+                    .get_mut(conversation()?)
+                    .ok_or_else(invalid)?;
+                let approval = state
+                    .approval
+                    .as_mut()
+                    .filter(|approval| !approval.answered)
+                    .ok_or_else(invalid)?;
                 state.pending.extend(approval.queue.drain(..));
                 state.approval = None;
                 let mut status = state.status(conversation()?);
@@ -239,12 +345,27 @@ impl Sessions {
                 status["queued_inputs"] = json!(0);
                 Ok(status)
             }
-            "status" => Ok(self.conversations.get(conversation()?).ok_or_else(invalid)?.status(conversation()?)),
+            "status" => Ok(self
+                .conversations
+                .get(conversation()?)
+                .ok_or_else(invalid)?
+                .status(conversation()?)),
             "input" | "paste" | "enter" => {
-                let session = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
-                if let Some(approval) = session.approval.as_mut().filter(|approval| !approval.answered) {
+                // An explicit shared-server sender can run a saved embedded conversation.
+                self.shared_server_running = true;
+                let session = self
+                    .conversations
+                    .get_mut(conversation()?)
+                    .ok_or_else(invalid)?;
+                if let Some(approval) = session
+                    .approval
+                    .as_mut()
+                    .filter(|approval| !approval.answered)
+                {
                     if request["action"] == "input" {
-                        approval.queue.push(text(request, "body")?.to_owned());
+                        approval
+                            .queue
+                            .push(Input::remote(text(request, "body")?.to_owned()));
                     } else {
                         // An attached terminal mirrors the modal. Enter chooses Allow.
                         // Keep queued input parked: this fault does not model its pickup.
@@ -264,19 +385,27 @@ impl Sessions {
                     let signal = UnixStream::connect(&gate.signal).await?;
                     crate::providers::write_turn_signal(signal, "queued", &[body]).await?;
                 } else {
-                    session.pending.push_back(body.to_owned());
+                    session.pending.push_back(Input::remote(body.to_owned()));
                 }
                 if session.waiting_for_modal {
                     let mut status = session.status(conversation()?);
                     status["accepted"] = json!(true);
                     return Ok(status);
-            }
+                }
                 Ok(json!({"accepted":true}))
             }
             "release" => {
-                let session = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
-                let released = session.input_gate.take().map_or_else(Vec::new, |gate| gate.bodies);
-                session.pending.extend(released.iter().cloned());
+                let session = self
+                    .conversations
+                    .get_mut(conversation()?)
+                    .ok_or_else(invalid)?;
+                let released = session
+                    .input_gate
+                    .take()
+                    .map_or_else(Vec::new, |gate| gate.bodies);
+                session
+                    .pending
+                    .extend(released.iter().cloned().map(Input::remote));
                 Ok(json!({"released":released}))
             }
             _ => Err(invalid()),
@@ -285,17 +414,19 @@ impl Sessions {
 
     async fn start_pending(&mut self, root: &Path) -> io::Result<()> {
         for (id, session) in &mut self.conversations {
-            if session.waiting_for_modal || session.approval.as_ref().is_some_and(|approval| !approval.answered) {
+            if session.waiting_for_modal
+                || session
+                    .approval
+                    .as_ref()
+                    .is_some_and(|approval| !approval.answered)
+            {
                 continue;
             }
-            while let Some(body) = session.pending.pop_front() {
+            while let Some(Input { body, local_window }) = session.pending.pop_front() {
                 session.turns += 1;
                 let end = body.floor_char_boundary(RECORDED_BYTES.min(body.len()));
                 let excerpt = &body[..end];
-                let directory = root
-                    .join("brain")
-                    .join(id)
-                    .join(".system_generated/logs");
+                let directory = root.join("brain").join(id).join(".system_generated/logs");
                 fs::create_dir_all(&directory)?;
                 // This separate synthetic model sink can verify the tail even when
                 // the provider's public transcript ends before it.
@@ -308,14 +439,18 @@ impl Sessions {
                         "content": format!("<USER_REQUEST>\n{excerpt}\n</USER_REQUEST>")
                     }),
                 )?;
-                for observer in &session.observers {
-                    // The history can receive input even after the window switches.
-                    append(&observer.join("conversation.jsonl"), &json!(excerpt))?;
-                    let _ = UnixStream::connect(observer.join("input.sock")).await;
-                    if self.windows.get(observer).is_some_and(|window| {
-                        window.attached && window.current == *id
-                    }) && let Ok(mut ui) = UnixStream::connect(observer.join("agy-ui.sock")).await {
-                        let _ = ui.write_all(format!("{}\n", json!(excerpt)).as_bytes()).await;
+                // Saved USER_INPUT is independent of delivery to the live window.
+                for (path, window) in &self.windows {
+                    if window.current.as_ref() == Some(id)
+                        && (window.attached || local_window.as_ref() == Some(path))
+                    {
+                        append(&path.join("conversation.jsonl"), &json!(excerpt))?;
+                        let _ = UnixStream::connect(path.join("input.sock")).await;
+                        if let Ok(mut ui) = UnixStream::connect(path.join("agy-ui.sock")).await {
+                            let _ = ui
+                                .write_all(format!("{}\n", json!(excerpt)).as_bytes())
+                                .await;
+                        }
                     }
                 }
             }
@@ -351,20 +486,123 @@ pub(super) async fn serve(listener: UnixListener, root: &Path) -> io::Result<()>
 mod tests {
     use super::*;
 
-    struct TestTransport(tokio::task::JoinHandle<io::Result<()>>);
+    #[tokio::test]
+    async fn ordinary_windows_start_or_join_the_shared_server() -> crate::Result<()> {
+        let home = tempfile::tempdir()?;
+        let settings = home.path().join(super::super::SETTINGS);
+        fs::create_dir_all(settings.parent().ok_or_else(invalid)?)?;
+        let mut sessions = Sessions::default();
+        let open = |window: &str| -> io::Result<Value> {
+            let attached = super::super::auto_start(home.path())?;
+            Ok(json!({
+                "action":"open", "conversation":uuid::Uuid::new_v4().to_string(),
+                "window":window, "attached":attached
+            }))
+        };
+        let initial = sessions.act(&open("default")?).await?;
+        assert_eq!(initial["attached"], false);
+        assert_eq!(initial["shared_server_started"], false);
 
-    impl TestTransport {
-        fn start(root: &Path) -> io::Result<Self> {
-            let listener = UnixListener::bind(root.join(SOCKET))?;
-            let root = root.to_owned();
-            Ok(Self(tokio::spawn(async move { serve(listener, &root).await })))
-        }
+        fs::write(&settings, br#"{"sharedServer":"auto-start"}"#)?;
+        let first = sessions.act(&open("first")?).await?;
+        let second = sessions.act(&open("second")?).await?;
+        assert_eq!(first["attached"], true);
+        assert_eq!(first["shared_server_started"], true);
+        assert_eq!(second["attached"], true);
+        assert_eq!(second["shared_server_started"], false);
+        sessions
+            .act(&json!({"action":"close","window":"first"}))
+            .await?;
+        let after_close = sessions.act(&open("third")?).await?;
+        assert_eq!(after_close["shared_server_started"], false);
+
+        fs::write(&settings, br#"{"sharedServer":"off"}"#)?;
+        let explicit_off = sessions.act(&open("off")?).await?;
+        assert_eq!(explicit_off["attached"], false);
+        assert!(sessions.shared_server_running);
+        Ok(())
     }
 
-    impl Drop for TestTransport {
-        fn drop(&mut self) {
-            self.0.abort();
+    #[tokio::test]
+    async fn fresh_windows_wait_for_an_id_but_a_shared_resume_displays_input_immediately()
+    -> crate::Result<()> {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let mut sessions = Sessions::default();
+        for name in ["first", "second"] {
+            let window = root.path().join(name);
+            fs::create_dir(&window)?;
+            let status = sessions
+                .act(&json!({
+                    "action":"open", "window":window, "conversation":null, "attached":true,
+                }))
+                .await?;
+            assert_eq!(status["attached"], true);
+            assert_eq!(status["conversation_id"], Value::Null);
+            assert!(!window.join("conversation.jsonl").exists());
         }
+        assert!(sessions.conversations.is_empty());
+
+        for (index, attached) in [true, true, false].into_iter().enumerate() {
+            let conversation = uuid::Uuid::new_v4().to_string();
+            let original = root.path().join(format!("original-{index}"));
+            let resumed = root.path().join(format!("resumed-{index}"));
+            fs::create_dir(&original)?;
+            fs::create_dir(&resumed)?;
+            // The real receiver publishes its ID after its first local turn.
+            sessions.act(&json!({
+                "action":"open", "window":original, "conversation":conversation, "attached":attached,
+            })).await?;
+            sessions
+                .act(&json!({
+                    "action":"local-input", "window":original, "body":"original local turn",
+                }))
+                .await?;
+            sessions.start_pending(root.path()).await?;
+            sessions
+                .act(&json!({"action":"close","window":original}))
+                .await?;
+            let display = UnixListener::bind(resumed.join("agy-ui.sock"))?;
+
+            let status = sessions
+                .act(&json!({
+                    "action":"open", "window":resumed, "conversation":conversation, "attached":true,
+                }))
+                .await?;
+            assert_eq!(status["conversation_id"], conversation);
+            assert_eq!(status["attached"], true);
+            assert!(!resumed.join("conversation.jsonl").exists());
+            assert_eq!(
+                sessions
+                    .act(&json!({
+                        "action":"input", "conversation":conversation, "body":"first remote notice",
+                    }))
+                    .await?,
+                json!({"accepted":true})
+            );
+            sessions.start_pending(root.path()).await?;
+            let (stream, _) =
+                tokio::time::timeout(Duration::from_secs(4), display.accept()).await??;
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).await?;
+            assert_eq!(
+                serde_json::from_str::<String>(&line)?,
+                "first remote notice"
+            );
+            assert!(futures_util::FutureExt::now_or_never(display.accept()).is_none());
+            let saved = root
+                .path()
+                .join("brain")
+                .join(&conversation)
+                .join(".system_generated/logs/transcript.jsonl");
+            let history = fs::read_to_string(saved)?;
+            assert_eq!(history.matches("original local turn").count(), 1);
+            assert_eq!(history.matches("first remote notice").count(), 1);
+            assert_eq!(
+                fs::read_to_string(resumed.join("conversation.jsonl"))?,
+                "\"first remote notice\"\n"
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -382,7 +620,7 @@ mod tests {
         let offline_ui = UnixListener::bind(standalone.join("agy-ui.sock"))?;
         let queued_path = root.path().join("queued.sock");
         let queued = UnixListener::bind(&queued_path)?;
-        let _server = TestTransport::start(root.path())?;
+        let _server = Transport::start(root.path())?;
         let socket = root.path().join(SOCKET);
         let command = async |value| request(&socket, value).await;
         let open = async |id: &str, path: &Path, attached: bool| {
@@ -398,7 +636,11 @@ mod tests {
             Ok::<_, io::Error>(())
         };
         let rows = |id: &str| {
-            let path = root.path().join("brain").join(id).join(".system_generated/logs/transcript.jsonl");
+            let path = root
+                .path()
+                .join("brain")
+                .join(id)
+                .join(".system_generated/logs/transcript.jsonl");
             fs::read_to_string(path).unwrap_or_default()
         };
         let barrier = async || {
@@ -409,7 +651,8 @@ mod tests {
             command(json!({
                 "action":"open","conversation":first,"window":attached,"attached":true,
                 "hold_prefix":"brief ","queued_signal":queued_path
-            })).await?;
+            }))
+            .await?;
             open(&ordinary, &standalone, false).await?;
             command(json!({"action":"draft","window":attached,"body":"unsent draft"})).await?;
             send(&first, "brief remote input").await?;
@@ -427,7 +670,15 @@ mod tests {
             let mut body = String::new();
             BufReader::new(input).read_line(&mut body).await?;
             assert_eq!(serde_json::from_str::<String>(&body)?, "brief remote input");
-            assert_eq!(rows(&first).lines().count(), 1);
+            let recorded = rows(&first);
+            let mut events = recorded.lines();
+            let event: Value = serde_json::from_str(events.next().ok_or_else(invalid)?)?;
+            assert!(events.next().is_none(), "{recorded}");
+            assert_eq!(event["type"], "USER_INPUT");
+            assert_eq!(
+                event["content"],
+                "<USER_REQUEST>\nbrief remote input\n</USER_REQUEST>"
+            );
             assert!(!rows(&first).contains("unsent draft"));
             command(json!({"action":"submit-draft","window":attached})).await?;
             let (input, _) = ui.accept().await?;
@@ -445,6 +696,10 @@ mod tests {
             barrier().await?;
             assert_eq!(rows(&first).matches("old conversation only").count(), 1);
             assert!(rows(&second).is_empty());
+            let live = fs::read_to_string(attached.join("conversation.jsonl"))?;
+            assert_eq!(live.lines().count(), 2);
+            assert!(!live.contains("old conversation only"));
+            assert!(!standalone.join("conversation.jsonl").exists());
             assert!(futures_util::FutureExt::now_or_never(ui.accept()).is_none());
             assert!(futures_util::FutureExt::now_or_never(offline_ui.accept()).is_none());
             let disconnected = rows(&ordinary);
@@ -453,18 +708,28 @@ mod tests {
                 .map(serde_json::from_str)
                 .collect::<std::result::Result<_, _>>()?;
             assert_eq!(events.len(), 4);
-            let delivered = fs::read_to_string(root.path().join("brain").join(&ordinary).join(
-                ".system_generated/logs/fixture-model-input.jsonl",
-            ))?;
-            let observed: Vec<String> = delivered.lines().map(serde_json::from_str).collect::<Result<_, _>>()?;
+            let delivered = fs::read_to_string(
+                root.path()
+                    .join("brain")
+                    .join(&ordinary)
+                    .join(".system_generated/logs/fixture-model-input.jsonl"),
+            )?;
+            let observed: Vec<String> = delivered
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<Result<_, _>>()?;
             assert_eq!(observed.len(), 4);
+            assert_eq!(observed[0], "recorded without live display");
             assert!(observed[2].ends_with("END"));
             assert!(observed[3].ends_with("END"));
             assert_eq!(
                 events[0]["content"],
                 "<USER_REQUEST>\nrecorded without live display\n</USER_REQUEST>"
             );
-            assert_eq!(events[1]["content"], format!("<USER_REQUEST>\n{}END\n</USER_REQUEST>", "x".repeat(1021)));
+            assert_eq!(
+                events[1]["content"],
+                format!("<USER_REQUEST>\n{}END\n</USER_REQUEST>", "x".repeat(1021))
+            );
             for row in &events[2..] {
                 assert_eq!(row["type"], "USER_INPUT");
                 assert_eq!(
@@ -478,15 +743,20 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn startup_input_leaves_approval_pending_and_enter_fails_the_delivery_guard() -> crate::Result<()> {
+    async fn startup_input_leaves_approval_pending_and_enter_fails_the_delivery_guard()
+    -> crate::Result<()> {
         let root = tempfile::tempdir()?;
         let session = uuid::Uuid::new_v4().to_string();
-        let _server = TestTransport::start(root.path())?;
+        let _server = Transport::start(root.path())?;
         let socket = root.path().join(SOCKET);
         let command = async |action, body| {
-            request(&socket, json!({
-                "action":action,"conversation":session,"window":root.path(),"body":body
-            })).await
+            request(
+                &socket,
+                json!({
+                    "action":action,"conversation":session,"window":root.path(),"body":body
+                }),
+            )
+            .await
         };
         tokio::time::timeout(Duration::from_secs(4), async {
             command("open", "").await?;
@@ -513,18 +783,25 @@ mod tests {
                 assert_eq!(status["confirmation_pending"], false);
                 assert_eq!(status["queued_inputs"], 1);
                 assert_eq!(status["accepted"], false);
-                assert!(guard.unwrap_err().to_string().contains("answered a pending tool approval"));
+                assert!(
+                    guard
+                        .unwrap_err()
+                        .to_string()
+                        .contains("answered a pending tool approval")
+                );
                 assert!(!root.path().join("brain").exists());
             }
             Ok::<_, io::Error>(())
-        }).await??;
+        })
+        .await??;
         Ok(())
     }
 
     #[tokio::test]
-    async fn startup_notice_waits_for_the_receivers_answer_in_both_orderings() -> crate::Result<()> {
-        let root = tempfile::tempdir()?;
-        let _server = TestTransport::start(root.path())?;
+    async fn startup_notice_waits_for_the_receivers_answer_in_both_orderings() -> crate::Result<()>
+    {
+        let root = tempfile::tempdir_in("/tmp")?;
+        let _server = Transport::start(root.path())?;
         let socket = root.path().join(SOCKET);
         let notice = "Azami Message 1234abcd. Read it with `azami message read 1234abcd`.";
         tokio::time::timeout(Duration::from_secs(4), async {
@@ -538,9 +815,10 @@ mod tests {
                 let window = root.path().join(&id);
                 fs::create_dir(&window)?;
                 let record = window.join("conversation.jsonl");
+                let ui = UnixListener::bind(window.join("agy-ui.sock"))?;
                 let ask = async |action| {
                     request(&socket, json!({
-                        "action":action,"conversation":id,"window":window,"body":notice
+                        "action":action,"conversation":id,"window":window,"body":notice,"attached":true
                     })).await
                 };
                 ask("open").await?;
@@ -557,6 +835,7 @@ mod tests {
                 assert_eq!(pending["confirmation_pending"], true);
                 assert_eq!(pending["approval_allowed"], false);
                 assert!(!record.exists());
+                assert!(futures_util::FutureExt::now_or_never(ui.accept()).is_none());
 
                 let resolved = ask(answer).await?;
                 assert_eq!(resolved["approval_allowed"], answer == "receiver-allow");
@@ -565,6 +844,16 @@ mod tests {
                 assert_eq!(after["queued_inputs"], 0);
                 let transcript = fs::read_to_string(record)?;
                 assert_eq!(transcript, format!("{}\n", json!(notice)));
+                let (stream, _) = ui.accept().await?;
+                let mut shown = String::new();
+                BufReader::new(stream).read_line(&mut shown).await?;
+                assert_eq!(serde_json::from_str::<String>(&shown)?, notice);
+                assert!(futures_util::FutureExt::now_or_never(ui.accept()).is_none());
+                let transcript = fs::read_to_string(root.path().join("brain").join(&id)
+                    .join(".system_generated/logs/transcript.jsonl"))?;
+                let started: Value = serde_json::from_str(&transcript)?;
+                assert_eq!(started["type"], "USER_INPUT");
+                assert_eq!(started["content"], format!("<USER_REQUEST>\n{notice}\n</USER_REQUEST>"));
                 let reads = crate::providers::agy::notice::observed(&window)?;
                 assert!(!crate::providers::agy::notice::has_body(
                     &[notice.into()], &reads, Some(crate::team::NoticeKind::Message), None, "Private body marker"
@@ -574,5 +863,4 @@ mod tests {
         }).await??;
         Ok(())
     }
-
 }

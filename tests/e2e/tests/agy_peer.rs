@@ -95,14 +95,35 @@ async fn a_hidden_sender_targets_the_explicit_conversation() -> azami_e2e::Resul
     .await??;
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+    let attempts = directory.path().join("agy-startup-attempts.jsonl");
+    assert_eq!(
+        std::fs::read_to_string(&attempts)?,
+        "\"Test exact input\"\n"
+    );
+    sender.env_remove("AZAMI_E2E_AGY_SERVER");
+    let refused = timeout(Duration::from_secs(4), sender.output()).await??;
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(
+        std::fs::read_to_string(&attempts)?,
+        "\"Test exact input\"\n\"Test exact input\"\n"
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn the_offline_window_exposes_its_own_pid_before_cli_use() -> azami_e2e::Result<()> {
+async fn ordinary_window_holds_tcp_and_publishes_status_from_its_child() -> azami_e2e::Result<()> {
+    for (shared, resumed) in [(false, false), (true, false), (true, true)] {
+        check_ordinary_window(shared, resumed).await?;
+    }
+    Ok(())
+}
+
+async fn check_ordinary_window(shared: bool, resumed: bool) -> azami_e2e::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use tokio::{
-        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
-        net::UnixListener,
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        net::{TcpListener, UnixListener},
         process::Command,
         time::{Duration, timeout},
     };
@@ -113,12 +134,38 @@ async fn the_offline_window_exposes_its_own_pid_before_cli_use() -> azami_e2e::R
     std::fs::hard_link(env!("CARGO_BIN_EXE_azami-e2e-peer"), &fixture)?;
     let endpoint = file("shared.sock");
     let server = UnixListener::bind(&endpoint)?;
+    let tcp = TcpListener::bind("127.0.0.1:0").await?;
+    std::fs::write(
+        endpoint.with_extension("tcp"),
+        tcp.local_addr()?.to_string(),
+    )?;
     let control = UnixListener::bind(file("control.sock"))?;
-    let session = uuid::Uuid::new_v4().to_string();
-    let child = Command::new(fixture)
-        .args(["--server", "--resume", &session])
+    let callback = file("callback");
+    std::fs::write(
+        &callback,
+        "#!/bin/sh\nprintf '%s\\n' \"$PPID\" \"$*\" \"$AZAMI_AGY_STATUS_LINE\" > \"$CALLBACK_META\"\n/bin/cat > \"$CALLBACK_JSON\"\n",
+    )?;
+    std::fs::set_permissions(&callback, std::fs::Permissions::from_mode(0o700))?;
+    let session = resumed.then(|| uuid::Uuid::new_v4().to_string());
+    if shared {
+        let profile = file(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&profile)?;
+        std::fs::write(
+            profile.join("settings.json"),
+            br#"{"sharedServer":"auto-start"}"#,
+        )?;
+    }
+    let mut command = Command::new(fixture);
+    if let Some(session) = &session {
+        command.args(["--resume", session]);
+    }
+    let child = command
         .env_clear()
+        .env("HOME", directory.path())
         .env("AZAMI_E2E_AGY_SERVER", &endpoint)
+        .env("AZAMI_E2E_BINARY", callback)
+        .env("CALLBACK_META", file("callback-meta"))
+        .env("CALLBACK_JSON", file("callback.json"))
         .env("AZAMI_E2E_TRANSCRIPT", file("conversation.jsonl"))
         .env("AZAMI_E2E_CONTROL", file("control.sock"))
         .env("AZAMI_E2E_PROVIDER_SOCKET", file("provider-socket"))
@@ -128,30 +175,121 @@ async fn the_offline_window_exposes_its_own_pid_before_cli_use() -> azami_e2e::R
         .spawn()?;
     let pid = child.id().expect("the fixture window started");
     let observe = async {
-        let reply = async |action: &str, status: Value| {
+        let request = async |action: &str| {
             let (stream, _) = server.accept().await?;
             let mut stream = BufReader::new(stream);
             let mut line = String::new();
             stream.read_line(&mut line).await?;
-            assert_eq!(serde_json::from_str::<Value>(&line)?["action"], action);
-            stream
-                .get_mut()
-                .write_all(format!("{status}\n").as_bytes())
-                .await?;
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+            let request: Value = serde_json::from_str(&line)?;
+            assert_eq!(request["action"], action);
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>((stream.into_inner(), request))
         };
-        reply("open", json!({"conversation_id":session})).await?;
-        let (mut cli, _) = control.accept().await?;
+        let (mut stream, opened) = request("open").await?;
+        assert_eq!(opened["conversation"], json!(session));
+        assert_eq!(opened["attached"], shared);
+        stream
+            .write_all(format!("{}\n", json!({"conversation_id":session})).as_bytes())
+            .await?;
+        let (cli, _) = control.accept().await?;
+        let mut cli = BufReader::new(cli);
         let marker: Value = serde_json::from_slice(&std::fs::read(file("provider-socket"))?)?;
         assert_eq!(marker, json!([pid, endpoint]));
-        cli.write_all(b"{\"exit\":true}\n").await?;
-        reply("close", Value::Null).await
+        let assert_callback = |selection: Value| -> azami_e2e::Result<()> {
+            assert_eq!(
+                std::fs::read_to_string(file("callback-meta"))?,
+                format!("{pid}\nhook-receipt\n1\n")
+            );
+            let published: Value = serde_json::from_slice(&std::fs::read(file("callback.json"))?)?;
+            assert_eq!(published, json!({"conversation_id":selection}));
+            Ok(())
+        };
+        assert_callback(json!(session))?;
+        let mut connection = if shared {
+            let (socket, peer) = tcp.accept().await?;
+            assert!(peer.ip().is_loopback());
+            assert_eq!(socket.local_addr()?, tcp.local_addr()?);
+            assert_eq!(
+                socket.try_read(&mut [0]).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            Some(socket)
+        } else {
+            assert!(futures_util::FutureExt::now_or_never(tcp.accept()).is_none());
+            None
+        };
+
+        cli.get_mut()
+            .write_all(b"{\"provider_event\":\"clear-session\"}\n")
+            .await?;
+        let (mut stream, switched) = request("open").await?;
+        let new_session = switched["conversation"]
+            .as_str()
+            .expect("the switched conversation");
+        assert_ne!(Some(new_session), session.as_deref());
+        stream
+            .write_all(format!("{}\n", json!({"conversation_id":new_session})).as_bytes())
+            .await?;
+        let mut reply = String::new();
+        cli.read_line(&mut reply).await?;
+        assert_callback(json!(new_session))?;
+        assert!(futures_util::FutureExt::now_or_never(tcp.accept()).is_none());
+
+        cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
+        let (mut stream, _) = request("close").await?;
+        stream.write_all(b"null\n").await?;
+        if let Some(socket) = &mut connection {
+            assert_eq!(socket.read(&mut [0]).await?, 0);
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
     };
     let (output, ()) = timeout(Duration::from_secs(4), async {
         tokio::try_join!(async { Ok(child.wait_with_output().await?) }, observe)
     })
     .await??;
     assert!(output.status.success(), "{output:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_daemon_owns_a_disposable_loopback_listener() -> azami_e2e::Result<()> {
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader},
+        net::TcpStream,
+        process::Command,
+        time::{Duration, timeout},
+    };
+
+    let directory = tempfile::tempdir()?;
+    let fixture = directory.path().join("agy");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_azami-e2e-peer"), &fixture)?;
+    let endpoint = directory.path().join("shared.sock");
+    let mut daemon = Command::new(fixture)
+        .args(["server", "run"])
+        .env_clear()
+        .env("AZAMI_E2E_AGY_SERVER", &endpoint)
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    timeout(Duration::from_secs(4), async {
+        let mut stdout = BufReader::new(daemon.stdout.take().expect("daemon stdout"));
+        let mut line = String::new();
+        stdout.read_line(&mut line).await?;
+        assert_eq!(line.trim_end(), "Listening");
+        let address = std::fs::read_to_string(endpoint.with_extension("tcp"))?
+            .parse::<std::net::SocketAddrV4>()?;
+        assert_eq!(*address.ip(), std::net::Ipv4Addr::LOCALHOST);
+        let mut stream = TcpStream::connect(address).await?;
+        assert_eq!(stream.peer_addr()?, address.into());
+        daemon.kill().await?;
+        // Some platforms can reset a connection that was still in the accept queue.
+        match stream.read(&mut [0]).await {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            result => panic!("the owned daemon still has a live attachment: {result:?}"),
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await??;
     Ok(())
 }
 

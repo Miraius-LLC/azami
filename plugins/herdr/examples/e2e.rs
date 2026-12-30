@@ -70,6 +70,8 @@ const PANE_LIST: &str = "pane/list";
 const MEMBER_RESUME: &str = "member/resume-elsewhere";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
 const PICKER_ADD: &str = "picker/add";
+const PICKER_ADD_ORDINARY_AGY: &str = "picker/add-ordinary-agy";
+const PICKER_ADD_EMBEDDED_AGY: &str = "picker/add-embedded-agy";
 const PICKER_CREATE: &str = "picker/create";
 const PICKER_LIST: &str = "picker/list";
 const PICKER_SEATS: &str = "picker/seats";
@@ -122,6 +124,8 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_RESUME
                     | COORDINATOR_RESUME
                     | PICKER_ADD
+                    | PICKER_ADD_ORDINARY_AGY
+                    | PICKER_ADD_EMBEDDED_AGY
                     | PICKER_CREATE
                     | PICKER_LIST
                     | PICKER_SEATS
@@ -172,6 +176,17 @@ async fn main() -> azami_e2e::Result<()> {
                         &herdr,
                         providers[0],
                         providers[1],
+                    )
+                    .await
+                }
+                PICKER_ADD_ORDINARY_AGY | PICKER_ADD_EMBEDDED_AGY => {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&providers)?;
+                    picker_add::ordinary_agy(
+                        binary,
+                        &peer,
+                        &herdr,
+                        coordinator,
+                        scenario == PICKER_ADD_EMBEDDED_AGY,
                     )
                     .await
                 }
@@ -275,6 +290,9 @@ fn list_scenarios() {
     println!("{MEMBER_RESUME}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
     println!("{PICKER_ADD}");
+    for scenario in [PICKER_ADD_ORDINARY_AGY, PICKER_ADD_EMBEDDED_AGY] {
+        println!("{scenario}\t@substitute\t@fixture\t@fixture-recipient\t@distinct");
+    }
     println!("{PICKER_CREATE}");
     println!("{PICKER_LIST}\t@substitute");
     println!("{PICKER_SEATS}\t@substitute");

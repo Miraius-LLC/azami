@@ -739,14 +739,18 @@ impl World {
     pub(crate) async fn stop_shared_agent_server(&mut self) -> Result<()> {
         let server = self
             .fixture_server
-            .take()
+            .as_mut()
             .ok_or_else(|| io::Error::other("No shared agent fixture server"))?;
-        server.stop(self.root()).await?;
+        server.stop_daemon().await?;
         Ok(())
     }
 
     pub(crate) async fn start_shared_agent_server(&mut self) -> Result<()> {
-        self.fixture_server = Some(crate::providers::agy::Server::start(self.root()).await?);
+        let server = self
+            .fixture_server
+            .as_mut()
+            .ok_or_else(|| io::Error::other("No shared agent fixture server"))?;
+        server.start_daemon().await?;
         Ok(())
     }
 
@@ -800,6 +804,9 @@ impl World {
 
     pub async fn finish(mut self) -> Result<()> {
         self.stop_worker().await?;
+        if let Some(fixture) = &mut self.fixture_server {
+            fixture.stop_daemon().await?;
+        }
         if let Some(server) = &mut self.server
             && server.id().is_some()
         {
@@ -1407,9 +1414,13 @@ impl Member {
             }
         }
     }
-    pub fn with_identity(mut self, provider: &'static str, session_id: String) -> Self {
+    pub fn with_identity(
+        mut self,
+        provider: &'static str,
+        session_id: impl Into<Option<String>>,
+    ) -> Self {
         self.provider = Some(provider);
-        self.session_id = Some(session_id);
+        self.session_id = session_id.into();
         self
     }
 
@@ -1790,7 +1801,7 @@ impl Member {
         .await
     }
 
-    async fn await_inventory<T>(
+    pub(crate) async fn await_inventory<T>(
         &mut self,
         deadline: Instant,
         team_id: Option<&str>,

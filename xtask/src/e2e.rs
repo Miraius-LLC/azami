@@ -342,6 +342,7 @@ fn check(options: &Options) -> io::Result<bool> {
             let mut required_mode = None;
             let mut sized = false;
             let mut fixture = false;
+            let mut fixture_recipient = false;
             let mut event_mode = EventMode::Always;
             let mut unsupported = None;
             let mut events = Vec::new();
@@ -353,6 +354,10 @@ fn check(options: &Options) -> io::Result<bool> {
                 match event {
                     "@distinct" => {
                         distinct = true;
+                        continue;
+                    }
+                    "@fixture-recipient" => {
+                        fixture_recipient = true;
                         continue;
                     }
                     "@fixture" => {
@@ -406,6 +411,7 @@ fn check(options: &Options) -> io::Result<bool> {
                     required_mode,
                     sized,
                     fixture,
+                    fixture_recipient,
                     event_mode,
                     unsupported,
                 });
@@ -438,10 +444,6 @@ fn check(options: &Options) -> io::Result<bool> {
         println!("{USAGE}\nAgents: {names}");
         return Ok(!discovery_failed);
     }
-    if selected.is_empty() {
-        eprintln!("No end-to-end scenarios matched.");
-        return Ok(false);
-    }
     let requested = options.agents.as_deref();
     let tools = match requested {
         Some(requested) => requested
@@ -460,6 +462,15 @@ fn check(options: &Options) -> io::Result<bool> {
             .filter(|tool| !tool.supports("fixture-only"))
             .collect(),
     };
+    let has_fixture_recipient = requested.is_some()
+        && tools
+            .last()
+            .is_some_and(|tool| tool.supports("fixture-only"));
+    selected.retain(|scene| !scene.fixture_recipient || has_fixture_recipient);
+    if selected.is_empty() {
+        eprintln!("No end-to-end scenarios matched.");
+        return Ok(false);
+    }
     if selector == Some("--list") {
         println!(
             "Agents: {names} (--agents COORDINATOR[,MEMBER]); use --real or --substitute to select a mode."
@@ -483,6 +494,7 @@ fn check(options: &Options) -> io::Result<bool> {
             sized,
             event_mode: _,
             fixture: _,
+            fixture_recipient: _,
             unsupported,
         } in selected
         {
@@ -699,6 +711,7 @@ struct Scenario<'a> {
     required_mode: Option<&'static str>,
     sized: bool,
     fixture: bool,
+    fixture_recipient: bool,
     event_mode: EventMode,
     unsupported: Option<String>,
 }
@@ -868,6 +881,7 @@ fn prepare<'a>(
         required_mode,
         sized,
         fixture,
+        fixture_recipient: _,
         event_mode,
         unsupported,
     } in selected

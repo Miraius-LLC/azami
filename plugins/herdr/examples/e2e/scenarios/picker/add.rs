@@ -5,6 +5,7 @@ use std::{io, path::Path, time::Duration};
 use azami_e2e::{
     Member, Result, World,
     providers::Provider,
+    scenarios::agy,
     team::{Seat, TeamCheck, assert_team_alive},
     trace::Signal,
     world::formation::starts_team,
@@ -40,6 +41,70 @@ pub(super) async fn run(
         }
     }
     Ok(())
+}
+
+pub(super) async fn ordinary_agy(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    coordinator: &Provider,
+    embedded: bool,
+) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    init_repository(&world).await?;
+    let host = Session::start(herdr, &world).await?;
+    let outcome = async {
+        host.enable_worker(&world)?;
+        world.start_worker().await?;
+        let source = host.workspace_pane(world.root()).await?;
+        let mut lead = Window::start(&world, &host, coordinator, "picker-a", &source).await?;
+        let team = starts_team(&mut lead.member, TEAM).await?;
+        let candidate = split(&host, &source).await?;
+        host.invoke(&["pane", "rename", &candidate, "picker-c"])
+            .await?;
+        let launch =
+            |command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+                Box::pin(host.launch_substitute(&candidate, command))
+            };
+        if !embedded {
+            agy::enable_auto_start(&world)?;
+        }
+        let mut member = agy::start_ordinary(&world, "picker-c", Some(&launch)).await?;
+        let row =
+            agy::published_window(&world, &mut lead.member, |label| label == "picker-c").await?;
+        let target = row["target_id"].as_str().ok_or("missing agy target ID")?;
+        let picker = open_picker(&world, &host, &source).await?;
+        visible(&host, &picker, "--match", TEAM).await?;
+        if embedded {
+            assert_ne!(row["seating"]["status"], "ready", "{row}");
+            select_candidate(&host, &picker, "picker-c").await?;
+            host.invoke(&["pane", "send-keys", &picker, "space"])
+                .await?;
+            visible(&host, &picker, "--regex", "(?i)embedded").await?;
+            agy::assert_embedded_guidance(&screen(&host, &picker).await?)?;
+            return agy::assert_only_coordinator(&mut lead.member, &team).await;
+        }
+        lead.member.await_seating_target(target).await?;
+        review_second_seat(&host, &picker, &candidate, &mut lead.member).await?;
+        host.invoke(&["pane", "send-keys", &picker, "enter"])
+            .await?;
+        visible(
+            &host,
+            &picker,
+            "--match",
+            copy("herdr-picker-add-committed")?,
+        )
+        .await?;
+        agy::seated_member(&mut member, &team, target, ROLE).await?;
+        Ok(())
+    }
+    .await;
+    // A shared seat can be ready before its first conversation can receive input.
+    let no_send = agy::assert_no_send(&world);
+    no_send
+        .and(outcome)
+        .and(host.stop().await.map_err(Into::into))
+        .and(world.finish().await)
 }
 
 async fn run_one(

@@ -3,7 +3,9 @@
 
 use std::{
     ffi::OsString,
+    fs::{self, OpenOptions},
     io::{self, BufRead as _, Write},
+    path::Path,
 };
 
 use serde_json::{Value, json};
@@ -11,10 +13,11 @@ use serde_json::{Value, json};
 use super::PeerResult;
 
 pub(super) fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
-    if std::env::args_os()
-        .next()
-        .is_some_and(|arg| std::path::Path::new(&arg).file_name().is_some_and(|name| name == "agy"))
-    {
+    if std::env::args_os().next().is_some_and(|arg| {
+        std::path::Path::new(&arg)
+            .file_name()
+            .is_some_and(|name| name == "agy")
+    }) {
         return Some(Box::pin(terminal(args)));
     }
     if args.first()?.to_str()? != "agy-peer" {
@@ -70,15 +73,45 @@ pub(crate) mod notice;
 mod shared;
 pub(crate) use shared::Server;
 
-pub(crate) const SERVER_ENV: &str = "AZAMI_E2E_AGY_SERVER";
+const SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
 pub(crate) const STARTUP_ATTEMPTS: &str = "agy-startup-attempts.jsonl";
+
+pub(crate) fn enable_auto_start(world: &crate::World) -> io::Result<()> {
+    let settings = world.root().join("home").join(SETTINGS);
+    fs::create_dir_all(settings.parent().ok_or_else(crate::peer::invalid)?)?;
+    fs::write(settings, br#"{"sharedServer":"auto-start"}"#)
+}
+
+pub(crate) fn assert_no_send(world: &crate::World) -> io::Result<()> {
+    match fs::read_to_string(world.root().join(STARTUP_ATTEMPTS)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(attempts) => Err(io::Error::other(format!(
+            "Azami invoked an Antigravity notice sender {} time(s) for an embedded window",
+            attempts.lines().count()
+        ))),
+    }
+}
+
+fn auto_start(home: &Path) -> io::Result<bool> {
+    match fs::read(home.join(SETTINGS)) {
+        Ok(settings) => {
+            let settings: Value = serde_json::from_slice(&settings)?;
+            Ok(settings["sharedServer"] == "auto-start")
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) const SERVER_ENV: &str = "AZAMI_E2E_AGY_SERVER";
 
 pub(crate) fn endpoint(root: &std::path::Path) -> Option<std::path::PathBuf> {
     let path = root.join(shared::SOCKET);
     path.exists().then_some(path)
 }
 
-pub(super) const PROVIDER: super::Provider = super::Provider {
+pub(crate) const PROVIDER: super::Provider = super::Provider {
     id: "agy",
     name: "Antigravity CLI",
     first_task_route: None,
@@ -144,8 +177,37 @@ async fn start(
         .map(|member| member.with_identity("agy", session))
 }
 
+pub(crate) async fn start_ordinary<'a>(
+    world: &crate::World,
+    name: &str,
+    launcher: Option<&'a crate::world::TerminalLauncher<'a>>,
+    conversation: Option<&str>,
+) -> crate::Result<crate::Member> {
+    let resume;
+    let args = if let Some(conversation) = conversation {
+        resume = ["--resume", conversation];
+        resume.as_slice()
+    } else {
+        &[]
+    };
+    world
+        .member_in_terminal(
+            name,
+            &world.root().join("bin/agy"),
+            args,
+            &[],
+            launcher.map(crate::world::LaunchTerminal::External),
+        )
+        .await
+        .map(|member| member.with_identity("agy", conversation.map(str::to_owned)))
+}
+
 async fn unsupported<T>() -> crate::Result<T> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, "Antigravity is an offline ordinary-terminal fixture").into())
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Antigravity is an offline ordinary-terminal fixture",
+    )
+    .into())
 }
 
 fn required_text<'a>(record: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -157,16 +219,25 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
         .iter()
         .map(|arg| arg.to_str().ok_or_else(crate::peer::invalid))
         .collect::<io::Result<Vec<_>>>()?;
+    if let Some(input) = arguments.iter().position(|argument| *argument == "-i") {
+        // Count launches even if the sender has no usable server endpoint.
+        let executable = std::env::current_exe()?;
+        let directory = executable.parent().ok_or_else(crate::peer::invalid)?;
+        let root = if directory.ends_with("bin") {
+            directory.parent().ok_or_else(crate::peer::invalid)?
+        } else {
+            directory
+        };
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join(STARTUP_ATTEMPTS))?
+            .write_all(format!("{}\n", json!(arguments.get(input + 1))).as_bytes())?;
+    }
     let socket = crate::peer::variable(SERVER_ENV)?;
     match arguments.as_slice() {
-        ["server", "run"] => shared::run(&socket).await,
+        ["server", "run"] => shared::run_daemon(&socket).await,
         ["--server", "--resume", session, "-i", body] => {
-            let root = socket.parent().ok_or_else(crate::peer::invalid)?;
-            let mut attempts = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(root.join(STARTUP_ATTEMPTS))?;
-            emit(&mut attempts, json!(body))?;
             let status = shared::request(
                 &socket,
                 json!({"action":"input","conversation":session,"body":body}),
@@ -180,8 +251,16 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
         ["--server", "--resume", session] if std::env::var_os("AZAMI_E2E_CONTROL").is_none() => {
             paste(&socket, session).await
         }
-        ["--server", "--resume", session] => receive(&socket, session, true).await,
-        ["--resume", session] => receive(&socket, session, false).await,
+        ["--server", "--resume", session] => receive(&socket, Some(session), true).await,
+        ["--resume", session] => {
+            let home = crate::peer::variable("HOME")?;
+            receive(&socket, Some(session), auto_start(&home)?).await
+        }
+        [] | ["--server"] => {
+            let home = crate::peer::variable("HOME")?;
+            let attached = arguments == ["--server"] || auto_start(&home)?;
+            receive(&socket, None, attached).await
+        }
         _ => Err(crate::peer::invalid()),
     }
 }
@@ -189,8 +268,7 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
 async fn paste(socket: &std::path::Path, session: &str) -> io::Result<()> {
     use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
 
-    let status =
-        shared::request(socket, json!({"action":"status","conversation":session})).await?;
+    let status = shared::request(socket, json!({"action":"status","conversation":session})).await?;
     let stdin = io::stdin();
     let original = tcgetattr(&stdin)?;
     let mut raw = original.clone();
@@ -236,8 +314,12 @@ fn read_paste(mut input: impl io::BufRead) -> io::Result<Option<String>> {
     String::from_utf8(body).map(Some).map_err(io::Error::other)
 }
 
-async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io::Result<()> {
-    let _connection = if attached {
+async fn receive(
+    socket: &std::path::Path,
+    session: Option<&str>,
+    attached: bool,
+) -> io::Result<()> {
+    let connection = if attached {
         Some(shared::attach(socket).await?)
     } else {
         None
@@ -246,13 +328,13 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
     let window = transcript.parent().ok_or_else(crate::peer::invalid)?;
     let hold = std::env::var("AZAMI_E2E_HOLD_TURN_INPUT").ok();
     let queued = std::env::var("AZAMI_E2E_QUEUED_SIGNAL").ok();
-    let observe = async |session: &str| {
+    let observe = async |session: Option<&str>| {
         let status = shared::request(
             socket,
             json!({
-    "action":"open","conversation":session,"window":window,"attached":attached,
-    "hold_prefix":hold,"queued_signal":queued
-}),
+                "action":"open","conversation":session,"window":window,"attached":attached,
+                "hold_prefix":hold,"queued_signal":queued
+            }),
         )
         .await?;
         publish_status(session).await?;
@@ -268,54 +350,58 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
         .transpose()?;
     observe(session).await?;
     crate::peer::record_provider_socket(socket)?;
-    let mut current = session.to_owned();
+    let mut current = session.map(str::to_owned);
     let control = crate::peer::cli_control_with(
         |_| {},
-        async |event| {
-            match event {
-                "clear-session" => {
-                    let next = uuid::Uuid::new_v4().to_string();
-                    let status = observe(&next).await?;
-                    current = next;
-                    Ok(status)
-                }
-                "approval-pending" | "hold-before-approval" | "receiver-allow" | "receiver-deny" => {
-                    shared::request(socket, json!({"action":event,"conversation":current,"window":window})).await
-                }
-                "approval-status" => shared::request(
-                    socket, json!({"action":"status","conversation":current}),
-                ).await,
-                _ => Err(crate::peer::invalid()),
+        async |event| match event {
+            "clear-session" => {
+                let next = uuid::Uuid::new_v4().to_string();
+                let status = observe(Some(&next)).await?;
+                current = Some(next);
+                Ok(status)
             }
+            "first-local-turn" => {
+                if current.is_none() {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    observe(Some(&id)).await?;
+                    current = Some(id);
+                }
+                shared::request(
+                        socket,
+                        json!({"action":"local-input","window":window,"body":"Fixture first local input"}),
+                    ).await
+            }
+            "window-status" => {
+                shared::request(socket, json!({"action":"window-status","window":window})).await
+            }
+            "approval-pending" | "hold-before-approval" | "receiver-allow" | "receiver-deny" => {
+                shared::request(
+                    socket,
+                    json!({"action":event,"conversation":current,"window":window}),
+                )
+                .await
+            }
+            "approval-status" => {
+                shared::request(socket, json!({"action":"status","conversation":current})).await
+            }
+            _ => Err(crate::peer::invalid()),
         },
     );
     let result = if let Some(ui) = ui {
         tokio::select! {
             result = control => result,
             result = display(ui, window) => result,
-            result = async { release(gate.ok_or_else(crate::peer::invalid)?, socket, session).await }, if hold.is_some() => result,
+            result = async { release(gate.ok_or_else(crate::peer::invalid)?, socket, session.ok_or_else(crate::peer::invalid)?).await }, if hold.is_some() => result,
         }
     } else {
         control.await
     };
     let close = shared::request(socket, json!({"action":"close","window":window})).await;
-    result?;
-    match close {
-        Ok(_) => Ok(()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            // A disconnected receiver can still close its terminal.
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
+    drop(connection);
+    result.and(close.map(drop))
 }
 
-async fn publish_status(conversation: &str) -> io::Result<()> {
+async fn publish_status(conversation: Option<&str>) -> io::Result<()> {
     use std::process::Stdio;
 
     use tokio::{io::AsyncWriteExt as _, process::Command};
@@ -324,18 +410,26 @@ async fn publish_status(conversation: &str) -> io::Result<()> {
         .arg("hook-receipt")
         .env("AZAMI_AGY_STATUS_LINE", "1")
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
     callback
         .stdin
         .take()
         .ok_or_else(crate::peer::invalid)?
-        .write_all(json!({"conversation_id":conversation}).to_string().as_bytes())
+        .write_all(
+            json!({"conversation_id":conversation})
+                .to_string()
+                .as_bytes(),
+        )
         .await?;
     if callback.wait().await?.success() {
         Ok(())
     } else {
-        Err(crate::peer::invalid())
+        Err(io::Error::other(
+            "Antigravity fixture status callback failed",
+        ))
     }
 }
 
@@ -367,11 +461,8 @@ async fn release(
     if command != "release\n" {
         return Err(crate::peer::invalid());
     }
-    let answer = shared::request(
-        endpoint,
-        json!({"action":"release","conversation":session}),
-    )
-    .await?;
+    let answer =
+        shared::request(endpoint, json!({"action":"release","conversation":session})).await?;
     let bodies: Vec<String> = serde_json::from_value(answer["released"].clone())?;
     let bodies: Vec<_> = bodies.iter().map(String::as_str).collect();
     super::write_turn_signal(stream.into_inner(), "released", &bodies).await?;
@@ -388,6 +479,9 @@ fn bracketed_paste_is_only_submitted_on_enter() {
         io::ErrorKind::UnexpectedEof
     );
     let submitted = [&paste[..], b"\r"].concat();
-    assert_eq!(read_paste(submitted.as_slice()).unwrap().as_deref(), Some("a~b\nc"));
+    assert_eq!(
+        read_paste(submitted.as_slice()).unwrap().as_deref(),
+        Some("a~b\nc")
+    );
     assert_eq!(read_paste(b"\r".as_slice()).unwrap(), None);
 }
