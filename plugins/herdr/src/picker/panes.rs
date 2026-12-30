@@ -320,12 +320,15 @@ pub fn place_windows(
 ) -> Vec<Pane> {
     let mut result = Vec::new();
     for window in windows {
+        let (adopted_id, adopted_session) = window
+            .adopted
+            .as_ref()
+            .map_or((None, None), |(id, session)| {
+                (Some(id.as_str()), session.as_deref())
+            });
         let index = observed.iter().position(|pane| {
             Some(pane.node.as_str()) == local_node
-                && (window
-                    .adopted
-                    .as_ref()
-                    .is_some_and(|(id, _)| id == &pane.id)
+                && (adopted_id == Some(pane.id.as_str())
                     || (pane.id == window.id
                         && (pane
                             .binding
@@ -336,16 +339,8 @@ pub fn place_windows(
                                 && pane.window_id.is_some()
                                 && pane.window_id == window.window_id))))
         });
-        let is_source = window
-            .adopted
-            .as_ref()
-            .map_or(window.id.as_str(), |(id, _)| id.as_str())
-            == source.unwrap_or_default();
-        let no_agent = !window.agent_reported
-            && !window
-                .adopted
-                .as_ref()
-                .is_some_and(|(_, session)| session.is_some());
+        let is_source = adopted_id.unwrap_or(&window.id) == source.unwrap_or_default();
+        let no_agent = !window.agent_reported && adopted_session.is_none();
         let mut pane = if let Some(index) = index {
             observed.swap_remove(index)
         } else {
@@ -356,17 +351,12 @@ pub fn place_windows(
             }
         };
         if pane.binding.as_ref().is_some_and(|binding| {
-            if binding.session.is_empty() {
-                let native_alias = window.id != binding.pane
-                    && window.adopted.as_ref().is_some_and(|(target, session)| {
-                        target == &binding.pane && session.is_none()
-                    });
-                let adapter_window = matches!(window.agent, Some(PickerAgent::Codex))
-                    && binding.pending_window() == window.window_id.as_deref();
-                !native_alias && !adapter_window
-            } else {
-                false
-            }
+            let native_alias = window.id != binding.pane
+                && adopted_id == Some(binding.pane.as_str())
+                && adopted_session.is_none();
+            let adapter_window = matches!(window.agent, Some(PickerAgent::Codex))
+                && binding.pending_window() == window.window_id.as_deref();
+            binding.session.is_empty() && !native_alias && !adapter_window
         }) {
             pane.binding = None;
             pane.state = PaneState::Unavailable;
@@ -378,29 +368,29 @@ pub fn place_windows(
         {
             pane.state = PaneState::NoAgent;
         }
-        let local_session = window.adopted.and_then(|(_, session)| session);
-        if let Some(binding) = &pane.binding
-            && !binding.session.is_empty()
-            && local_session.as_deref() != Some(binding.session.as_str())
-        {
+        if pane.binding.as_ref().is_some_and(|binding| {
+            !binding.session.is_empty() && adopted_session != Some(binding.session.as_str())
+        }) {
             pane.binding = None;
-            pane.state = if local_session.is_some() {
+            pane.state = if adopted_session.is_some() {
                 PaneState::SessionChanged
             } else {
                 PaneState::Unavailable
             };
         }
-        pane.session = local_session.unwrap_or_default();
+        pane.session = window
+            .adopted
+            .and_then(|(_, session)| session)
+            .unwrap_or_default();
         if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
         }
         let adapter_address = pane.id == window.id;
         if let Some(binding) = &mut pane.binding {
-            let pending = binding.pending_window().map(str::to_owned);
-            binding.local = window.window_id.clone().map(|id| LocalWindow {
+            binding.local = window.window_id.as_deref().map(|id| LocalWindow {
                 source: window.id,
-                window: pending.unwrap_or(id),
+                window: binding.pending_window().unwrap_or(id).to_owned(),
             });
             if binding.local.is_none() {
                 pane.binding = None;
