@@ -788,22 +788,15 @@ async fn load_server(
             Err(_) => return Err(PaneReadFailure::Timeout),
         };
         match timeout_at(deadline, enrolled.panes()).await {
-            Ok(Ok(view)) => {
-                let panes = observations(view);
-                let enrolled = Arc::new(Source {
+            Ok(Ok(view)) => Ok((
+                Source {
                     node: inspected.node().to_owned(),
                     pane: inspected.pane().to_owned(),
                     session: session.0.clone(),
                     token: inspected,
-                });
-                let vacant_source = panes
-                    .iter()
-                    .filter_map(Pane::vacancy)
-                    .any(|binding| enrolled.is_source(binding));
-                let _ = send.send(Update::Panes(enrolled.node.clone(), panes));
-                let _ = send.send(Update::Enrolled(Some(enrolled)));
-                Ok(vacant_source)
-            }
+                },
+                observations(view),
+            )),
             Ok(Err(azami_client::ClientError::DeadlineExceeded)) | Err(_) => {
                 Err(PaneReadFailure::Timeout)
             }
@@ -821,55 +814,7 @@ async fn load_server(
         match timeout_at(deadline, enrolled.statuses(&origin, deadline)).await {
             Err(_) => Err(PaneReadFailure::Timeout),
 
-            Ok(Ok(statuses)) => {
-                let (seats, team) = seats::Team::from_statuses(statuses, &origin, team_index);
-                let _ = send.send(Update::Seats(
-                    seats
-                        .into_iter()
-                        .map(|seat| Seat {
-                            run_id: seat.run_id,
-                            member_id: seat.member_id,
-                            role: seat.role,
-                            team_name: seat.team_name,
-                        })
-                        .collect(),
-                ));
-                let Some(mut team) = team else {
-                    return Ok(());
-                };
-                let mut status = status(&team.status);
-                let read = if team.is_coordinator() {
-                    team.read_seating(&enrolled, settings, deadline)
-                        .await
-                        .map(|view| {
-                            if let Some(seating) = view.seating.as_option() {
-                                for member in status.members.iter_mut().flatten() {
-                                    if let Some(place) = &mut member.seat {
-                                        place.evidence = seating
-                                            .seats
-                                            .iter()
-                                            .find(|seat| {
-                                                seat.member_id == member.member_id
-                                                    && seat.role_id == member.role_id
-                                                    && seat.node_id == place.node_id
-                                                    && seat.pane_id == place.pane_id
-                                            })
-                                            .map(|seat| seats::evidence(&view, seat));
-                                    }
-                                }
-                            }
-                        })
-                } else {
-                    Ok(())
-                };
-                let _ = send.send(Update::Team(Box::new(Team {
-                    status,
-                    can_add: team.can_add(),
-                    is_coordinator: team.is_coordinator(),
-                    token: team,
-                })));
-                read
-            }
+            Ok(Ok(statuses)) => Ok(seats::Team::current_seats(statuses, &origin)),
             Ok(Err(error))
                 if matches!(
                     &error,
@@ -881,7 +826,43 @@ async fn load_server(
             Ok(Err(error)) => Err(picker_connection_failure(&error)),
         }
     };
-    reads::finish_pane_read(panes, team).await
+    let read_team = async |mut team: seats::Team| {
+        let mut status = status(&team.status);
+        let read = if team.is_coordinator() {
+            team.read_seating(&enrolled, settings, deadline)
+                .await
+                .map(|view| {
+                    if let Some(seating) = view.seating.as_option() {
+                        for member in status.members.iter_mut().flatten() {
+                            if let Some(place) = &mut member.seat {
+                                place.evidence = seating
+                                    .seats
+                                    .iter()
+                                    .find(|seat| {
+                                        seat.member_id == member.member_id
+                                            && seat.role_id == member.role_id
+                                            && seat.node_id == place.node_id
+                                            && seat.pane_id == place.pane_id
+                                    })
+                                    .map(|seat| seats::evidence(&view, seat));
+                            }
+                        }
+                    }
+                })
+        } else {
+            Ok(())
+        };
+        (
+            Team {
+                status,
+                can_add: team.can_add(),
+                is_coordinator: team.is_coordinator(),
+                token: team,
+            },
+            read,
+        )
+    };
+    reads::publish_member_view(panes, team, read_team, team_index, send).await
 }
 
 pub(in crate::composition) async fn run(language: Language, json: bool) -> Result<(), Failure> {

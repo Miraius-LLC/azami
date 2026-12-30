@@ -1,8 +1,13 @@
 //! Poll Picker reads alongside terminal input so leaving a view cancels its load.
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use tokio::sync::mpsc;
+
+use super::{
+    bundled::{Seat, Source, Team, Update},
+    panes::Pane,
+};
 
 /// Popup guidance for refused creation and seating operations.
 #[doc(hidden)]
@@ -175,6 +180,52 @@ pub async fn finish_pane_read(
     }
 }
 
+/// Publish scoped read results in the order the Picker consumes them.
+pub async fn publish_member_view<E, T>(
+    panes: impl Future<Output = Result<(Source<E>, Vec<Pane>), PaneReadFailure>>,
+    teams: impl Future<Output = Result<Vec<(Seat, T)>, PaneReadFailure>>,
+    read_team: impl AsyncFnOnce(T) -> (Team<T>, Result<(), PaneReadFailure>),
+    team_index: usize,
+    updates: &mpsc::UnboundedSender<Update<E, T>>,
+) -> Option<PaneReadFailure> {
+    let panes = async move {
+        let (source, panes) = panes.await?;
+        let vacant_source = panes
+            .iter()
+            .filter_map(Pane::vacancy)
+            .any(|binding| source.is_source(binding));
+        let _ = updates.send(Update::Panes(source.node.clone(), panes));
+        let _ = updates.send(Update::Enrolled(Some(Arc::new(source))));
+        Ok(vacant_source)
+    };
+    let teams = async move {
+        let mut teams = teams.await?;
+        teams.sort_by(|(left, _), (right, _)| {
+            (&left.run_id, &left.member_id).cmp(&(&right.run_id, &right.member_id))
+        });
+        let index = team_index.min(teams.len().saturating_sub(1));
+        let mut selected = None;
+        let seats = teams
+            .into_iter()
+            .enumerate()
+            .map(|(position, (seat, team))| {
+                if index == position {
+                    selected = Some(team);
+                }
+                seat
+            })
+            .collect();
+        let _ = updates.send(Update::Seats(seats));
+        let Some(selected) = selected else {
+            return Ok(());
+        };
+        let (team, read) = read_team(selected).await;
+        let _ = updates.send(Update::Team(Box::new(team)));
+        read
+    };
+    finish_pane_read(panes, teams).await
+}
+
 pub enum ReadUpdate<Pane, Page> {
     Pane(Pane),
     Page(Page),
@@ -256,5 +307,58 @@ mod tests {
         })
         .await;
         assert_eq!(message, Some(PaneReadFailure::SourceObservation));
+    }
+}
+
+#[cfg(test)]
+mod member_view_tests {
+    use super::*;
+    use crate::picker::bundled::Status;
+
+    #[tokio::test]
+    async fn member_view_publishes_sorted_seats_and_clamps_the_selected_team() {
+        let (send, mut updates) = mpsc::unbounded_channel();
+        let seat = |run_id: &str| Seat {
+            run_id: run_id.to_owned(),
+            member_id: "member".into(),
+            role: "reviewer".into(),
+            team_name: None,
+        };
+        let result = publish_member_view(
+            async {
+                Ok((
+                    Source {
+                        node: "node".into(),
+                        pane: "source".into(),
+                        session: "session".into(),
+                        token: (),
+                    },
+                    Vec::new(),
+                ))
+            },
+            async { Ok(vec![(seat("b"), "b"), (seat("a"), "a")]) },
+            async |token| {
+                (
+                    Team {
+                        status: Status::default(),
+                        can_add: false,
+                        is_coordinator: false,
+                        token,
+                    },
+                    Err(PaneReadFailure::Timeout),
+                )
+            },
+            7,
+            &send,
+        )
+        .await;
+        assert_eq!(result, Some(PaneReadFailure::Timeout));
+        assert!(matches!(updates.try_recv(), Ok(Update::Panes(node, _)) if node == "node"));
+        assert!(matches!(updates.try_recv(), Ok(Update::Enrolled(Some(_)))));
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Seats(seats)) if seats.iter().map(|seat| seat.run_id.as_str()).eq(["a", "b"])
+        ));
+        assert!(matches!(updates.try_recv(), Ok(Update::Team(team)) if team.token == "b"));
     }
 }
