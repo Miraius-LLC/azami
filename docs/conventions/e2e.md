@@ -311,7 +311,10 @@ substitutes on PostgreSQL 19. The runner probes the registered tools
 once, reports their versions, and records missing prerequisites as
 unexecuted. Substitute runs require the corresponding agent CLI to be
 installed. An explicitly selected missing agent, or a machine without
-any agent CLI, makes the command fail.
+any agent CLI, makes the command fail. The offline Antigravity fixture is selected only
+with `--agents agy` or as one role in an explicit pair. It runs the
+registered ordinary-terminal scenes without resolving an installed
+Antigravity executable.
 
 The `quick` stage uses one mixed Team (or the only installed agent) with
 substitutes and SQLite. The `confidence` stage runs all available Teams

@@ -6,15 +6,21 @@ const MINIMAL: &str = "version = 1\nid = \"test-agent\"\ndisplay_name = \"Test A
 
 #[test]
 fn loads_the_bundled_products() {
-    let [claude, codex] = bundled_definitions().unwrap();
+    let [claude, codex, agy] = bundled_definitions().unwrap();
 
     assert_eq!(claude.id.as_str(), "claude-code");
     assert_eq!(claude.display_name, "Claude Code");
+    assert_eq!(
+        claude.invocation_env.as_deref(),
+        Some("CLAUDE_CODE_SESSION_ID")
+    );
     assert_eq!(claude.native_routes, [NativeRoute::SessionSocket]);
 
     assert_eq!(codex.id.as_str(), "codex");
     assert_eq!(codex.display_name, "Codex");
+    assert_eq!(codex.invocation_env.as_deref(), Some("CODEX_THREAD_ID"));
     assert_eq!(codex.native_routes, [NativeRoute::SessionQueue]);
+    assert_eq!(agy.id.as_str(), "agy");
 }
 
 #[test]

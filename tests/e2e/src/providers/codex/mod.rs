@@ -38,6 +38,7 @@ pub(super) const PROVIDER: Provider = Provider {
         event["event"] == "codex_dedicated_input" && event["delivery_id"] == delivery
     }),
     substitute: "codex",
+    fixture_only: false,
     hosted_substitute_resumes: true,
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
@@ -76,7 +77,7 @@ pub(super) const PROVIDER: Provider = Provider {
     }),
     held_input_launch: None,
     receipt_gate: None,
-    held_message_stage: "awaiting_confirmation",
+    held_message_stage: Some("awaiting_confirmation"),
     input_body: |input| input,
 };
 
