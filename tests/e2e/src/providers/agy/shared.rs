@@ -52,6 +52,9 @@ impl Server {
             .args(["server", "run"])
             .env_clear()
             .env(super::SERVER_ENV, self.root.join(SOCKET))
+            .env("AZAMI_E2E_AGY_AUTO_HOOK", "1")
+            .env("AZAMI_E2E_BINARY", self.root.join("bin/azami"))
+            .env("XDG_RUNTIME_DIR", self.root.join("runtime"))
             .current_dir(&self.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -65,6 +68,7 @@ impl Server {
         if let Some(mut daemon) = self.daemon.take() {
             daemon.kill().await?;
             fs::remove_file(self.root.join(SOCKET).with_extension("tcp"))?;
+            fs::remove_file(self.root.join(SOCKET).with_extension("auto"))?;
         }
         Ok(())
     }
@@ -93,8 +97,13 @@ impl Transport {
 
 pub(super) async fn run_daemon(socket: &Path) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let hooks = std::env::var_os("AZAMI_E2E_AGY_DAEMON_OWNER")
-        .map(|_| UnixListener::bind(socket.with_extension("hk")))
+    let hook_channel = if std::env::var_os("AZAMI_E2E_AGY_AUTO_HOOK").is_some() {
+        Some("auto")
+    } else {
+        std::env::var_os("AZAMI_E2E_AGY_DAEMON_OWNER").map(|_| "hk")
+    };
+    let hooks = hook_channel
+        .map(|extension| UnixListener::bind(socket.with_extension(extension)))
         .transpose()?;
     fs::write(
         socket.with_extension("tcp"),
@@ -172,16 +181,11 @@ async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
         fs::create_dir_all(&directory)?;
         let history = directory.join("transcript.jsonl");
         append(&history, &json!({"type":"USER_INPUT","content":notice}))?;
-        for step in response["injectSteps"].as_array().into_iter().flatten() {
-            if let Some(body) = step["userMessage"].as_str() {
-                append(&history, &json!({"type":"USER_INPUT","content":body}))?;
-                let receiver = crate::peer::variable("AZAMI_E2E_TRANSCRIPT")?;
-                append(&receiver, &json!(body))?;
-                if let Some(window) = receiver.parent() {
-                    let _ = UnixStream::connect(window.join("input.sock")).await;
-                }
-            } else if let Some(marker) = step["systemMessage"]["systemMessage"].as_str() {
-                append(&history, &json!({"type":"SYSTEM_MESSAGE","content":marker}))?;
+        for body in record_steps(&history, &response)? {
+            let receiver = crate::peer::variable("AZAMI_E2E_TRANSCRIPT")?;
+            append(&receiver, &json!(body))?;
+            if let Some(window) = receiver.parent() {
+                let _ = UnixStream::connect(window.join("input.sock")).await;
             }
         }
     }
@@ -191,6 +195,46 @@ async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
         .get_mut()
         .write_all(format!("{reply}\n").as_bytes())
         .await
+}
+
+fn record_steps<'a>(history: &Path, response: &'a Value) -> io::Result<Vec<&'a str>> {
+    let mut inputs = Vec::new();
+    for step in response["injectSteps"].as_array().into_iter().flatten() {
+        if let Some(body) = step["userMessage"].as_str() {
+            append(history, &json!({"type":"USER_INPUT","content":body}))?;
+            inputs.push(body);
+        } else if let Some(marker) = step["systemMessage"]["systemMessage"].as_str() {
+            append(history, &json!({"type":"SYSTEM_MESSAGE","content":marker}))?;
+        }
+    }
+    Ok(inputs)
+}
+
+async fn automatic_turn(root: &Path, id: &str, notice: &str) -> io::Result<Option<Vec<String>>> {
+    let endpoint = root.join(SOCKET).with_extension("auto");
+    if !endpoint.exists() {
+        return Ok(None);
+    }
+    let history = root
+        .join("home/.gemini/antigravity-cli/brain")
+        .join(id)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(history.parent().ok_or_else(invalid)?)?;
+    append(&history, &json!({"type":"USER_INPUT","content":notice}))?;
+    let reply = request(
+        &endpoint,
+        json!({"conversationId":id,"lastUserInput":notice}),
+    )
+    .await?;
+    let bodies = record_steps(&history, &reply["response"])?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    append(
+        &history,
+        &json!({"type":"PLANNER_RESPONSE","content":"Fixture turn completed."}),
+    )?;
+    Ok(Some(bodies))
 }
 
 pub(super) async fn attach(socket: &Path) -> io::Result<TcpStream> {
@@ -512,9 +556,6 @@ impl Sessions {
                 let excerpt = &body[..end];
                 let directory = root.join("brain").join(id).join(".system_generated/logs");
                 fs::create_dir_all(&directory)?;
-                // This separate synthetic model sink can verify the tail even when
-                // the provider's public transcript ends before it.
-                append(&directory.join("fixture-model-input.jsonl"), &json!(body))?;
                 append(
                     &directory.join("transcript.jsonl"),
                     &json!({
@@ -523,17 +564,37 @@ impl Sessions {
                         "content": format!("<USER_REQUEST>\n{excerpt}\n</USER_REQUEST>")
                     }),
                 )?;
+                let injected = if uuid::Uuid::parse_str(id).is_ok()
+                    && self.windows.iter().any(|(path, window)| {
+                        window.attached
+                            && window.current.as_ref() == Some(id)
+                            && local_window.as_ref().is_none_or(|local| local == path)
+                    }) {
+                    automatic_turn(root, id, &body).await?
+                } else {
+                    None
+                };
+                // The model sees the complete input after PreInvocation.
+                append(&directory.join("fixture-model-input.jsonl"), &json!(body))?;
                 // Saved USER_INPUT is independent of delivery to the live window.
                 for (path, window) in &self.windows {
                     if window.current.as_ref() == Some(id)
                         && (window.attached || local_window.as_ref() == Some(path))
                     {
                         append(&path.join("conversation.jsonl"), &json!(excerpt))?;
+                        for body in injected.iter().flatten() {
+                            append(&path.join("conversation.jsonl"), &json!(body))?;
+                        }
                         let _ = UnixStream::connect(path.join("input.sock")).await;
                         if let Ok(mut ui) = UnixStream::connect(path.join("agy-ui.sock")).await {
                             let _ = ui
                                 .write_all(format!("{}\n", json!(excerpt)).as_bytes())
                                 .await;
+                            if injected.is_some() {
+                                let _ = ui
+                                    .write_all(format!("{}\n", json!({"finished":id})).as_bytes())
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -887,7 +948,8 @@ mod tests {
         let root = tempfile::tempdir_in("/tmp")?;
         let _server = Transport::start(root.path())?;
         let socket = root.path().join(SOCKET);
-        let notice = "Azami Message 1234abcd. Read it with `azami message read 1234abcd`.";
+        let notice = format!("Azami Message message:message-write-{}.", "0".repeat(64));
+        let notice = notice.as_str();
         tokio::time::timeout(Duration::from_secs(4), async {
             for (notice_first, answer) in [
                 (false, "receiver-allow"),

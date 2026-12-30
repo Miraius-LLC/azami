@@ -1991,8 +1991,9 @@ impl Member {
     pub async fn conversation_shows_once(&self, body: &str) -> Result<()> {
         self.await_input(
             || {
-                self.has_notice_body(None, None, body)?
-                    .map_or_else(|| self.check_input_count(body), Ok)
+                let inline = self.check_input_count(body)?;
+                let read = self.has_notice_body(None, None, body)?.unwrap_or(false);
+                crate::team::one_input(usize::from(inline) + usize::from(read))
             },
             body,
         )
@@ -2001,14 +2002,7 @@ impl Member {
 
     /// Wait for a whole one-line payload, including within a formatted input.
     pub async fn await_input_line(&self, body: &str) -> Result<()> {
-        self.await_input(
-            || {
-                self.has_notice_body(None, None, body)?
-                    .map_or_else(|| self.has_input_line(body), Ok)
-            },
-            body,
-        )
-        .await
+        self.await_input(|| self.has_input_line(body), body).await
     }
 
     pub(crate) async fn hold_model_response(
@@ -2057,10 +2051,7 @@ impl Member {
 
     pub async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
         self.await_input(
-            || {
-                self.has_notice_body(Some(crate::team::NoticeKind::Task), Some(task), summary)?
-                    .map_or_else(|| crate::providers::has_task_input(self, task, summary), Ok)
-            },
+            || crate::providers::has_task_input(self, task, summary),
             summary,
         )
         .await
@@ -2152,9 +2143,9 @@ impl Member {
         let mut matching = reads
             .iter()
             .filter(|read| read.kind == kind && read.id == id);
-        let first = matching
-            .next()
-            .ok_or_else(|| io::Error::other(format!("the recipient did not read notice {id}")))?;
+        let Some(first) = matching.next() else {
+            return Ok(None);
+        };
         if matching.next().is_some() {
             return Err(
                 io::Error::other(format!("the recipient read notice {id} more than once")).into(),

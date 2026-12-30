@@ -83,14 +83,7 @@ pub(crate) fn has_message_input(member: &Member, body: &str) -> Result<bool> {
 
 pub(crate) async fn await_message_input(member: &Member, body: &str) -> Result<()> {
     member
-        .await_input(
-            || {
-                member
-                    .has_notice_body(Some(crate::team::NoticeKind::Message), None, body)?
-                    .map_or_else(|| has_message_input(member, body), Ok)
-            },
-            body,
-        )
+        .await_input(|| has_message_input(member, body), body)
         .await
 }
 
@@ -222,9 +215,13 @@ async fn reopen_after_shared_server_loss(
     assert!(reopened.has_delivery_notice(NoticeKind::Message, &message)?);
     input?;
     crate::world::departure::confirm_delivery(&mut lead, &team, &original, &message).await?;
+    input_once(body, &reopened, &[&lead])?;
     assert_eq!(startup_count()?, 1);
-    Signal::begin("original waiting Message read").seen("one notice sender launch and one read");
-    Ok(())
+    Signal::begin("original waiting Message delivered")
+        .seen("one notice sender launch and one delivered body");
+    lead.invoke(&["team", "close", &team], None).await?;
+    reopened.stop().await?;
+    lead.stop().await
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

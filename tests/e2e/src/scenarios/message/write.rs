@@ -270,7 +270,12 @@ pub async fn received_once(
             );
         }
     }
-    recipient.observed_notice_read(crate::team::NoticeKind::Message, &message.id)?;
+    let kind = crate::team::NoticeKind::Message;
+    if recipient.has_notice_body(Some(kind), None, body)? == Some(true)
+        && recipient.observed_notice_read(kind, &message.id)?.is_none()
+    {
+        return Err(std::io::Error::other("the recipient read a different Message notice").into());
+    }
     Ok(message.id)
 }
 

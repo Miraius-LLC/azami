@@ -22,27 +22,14 @@ pub(crate) struct Read {
 }
 
 fn parse(input: &str) -> Option<(Kind, &str)> {
-    for (prefix, kind) in [
-        ("Azami Message ", Kind::Message),
-        ("Azami Task ", Kind::Task),
-        ("Azami Report for Task ", Kind::Report),
-    ] {
-        let Some((reference, instructions)) = input.strip_prefix(prefix).and_then(|rest| rest.split_once(". ")) else {
-            continue;
-        };
-        let expected = match kind {
-            Kind::Message => format!("Read it with `azami message read {reference}`."),
-            Kind::Task => "Find it in `azami task list --json`.".into(),
-            Kind::Report => format!("Read it with `azami task read {reference}`."),
-        };
-        if !reference.is_empty()
-            && reference.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-'))
-            && instructions == expected
-        {
-            return Some((kind, reference));
-        }
-    }
-    None
+    let (signal, instructions) = input.split_once(". ")?;
+    let (kind, id) = signal_id(signal)?;
+    let guidance = match kind {
+        Kind::Message => format!("Read it with `azami message read {id}`."),
+        Kind::Task => "Find it in `azami task list --json`.".into(),
+        Kind::Report => format!("Read it with `azami task read {id}`."),
+    };
+    (instructions == guidance).then_some((kind, id))
 }
 
 pub(super) fn is_assignment_notice(input: &str) -> bool {
@@ -50,32 +37,44 @@ pub(super) fn is_assignment_notice(input: &str) -> bool {
 }
 
 pub(crate) fn names_item(input: &str, kind: Kind, id: &str) -> bool {
-    notice(input.trim()).is_some_and(|(actual, reference)| {
-        actual == kind && matches_reference(kind, reference, id)
-    })
+    notice(input.trim()) == Some((kind, id))
 }
 
 fn notice(input: &str) -> Option<(Kind, &str)> {
-    parse(input).or_else(|| {
-        let reference = input.strip_prefix("Azami Message ")?.strip_suffix('.')?;
-        let suffix = reference.strip_prefix("message:message-write-")?;
-        (suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .then_some((Kind::Message, reference))
-    })
+    let signal = if let Some((signal, _)) = input.split_once(". ") {
+        signal
+    } else {
+        input.strip_suffix('.')?
+    };
+    signal_id(signal)
 }
 
-fn matches_reference(kind: Kind, reference: &str, full: &str) -> bool {
-    let (prefix, digits) = match kind {
-        Kind::Message => ("message:message-write-", 64),
-        Kind::Task | Kind::Report => ("task:assign-", 32),
-    };
-    full == reference
-        || reference.len() == 8
-            && full.strip_prefix(prefix).is_some_and(|suffix| {
-                suffix.len() == digits
-                    && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && suffix.starts_with(reference)
-            })
+fn signal_id(signal: &str) -> Option<(Kind, &str)> {
+    for (prefix, kind) in [
+        ("Azami Message ", Kind::Message),
+        ("Azami Task ", Kind::Task),
+        ("Azami Report for Task ", Kind::Report),
+    ] {
+        let Some(rest) = signal.strip_prefix(prefix) else {
+            continue;
+        };
+        let (id, identifier_prefix, length) = match kind {
+            Kind::Message => (rest, "message:message-write-", 64),
+            Kind::Task | Kind::Report => {
+                let (id, delivery) = rest.strip_suffix(')')?.split_once(" (delivery ")?;
+                if !hex_id(delivery, 8) {
+                    return None;
+                }
+                (id, "task:assign-", 32)
+            }
+        };
+        return hex_id(id.strip_prefix(identifier_prefix)?, length).then_some((kind, id));
+    }
+    None
+}
+
+fn hex_id(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn result(kind: Kind, reference: &str, response: Value) -> io::Result<Read> {
@@ -87,7 +86,7 @@ fn result(kind: Kind, reference: &str, response: Value) -> io::Result<Read> {
     };
     let reference_key = if kind == Kind::Message { "message_id" } else { "task_id" };
     let mut matched = rows.into_iter().filter(|row| {
-        row[reference_key].as_str().is_some_and(|id| matches_reference(kind, reference, id))
+        row[reference_key].as_str() == Some(reference)
     });
     let row = matched.next().ok_or_else(|| io::Error::other("notice read did not return the referenced item"))?;
     if matched.next().is_some() {
@@ -161,7 +160,10 @@ pub(crate) fn has_body(
 
 pub(crate) fn has_notice(inputs: &[String], reads: &[Read], read: &Read) -> crate::Result<bool> {
     let target = notice_target(read)?;
-    let observed = inputs.iter().filter(|input| names_item(input, read.kind, target)).count();
+    let observed = inputs
+        .iter()
+        .filter(|input| parse(input.trim()) == Some((read.kind, target)))
+        .count();
     if read.kind != Kind::Report {
         return crate::team::one_input(observed);
     }
@@ -189,57 +191,143 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn a_notice_alone_or_a_repeated_read_cannot_pass_the_delivery_check() -> crate::Result<()> {
-        let reference = "1234abcd";
-        let notice = "Azami Message 1234abcd. Read it with `azami message read 1234abcd`.";
+    async fn a_notice_alone_or_a_repeated_read_cannot_pass_the_delivery_check() -> crate::Result<()>
+    {
         let body = "Private body marker";
-        let id = format!("message:message-write-{reference}{}", "0".repeat(56));
-        assert_eq!(parse(notice), Some((Kind::Message, reference)));
+        let id = format!("message:message-write-{}", "0".repeat(64));
+        let signal = format!("Azami Message {id}.");
+        let notice = format!("{signal} Read it with `azami message read {id}`.");
+        assert_eq!(parse(&signal), None);
+        assert_eq!(parse(&notice), Some((Kind::Message, id.as_str())));
         assert_eq!(parse(&format!("{notice}\n{body}")), None);
         let no_read = crate::team::wait_for_conversation_input(
             tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-            || has_body(&[notice.into()], &[], Some(Kind::Message), Some(&id), body),
+            || {
+                has_body(
+                    std::slice::from_ref(&notice),
+                    &[],
+                    Some(Kind::Message),
+                    Some(&id),
+                    body,
+                )
+            },
             async || std::future::pending().await,
             || io::Error::other("the notice was seen but its body was not read"),
-        ).await;
-        assert!(no_read.unwrap_err().to_string().contains("body was not read"));
+        )
+        .await;
+        assert!(
+            no_read
+                .unwrap_err()
+                .to_string()
+                .contains("body was not read")
+        );
 
         let response = json!({"result":{"messages":[{"message_id":id,"body":body}]}});
         assert!(result(Kind::Message, "00000000", response.clone()).is_err());
-        let evidence = result(Kind::Message, reference, response.clone())?;
+        let evidence = result(Kind::Message, &id, response.clone())?;
         let evidence = [evidence];
-        assert!(has_body(&[notice.into()], &evidence, Some(Kind::Message), Some(&id), body)?);
-        assert!(!has_body(&[], &evidence, Some(Kind::Message), Some(&id), body)?);
-        assert!(has_body(&[notice.into(), notice.into()], &evidence, Some(Kind::Message), Some(&id), body).is_err());
-        let duplicate = [result(Kind::Message, reference, response.clone())?,
-                         result(Kind::Message, reference, response)?];
-        assert!(has_body(&[notice.into()], &duplicate, Some(Kind::Message), Some(&id), body).is_err());
+        assert!(has_body(
+            std::slice::from_ref(&notice),
+            &evidence,
+            Some(Kind::Message),
+            Some(&id),
+            body
+        )?);
+        assert!(!has_body(
+            &[],
+            &evidence,
+            Some(Kind::Message),
+            Some(&id),
+            body
+        )?);
+        assert!(
+            has_body(
+                &[notice.clone(), notice.clone()],
+                &evidence,
+                Some(Kind::Message),
+                Some(&id),
+                body
+            )
+            .is_err()
+        );
+        let duplicate = [
+            result(Kind::Message, &id, response.clone())?,
+            result(Kind::Message, &id, response)?,
+        ];
+        assert!(has_body(&[notice], &duplicate, Some(Kind::Message), Some(&id), body).is_err());
         Ok(())
     }
 
     #[test]
     fn an_assignment_and_a_report_use_different_read_evidence() -> crate::Result<()> {
-        let id = "task:assign-fixture";
+        let id = "task:assign-0123456789abcdef0123456789abcdef";
         let report = "report:result";
         let assigned = json!({"result":{"contexts":[{"result":{"entries":[{"task_id":id,"summary":"Do the work"}]}}]}});
         let reported = json!({"result":{"reports":[{"task_id":id,"report_id":report,"body":"Finished the work"}]}});
-        let evidence = [result(Kind::Task, id, assigned)?, result(Kind::Report, id, reported)?];
-        let inputs = [
-            format!("Azami Task {id}. Find it in `azami task list --json`."),
-            format!("Azami Report for Task {id}. Read it with `azami task read {id}`."),
+        let evidence = [
+            result(Kind::Task, id, assigned)?,
+            result(Kind::Report, id, reported)?,
         ];
-        assert!(has_body(&inputs, &evidence, Some(Kind::Task), Some(id), "Do the work")?);
-        assert!(has_body(&inputs, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
-        assert!(!has_body(&inputs, &evidence, Some(Kind::Task), Some(id), "Finished the work")?);
+        let inputs = [
+            format!("Azami Task {id} (delivery 01234567). Find it in `azami task list --json`."),
+            format!(
+                "Azami Report for Task {id} (delivery 89abcdef). Read it with `azami task read {id}`."
+            ),
+        ];
+        assert!(has_body(
+            &inputs,
+            &evidence,
+            Some(Kind::Task),
+            Some(id),
+            "Do the work"
+        )?);
+        assert!(has_body(
+            &inputs,
+            &evidence,
+            Some(Kind::Report),
+            Some(report),
+            "Finished the work"
+        )?);
+        assert!(!has_body(
+            &inputs,
+            &evidence,
+            Some(Kind::Task),
+            Some(id),
+            "Finished the work"
+        )?);
         let duplicate_report = [inputs[1].clone(), inputs[1].clone()];
-        assert!(!has_body(&duplicate_report, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
+        assert!(!has_body(
+            &duplicate_report,
+            &evidence,
+            Some(Kind::Report),
+            Some(report),
+            "Finished the work"
+        )?);
 
         let mut evidence = Vec::from(evidence);
         let progress = json!({"result":{"reports":[{"task_id":id,"report_id":"report:progress","body":"Still working"}]}});
         evidence.push(result(Kind::Report, id, progress)?);
-        assert!(has_body(&duplicate_report, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
-        assert!(has_body(&duplicate_report, &evidence, Some(Kind::Report), Some("report:progress"), "Still working")?);
-        assert!(!has_body(&inputs, &evidence, Some(Kind::Report), Some(report), "Finished the work")?);
+        assert!(has_body(
+            &duplicate_report,
+            &evidence,
+            Some(Kind::Report),
+            Some(report),
+            "Finished the work"
+        )?);
+        assert!(has_body(
+            &duplicate_report,
+            &evidence,
+            Some(Kind::Report),
+            Some("report:progress"),
+            "Still working"
+        )?);
+        assert!(!has_body(
+            &inputs,
+            &evidence,
+            Some(Kind::Report),
+            Some(report),
+            "Finished the work"
+        )?);
         Ok(())
     }
 }

@@ -137,7 +137,7 @@ async fn check_ordinary_window(shared: bool, resumed: bool) -> azami_e2e::Result
     let tcp = TcpListener::bind("127.0.0.1:0").await?;
     std::fs::write(
         endpoint.with_extension("tcp"),
-        tcp.local_addr()?.to_string(),
+        format!("{} {}", std::process::id(), tcp.local_addr()?),
     )?;
     let control = UnixListener::bind(file("control.sock"))?;
     let callback = file("callback");
@@ -275,8 +275,10 @@ async fn the_daemon_owns_a_disposable_loopback_listener() -> azami_e2e::Result<(
         let mut line = String::new();
         stdout.read_line(&mut line).await?;
         assert_eq!(line.trim_end(), "Listening");
-        let address = std::fs::read_to_string(endpoint.with_extension("tcp"))?
-            .parse::<std::net::SocketAddrV4>()?;
+        let discovery = std::fs::read_to_string(endpoint.with_extension("tcp"))?;
+        let (pid, address) = discovery.split_once(' ').expect("daemon discovery");
+        assert_eq!(pid.parse::<u32>()?, daemon.id().expect("daemon PID"));
+        let address = address.parse::<std::net::SocketAddrV4>()?;
         assert_eq!(*address.ip(), std::net::Ipv4Addr::LOCALHOST);
         let mut stream = TcpStream::connect(address).await?;
         assert_eq!(stream.peer_addr()?, address.into());

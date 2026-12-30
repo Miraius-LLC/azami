@@ -500,7 +500,7 @@ async fn receive(
     let result = if let Some(ui) = ui {
         tokio::select! {
             result = control => result,
-            result = display(ui, window) => result,
+            result = display(ui, socket, window) => result,
             result = async { release(gate.ok_or_else(crate::peer::invalid)?, socket, session.ok_or_else(crate::peer::invalid)?).await }, if hold.is_some() => result,
         }
     } else {
@@ -553,16 +553,27 @@ async fn run_callback(payload: Value, mode: Option<&str>) -> io::Result<Vec<u8>>
     }
 }
 
-async fn display(ui: tokio::net::UnixListener, window: &std::path::Path) -> io::Result<()> {
+async fn display(ui: tokio::net::UnixListener, socket: &Path, window: &Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt as _, BufReader};
 
     loop {
         let (stream, _) = ui.accept().await?;
+        let mut stream = BufReader::new(stream);
         let mut line = String::new();
-        if BufReader::new(stream).read_line(&mut line).await? != 0 {
-            let body: String = serde_json::from_str(&line)?;
-            println!("{body}");
-            notice::read(window, &body).await?;
+        while stream.read_line(&mut line).await? != 0 {
+            let event: Value = serde_json::from_str(&line)?;
+            line.clear();
+            if let Some(body) = event.as_str() {
+                println!("{body}");
+                notice::read(window, body).await?;
+            } else if let Some(id) = event["finished"].as_str() {
+                let status =
+                    shared::request(socket, json!({"action":"window-status","window":window}))
+                        .await?;
+                if status["conversation_id"] == id {
+                    publish_hook(json!({"conversation_id":id,"agent_state":"idle"}), true).await?;
+                }
+            }
         }
     }
 }
