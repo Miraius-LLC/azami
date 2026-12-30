@@ -90,6 +90,8 @@
 
 ### Setup and operations
 
+- Reads stay responsive on PostgreSQL while many Ledger writes wait their turn.
+- Machines with dozens of Codex windows finish their first window check in about one second, even when the windows do not respond.
 - Health probes keep answering while the Server prepares its Ledger after migrations. Readiness still waits for startup to finish.
 - Report a failed Worker restart when plugin removal or saving its settings also fails.
 - Choose and confirm setup steps in a Windows terminal. Cancelling or closing input leaves settings unchanged.
