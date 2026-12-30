@@ -60,11 +60,13 @@
 - **Keep the Herdr Picker across Homebrew upgrades.** Run
   `azami plugin install herdr` to move an older registration off a
   versioned keg.
-- **Use the Windows login Worker and manual Task pickup.** The login
-  setup targets Windows 11 24H2 and later. Use the
-  [Windows walkthrough](docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker)
-  for the same-logon Herdr workflow. CLI recovery suggestions use
-  PowerShell syntax.
+- **Run the Worker at Windows sign-in.** On Windows 11 24H2 and later,
+  `azami node add SERVER` registers a Worker that starts without a
+  terminal window. Check it with `azami node show` from the same sign-in.
+  Members in Herdr pick up Tasks manually, as shown in the
+  [Windows walkthrough](docs/architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
+  Suggested commands use PowerShell syntax. Windows x64 builds ship as a
+  [release ZIP](docs/release.md#release-assets).
 - Update the D-Bus dependencies used by the Linux credential store.
 
 ## 2026-12

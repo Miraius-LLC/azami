@@ -1,0 +1,6 @@
+sample	started_jst	product	server_uptime	db_interval_s	commits_per_s	direct_delivery_updates_per_s	rows_returned_per_s	server_vm_cpu_pct_of_core	database_cpu_pct_of_core	delivery_starts_last_60m	warnings_last_60m	host_load_1m	host_load_5m	host_load_15m	original_sha256
+earlier	2026-12-29T14:27:20	4cde0b3f6	about 1 h	62.1	28.4	0.90	356674	111.2	38.9	370	18	36.24	40.47	42.47	d3c494a1f63a299962f91f202b7cb19fd1a0f968df9b878adfaef334b1803aaf
+before	2026-12-30T09:25:42	4cde0b3f6	20 h	61.5	28.7	1.82	543351	81.0	26.7	145	0	18.60	11.46	9.52	fa02a61c482004196a0f0f1897cde83a0cdebbabe2449998da8c94607cf1f44e
+after-1	2026-12-30T11:30:00	0928495f2	about 1 h	60.8	25.8	0.20	153798	4.1	6.5	186	0	1.75	4.62	6.06	aec7028e2518271186b879ff50b2069d5f7984cc628246fe3be37bb237cb7fad
+after-2	2026-12-30T11:41:01	0928495f2	2 h	61.0	29.7	0.21	159098	4.0	6.5	174	0	6.48	4.84	5.39	6e5c703c969b7cdbec90d6c4f00533f10853753dbb283204e07f17fda929f2e1
+after-3	2026-12-30T11:52:00	0928495f2	2 h	60.9	25.5	0.11	153506	3.8	6.6	167	0	16.19	7.39	6.13	c3d5def7980f7ebd2a06afb5f40ec39765021b214afa8c5d73510b363b0ffcb8

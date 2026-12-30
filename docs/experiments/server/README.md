@@ -50,6 +50,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | I/O | Skip empty writes for deliveries whose recipient moved | Declined | Fencing the sweep to the original conversation failed four delivery checks, including two that lost a notice. Both commits were reverted before release. | [Record](../server/worker-dispatch-admission.md#moved-recipient-writes) |
 | 2026-12-27 | I/O | Measure the heartbeat recovery cutoff and concurrent Message input | Declined | The cutoff stopped writes, but prevented recovery when only the recipient socket returned after five minutes. | [Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff) |
 | 2026-12-27 | Latency | Return only placements needing heartbeat recovery | Declined | At 200 seats PostgreSQL gained at most 0.070 ms while SQLite slowed. At 10 seats both backends slowed, and the baseline median stayed below 2.4 ms. | [Record](../server/heartbeat-recovery-rows.md) |
 | 2026-12-24 | Latency | Separate reoffer discovery from other recovery offers | Declined | The cold read exceeded 20 ms, but the lead declined scheduling separation. Ordinary delivery uses another path, and the measured delay does not yet justify roughly 50 added lines of concurrency in recovery. | [Record](../server/current-recovery-contention.md#scheduling) |
@@ -66,8 +67,10 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | CPU | Compare everyday Server CPU around the delivery history rollout | On hold | Server VM CPU fell from 81% to 3.8–4.1% of one core with 167–186 delivery starts per hour after the rollout and 145 before. Other fixes shipped together and their shares are unmeasured. | [Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout) |
 | 2026-12-29 | Latency | Measure Member Show through a managed Worker during delivery sweeps | On hold | The old build delayed four calls before Prepare by 8.43 to 8.80 seconds. The narrow Server removed that wait in the tested workload. No call reached the deadline. | [Record](../server/managed-member-show-dispatch-delay.md#managed-member-show) |
 | 2026-12-29 | Latency | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute in about 0.344 seconds or less and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
+| 2026-12-28 | I/O | Reproduce idle full-history reads with settled deliveries | On hold | Settled registrations drove 63 full-history reads in 20 seconds on a 30,000-Event Team and none ran without them. Only the baseline was measured. | [Record](../server/delivery-scan-rollout-cpu.md#isolated-idle-census) |
 | 2026-12-24 | Latency | Survey PostgreSQL statements and Server and Worker lifecycle costs | On hold | Qualified SQL plans stayed below 2 ms p95. The consecutive reconnect result has a separate decision. | [Record](../server/server-storage-latency.md) |
 | 2026-12-21 | Wall | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
 | 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
@@ -132,8 +135,11 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Compare everyday Server CPU around the delivery history rollout** — Repeat the same counters after at least one week of uptime on the same build, and compare CPU and rows returned against the three samples taken after the rollout. ([Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout))
 - **Measure Member Show through a managed Worker during delivery sweeps** — Use the same CLI and managed Worker with a connected generation, recording local lookup failures and each Prepare request when the ten-second deadline is reached. ([Record](../server/managed-member-show-dispatch-delay.md#managed-member-show))
 - **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))
+- **Skip empty writes for deliveries whose recipient moved** — Run all Storage and Server tests on both databases with the follow-up candidate, and require zero empty writes for the nine moved-recipient cases without losing a sender notice. ([Record](../server/worker-dispatch-admission.md#moved-recipient-writes))
+- **Reproduce idle full-history reads with settled deliveries** — Run the same four cohorts on a build that reuses committed history and compare full-history reads and database traffic. ([Record](../server/delivery-scan-rollout-cpu.md#isolated-idle-census))
 - **Measure the heartbeat recovery cutoff and concurrent Message input** — Compare a bounded recovery proposal on the same outage fixture and verify that socket-only recovery still works after five minutes. ([Record](../server/direct-message-heartbeat-write-cost.md#five-minute-cutoff))
 - **Return only placements needing heartbeat recovery** — Repeat the matched recovery-decision measurement at an order of magnitude more seats or if measured heartbeat recovery exceeds 100 ms. ([Record](../server/heartbeat-recovery-rows.md))
 - **Separate reoffer discovery from other recovery offers** — Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read. ([Record](../server/current-recovery-contention.md#scheduling))

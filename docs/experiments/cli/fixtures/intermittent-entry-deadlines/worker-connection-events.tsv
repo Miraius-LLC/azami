@@ -1,0 +1,5 @@
+local_time	event	reason	disconnected_ms
+2026-12-28 13:46:24	worker_connection_lost	client_deadline_exceeded	-
+2026-12-28 13:46:24	worker_reconnect_attempt	client_deadline_exceeded	-
+2026-12-28 13:46:24	worker_reconnect_attempt	client_unavailable	-
+2026-12-28 13:46:29	worker_reconnected	client_unavailable	4855

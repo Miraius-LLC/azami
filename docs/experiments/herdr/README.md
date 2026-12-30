@@ -29,6 +29,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Latency | Compare concurrent dedicated Codex probe limits | Declined | With the sustained CPU contention fixture at 45 ms, four probes reduced median ready windows from seven to four. The later churn improvement did not remove this regression. | [Record](../herdr/codex-probe-concurrency.md) |
 | 2026-12-27 | Diagnosis | Return an observation error on the short pane deadline | Declined | All six delayed calls still failed, with exit 8 instead of exit 15. | [Record](../herdr/selected-window-read-budget.md#timeout-error) |
 | 2026-12-25 | Latency | Compare real Claude startup adoption with early Herdr reconciliation | Declined | The 20 baseline Claude launches had no five-second-scale adoption waits, and all ten stock Codex first inputs produced an ID-bearing notice across the two releases. | [Record](../herdr/claude-initial-adoption.md) |
 
@@ -36,6 +37,8 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Diagnosis | Measure lifecycle events within the snapshot budget | On hold | The passive sample had events in 0 of 300 intervals. A separate live projection withdrawal had no recorded trigger. | [Record](../herdr/lifecycle-event-density.md) |
+| 2026-12-28 | Latency | Time restored windows returning to the public list | On hold | Three traced restarts listed every window about 12 seconds after Herdr restarted. The stage that used the time is unmeasured, and the delay also occurs on the earlier build. | [Record](../herdr/restart-window-listing-delay.md) |
 | 2026-12-27 | Latency | Reread a selected window after an update | On hold | All 12 title-triggered lookups finished within the existing budget. The steady working windows emitted no selected updates during sampling. | [Record](../herdr/selected-window-update-reread.md) |
 | 2026-12-25 | Latency | Measure idle Herdr session registration for real agents | On hold | Idle Claude registered by 34 ms after detection, idle Codex had no Herdr ID, and stock first input emitted an ID-bearing notice in both revisions. | [Record](../herdr/idle-agent-session-registration.md) |
 | 2026-12-25 | Latency | Compare Picker confirmation for one and five windows | On hold | The isolated comparison measures confirmation through the success frame. Results are descriptive pending a quiet-host comparison. | [Record](../herdr/picker-confirmation.md) |
@@ -55,6 +58,9 @@ Experiments for the host provider in `plugins/herdr`.
 
 ## Revisit conditions
 
+- **Compare concurrent dedicated Codex probe limits** — Repeat the matched 16-window sweep under both load patterns after changing scheduling. Require no median readiness loss at 45 ms under either load pattern. ([Record](../herdr/codex-probe-concurrency.md))
+- **Measure lifecycle events within the snapshot budget** — Repeat the same six-filter passive sample during active work and compare 300 two-second intervals with the greater-than-10% threshold. ([Record](../herdr/lifecycle-event-density.md))
+- **Time restored windows returning to the public list** — Repeat one failing round of the six-window SQLite fixture with 100 ms samples and timestamps at the Worker projection, the coordinator's placement, and Prepare. ([Record](../herdr/restart-window-listing-delay.md))
 - **Return an observation error on the short pane deadline** — Revisit the error classification separately if reads that exhaust the entire lookup deadline need better diagnostics. ([Record](../herdr/selected-window-read-budget.md#timeout-error))
 - **Reread a selected window after an update** — Repeat the source-specific Worker lookup if a real working-window stream causes the two-second deadline to expire. ([Record](../herdr/selected-window-update-reread.md))
 - **Compare real Claude startup adoption with early Herdr reconciliation** — Repeat the comparison when a real Claude ID is observed missing after detection and verify Worker adoption on both revisions. ([Record](../herdr/claude-initial-adoption.md))

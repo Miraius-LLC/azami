@@ -58,6 +58,18 @@ The 20 original command logs contain local fixture paths.
 Contact the maintainers for the restricted originals using
 the checksum manifest digest `d8c641521e84771d36f0fab25a74d5444aa2fa16b478fd4cbcb954cbe92054b7`.
 
+## Isolated follow-up (2026-12-30)
+
+`worker_delivers_pending_work_to_a_stored_claude_binding` then ran alone 100
+times without retries. All 100 passed. Nextest durations were 1.487 s minimum,
+1.916 s median, 2.712 s p95, and 2.942 s maximum. The original failure happened
+with all ten tests selected together, so this run does not explain it. The
+ten-test suite was not repeated. `1aadeb913` makes a later peer exit report its
+status and output. A forced run without a controlling terminal exited 101 and
+printed that diagnostic. Maintainers hold the 100 logs. The digest of their
+SHA-256 manifest is
+`7f1a09213e82123cedf43699f89ca07bf972588fef1001074db3ace6593bc862`.
+
 ## Decision
 
 Decline the default macOS inclusion. The focused suite missed the zero-failure

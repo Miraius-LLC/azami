@@ -26,6 +26,16 @@ title = "Start the legacy notice fixture"
 status = "Unmeasurable"
 reason = "Three setup attempts exited 101 before producing a complete comparable sample. The corrected attempts are recorded separately."
 anchor = "setup-attempts"
+
+[[trials]]
+date = "2026-12-29"
+topic = "server"
+trial_kind = "io"
+title = "Skip empty writes for deliveries whose recipient moved"
+status = "Declined"
+reason = "Fencing the sweep to the original conversation failed four delivery checks, including two that lost a notice. Both commits were reverted before release."
+revisit_when = "Run all Storage and Server tests on both databases with the follow-up candidate, and require zero empty writes for the nine moved-recipient cases without losing a sender notice."
+anchor = "moved-recipient-writes"
 +++
 
 # Worker dispatch and admission under legacy Task input notices
@@ -155,6 +165,32 @@ all 15 natural groups exited 0, with the same product sources per revision.
 A redundant replay queued after its sample completed was withdrawn at the
 outer runner (exit 143). Its completed sample is counted once.
 
+<a id="moved-recipient-writes"></a>
+
+### Deliveries whose recipient moved
+
+After the narrow build, the sweep still selected direct deliveries whose
+recipient had moved to another Node, window, or conversation. In an isolated
+test of `55c1f5e49`, each of nine such cases made one empty claim and one empty
+fallback write per sweep, for 18 writes in total. Two sweeps were observed on
+SQLite and on PostgreSQL 19. The number of such rows in ordinary use is
+unmeasured, and no timing or A/A comparison was made.
+
+`c99b076b6` and `81e08efab` removed those rows from the waiting selection at
+`packages/storage/src/ledger/messages/direct.rs`. A selected four-test check
+passed 4 of 4 on `55c1f5e49` and 0 of 4 on each candidate. Two failures were
+product regressions. A sender's notice after an observed move was never
+created, and a new coordinator did not receive an earlier Task notice. The
+other two tests used the waiting list as evidence of unresolved work.
+`68b252f8d` and `a0f750e5d` reverted both commits.
+
+`706a12bd9` is a later candidate that records the sender's notice with the
+seat change. Its full tests were canceled before they started, and its write
+count is unmeasured. The analysis has SHA-256
+`5a44c31c7a5765ef4573a41304511db43590f0165edf051c7225dde38efe4ef6`
+and is available from the maintainers. The counts follow from the selection
+rule and do not depend on the machine.
+
 ## Decision
 
 Adopt the narrow candidate for the observed dispatch load. The version 2
@@ -165,6 +201,9 @@ combined build releases admission before that wait, and admission was free
 during the lock sample while its handshakes completed in 3–5 ms.
 The transaction counts describe the fixed workload. Wall times depend on
 machine and database conditions.
+
+Keep the empty writes for moved recipients in this release. They add database
+work without losing or repeating a Message.
 
 Keep the end-to-end Member Show latency question open. The test establishes
 a Server HTTP baseline with a present caller projection.
