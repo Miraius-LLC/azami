@@ -277,6 +277,9 @@ The restored coordinator keeps their Role, Tasks, Reports, and access to
 unexpired private Messages. If the result is uncertain, run the same command
 with `--command-id` and the original ID from the same window.
 
+If you are recovering the seat to retire the Team, follow
+[Close a Team after its coordinator window closes](#close-a-team-after-its-coordinator-window-closes).
+
 ## Close and recover
 
 ```sh
@@ -311,3 +314,24 @@ After an uncertain write, inspect the selected Team and keep the command ID,
 content, authority and ordered selections unchanged. Do not blindly create a
 new ID. Resolve uncertain writes from v0.0.2 or older development builds
 using the original CLI before following the [v0.0.3 upgrade guide](operations/upgrade-v0-0-3.md).
+
+### Close a Team after its coordinator window closes
+
+On the same enrolled Node, resume the coordinator's original conversation
+in another window if the agent supports seat recovery. Wait until the Worker
+can verify the conversation in that window and the old window is gone. To
+recover from a new conversation, use the explicit
+[coordinator seat move](#restore-the-coordinators-seat).
+
+From the recovered window, use `azami member show --team TEAM-ID` to verify
+the coordinator seat. Check `azami task list --team TEAM-ID --all`, close
+reported Tasks with `azami task close TASK --team TEAM-ID`, and finish or
+cancel the rest. Resolve any outstanding input before running
+`azami team close TEAM-ID`. Use `azami team show TEAM-ID` from that same
+window to verify the closure.
+
+If you sent a Message to that Team, run `azami message list --undelivered`
+from the sending seat and find the original Message by its ID. When the
+reason says Azami could not verify the recipient's window, ask the recipient
+through another channel to check their seat and the original Message before
+sending it again.
