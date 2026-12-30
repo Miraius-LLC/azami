@@ -205,6 +205,20 @@ To start a separate Team from that pane, run `azami team create NAME` with the
 registered Worker. The new Team uses the verified current conversation.
 The old Team keeps its seat, Tasks, and Messages.
 
+## Start a fresh Claude Code conversation
+
+On macOS or Linux, a Member whose window was opened with
+`azami agent create claude` can continue in a new conversation. Once the
+Member has no open Tasks or unresolved input, ask the person at that window
+to exit Claude Code. Then run this from the coordinator's seat:
+
+```sh
+azami member move MEMBER --fresh
+```
+
+Azami opens the new conversation in the managed window and seats it. If the
+outcome is uncertain, repeat the command with the original Command ID.
+
 ## Restore a Member's seat
 
 The Member and coordinator recovery commands below also apply when a Worker
