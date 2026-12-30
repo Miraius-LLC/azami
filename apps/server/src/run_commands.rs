@@ -1204,13 +1204,22 @@ pub(super) async fn create_task_with_authority(
             .await
             .map_or_else(String::new, |reference| reference.to_string());
         Some(
-            workers
-                .dispatch_task_offer(lifecycle, reserved, offer, |recipient| {
-                    if let Some(dispatcher) = dispatcher {
-                        dispatcher.wake_direct(recipient);
-                    }
-                })
-                .await,
+            if workers
+                .await_earlier_cancellations(lifecycle, &projection, &delivery, &reserved)
+                .await
+            {
+                workers
+                    .dispatch_task_offer(lifecycle, reserved, offer, |recipient| {
+                        if let Some(dispatcher) = dispatcher {
+                            dispatcher.wake_direct(recipient);
+                        }
+                    })
+                    .await
+            } else {
+                // The committed fence must be recovered on the next connection.
+                drop(reserved);
+                TaskOfferDispatch::WorkerConnectionEnded
+            },
         )
     } else {
         let reason = projection.current_task_delivery_deferral(&delivery);

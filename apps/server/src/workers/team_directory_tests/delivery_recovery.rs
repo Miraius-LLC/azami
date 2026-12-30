@@ -58,6 +58,148 @@ async fn delivery_recovery_capabilities_on_sqlite() {
 }
 
 #[tokio::test]
+async fn a_committed_cancellation_offer_precedes_the_next_task_for_the_same_window() {
+    cancellation_offer_order(true, false).await;
+}
+
+#[tokio::test]
+async fn a_reserved_cancellation_precedes_a_task_created_before_its_publication() {
+    cancellation_offer_order(true, true).await;
+}
+
+#[tokio::test]
+async fn a_worker_without_cancellation_support_still_gets_its_next_task() {
+    cancellation_offer_order(false, false).await;
+}
+
+async fn cancellation_offer_order(supports_notice: bool, pause_publication: bool) {
+    Fixture::sqlite(async |fixture| {
+        use azami_protocol::azami::v1::DeliveryPurpose;
+
+        let run = RunId("a".into());
+        fixture.seed(&run.0, "owner").await;
+        let generation = "cancellation-before-next";
+        let mut capabilities = vec![azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+        if supports_notice {
+            capabilities.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY);
+        }
+        connect(fixture, generation, &capabilities).await;
+        let transport = &fixture.transport;
+        let mut stream = transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, digest("directory-worker")),
+                NORMAL_WAIT,
+            )
+            .unwrap();
+        let issue = async |command_id: &str| {
+            crate::run_commands::create_task_with_authority(
+                &transport.lifecycle,
+                &transport.connections,
+                principal(&run),
+                CreateAssignmentRequest {
+                    run_id: run.0.clone(),
+                    command_id: command_id.into(),
+                    member_id: "leader".into(),
+                    summary: command_id.into(),
+                    acceptance_criteria: vec!["One result".into()],
+                    ..Default::default()
+                },
+                None,
+                Some(transport),
+            )
+            .await
+            .unwrap();
+        };
+        issue("before-cancel").await;
+        let original = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.delivery_id, "delivery:before-cancel");
+
+        transport
+            .lifecycle
+            .cancel_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: "cancel-before-next",
+                    occurred_at: now_ms().unwrap(),
+                },
+                &principal(&run),
+                TaskId("task:before-cancel".into()),
+                "Use the newer Task instead.".into(),
+            )
+            .await
+            .unwrap();
+        let first = if pause_publication {
+            let reserved = Arc::new(tokio::sync::Notify::new());
+            let publish = Arc::new(tokio::sync::Notify::new());
+            *transport.connections.recovery_commit_pause.lock().unwrap() =
+                Some((Arc::clone(&reserved), Arc::clone(&publish)));
+            let mut frame = std::pin::pin!(stream.next());
+            tokio::select! {
+                unexpected = &mut frame => panic!("an offer arrived before the pause: {unexpected:?}"),
+                reached = timeout(NORMAL_WAIT, reserved.notified()) => reached.unwrap(),
+            }
+            let mut create = std::pin::pin!(issue("after-cancel"));
+            let committed = async {
+                loop {
+                    let run = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+                    if run.task(&TaskId("task:after-cancel".into())).is_some() {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                () = &mut create => panic!("the next Task replied before the cancellation was published"),
+                reached = timeout(NORMAL_WAIT, committed) => reached.unwrap(),
+            }
+            assert!(frame.as_mut().now_or_never().is_none());
+            publish.notify_one();
+            tokio::join!(create, timeout(NORMAL_WAIT, frame)).1.unwrap().unwrap().unwrap()
+        } else {
+            tokio::join!(issue("after-cancel"), timeout(NORMAL_WAIT, stream.next()))
+                .1.unwrap().unwrap().unwrap()
+        };
+        if !supports_notice {
+            assert_eq!(first.purpose.as_known(), Some(DeliveryPurpose::Work));
+            assert_eq!(first.delivery_id, "delivery:after-cancel");
+            return;
+        }
+        assert_eq!(
+            first.purpose.as_known(),
+            Some(DeliveryPurpose::TaskCancellation),
+            "next Task overtook the earlier cancellation: {}",
+            first.delivery_id
+        );
+        assert_eq!(first.delivery_id, "delivery:cancel:cancel-before-next");
+        assert_eq!(first.expected_session_id, original.expected_session_id);
+
+        // Freeze the recovery clock before the notice's admission deadline.
+        // The Worker sends neither a Receipt nor a deferral for this notice.
+        *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+        transport
+            .connections
+            .wake_delivery_recovery("node", Some(generation));
+        let next = timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("the next Task must not wait for the cancellation's answer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.purpose.as_known(), Some(DeliveryPurpose::Work));
+        assert_eq!(next.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        assert_eq!(next.assignment_id, "task:after-cancel");
+        assert_eq!(next.expected_session_id, original.expected_session_id);
+        assert!(stream.next().now_or_never().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn first_check_and_retry_share_registration_order() {
     Fixture::sqlite(async |fixture| {
         let run = RunId("a".into());

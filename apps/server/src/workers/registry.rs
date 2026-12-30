@@ -18,7 +18,9 @@ use std::{
 };
 
 use azami_application::{DeliveryCommand, DeliveryReceiptError, RunLifecycle};
-use azami_formation::{DeliveryDeferralReason, DeliveryId, PlainClaudeSession, RunId, SeatBinding};
+use azami_formation::{
+    DeliveryDeferralReason, DeliveryId, PlainClaudeSession, Run, RunId, SeatBinding,
+};
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::{
     WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
@@ -1116,10 +1118,95 @@ impl WorkerConnections {
 
     pub(crate) fn task_order_probe(
         &self,
-    ) -> impl Fn(&str, &DeliveryId, &SeatBinding, bool) -> bool + Send + Sync + '_ {
-        |generation, delivery, destination, waiting| {
-            self.task_precedes_in_window(generation, delivery, destination, waiting)
+    ) -> impl Fn(&str, &DeliveryId, &SeatBinding, azami_formation::WindowTaskProbeKind) -> bool
+    + Send
+    + Sync
+    + '_ {
+        use azami_formation::WindowTaskProbeKind;
+        |generation, delivery, destination, kind| {
+            if let WindowTaskProbeKind::Cancellation { needs_reservation } = kind {
+                return self.can_order_cancellation(
+                    destination,
+                    generation,
+                    (!needs_reservation).then_some(delivery),
+                );
+            }
+            self.task_precedes_in_window(
+                generation,
+                delivery,
+                destination,
+                matches!(kind, WindowTaskProbeKind::NeedsReservation),
+            )
         }
+    }
+
+    pub(crate) async fn await_earlier_cancellations(
+        &self,
+        lifecycle: &RunLifecycle,
+        run: &Run,
+        delivery: &DeliveryId,
+        reservation: &TaskOfferReservation,
+    ) -> bool {
+        let TaskOfferReservation {
+            destination,
+            generation,
+            ..
+        } = reservation;
+        let pending = |run: &Run| {
+            run.has_earlier_pending_cancellation(destination, Some(delivery), |notice, offered| {
+                self.can_order_cancellation(
+                    destination,
+                    generation,
+                    (offered == Some(generation.as_str())).then_some(notice),
+                )
+            })
+        };
+        if !pending(run) {
+            return true;
+        }
+        let Some(mut changed) = self.recovery_observations(&destination.node_id, generation) else {
+            return false;
+        };
+        self.wake_delivery_recovery(&destination.node_id, Some(generation));
+        tokio::time::timeout(RECOVERY_SCAN_INTERVAL * 2, async {
+            loop {
+                changed.borrow_and_update();
+                let Ok(Some(current)) = lifecycle.load_run(run.id()).await else {
+                    return false;
+                };
+                if !pending(&current) {
+                    return true;
+                }
+                if changed.changed().await.is_err() {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    fn can_order_cancellation(
+        &self,
+        destination: &SeatBinding,
+        generation: &str,
+        publishing: Option<&DeliveryId>,
+    ) -> bool {
+        if let Some(notice) = publishing {
+            return self.task_precedes_in_window(generation, notice, destination, false);
+        }
+        self.capabilities(&destination.node_id, generation)
+            .is_ok_and(|capabilities| {
+                [
+                    azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
+                    azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+                ]
+                .iter()
+                .all(|required| capabilities.iter().any(|capability| capability == required))
+            })
+            && self
+                .native_recovery_binding(destination, generation)
+                .is_some()
     }
 
     fn task_precedes_in_window(
@@ -2755,6 +2842,10 @@ struct DeliveryRecovery {
 
 impl DeliveryRecovery {
     async fn next_offer(&mut self) -> Result<Option<Delivery>, ConnectError> {
+        if self.in_flight.is_none() {
+            // The previous cancellation has left this stream's queue.
+            self.publication = None;
+        }
         // A Worker subscribes before sending observations. Keep the ordinary
         // stream responsive while waiting for its new generation to settle.
         loop {
@@ -3040,7 +3131,7 @@ impl DeliveryRecovery {
                 })
         };
         tokio::select! {
-            () = sleep_until(deadline.min(self.next_message_scan)) => true,
+            () = sleep_until(deadline.min(self.next_message_scan).min(self.next_cancellation_scan)) => true,
             changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }
