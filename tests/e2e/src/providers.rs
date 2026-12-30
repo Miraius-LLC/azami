@@ -82,6 +82,7 @@ pub struct Provider {
     pub name: &'static str,
     pub(crate) first_task_route: Option<fn(&serde_json::Value, &str) -> bool>,
     substitute: &'static str,
+    fixture_only: bool,
     hosted_substitute_resumes: bool,
     launch: Launch,
     real: Option<Launch>,
@@ -98,7 +99,7 @@ pub struct Provider {
     held_launch: Option<HeldLaunch>,
     held_input_launch: Option<HeldLaunch>,
     receipt_gate: Option<ReceiptGate>,
-    held_message_stage: &'static str,
+    held_message_stage: Option<&'static str>,
     input_body: fn(&str) -> &str,
 }
 
@@ -437,9 +438,8 @@ macro_rules! register {
     };
 }
 
-mod agy;
-
 register! {
+    agy,
     claude,
     codex,
 }
@@ -448,6 +448,9 @@ register! {
 pub fn list() {
     for provider in PROVIDERS {
         let mut flags = Vec::new();
+        if provider.fixture_only {
+            flags.push("fixture-only");
+        }
         if provider.real.is_some() && cfg!(target_os = "macos") {
             flags.push("real");
         }
@@ -487,19 +490,23 @@ pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
         .collect()
 }
 
-pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<()> {
+pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<Option<agy::Server>> {
+    let team = env::var("AZAMI_E2E_TEAM").unwrap_or_default();
+    let mut server = None;
     for provider in PROVIDERS {
+        if provider.fixture_only {
+            if !team.split(',').any(|id| id == provider.id) {
+                continue;
+            }
+            server = Some(agy::Server::start(root)?);
+        }
         rustix::fs::link(peer, root.join("bin").join(provider.substitute))?;
     }
-    Ok(())
+    Ok(server)
 }
 
 pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
-    match PROVIDERS
-        .iter()
-        .find_map(|provider| (provider.peer)(args))
-        .or_else(|| agy::peer(args))
-    {
+    match PROVIDERS.iter().find_map(|provider| (provider.peer)(args)) {
         Some(run) => run.await,
         None => Err(io::ErrorKind::InvalidData.into()),
     }
@@ -547,8 +554,8 @@ pub(crate) fn held_message_stage(member: &Member) -> Result<&'static str> {
     PROVIDERS
         .iter()
         .find(|provider| Some(provider.id) == member.provider())
-        .map(|provider| provider.held_message_stage)
-        .ok_or_else(|| io::Error::other("missing provider for held Message").into())
+        .and_then(|provider| provider.held_message_stage)
+        .ok_or_else(|| io::Error::other("provider cannot report a held Message stage").into())
 }
 
 pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result<()> {

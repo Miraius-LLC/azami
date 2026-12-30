@@ -56,3 +56,101 @@ fn isolated_peer_emits_hook_events_for_the_current_conversation() {
     directory.close().unwrap();
     assert!(!path.exists());
 }
+
+#[tokio::test]
+async fn a_hidden_sender_targets_the_explicit_conversation() -> azami_e2e::Result<()> {
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::UnixListener,
+        process::Command,
+        time::{Duration, timeout},
+    };
+
+    let directory = tempfile::tempdir()?;
+    let fixture = directory.path().join("agy");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_azami-e2e-peer"), &fixture)?;
+    let endpoint = directory.path().join("shared.sock");
+    let server = UnixListener::bind(&endpoint)?;
+    let mut sender = Command::new(fixture);
+    sender
+        .args(["--server", "--resume", "old-id", "-i", "Test exact input"])
+        .env_clear()
+        .env("AZAMI_E2E_AGY_SERVER", &endpoint)
+        .kill_on_drop(true);
+    let observe = async {
+        let (stream, _) = server.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&line)?,
+            json!({"action":"input","conversation":"old-id","body":"Test exact input"})
+        );
+        stream.get_mut().write_all(b"{\"accepted\":true}\n").await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let (output, ()) = timeout(Duration::from_secs(4), async {
+        tokio::try_join!(async { Ok(sender.output().await?) }, observe)
+    })
+    .await??;
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_offline_window_exposes_its_own_pid_before_cli_use() -> azami_e2e::Result<()> {
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+        net::UnixListener,
+        process::Command,
+        time::{Duration, timeout},
+    };
+
+    let directory = tempfile::tempdir()?;
+    let file = |name| directory.path().join(name);
+    let fixture = file("agy");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_azami-e2e-peer"), &fixture)?;
+    let endpoint = file("shared.sock");
+    let server = UnixListener::bind(&endpoint)?;
+    let control = UnixListener::bind(file("control.sock"))?;
+    let session = uuid::Uuid::new_v4().to_string();
+    let child = Command::new(fixture)
+        .args(["--server", "--resume", &session])
+        .env_clear()
+        .env("AZAMI_E2E_AGY_SERVER", &endpoint)
+        .env("AZAMI_E2E_TRANSCRIPT", file("conversation.jsonl"))
+        .env("AZAMI_E2E_CONTROL", file("control.sock"))
+        .env("AZAMI_E2E_PROVIDER_SOCKET", file("provider-socket"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let pid = child.id().expect("the fixture window started");
+    let observe = async {
+        let reply = async |action: &str, status: Value| {
+            let (stream, _) = server.accept().await?;
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await?;
+            assert_eq!(serde_json::from_str::<Value>(&line)?["action"], action);
+            stream
+                .get_mut()
+                .write_all(format!("{status}\n").as_bytes())
+                .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        reply("open", json!({"conversation_id":session})).await?;
+        let (mut cli, _) = control.accept().await?;
+        let marker: Value = serde_json::from_slice(&std::fs::read(file("provider-socket"))?)?;
+        assert_eq!(marker, json!([pid, endpoint]));
+        cli.write_all(b"{\"exit\":true}\n").await?;
+        reply("close", Value::Null).await
+    };
+    let (output, ()) = timeout(Duration::from_secs(4), async {
+        tokio::try_join!(async { Ok(child.wait_with_output().await?) }, observe)
+    })
+    .await??;
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}

@@ -341,6 +341,7 @@ fn check(options: &Options) -> io::Result<bool> {
             let mut distinct = false;
             let mut required_mode = None;
             let mut sized = false;
+            let mut fixture = false;
             let mut event_mode = EventMode::Always;
             let mut unsupported = None;
             let mut events = Vec::new();
@@ -352,6 +353,10 @@ fn check(options: &Options) -> io::Result<bool> {
                 match event {
                     "@distinct" => {
                         distinct = true;
+                        continue;
+                    }
+                    "@fixture" => {
+                        fixture = true;
                         continue;
                     }
                     "@members" => {
@@ -400,6 +405,7 @@ fn check(options: &Options) -> io::Result<bool> {
                     distinct,
                     required_mode,
                     sized,
+                    fixture,
                     event_mode,
                     unsupported,
                 });
@@ -449,7 +455,10 @@ fn check(options: &Options) -> io::Result<bool> {
                     })
             })
             .collect::<io::Result<Vec<_>>>()?,
-        None => registrations.iter().collect(),
+        None => registrations
+            .iter()
+            .filter(|tool| !tool.supports("fixture-only"))
+            .collect(),
     };
     if selector == Some("--list") {
         println!(
@@ -473,6 +482,7 @@ fn check(options: &Options) -> io::Result<bool> {
             required_mode,
             sized,
             event_mode: _,
+            fixture: _,
             unsupported,
         } in selected
         {
@@ -492,7 +502,14 @@ fn check(options: &Options) -> io::Result<bool> {
     let mut probes = BTreeMap::new();
     for tool in &tools {
         probes.entry(&tool.name).or_insert_with(|| {
-            let probe = tool.probe();
+            let probe = if tool.supports("fixture-only") {
+                Ok(Installed {
+                    path: executable("azami-e2e-peer"),
+                    version: "offline E2E fixture".into(),
+                })
+            } else {
+                tool.probe()
+            };
             print_tool(&tool.executable, &probe);
             probe
         });
@@ -681,6 +698,7 @@ struct Scenario<'a> {
     distinct: bool,
     required_mode: Option<&'static str>,
     sized: bool,
+    fixture: bool,
     event_mode: EventMode,
     unsupported: Option<String>,
 }
@@ -849,6 +867,7 @@ fn prepare<'a>(
         distinct,
         required_mode,
         sized,
+        fixture,
         event_mode,
         unsupported,
     } in selected
@@ -915,6 +934,13 @@ fn prepare<'a>(
                 plan.mode,
             );
             let mut missing = reasons.clone();
+            let fixture_team = group
+                .is_some_and(|group| group.iter().any(|(tool, _)| tool.supports("fixture-only")));
+            if fixture_team && !fixture {
+                missing.push(
+                    "the scene is outside the offline fixture's ordinary-terminal coverage".into(),
+                );
+            }
             if *distinct && group.is_some_and(|group| group[0].0.name == group[1].0.name) {
                 missing.push("the scene requires two different agents".into());
             }
@@ -928,7 +954,8 @@ fn prepare<'a>(
             }
             let group = group.expect("an available team was selected");
             let [lead, member] = group;
-            let controlled = plan.mode == "substitute"
+            let controlled = !fixture_team
+                && plan.mode == "substitute"
                 && if name == "message/write" {
                     (lead.0.supports("hold-turn") || lead.0.supports("hold-input"))
                         && (member.0.supports("defer-receipt") || lead.0.supports("defer-receipt"))
@@ -1005,7 +1032,11 @@ fn groups<'a, T: Copy>(
     let agents = installed
         .iter()
         .copied()
-        .filter(|&agent| plan.mode != "real" || tool(agent).supports("real"))
+        .filter(|&agent| {
+            let tool = tool(agent);
+            (explicit || !tool.supports("fixture-only"))
+                && (plan.mode != "real" || tool.supports("real"))
+        })
         .collect::<Vec<_>>();
     if explicit && agents.len() != installed.len() {
         return Vec::new();
@@ -1477,7 +1508,14 @@ mod tests {
         let a = Tool::parse(&["a", "a", "TEST_A", "Install A", "real,hold-turn"])?;
         let b = Tool::parse(&["b", "b", "TEST_B", "Install B", "real,defer-receipt"])?;
         let substitute = Tool::parse(&["b", "b", "TEST_B", "Install B", "defer-receipt"])?;
-        let candidates = [&a, &b];
+        let fixture = Tool::parse(&[
+            "fixture",
+            "fixture",
+            "TEST_FIXTURE",
+            "Offline fixture",
+            "fixture-only",
+        ])?;
+        let candidates = [&a, &b, &fixture];
         let summarize = |agents: &[&Tool], plan, explicit| {
             groups(agents, |tool| tool, plan, explicit)
                 .into_iter()
@@ -1490,7 +1528,7 @@ mod tests {
                 summarize(&candidates, plan, false),
                 ["a:a", "b:b", "a:b", "b:a"]
             );
-            assert_eq!(summarize(&candidates, plan, true), ["a:b"]);
+            assert_eq!(summarize(&[&a, &b], plan, true), ["a:b"]);
             assert_eq!(summarize(&[&b, &a], plan, true), ["b:a"]);
             assert_eq!(summarize(&[&b], plan, true), ["b:b"]);
         }
@@ -1503,6 +1541,11 @@ mod tests {
             ["a:a"]
         );
         assert!(summarize(&[&a, &substitute], &defaults.plans[1], true).is_empty());
+        assert_eq!(
+            summarize(&[&a, &fixture], &defaults.plans[0], true),
+            ["a:fixture"]
+        );
+        assert!(summarize(&[&a, &fixture], &defaults.plans[1], true).is_empty());
         let quick = Options::parse(["--stage", "quick"].map(str::to_owned).into_iter())?;
         assert_eq!(summarize(&candidates, &quick.plans[0], false), ["a:b"]);
         Ok(())

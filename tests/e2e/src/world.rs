@@ -217,6 +217,7 @@ pub struct World {
     pub deadline: SceneDeadline,
     origin: String,
     agents: AgentMode,
+    _fixture_server: Option<crate::providers::agy::Server>,
     pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
     root: std::sync::Arc<tempfile::TempDir>,
@@ -276,9 +277,11 @@ impl World {
         };
         let binary = stage(binary, path.join("bin/azami"))?;
         let peer = stage(peer, path.join("bin/peer"))?;
-        if agents == AgentMode::Substitute {
-            crate::providers::stage_substitutes(&path, &peer)?;
-        }
+        let fixture_server = if agents == AgentMode::Substitute {
+            crate::providers::stage_substitutes(&path, &peer)?
+        } else {
+            None
+        };
         let api = TcpListener::bind("127.0.0.1:0")?;
         let health = TcpListener::bind("127.0.0.1:0")?;
         let port = api.local_addr()?.port();
@@ -333,6 +336,7 @@ impl World {
             deadline,
             origin,
             agents,
+            _fixture_server: fixture_server,
             member_launcher: None,
             postgres,
             root: root.into(),
@@ -354,9 +358,11 @@ impl World {
         fs::copy(self.root().join("ca.pem"), path.join("ca.pem"))?;
         let binary = stage(&self.binary, path.join("bin/azami"))?;
         let peer = stage(&self.peer, path.join("bin/peer"))?;
-        if self.agents == AgentMode::Substitute {
-            crate::providers::stage_substitutes(path, &peer)?;
-        }
+        let fixture_server = if self.agents == AgentMode::Substitute {
+            crate::providers::stage_substitutes(path, &peer)?
+        } else {
+            None
+        };
         let mut node = Self {
             server: None,
             worker: None,
@@ -366,6 +372,7 @@ impl World {
             deadline: self.deadline.clone(),
             origin: self.origin.clone(),
             agents: self.agents,
+            _fixture_server: fixture_server,
             member_launcher: None,
             postgres: None,
             root: root.into(),
@@ -1158,6 +1165,9 @@ fn command_in_profile(
         .env("TERM", "xterm-256color")
         .env("LANG", "en_US.UTF-8")
         .kill_on_drop(true);
+    if let Some(endpoint) = crate::providers::agy::endpoint(root) {
+        command.env(crate::providers::agy::SERVER_ENV, endpoint);
+    }
     Ok(command)
 }
 

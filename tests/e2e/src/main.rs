@@ -47,6 +47,19 @@ fn main() -> ExitCode {
             if *scenario != "team/create" {
                 print!("\t@skip=Windows needs a verified seat before this scene is connected");
             }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if matches!(
+                *scenario,
+                "team/create"
+                    | "task/create"
+                    | "message/write"
+                    | "task/create-conversation-changed"
+                    | "worker/restart"
+                    | "server/restart"
+                    | "member/reject-other-conversation"
+            ) {
+                print!("\t@fixture");
+            }
             if scenario.starts_with("task/") && *scenario != "task/create-conversation-changed" {
                 print!("\t@members");
             }

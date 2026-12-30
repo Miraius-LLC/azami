@@ -1,0 +1,344 @@
+//! Private fixture transport. Antigravity exposes the CLI, not this protocol.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    fs::{self, OpenOptions},
+    io::{self, Write as _},
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net::{UnixListener, UnixStream},
+    task::JoinHandle,
+};
+
+use crate::peer::invalid;
+
+pub(super) const SOCKET: &str = "agy.sock";
+const RECORDED_BYTES: usize = 3991;
+
+pub(crate) struct Server(JoinHandle<()>);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Server {
+    pub(crate) fn start(root: &Path) -> io::Result<Self> {
+        let listener = UnixListener::bind(root.join(SOCKET))?;
+        let root = root.to_owned();
+        Ok(Self(tokio::spawn(async move {
+            if let Err(error) = serve(listener, &root).await {
+                eprintln!("Antigravity fixture server: {error}");
+            }
+        })))
+    }
+}
+
+pub(super) async fn request(socket: &Path, value: Value) -> io::Result<Value> {
+    let stream = UnixStream::connect(socket).await?;
+    let mut stream = BufReader::new(stream);
+    stream
+        .get_mut()
+        .write_all(format!("{value}\n").as_bytes())
+        .await?;
+    let mut line = String::new();
+    stream.read_line(&mut line).await?;
+    let response: Value = serde_json::from_str(&line)?;
+    if let Some(error) = response["error"].as_str() {
+        return Err(io::Error::other(error.to_owned()));
+    }
+    Ok(response)
+}
+
+struct Window {
+    current: String,
+    attached: bool,
+    draft: Option<String>,
+}
+
+#[derive(Default)]
+struct Conversation {
+    observers: Vec<PathBuf>,
+    turns: usize,
+    input_gate: Option<InputGate>,
+    pending: VecDeque<String>,
+}
+
+struct InputGate {
+    prefix: String,
+    signal: PathBuf,
+    bodies: Vec<String>,
+}
+
+#[derive(Default)]
+struct Sessions {
+    windows: HashMap<PathBuf, Window>,
+    conversations: HashMap<String, Conversation>,
+}
+
+fn text<'a>(request: &'a Value, key: &str) -> io::Result<&'a str> {
+    request[key].as_str().ok_or_else(invalid)
+}
+
+fn append(path: &Path, row: &Value) -> io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(format!("{row}\n").as_bytes())
+}
+
+impl Sessions {
+    fn observe(&mut self, window: &Path, conversation: &str, attached: bool) {
+        self.windows
+            .entry(window.to_owned())
+            .and_modify(|window| window.current = conversation.to_owned())
+            .or_insert_with(|| Window {
+                current: conversation.to_owned(),
+                attached,
+                draft: None,
+            });
+        let observers = &mut self
+            .conversations
+            .entry(conversation.to_owned())
+            .or_default()
+            .observers;
+        if !observers.iter().any(|observer| observer == window) {
+            observers.push(window.to_owned());
+        }
+    }
+
+    async fn act(&mut self, request: &Value) -> io::Result<Value> {
+        let window_path = || text(request, "window").map(PathBuf::from);
+        let conversation = || text(request, "conversation");
+        match text(request, "action")? {
+            "open" => {
+                let session = conversation()?;
+                uuid::Uuid::parse_str(session).map_err(io::Error::other)?;
+                self.observe(&window_path()?, session, request["attached"] == true);
+                if let (Some(prefix), Some(signal)) = (
+                    request["hold_prefix"].as_str(),
+                    request["queued_signal"].as_str(),
+                ) {
+                    self.conversations.get_mut(session).ok_or_else(invalid)?.input_gate = Some(InputGate {
+                        prefix: prefix.to_owned(),
+                        signal: signal.into(),
+                        bodies: Vec::new(),
+                    });
+                }
+                Ok(json!({"conversation_id":session}))
+            }
+            "close" => {
+                self.windows.remove(&window_path()?);
+                Ok(Value::Null)
+            }
+            "draft" => {
+                let draft = text(request, "body")?;
+                self.windows
+                    .get_mut(&window_path()?)
+                    .ok_or_else(invalid)?
+                    .draft = Some(draft.to_owned());
+                Ok(Value::Null)
+            }
+            "submit-draft" => {
+                let window = self.windows.get_mut(&window_path()?).ok_or_else(invalid)?;
+                let body = window.draft.take().ok_or_else(invalid)?;
+                self.conversations
+                    .get_mut(&window.current)
+                    .ok_or_else(invalid)?
+                    .pending
+                    .push_back(body);
+                Ok(json!({"accepted":true}))
+            }
+            "input" => {
+                let session = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
+                let body = text(request, "body")?;
+                if let Some(gate) = session.input_gate.as_mut()
+                    && body.lines().any(|line| line.starts_with(&gate.prefix))
+                {
+                    gate.bodies.push(body.to_owned());
+                    let signal = UnixStream::connect(&gate.signal).await?;
+                    crate::providers::write_turn_signal(signal, "queued", &[body]).await?;
+                } else {
+                    session.pending.push_back(body.to_owned());
+                }
+                Ok(json!({"accepted":true}))
+            }
+            "release" => {
+                let session = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
+                let released = session.input_gate.take().map_or_else(Vec::new, |gate| gate.bodies);
+                session.pending.extend(released.iter().cloned());
+                Ok(json!({"released":released}))
+            }
+            _ => Err(invalid()),
+        }
+    }
+
+    async fn start_pending(&mut self, root: &Path) -> io::Result<()> {
+        for (id, session) in &mut self.conversations {
+            while let Some(body) = session.pending.pop_front() {
+                session.turns += 1;
+                let end = body.floor_char_boundary(RECORDED_BYTES.min(body.len()));
+                let excerpt = &body[..end];
+                let directory = root
+                    .join("brain")
+                    .join(id)
+                    .join(".system_generated/logs");
+                fs::create_dir_all(&directory)?;
+                append(
+                    &directory.join("transcript.jsonl"),
+                    &json!({
+                        "type": "USER_INPUT",
+                        "step": session.turns,
+                        "content": format!("<USER_REQUEST>\n{excerpt}\n</USER_REQUEST>")
+                    }),
+                )?;
+                for observer in &session.observers {
+                    // The history can receive input even after the window switches.
+                    append(&observer.join("conversation.jsonl"), &json!(excerpt))?;
+                    let _ = UnixStream::connect(observer.join("input.sock")).await;
+                    if self.windows.get(observer).is_some_and(|window| {
+                        window.attached && window.current == *id
+                    }) && let Ok(mut ui) = UnixStream::connect(observer.join("agy-ui.sock")).await {
+                        let _ = ui.write_all(format!("{}\n", json!(excerpt)).as_bytes()).await;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn serve(listener: UnixListener, root: &Path) -> io::Result<()> {
+    let mut sessions = Sessions::default();
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        if stream.read_line(&mut line).await? == 0 {
+            continue;
+        }
+        let request: Value = serde_json::from_str(&line)?;
+        let reply = sessions
+            .act(&request)
+            .await
+            .unwrap_or_else(|error| json!({"error":error.to_string()}));
+        let _ = stream
+            .get_mut()
+            .write_all(format!("{reply}\n").as_bytes())
+            .await;
+        // A submit can be accepted while the previous turn is still held.
+        sessions.start_pending(root).await?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn acceptance_history_and_display_are_distinct() -> crate::Result<()> {
+        let root = tempfile::tempdir()?;
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        let ordinary = uuid::Uuid::new_v4().to_string();
+        let attached = root.path().join("attached");
+        let standalone = root.path().join("standalone");
+        fs::create_dir(&attached)?;
+        fs::create_dir(&standalone)?;
+        let ui = UnixListener::bind(attached.join("agy-ui.sock"))?;
+        // A listening test socket detects even an attempted update to an ordinary window.
+        let offline_ui = UnixListener::bind(standalone.join("agy-ui.sock"))?;
+        let queued_path = root.path().join("queued.sock");
+        let queued = UnixListener::bind(&queued_path)?;
+        let _server = Server::start(root.path())?;
+        let socket = root.path().join(SOCKET);
+        let command = async |value| request(&socket, value).await;
+        let open = async |id: &str, path: &Path, attached: bool| {
+            command(json!({"action":"open","conversation":id,"window":path,"attached":attached}))
+                .await
+        };
+        let signal = async |action: &str, id: &str| {
+            command(json!({"action":action,"conversation":id})).await
+        };
+        let send = async |id: &str, body: &str| {
+            let answer = command(json!({"action":"input","conversation":id,"body":body})).await?;
+            assert_eq!(answer, json!({"accepted":true}));
+            Ok::<_, io::Error>(())
+        };
+        let rows = |id: &str| {
+            let path = root.path().join("brain").join(id).join(".system_generated/logs/transcript.jsonl");
+            fs::read_to_string(path).unwrap_or_default()
+        };
+        let barrier = async || {
+            // A later reply follows processing of all prior input in this single server.
+            signal("release", &second).await.map(drop)
+        };
+        tokio::time::timeout(Duration::from_secs(4), async {
+            command(json!({
+                "action":"open","conversation":first,"window":attached,"attached":true,
+                "hold_prefix":"brief ","queued_signal":queued_path
+            })).await?;
+            open(&ordinary, &standalone, false).await?;
+            command(json!({"action":"draft","window":attached,"body":"unsent draft"})).await?;
+            send(&first, "brief remote input").await?;
+            let (notice, _) = queued.accept().await?;
+            assert_eq!(
+                crate::providers::read_turn_signal(notice, "queued").await?,
+                ["brief remote input"]
+            );
+            assert!(rows(&first).is_empty());
+            assert_eq!(
+                signal("release", &first).await?,
+                json!({"released":["brief remote input"]})
+            );
+            let (input, _) = ui.accept().await?;
+            let mut body = String::new();
+            BufReader::new(input).read_line(&mut body).await?;
+            assert_eq!(serde_json::from_str::<String>(&body)?, "brief remote input");
+            assert_eq!(rows(&first).lines().count(), 1);
+            assert!(!rows(&first).contains("unsent draft"));
+            command(json!({"action":"submit-draft","window":attached})).await?;
+            let (input, _) = ui.accept().await?;
+            body.clear();
+            BufReader::new(input).read_line(&mut body).await?;
+            assert_eq!(serde_json::from_str::<String>(&body)?, "unsent draft");
+
+            open(&second, &attached, true).await?;
+            send(&first, "old conversation only").await?;
+            send(&ordinary, "recorded without live display").await?;
+            for size in [16_384, 65_536] {
+                let body = format!("{}END", "x".repeat(size - 3));
+                send(&ordinary, &body).await?;
+            }
+            barrier().await?;
+            assert_eq!(rows(&first).matches("old conversation only").count(), 1);
+            assert!(rows(&second).is_empty());
+            assert!(futures_util::FutureExt::now_or_never(ui.accept()).is_none());
+            assert!(futures_util::FutureExt::now_or_never(offline_ui.accept()).is_none());
+            let disconnected = rows(&ordinary);
+            let events: Vec<Value> = disconnected
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<std::result::Result<_, _>>()?;
+            assert_eq!(events.len(), 3);
+            assert_eq!(
+                events[0]["content"],
+                "<USER_REQUEST>\nrecorded without live display\n</USER_REQUEST>"
+            );
+            for row in &events[1..] {
+                assert_eq!(row["type"], "USER_INPUT");
+                assert_eq!(
+                    row["content"],
+                    format!("<USER_REQUEST>\n{}\n</USER_REQUEST>", "x".repeat(3991))
+                );
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await??;
+        Ok(())
+    }
+}
