@@ -139,7 +139,7 @@ fn terminal_groups(pid: u32, uid: u32) -> Option<(u32, u32, u32)> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_boot_id() -> Option<&'static str> {
+pub(super) fn linux_boot_id() -> Option<&'static str> {
     use std::sync::OnceLock;
 
     static BOOT_ID: OnceLock<String> = OnceLock::new();

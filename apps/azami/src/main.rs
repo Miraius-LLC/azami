@@ -3866,6 +3866,19 @@ async fn run_worker(
                     std::env::var_os(managed_worker::CHILD_TOKEN).is_some(),
                 )?
             };
+            #[cfg(unix)]
+            let receipt_data_directory = {
+                let data_home = std::env::var_os("XDG_DATA_HOME");
+                let directory = azami_config::credential_directory(
+                    data_home.as_deref().map(Path::new),
+                    home.as_deref(),
+                )
+                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
+                directory
+                    .parent()
+                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?
+                    .to_owned()
+            };
             #[cfg(all(
                 feature = "bundled-herdr",
                 any(target_os = "linux", target_os = "macos")
@@ -3912,7 +3925,8 @@ async fn run_worker(
             let local_host = std::sync::Arc::new(
                 local_host
                     .with_window_pins(
-                        receipt_socket.with_file_name("claude-windows"),
+                        receipt_data_directory.join("claude-windows"),
+                        Some(receipt_socket.with_file_name("claude-windows")),
                         managed_plan.is_none()
                             || std::env::var_os(managed_worker::CHILD_TOKEN).is_some(),
                     )
@@ -3981,19 +3995,6 @@ async fn run_worker(
                 #[cfg(not(unix))]
                 let _ = gate;
                 azami_worker::defer_unroutable_offer(connected, delivery).await
-            };
-            #[cfg(unix)]
-            let receipt_data_directory = {
-                let data_home = std::env::var_os("XDG_DATA_HOME");
-                let directory = azami_config::credential_directory(
-                    data_home.as_deref().map(Path::new),
-                    home.as_deref(),
-                )
-                .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?;
-                directory
-                    .parent()
-                    .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))?
-                    .to_owned()
             };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Ok(token) = std::env::var(managed_worker::CHILD_TOKEN) {

@@ -252,8 +252,13 @@ impl ClaudeHost {
 
     /// Restore the address published by the previous delivery Worker.
     #[must_use]
-    pub fn with_window_pins(mut self, directory: PathBuf, publishes_observations: bool) -> Self {
-        self.windows = mixed::Windows::persistent(directory, publishes_observations);
+    pub fn with_window_pins(
+        mut self,
+        directory: PathBuf,
+        legacy: Option<PathBuf>,
+        publishes_observations: bool,
+    ) -> Self {
+        self.windows = mixed::Windows::persistent(directory, legacy, publishes_observations);
         self
     }
 

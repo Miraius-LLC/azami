@@ -208,9 +208,13 @@ struct Choices {
 }
 
 impl Windows {
-    pub(super) fn persistent(directory: PathBuf, publishes_observations: bool) -> Self {
+    pub(super) fn persistent(
+        directory: PathBuf,
+        legacy: Option<PathBuf>,
+        publishes_observations: bool,
+    ) -> Self {
         Self {
-            pins: Some(Arc::new(WindowPins(directory))),
+            pins: Some(Arc::new(WindowPins { directory, legacy })),
             publishes_observations,
             ..Self::default()
         }
@@ -1324,7 +1328,7 @@ mod tests {
         use azami_plugin::worker::TargetKind;
 
         let root = tempfile::tempdir().unwrap();
-        let mut windows = Windows::persistent(root.path().join("pins"), true);
+        let mut windows = Windows::persistent(root.path().join("pins"), None, true);
         let plain = PlainClaude::default();
         windows.plain = Some(plain.clone());
         let pins = windows.pins.as_deref().unwrap();
@@ -1550,7 +1554,7 @@ mod tests {
         let native = Panes::from([(target.clone(), codex.clone())]);
 
         for _ in 0..2 {
-            let windows = Windows::persistent(root.path().join("pins"), true);
+            let windows = Windows::persistent(root.path().join("pins"), None, true);
             windows.pins.as_ref().unwrap().prepare().unwrap();
             let result = windows.merge(&native, &Panes::new(), windows.pins.as_deref(), |_| None);
             assert_eq!(result, native);
@@ -1584,7 +1588,7 @@ mod tests {
             (&Panes::new(), &plugin, "tty:plain"),
         ] {
             let directory = root.path().join(expected);
-            let original = Windows::persistent(directory.clone(), true);
+            let original = Windows::persistent(directory.clone(), None, true);
             original.pins.as_ref().unwrap().prepare().unwrap();
             let before =
                 original.merge(&native, original_plugin, original.pins.as_deref(), evidence);
@@ -1593,7 +1597,7 @@ mod tests {
             assert!(before.contains_key(&target));
             drop(original);
 
-            let replacement = Windows::persistent(directory, true);
+            let replacement = Windows::persistent(directory, None, true);
             replacement.restore_pins(replacement.pins.as_ref().unwrap().prepare().unwrap());
             if expected == "tty:plain" {
                 replacement.merge(
@@ -1662,7 +1666,7 @@ mod tests {
             }
         }
 
-        let replacement = Windows::persistent(root.path().join("pane"), true);
+        let replacement = Windows::persistent(root.path().join("pane"), None, true);
         let different_conversation = |target: &TargetId| {
             let (leader, mut owner) = evidence(target).unwrap();
             owner.session_id = "new-conversation".into();
@@ -1707,7 +1711,7 @@ mod tests {
         adapter_pane.observation.label = Some("Adapter label".into());
         let adapter = Panes::from([(adapter_id.clone(), adapter_pane)]);
 
-        let old = Windows::persistent(root.path().join("old"), true);
+        let old = Windows::persistent(root.path().join("old"), None, true);
         old.pins.as_ref().unwrap().prepare().unwrap();
         old.merge(
             &native(SYNTHETIC_PID),
@@ -1738,7 +1742,7 @@ mod tests {
             old.resolve(&request)[0].window.as_deref(),
             Some("tty:plain")
         );
-        let restarted = Windows::persistent(root.path().join("old"), true);
+        let restarted = Windows::persistent(root.path().join("old"), None, true);
         restarted.pins.as_ref().unwrap().prepare().unwrap();
         restarted.merge(
             &native(OTHER_SYNTHETIC_PID),
@@ -1758,7 +1762,7 @@ mod tests {
         );
         assert!(old.resolve(&request).is_empty());
 
-        let fresh = Windows::persistent(root.path().join("fresh"), true);
+        let fresh = Windows::persistent(root.path().join("fresh"), None, true);
         fresh.pins.as_ref().unwrap().prepare().unwrap();
         fresh.merge(
             &Panes::new(),
@@ -2200,7 +2204,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("windows");
-        let windows = Windows::persistent(path.clone(), true);
+        let windows = Windows::persistent(path.clone(), None, true);
         windows.pins.as_ref().unwrap().prepare().unwrap();
         let pid = std::process::id();
         let leader = Leader(
@@ -2240,7 +2244,7 @@ mod tests {
         assert!(fallback[&target].observation.session.is_none());
         assert!(windows.alias(&target).is_none());
 
-        let windows = Windows::persistent(path, true);
+        let windows = Windows::persistent(path, None, true);
         windows.pins.as_ref().unwrap().prepare().unwrap();
         let after_restart = windows.merge(&native, &Panes::new(), windows.pins.as_deref(), |_| {
             observed("new")
@@ -2298,7 +2302,7 @@ mod tests {
         };
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("windows");
-        let before = Windows::persistent(directory.clone(), true);
+        let before = Windows::persistent(directory.clone(), None, true);
         before.pins.as_ref().unwrap().prepare().unwrap();
         let broken = pane("tty:broken", "tty:broken", SYNTHETIC_PID);
         let (provider_target, provider_pane) =
@@ -2323,7 +2327,7 @@ mod tests {
         std::fs::write(pin, b"invalid pin").unwrap();
         provider.get_mut(&provider_target).unwrap().conversation = Some("old-conversation".into());
 
-        let replacement = Windows::persistent(directory, true);
+        let replacement = Windows::persistent(directory, None, true);
         replacement.pins.as_ref().unwrap().prepare().unwrap();
         let broken_target = broken.0.clone();
         let current = broken.1.observation.clone();
@@ -2450,6 +2454,32 @@ mod tests {
                 observed_terminal
             ),
             initial
+        );
+    }
+
+    #[test]
+    fn a_fresh_store_does_not_adopt_either_duplicate_adapter_window() {
+        let root = tempfile::tempdir().unwrap();
+        let windows = Windows::persistent(root.path().join("pins"), None, true);
+        let pins = windows.pins.as_deref().unwrap();
+        pins.prepare().unwrap();
+        let (tty, native) = pane("tty:plain", "tty:plain", SYNTHETIC_PID);
+        let adapter = Panes::from([
+            pane("first", "first-window", SYNTHETIC_PID),
+            pane("second", "second-window", SYNTHETIC_PID),
+        ]);
+        let published = windows.merge(
+            &Panes::from([(tty.clone(), native)]),
+            &adapter,
+            Some(pins),
+            observed_terminal,
+        );
+        assert_eq!(published.len(), 1);
+        assert!(published[&tty].observation.session.is_some());
+        let (leader, owner) = observed_terminal(&tty).unwrap();
+        assert_eq!(
+            pins.load(&tty.0, leader).unwrap(),
+            Some(((owner.pid, owner.generation), None))
         );
     }
 

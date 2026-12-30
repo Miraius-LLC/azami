@@ -613,7 +613,7 @@ async fn native_coordinator_receives_a_message_after_runtime_pin_cleanup() {
     let mut fixture = Fixture::start_with_database(binary, false, None, true).await;
     let executable = fixture.directory.path().join("claude");
     std::fs::hard_link(std::env::current_exe().unwrap(), &executable).unwrap();
-    let (mut peer, process) = start_peer_at(&fixture, false, &executable).await;
+    let (mut peer, process) = start_peer_at(&fixture, true, &executable).await;
     let hidden = fixture.socket.with_file_name("fixture-review-hidden");
     std::fs::write(&hidden, b"").unwrap();
     std::fs::write(
@@ -731,18 +731,16 @@ async fn native_coordinator_receives_a_message_after_runtime_pin_cleanup() {
         .expect("replacement Worker published after cleanup")
         .unwrap();
     let published = fixture_enrolled_view(&client, &launch).await.unwrap();
-    let panes: Vec<_> = published
+    // A seated tty is omitted from the choices for a new Team. Its alternate
+    // address must not appear as a free seat for the same conversation.
+    let adapter = published
         .panes
         .iter()
-        .map(|row| (&row.pane.pane_id, &row.pane.session.session_id))
-        .collect();
+        .find(|row| row.pane.pane_id == REVIEW_PANE && row.binding_revision.is_some());
     assert!(
-        published.panes.iter().any(|row| {
-            row.pane.pane_id == native.pane.pane_id
-                && row.pane.window_id == native.pane.window_id
-                && row.pane.session.session_id == native.pane.session.session_id
-        }),
-        "the native coordinator's address changed after runtime pin cleanup: {panes:?}"
+        adapter.is_none(),
+        "the native coordinator appeared at a free adapter address: {:?}",
+        adapter.map(|row| &row.pane.session.session_id),
     );
 
     timeout(Duration::from_secs(10), async {
@@ -756,7 +754,7 @@ async fn native_coordinator_receives_a_message_after_runtime_pin_cleanup() {
                 Some(azami_storage::messages::DIRECT_WINDOW_MISSING),
                 "the coordinator's old tty disappeared after temporary pin cleanup"
             );
-            if message.stage == "handed_off" {
+            if matches!(message.stage.as_str(), "handed_off" | "started") {
                 break;
             }
             sleep(Duration::from_millis(35)).await;

@@ -10967,7 +10967,7 @@ pub mod hook_receipts {
         peer_uid(stream).is_ok_and(|peer| peer == uid)
     }
 
-    fn check_private_path(path: &Path, uid: u32, directory: bool) -> io::Result<()> {
+    pub(crate) fn check_private_path(path: &Path, uid: u32, directory: bool) -> io::Result<()> {
         let metadata = fs::symlink_metadata(path)?;
         let expected_type = if directory {
             metadata.is_dir()
