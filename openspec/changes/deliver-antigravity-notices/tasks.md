@@ -1,7 +1,7 @@
 ## 1. Qualify the ordinary provider route
 
 - [x] 1.1 Exercise temporary auto-start, second-window attachment, first-window exit, daemon loss, approval and drafts without writing receiver keys.
-- [ ] 1.2 Qualify the current-conversation callback while an attached receiver switches between idle conversations.
+- [x] 1.2 Qualify the current-conversation callback while an attached receiver switches between idle conversations.
 
 ## 2. Discover and seat the receiver
 
