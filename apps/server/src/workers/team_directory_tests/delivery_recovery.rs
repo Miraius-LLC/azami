@@ -59,17 +59,17 @@ async fn delivery_recovery_capabilities_on_sqlite() {
 
 #[tokio::test]
 async fn a_committed_cancellation_offer_precedes_the_next_task_for_the_same_window() {
-    cancellation_offer_order(true, false).await;
+    cancellation_offer_order(true, false, false).await;
 }
 
 #[tokio::test]
 async fn a_reserved_cancellation_precedes_a_task_created_before_its_publication() {
-    cancellation_offer_order(true, true).await;
+    cancellation_offer_order(true, true, false).await;
 }
 
 #[tokio::test]
 async fn a_worker_without_cancellation_support_still_gets_its_next_task() {
-    cancellation_offer_order(false, false).await;
+    cancellation_offer_order(false, false, false).await;
 }
 
 #[tokio::test]
@@ -219,7 +219,16 @@ async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_
     .await;
 }
 
-async fn cancellation_offer_order(supports_notice: bool, pause_publication: bool) {
+#[tokio::test]
+async fn a_delayed_cancellation_recovers_the_next_task_on_the_same_stream() {
+    cancellation_offer_order(true, true, true).await;
+}
+
+async fn cancellation_offer_order(
+    supports_notice: bool,
+    pause_publication: bool,
+    wait_for_timeout: bool,
+) {
     Fixture::sqlite(async |fixture| {
         use azami_protocol::azami::v1::DeliveryPurpose;
 
@@ -257,7 +266,7 @@ async fn cancellation_offer_order(supports_notice: bool, pause_publication: bool
                 Some(transport),
             )
             .await
-            .unwrap();
+            .unwrap().body
         };
         issue("before-cancel").await;
         let original = timeout(NORMAL_WAIT, stream.next())
@@ -302,12 +311,27 @@ async fn cancellation_offer_order(supports_notice: bool, pause_publication: bool
                 }
             };
             tokio::select! {
-                () = &mut create => panic!("the next Task replied before the cancellation was published"),
+                _ = &mut create => panic!("the next Task replied before the cancellation was published"),
                 reached = timeout(NORMAL_WAIT, committed) => reached.unwrap(),
             }
             assert!(frame.as_mut().now_or_never().is_none());
-            publish.notify_one();
-            tokio::join!(create, timeout(NORMAL_WAIT, frame)).1.unwrap().unwrap().unwrap()
+            if wait_for_timeout {
+                *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+                let created = timeout(NORMAL_WAIT, create)
+                    .await
+                    .expect("creation returns even while publication is paused");
+                publish.notify_one();
+                let first = timeout(NORMAL_WAIT, frame)
+                    .await
+                    .expect("the original stream must publish the cancellation")
+                    .expect("the original stream closed while publishing the cancellation")
+                    .expect("the original stream failed while publishing the cancellation");
+                assert_eq!(created.delivery_status.as_known(), Some(TaskCreateDeliveryStatus::Unspecified));
+                first
+            } else {
+                publish.notify_one();
+                tokio::join!(create, timeout(NORMAL_WAIT, frame)).1.unwrap().unwrap().unwrap()
+            }
         } else {
             tokio::join!(issue("after-cancel"), timeout(NORMAL_WAIT, stream.next()))
                 .1.unwrap().unwrap().unwrap()
@@ -328,10 +352,32 @@ async fn cancellation_offer_order(supports_notice: bool, pause_publication: bool
 
         // Freeze the recovery clock before the notice's admission deadline.
         // The Worker sends neither a Receipt nor a deferral for this notice.
-        *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+        if !wait_for_timeout {
+            *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+        }
         transport
             .connections
             .wake_delivery_recovery("node", Some(generation));
+        if wait_for_timeout {
+            let check = timeout(Duration::from_secs(1), stream.next())
+                .await
+                .expect("the current stream must check the deferred Task without advancing the recovery clock")
+                .unwrap()
+                .unwrap();
+            assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+            assert_eq!(check.assignment_id, "task:after-cancel");
+            transport
+                .connections
+                .complete_recovery_check(
+                    &transport.storage,
+                    "node",
+                    (generation, &check.recovery_check_id, &check.delivery_id),
+                    azami_formation::DeliveryRecoveryOutcome::Ready,
+                    (&fixture.origin, &digest("directory-worker")),
+                )
+                .await
+                .unwrap();
+        }
         let next = timeout(Duration::from_secs(2), stream.next())
             .await
             .expect("the next Task must not wait for the cancellation's answer")

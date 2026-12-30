@@ -1398,6 +1398,65 @@ impl WorkerConnections {
             }
         };
         drop(permit);
+        self.defer_task_offer(
+            lifecycle,
+            (&destination.node_id, &generation),
+            &delivery,
+            reason,
+            publication.as_mut(),
+            wake,
+        )
+        .await
+    }
+
+    pub(crate) async fn recover_task_after_publication_wait(
+        &self,
+        lifecycle: &RunLifecycle,
+        reservation: TaskOfferReservation,
+        delivery: &DeliveryId,
+        first_sequence: Option<i64>,
+    ) -> Option<TaskOfferDispatch> {
+        let TaskOfferReservation {
+            destination,
+            generation,
+            permit,
+            mut publication,
+            ..
+        } = reservation;
+        drop(permit);
+        // The ordered publication slot is unavailable. Use the recovery path
+        // that rechecks the window as soon as the queue can accept more work.
+        match self
+            .defer_task_offer(
+                lifecycle,
+                (&destination.node_id, &generation),
+                delivery,
+                DeliveryDeferralReason::WorkerQueueFull,
+                publication.as_mut(),
+                |_| {},
+            )
+            .await
+        {
+            TaskOfferDispatch::Deferred(_) => {
+                drop(publication);
+                self.wake_queued_task_recovery(&destination.node_id, first_sequence);
+                // The caller has confirmed a recorded Task, but its offer has
+                // not reached the Worker's queue yet.
+                None
+            }
+            outcome => Some(outcome),
+        }
+    }
+
+    async fn defer_task_offer(
+        &self,
+        lifecycle: &RunLifecycle,
+        (node, generation): (&str, &str),
+        delivery: &DeliveryId,
+        reason: DeliveryDeferralReason,
+        publication: Option<&mut TaskPublication>,
+        wake: impl FnOnce(azami_formation::message::MessageEndpoint),
+    ) -> TaskOfferDispatch {
         let occurred_at = match now_ms() {
             Ok(value) => value,
             Err(error) => {
@@ -1407,22 +1466,22 @@ impl WorkerConnections {
         };
         match lifecycle
             .defer_delivery_with_credential(
-                (&destination.node_id, None),
+                (node, None),
                 &DeliveryCommand {
-                    delivery: &delivery,
+                    delivery,
                     // The deferred Event is keyed by Delivery, independently of this request ID.
                     command_id: "server-binding-check",
                     occurred_at,
                 },
-                &generation,
+                generation,
                 reason,
                 (None, None),
-                || self.confirm_delivery_generation(&destination.node_id, &generation),
+                || self.confirm_delivery_generation(node, generation),
             )
             .await
         {
             Ok((_, recipient)) => {
-                if let Some(publication) = &mut publication {
+                if let Some(publication) = publication {
                     publication.fence_commit = None;
                 }
                 if let Some(recipient) = recipient {
