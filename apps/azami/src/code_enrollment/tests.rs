@@ -30,6 +30,7 @@ struct FakeRegistry {
     lose_resume: Cell<bool>,
     reject_resume: Cell<bool>,
     revoked: Cell<Option<EnrollmentScope>>,
+    verification_error: Cell<Option<ClientError>>,
 }
 
 #[cfg(unix)]
@@ -50,6 +51,7 @@ impl Default for FakeRegistry {
             lose_resume: Cell::new(false),
             reject_resume: Cell::new(false),
             revoked: Cell::new(None),
+            verification_error: Cell::new(None),
         }
     }
 }
@@ -209,6 +211,9 @@ impl Registry for FakeRegistry {
             expected.bearer_digest
         );
         assert_eq!(expected_node, Some("node:fixture"));
+        if let Some(error) = self.verification_error.take() {
+            return Err(error.into());
+        }
         if self.revoked.get() == Some(EnrollmentScope::Worker) {
             return Err(ClientError::RemoteAuthenticationRejected.into());
         }
@@ -762,14 +767,12 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     registry.revoked.set(Some(EnrollmentScope::Worker));
     assert!(matches!(
         activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
-        Err(Error::Registry(CodeEnrollmentError::Connection(
-            ClientError::RemoteAuthenticationRejected
-        )))
+        Err(Error::SavedCredentialRejected)
     ));
     assert_eq!(registry.complete.get(), 1);
     assert!(local.active().unwrap().is_none());
     assert!(!paths.config.exists());
-    assert!(!paths.worker().unwrap().exists());
+    assert_eq!(load_worker_origin(paths.worker().unwrap()).unwrap(), ORIGIN);
     assert!(load_pending(&slot).unwrap().unwrap().worker.is_some());
     registry.revoked.set(None);
     let mut pending = load_pending(&slot).unwrap().unwrap();
@@ -782,6 +785,173 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     assert_eq!(registry.complete.get(), 1);
     assert_eq!(registry.starts.get(), 2);
     assert!(pending.proof.is_none());
+}
+
+/// Wait until children forked by parallel tests close their inherited slot lock.
+#[cfg(unix)]
+fn wait_for_slot_release(directory: &Path) {
+    let path = std::fs::read_dir(directory.join("credentials"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "lock")
+        })
+        .unwrap();
+    let lock = std::fs::File::open(path).unwrap();
+    lock.lock().unwrap();
+    lock.unlock().unwrap();
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn node_delete_releases_a_revoked_registration_interrupted_before_selection() {
+    for active_saved in [false, true] {
+        for proof_expired in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (paths, store) = fixture(directory.path());
+            let local = LocalStores {
+                store: &store,
+                paths: &paths,
+                origin: ORIGIN,
+            };
+            let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+            let terminal = TestTerminal::default();
+            let registry = FakeRegistry::default();
+            registry.state.set(State::Approved);
+            registry.lose_complete.set(true);
+            let mut pending = Pending::new(false, None).unwrap();
+            activate(&registry, &local, &slot, &mut pending, None, &terminal)
+                .await
+                .unwrap_err();
+            let mut pending = load_pending(&slot).unwrap().unwrap();
+            assert!(pending.complete_started && !pending.active);
+            if active_saved {
+                pending.active = true;
+                pending.proof = None;
+                pending.save(&slot).unwrap();
+            }
+
+            registry
+                .verification_error
+                .set(Some(ClientError::TlsFailed));
+            activate(&registry, &local, &slot, &mut pending, None, &terminal)
+                .await
+                .unwrap_err();
+            assert!(load_pending(&slot).unwrap().is_some());
+
+            registry.revoked.set(Some(EnrollmentScope::Worker));
+            registry.reject_resume.set(proof_expired);
+            let mut pending = load_pending(&slot).unwrap().unwrap();
+            let failure = activate(&registry, &local, &slot, &mut pending, None, &terminal)
+                .await
+                .unwrap_err()
+                .failure(azami_cli::node_registration_command(ORIGIN, false));
+            assert!(load_pending(&slot).unwrap().is_some());
+            assert!(local.active().unwrap().is_none());
+            drop(slot);
+            wait_for_slot_release(directory.path());
+
+            // Node deletion finds the registration through the saved origin.
+            let worker = paths.worker().unwrap();
+            let origin = load_worker_origin(worker).expect("node delete needs the saved origin");
+            assert_eq!(failure.report().next_commands, ["azami node delete"]);
+            crate::worker_registration::forget_registration(&store, worker, &origin).unwrap();
+            wait_for_slot_release(directory.path());
+
+            let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+            assert!(load_pending(&slot).unwrap().is_none());
+            let registry = FakeRegistry::default();
+            registry.state.set(State::Approved);
+            let mut pending = Pending::new(false, None).unwrap();
+            activate(&registry, &local, &slot, &mut pending, None, &terminal)
+                .await
+                .unwrap();
+            assert!(local.active().unwrap().is_some());
+        }
+    }
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn unconfirmed_replacement_does_not_suggest_deleting_the_previous_credential() {
+    let directory = tempfile::tempdir().unwrap();
+    let (paths, store) = fixture(directory.path());
+    let local = LocalStores {
+        store: &store,
+        paths: &paths,
+        origin: ORIGIN,
+    };
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    let mut pending = Pending::new(true, Some("node:fixture".into())).unwrap();
+    pending.attempt_id = Some("attempt".into());
+    pending.effects = vec![Effect {
+        node_id: Some("node:fixture".into()),
+        credential_id: Some("worker-public".into()),
+    }];
+    pending.complete_started = true;
+    pending.save(&slot).unwrap();
+    let registry = FakeRegistry::default();
+    registry.state.set(State::Approved);
+    registry
+        .start(pending.start().unwrap(), None)
+        .await
+        .unwrap();
+    registry.reject_resume.set(true);
+
+    let next = azami_cli::node_registration_command(ORIGIN, true);
+    let terminal = TestTerminal::default();
+    let failure = activate(&registry, &local, &slot, &mut pending, None, &terminal)
+        .await
+        .unwrap_err()
+        .failure(next.clone());
+    assert_eq!(failure.report().next_commands, [next.as_str()]);
+    assert!(load_pending(&slot).unwrap().is_some());
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn expired_completion_releases_only_an_origin_without_a_credential() {
+    const OTHER: &str = "https://other.example";
+    for (saved, credential, kept) in [
+        (ORIGIN, false, None),
+        (ORIGIN, true, Some(ORIGIN)),
+        (OTHER, false, Some(OTHER)),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let (paths, store) = fixture(directory.path());
+        let local = LocalStores {
+            store: &store,
+            paths: &paths,
+            origin: ORIGIN,
+        };
+        let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+        let terminal = TestTerminal::default();
+        let registry = FakeRegistry::default();
+        registry.state.set(State::Approved);
+        registry.lose_complete.set(true);
+        let mut pending = Pending::new(false, None).unwrap();
+        activate(&registry, &local, &slot, &mut pending, None, &terminal)
+            .await
+            .unwrap_err();
+        let worker = paths.worker().unwrap();
+        save_worker_origin(worker, saved).unwrap();
+        if credential {
+            let target = CredentialTarget::new(ORIGIN, CredentialScope::Worker).unwrap();
+            store
+                .save_enrollment(&target, Ok("previous-worker-fixture".into()))
+                .unwrap();
+        }
+
+        registry.state.set(State::Expired);
+        let mut pending = load_pending(&slot).unwrap().unwrap();
+        assert!(matches!(
+            activate(&registry, &local, &slot, &mut pending, None, &terminal).await,
+            Err(Error::Local(LocalError::CodeExpired))
+        ));
+        assert!(load_pending(&slot).unwrap().is_none());
+        assert_eq!(load_worker_origin(worker).ok().as_deref(), kept);
+    }
 }
 
 #[cfg(windows)]

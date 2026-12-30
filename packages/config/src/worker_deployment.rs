@@ -174,7 +174,7 @@ pub fn apply_saved_worker_origin<'a>(
     Ok(())
 }
 
-/// Read the non-secret server origin selected by the last successful Worker enrollment.
+/// Read the non-secret server origin selected by the last completed or interrupted Worker enrollment.
 pub fn load_worker_origin(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind, Read as _};
 
