@@ -308,7 +308,22 @@ for your agent. If setup rejects skills because
 `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory,
 fix the override or unset it to use the disposable account’s default location.
 
-Stop the managed Worker before starting the foreground Worker, which inherits the trial CA:
+For an Antigravity trial, make a bundle with both the system certificates
+and the trial CA. The foreground Worker passes this environment to the
+Antigravity delivery process. Use your distribution's PEM CA bundle on
+other Linux distributions.
+
+```sh
+system_ca=/etc/ssl/cert.pem                    # macOS
+# system_ca=/etc/ssl/certs/ca-certificates.crt  # Debian and Ubuntu
+{ cat "$system_ca" && printf '\n' && cat "$PWD/ca.pem"; } > "$PWD/agy-ca.pem" &&
+  export SSL_CERT_FILE="$PWD/agy-ca.pem"
+```
+
+Repeat the export in both the foreground Worker and Antigravity terminals
+before starting them. For other agents, keep the trial CA setting above.
+
+Stop the managed Worker before starting the foreground Worker:
 
 ```sh
 azami worker stop
@@ -318,8 +333,7 @@ azami worker start
 Leave it running. Carry the same profile and trust variables into the
 agent terminals. If registration reports a TLS error, compare the URL in
 `origin` with the certificate's hostname and check that `SSL_CERT_FILE`
-points to this trial's `ca.pem`. The login service uses the OS trust store.
-For the local trial, use the foreground Worker with the trial CA.
+includes this trial's CA. The login service uses the OS trust store.
 
 ## Open Codex for seating
 
@@ -360,6 +374,10 @@ It uses an enrolled Windows Worker and a coordinator window on macOS or Linux.
 
 On macOS or Linux, use a signed-in Antigravity CLI (`agy`) and a connected,
 enrolled Worker.
+
+Trust the working folder in Antigravity before seating its window. A window
+whose workspace trust is supplied only through `--settings` is outside this
+delivery flow.
 
 1. Run `azami setup --agent agy`. Approve the shared server and the
    silent title callback, which includes the delivery hooks. Setup
