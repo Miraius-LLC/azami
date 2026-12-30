@@ -216,24 +216,6 @@ impl RegisteredProcess {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn image_read_rejects_a_process_that_exits_during_the_query() {
-        let running = std::cell::Cell::new(true);
-        let result = read_live_image(
-            || running.get(),
-            || {
-                running.set(false);
-                Ok((1, 2))
-            },
-        );
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    }
-}
-
 /// Identify an opened image by volume and file index.
 pub fn image(path: &Path) -> io::Result<(u64, u64)> {
     let (file, _) = HFILE::CreateFile(
@@ -275,4 +257,22 @@ pub fn connect_peer(path: &Path, expected_image: (u64, u64)) -> io::Result<(Loca
         return Err(denied());
     }
     Ok((pipe, peer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_read_rejects_a_process_that_exits_during_the_query() {
+        let running = std::cell::Cell::new(true);
+        let result = read_live_image(
+            || running.get(),
+            || {
+                running.set(false);
+                Ok((1, 2))
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
 }
