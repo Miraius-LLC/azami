@@ -47,6 +47,7 @@ checks. The [acceptance evidence](v0-0-3-acceptance-evidence.md) and
 | Window-closure notices lost while seats are checked | Keep a retry candidate until a current seating read confirms its state. Three SQLite regressions reproduced a closure added after the read, a snapshot that skipped the read, and a failed write under the same observation number. Each affected recipient received one notice after recovery (`288fa936d`, `bb17553d6`, `b79512987`, `34d9154f2`). The combined change still needs its PostgreSQL 19 run in the final platform checks. |
 | A full mailbox or unreadable Team blocks other Teams' closure notices | Record each Team independently and retry after mailbox capacity returns. The initial isolation fix passed on SQLite and PostgreSQL 19. The later capacity and seating changes passed on SQLite (`e33ac700b`, `34d9154f2`) and await the final PostgreSQL 19 run. |
 | Node revocation rolls back after a recovery-guidance read fails | Commit the revocation before reading guidance, and distinguish unavailable guidance from an empty list. Revocation survived the failed read on SQLite and PostgreSQL 19. Output checks cover both languages and JSON (`36847ae99`, `8b44dd8ff`). |
+| A Claude Code Result can be shown twice after a Worker interruption | Check the original conversation before retrying. An isolated socket trial reduced writes of the same Report from two to one, with one recorded Report. If the Server never sent the offer, delivery resumes with the body once, including when a new connection overlaps the old one. The recovery and overlap regressions passed on SQLite and PostgreSQL 19 (`b4a6e0b6d`, `514e9ba60`, `32711095d`). |
 
 ### Measurements supporting adopted changes
 
@@ -61,12 +62,6 @@ checks. The [acceptance evidence](v0-0-3-acceptance-evidence.md) and
   concurrent writer acquisition p95 fell from 224.139 to 2.861 ms with
   one conflicting window, 30,003 Events, and 60 pairs per revision on
   PostgreSQL 19. The first cold read and frequency in use remain unmeasured.
-
-## In progress
-
-| Finding | Evidence to add |
-| --- | --- |
-| A Claude Code Result can be shown twice after a Worker interruption | **TBD** — record the final commit and the recovery check for the same conversation. Verify a single recorded Result and no second input when prior delivery remains uncertain. |
 
 ## Declined changes
 
