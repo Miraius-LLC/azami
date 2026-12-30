@@ -2,7 +2,7 @@
 
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -210,14 +210,12 @@ impl Terminal {
         environment: &[(OsString, OsString)],
         deadline: Instant,
     ) -> io::Result<Self> {
-        let script = directory.join("terminal.ps1");
         let launch = directory.join("terminal-launch.json");
         let output = directory.join("terminal-output.log");
         fs::write(
             directory.join("terminal.cs"),
             include_str!("windows/terminal.cs"),
         )?;
-        fs::write(&script, include_str!("windows/terminal.ps1"))?;
         fs::write(
             &launch,
             serde_json::to_vec(&json!({
@@ -227,7 +225,7 @@ impl Terminal {
         let mut helper = powershell()?
             .env_clear()
             .envs(environment.iter().map(|(key, value)| (key, value)))
-            .args([OsStr::new("-File"), script.as_os_str(), launch.as_os_str()])
+            .args(["-Command", include_str!("windows/terminal.ps1")])
             .current_dir(directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

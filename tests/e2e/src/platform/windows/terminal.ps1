@@ -1,11 +1,10 @@
-param([Parameter(Mandatory=$true)][string]$LaunchPath)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $control = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
 
-Add-Type -Path (Join-Path $PSScriptRoot 'terminal.cs')
-$launch = Get-Content -LiteralPath $LaunchPath -Encoding UTF8 -Raw | ConvertFrom-Json
+Add-Type -Path 'terminal.cs'
+$launch = Get-Content -LiteralPath 'terminal-launch.json' -Encoding UTF8 -Raw | ConvertFrom-Json
 $terminal = [PrivateTerminal]::new(
     [string]$launch.program, [string[]]@($launch.arguments),
     [string]$launch.directory, [string]$launch.output
