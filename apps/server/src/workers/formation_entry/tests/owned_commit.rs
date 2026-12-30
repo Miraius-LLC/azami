@@ -448,7 +448,7 @@ async fn sqlite_owned_member_observation_gap() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_owned_member_observation_gap() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    owned_member_observation_gap(&database.url()).await;
+    owned_member_observation_gap(database.url()).await;
 }
 
 async fn owned_member_observation_gap(url: &str) {
