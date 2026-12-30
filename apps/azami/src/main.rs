@@ -1774,9 +1774,12 @@ async fn run_command(
     }
 }
 
-fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettingsResult, Failure> {
+fn install_hooks(agent: Option<azami_cli::HookAgent>) -> Result<HookSettingsResult, Failure> {
     if cfg!(windows) {
         return Err(Failure::HookInstallUnsupported);
+    }
+    if agent == Some(azami_cli::HookAgent::Agy) {
+        return azami_cli::install_agent_hooks_for(azami_cli::HookAgent::Agy, None);
     }
     #[cfg(unix)]
     let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);

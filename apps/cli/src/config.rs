@@ -121,10 +121,9 @@ pub fn explain_config(
     mut output: impl Write,
 ) -> Result<(), Failure> {
     with_public_config(language_option, |mut explanation, server| {
-        for agent in [crate::skills::Agent::Claude, crate::skills::Agent::Codex] {
-            let (status, path) = agent_hook_status(agent, codex_socket);
+        let mut add = |key: String, status: &'static str, path: Option<std::path::PathBuf>| {
             explanation.settings.insert(
-                format!("hooks.{}.user_settings", agent.name()).into(),
+                key.into(),
                 ExplainedSetting {
                     value: PublicValue::Text(status.into()),
                     source: ExplainedSource {
@@ -141,6 +140,20 @@ pub fn explain_config(
                     },
                 },
             );
+        };
+        for agent in crate::HookAgent::ALL {
+            let (status, path) = hook_status(agent, codex_socket);
+            add(
+                format!("hooks.{}.user_settings", agent.name()),
+                status,
+                path,
+            );
+        }
+        use crate::hook_settings::antigravity;
+        if let Some(path) = antigravity::settings_path() {
+            for (key, status, from_file) in antigravity::setting_status(&path) {
+                add(key.into(), status, from_file.then(|| path.clone()));
+            }
         }
         if let Some(server) = server {
             let target =
@@ -220,6 +233,17 @@ pub fn with_public_config<T>(
 /// Inspect the managed Hook without editing the agent's settings.
 pub fn agent_hook_status(
     agent: crate::skills::Agent,
+    codex_socket: Option<&Path>,
+) -> (&'static str, Option<std::path::PathBuf>) {
+    let agent = match agent {
+        crate::skills::Agent::Claude => crate::HookAgent::Claude,
+        crate::skills::Agent::Codex => crate::HookAgent::Codex,
+    };
+    hook_status(agent, codex_socket)
+}
+
+fn hook_status(
+    agent: crate::HookAgent,
     codex_socket: Option<&Path>,
 ) -> (&'static str, Option<std::path::PathBuf>) {
     use crate::hook_settings::{provider_hook_status, provider_path};

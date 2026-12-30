@@ -2914,3 +2914,124 @@ fn claude_setup_rejects_an_overlong_receipt_socket_without_changing_hooks() {
 #[cfg(unix)]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn antigravity_setup_round_trips_only_owned_settings() {
+    let root = setup_root();
+    let profile = root
+        .path()
+        .join("home/.gemini/antigravity-cli/settings.json");
+    let hooks = root.path().join("home/.gemini/config/hooks.json");
+    let command = |args: &[&str]| env(root.path(), &["agy"]).args(args).output().unwrap();
+    let settings = |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+    let setup = ["setup", "--yes", "--agent", "agy", "--json"];
+    let install = ["hooks", "install", "--agent", "agy", "--json"];
+    let uninstall = ["hooks", "uninstall", "--json"];
+    let config = ["config", "show", "--json"];
+    let hook_status = "hooks.agy.user_settings";
+    assert_eq!(
+        result(&command(&config))["settings"][hook_status]["value"],
+        "not_configured"
+    );
+    assert!(!profile.exists() && !hooks.exists());
+
+    result(&command(&install));
+    assert!(!profile.exists());
+    assert_eq!(
+        result(&command(&config))["settings"][hook_status]["value"],
+        "configured"
+    );
+    let installed = settings(&hooks);
+    for event in ["SessionStart", "PreInvocation", "Stop"] {
+        assert_eq!(
+            installed["azami-delivery-receipt"][event][0]["type"],
+            "command"
+        );
+        let command = installed["azami-delivery-receipt"][event][0]["command"]
+            .as_str()
+            .unwrap();
+        assert!(command.contains("hook-receipt"), "{command}");
+    }
+
+    result(&command(&setup));
+    let public = result(&command(&config));
+    assert_eq!(
+        public["settings"]["agy.shared_server"]["value"],
+        "auto-start"
+    );
+    assert_eq!(
+        public["settings"]["agy.shared_server"]["source"]["kind"],
+        "file"
+    );
+    assert_eq!(public["settings"]["agy.status_line"]["value"], "configured");
+    let configured = settings(&profile);
+    assert_eq!(configured["sharedServer"], "auto-start");
+    assert_eq!(configured["statusLine"]["type"], "command");
+    assert!(
+        configured["statusLine"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("AZAMI_AGY_STATUS_LINE=1")
+    );
+    result(&command(&setup));
+    assert_eq!(settings(&profile), configured);
+    assert_eq!(settings(&hooks), installed);
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), serde_json::json!({}));
+    assert_eq!(settings(&hooks), serde_json::json!({}));
+    let public = result(&command(&config));
+    assert_eq!(public["settings"]["agy.shared_server"]["value"], "off");
+    assert_eq!(
+        public["settings"]["agy.shared_server"]["source"]["kind"],
+        "default"
+    );
+
+    let customized = serde_json::json!({
+        "sharedServer": "auto-start",
+        "statusLine": {"type":"command","command":"private status command"},
+        "unrelated": true
+    });
+    fs::write(&profile, customized.to_string()).unwrap();
+    let user_hooks = serde_json::json!({"user": {"Stop": [{"command":"private user hook"}]}});
+    fs::write(&hooks, user_hooks.to_string()).unwrap();
+    result(&command(&setup));
+    assert_eq!(settings(&profile), customized);
+    let shown = result(&command(&config)).to_string();
+    assert!(!shown.contains("private status command") && !shown.contains("private user hook"));
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), customized);
+    assert_eq!(settings(&hooks), user_hooks);
+
+    fs::write(&profile, "{}").unwrap();
+    result(&command(&setup));
+    let mut changed = settings(&profile);
+    changed["sharedServer"] = "off".into();
+    changed["statusLine"]["command"] = "local replacement".into();
+    fs::write(&profile, changed.to_string()).unwrap();
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), changed);
+
+    fs::write(&profile, "{broken private setting").unwrap();
+    let failure = command(&setup);
+    assert!(!failure.status.success(), "{failure:?}");
+    assert_eq!(
+        fs::read_to_string(profile).unwrap(),
+        "{broken private setting"
+    );
+    assert_eq!(settings(&hooks), user_hooks);
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn antigravity_setup_cancels_before_touching_provider_settings() {
+    let root = setup_root();
+    let (mut terminal, mut child) =
+        spawn_setup(env(root.path(), &["agy"]).args(["--lang", "en", "setup", "--agent", "agy"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\x1b");
+    let outcome = terminal.finish(child);
+    assert!(outcome.status.success(), "{outcome:?}");
+    assert!(!root.path().join("home/.gemini").exists());
+}

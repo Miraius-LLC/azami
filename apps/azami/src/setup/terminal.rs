@@ -15,7 +15,7 @@ use crossterm::{
 use unicode_width::UnicodeWidthChar;
 
 use super::{
-    Component, Step,
+    Component, Step, antigravity_setting_label,
     preferences::{self, Preference},
 };
 use crate::{
@@ -78,7 +78,13 @@ pub(super) fn select(
     for (index, step) in steps.iter().enumerate() {
         let (group, label) = match &step.component {
             Component::Skills(agent) => (Some(agent_group(*agent)), "skills"),
-            Component::Hooks(agent) => (Some(agent_group(*agent)), "hooks"),
+            Component::Hooks(agent) => (
+                Some(agent.skill_agent().map_or("group-agy", agent_group)),
+                "hooks",
+            ),
+            Component::Antigravity(setting) => {
+                (Some("group-agy"), antigravity_setting_label(*setting))
+            }
             Component::Plugin => (Some("plugins"), "plugin"),
             Component::WorkerService => (None, "autostart"),
         };
@@ -156,7 +162,7 @@ pub(super) fn select(
                     if !steps[index].available() {
                         format!(
                             "{cursor} {indent}[-] {name}: {}",
-                            setup_message(language, "unavailable")
+                            setup_message(language, steps[index].outcome.key())
                         )
                     } else {
                         let mark = if selected[index] { "x" } else { " " };
