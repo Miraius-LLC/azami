@@ -1,8 +1,7 @@
 # Formation file
 
 A Formation file defines the Roles available in a Team and names the
-coordinator. A Member occupies a Role when seated. The definition can be
-read without starting a Team or seating Members.
+coordinator. A Member occupies a Role when seated.
 
 From a verified, unseated window, `azami team create NAME` creates a
 Formation with ID `NAME` and one Role, `lead`, and seats that window as
@@ -12,6 +11,7 @@ To use a custom definition, run `azami team create NAME --formation FILE`.
 Without an explicit coordinator `--seat`, Azami seats the current verified
 window as Member `lead` in the definition's coordinator Role. Use
 `--seat ROLE=MEMBER@LABEL` with `--formation` to choose explicit initial seats.
+Use `azami --json pane list` to find an eligible window label or target ID.
 
 ## File structure
 
@@ -38,8 +38,9 @@ Either defaults array can be omitted. An omitted array is empty, including
 when the entire defaults table is omitted. Unknown keys are rejected at
 the root and in both kinds of table.
 
-The CLI uses the arguments supplied to `azami task create`. Choose an
-explicit recipient by Role or Member ID. Repeat `--acceptance` to
+The CLI uses the arguments supplied to `azami task create`. Choose a
+recipient by Role or Member ID, or omit it when exactly one other Member is
+eligible. Repeat `--acceptance` to
 record any acceptance criteria and `--touching` for any editable paths.
 When omitted, these lists are empty even if the Formation file suggests
 values.
@@ -84,7 +85,8 @@ acceptance = ["Describe the behavior change", "Run the relevant tests"]
 
 ## Read validation errors
 
-Errors show a line number, a column number, and a message in English.
+If Team creation rejects the file, correct it before trying to create the
+Team again. Errors show a line number, a column number, and a message in English.
 Both numbers start at 1. Use them to find the reported key or value.
 For example, changing the first line of either example to `version = 2`
 produces this error.

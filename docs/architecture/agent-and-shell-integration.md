@@ -12,9 +12,8 @@ with `azami server start` and the Worker on a Node with
 
 ## Seating target inventory
 
-For seats attached to a terminal adapter, `azami pane list` uses shared
-Formation Prepare and Execute. The
-Server verifies the caller's current seats in active Teams before returning
+For seats attached to a terminal adapter, the Server verifies the caller's
+current seats in active Teams before `azami pane list` returns
 the inventory. Ordinary Members and coordinators may see Node
 and pane IDs, labels, freshness, observation eligibility and bounded seating
 issues for the deployment, including unseated panes on enrolled Nodes. Labels
@@ -22,8 +21,9 @@ are intentionally shared within this deployment; this is not tenant isolation.
 Treat pane labels (window names) as visible to everyone in the deployment.
 Do not put secrets or names of work that should remain private in labels.
 Azami does not automatically hide or redact them.
-The CLI reports seating eligibility for observed windows. In JSON, use
-`targets` and `target_id`.
+The CLI reports seating eligibility for observed windows. In JSON, use each
+row's `target_id`. A seated read groups windows under
+`result.contexts[].result.targets`. An unseated read uses `result.targets`.
 A verified unseated window can list through its enrolled Worker. This view
 covers its own Node and marks its target `is_self: true` when present.
 The Member inventory excludes raw sessions, binding revisions, activity, credentials,
@@ -49,7 +49,7 @@ The CLI is the current interface for agents. See
 for the command conventions and [Delivery receipt hooks](#delivery-receipt-hooks)
 for installation and removal.
 
-[First-run setup](#first-run-setup) installs agent skills and hooks. See the
+[First-run setup](#first-run-setup) offers agent skills and hooks. See the
 [plugin installation and update lifecycle](../adr/0006-plugins.md#installation-and-updates).
 
 On macOS and Linux, `azami agent create codex --team TEAM-ID --member MEMBER-ID`
@@ -65,9 +65,10 @@ Use a connected, enrolled Worker and [open Codex for seating](../getting-started
 Use `azami pane list` to find the ready window and `azami member add` to
 seat it. In Herdr, the Formation Picker also works.
 
-On Windows, the owned Codex launcher supplies tools for listing Tasks and
-submitting Results. Ask for the tools from within the conversation. The
-coordinator reads the Result and closes the Task from their seat.
+On Windows, the owned Codex launcher registers the `azami_member` MCP server
+in the conversation. Ask Codex to list Tasks with `task_list` or submit a
+Result with `task_result`. The coordinator reads the Result and closes the
+Task and sends or reads Messages with the seated CLI.
 
 #### Try the installed Windows Worker
 
@@ -80,8 +81,8 @@ then run `cargo build --locked --package azami` in the checkout. Put the
 absolute `target\debug` directory, native Herdr and the Codex CLI on the
 standard user's PATH. Compare the commit from `azami --version` across the
 builds before enrolling. The Codex CLI needs its own login for normal
-conversation use. The [current release workflow](../release.md#release-assets)
-publishes Linux and macOS archives.
+conversation use. The [v0.0.3 release workflow](../release.md#release-assets)
+includes a Windows x64 archive alongside Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane and follow
    [Windows Worker setup](../getting-started.md#start-the-worker-at-sign-in-on-windows).
@@ -145,8 +146,11 @@ confirms “Started reading.”
 Run `azami hooks install` on the Worker node to register the prompt
 submission handler for Claude Code and Codex on macOS and Linux. Windows
 setup shows receipt hooks as unavailable. Existing hooks can still be removed.
-Installation preserves
-existing user settings and other handlers. Run it with the current Azami
+Use `azami hooks install --agent codex` or `--agent claude` to select one
+provider. The default files are `~/.codex/hooks.json` and
+`~/.claude/settings.json`. With an absolute `CODEX_HOME` or
+`CLAUDE_CONFIG_DIR`, Azami uses the corresponding file in that directory.
+Installation preserves existing user settings and other handlers. Run it with the current Azami
 after replacing or moving the executable. It updates verified Azami handlers
 to that executable and leaves matching settings files untouched. A verified
 Homebrew bin link or a verified absolute invocation path can remain stable
@@ -183,7 +187,7 @@ For skill updates and local edits, see [bundled role skills](#bundled-role-skill
 Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
 other hooks and setting values, including edits made after installation.
 The JSON formatting and key order may change. Both commands validate the
-two settings files before writing either one. They reject malformed
+selected files before writing any of them. They reject malformed
 settings and commands whose ownership is ambiguous.
 Each changed file is updated atomically. Azami's install and uninstall
 commands use a persistent per-file lock to serialize their writes. If another
@@ -254,10 +258,9 @@ acknowledgement failure after saving leaves the evidence available for
 forwarding. If no hook ran, there is no attempt to log. Check the hook
 installation for the provider used by that pane.
 
-Use `azami task list` for current work and `azami task list --json` for scope
-and acceptance criteria. Use `azami task list --all` for cancellation and
-Delivery history. If work is still needed, the assignee can do it manually
-and submit `azami task write`.
+If work is still needed, the assignee can read the open Task and report
+from their verified seat. Follow [Start from a delivered Task](#start-from-a-delivered-task)
+and check the original Delivery before continuing manually.
 See [CLI recovery](../conventions/cli.md#failure-codes-and-recovery).
 
 Claude Code users can choose `"crossSessionInbound": "accept"` for a
@@ -276,14 +279,10 @@ only make the policy stricter. Azami leaves `crossSessionInbound`
 unchanged, including when it installs the Receipt hooks.
 [Claude Code settings reference](https://code.claude.com/docs/en/settings-reference#crosssessioninbound)
 
-In a comparison on Linux with Claude Code 2.1.345, a bypass pane
-launched with `crossSessionInbound` set to `accept` received one Azami
-input, returned one response, and produced one matching `turn_started`
-Receipt without a hold. The Assignment was reported and closed, and
-the Team ended. A parallel bypass pane using the default policy held
-its Delivery with no input or Receipt during the observation. Its
-Delivery remained pending. The test used launch-time settings and
-left the settings file unchanged.
+In a Linux comparison with Claude Code 2.1.345, a bypass pane with
+launch-time `crossSessionInbound: accept` received one input and produced a
+matching `turn_started` Receipt. A bypass pane using the default policy held
+its Delivery. Neither case changed user settings.
 
 ## Claude Code native input on macOS
 
@@ -355,7 +354,7 @@ observations, use the existing seat recovery procedure. To disable
 Claude's background agent view for a foreground-only setup, set
 `disableAgentView` in Claude Code's user settings. Azami still checks
 foreground attachment before using a prompt.
-[Seat recovery](../../openspec/changes/rebind-member-session/proposal.md)
+[Restore a Member's seat](../seated-run-commands.md#restore-a-members-seat).
 
 
 ## Start Codex with a dedicated App Server
@@ -421,8 +420,7 @@ for non-interactive setup.
 
 ## Herdr Formation picker
 
-The [Herdr Formation picker design](../../openspec/changes/archive/2026-12-21-add-herdr-formation-picker/design.md)
-uses a centered Herdr popup. Picker prepares initial seating from the server's
+Picker opens in a centered Herdr popup and prepares initial seating from the Server's
 Worker observations. The window list shows seat names separately from Roles
 when there is room. Teams groups authorized Teams by the coordinator's
 machine. Settings shows the local machine name, Worker state and login
@@ -443,11 +441,8 @@ The picker is for human operation. Register the Node with
 HTTPS origin in Herdr's effective Azami configuration. Reopen the picker
 after enrollment. Opening the picker only reads data available to the
 registered Node and the verified seat. A person confirms writes inside
-the screen. An agent can invoke the Herdr action, and Herdr can
-instead open the picker as a regular pane that its pane API can inspect
-and control. Agents must follow Azami's rule against typing into
-windows, including driving either form of the picker with send-keys.
-The picker relies on that rule for the origin of keystrokes.
+the screen. An agent can open Picker. Leave its pane selection, review,
+and confirmation to the person using the screen.
 
 ### Create a Team from Picker
 
@@ -463,6 +458,7 @@ while preserving your choices and focus. When the Worker can verify readiness
 from the App Server, it requests a fresh window list without waiting for the
 periodic refresh. Periodic discovery also covers windows without that signal.
 
+Wait for the window list to finish loading before pressing C or Space.
 Press N to name a new Team. An eligible opening window is selected as
 coordinator by default. Use Up and Down to focus a verified vacant window
 and press C to select it as coordinator. Press Space on another eligible,
@@ -490,11 +486,8 @@ the matching skill command. When the plan only adds Members, the notice
 lists the added seats and goes to the coordinator. Creating a Team or
 adding Members sends no input to their windows. The first verified
 conversation in a selected Member window attaches to the existing seat.
-For a seated Codex window without a conversation, the [Herdr plugin](../../plugins/herdr/README.md#create-a-team)
-can submit one first Task or Message through Herdr's prompt operation. It checks
-for visible idle immediately before submission and waits while a person needs
-to answer a confirmation. A confirmation can still appear between the two
-operations. After attachment, work uses the normal direct delivery route.
+See [first delivery to a Codex pane](../../plugins/herdr/README.md#create-a-team)
+for readiness and confirmation before that conversation starts.
 If an addition was applied before a later change failed, the review shows
 the completed addition. R refreshes the seats and retains unaffected pending
 marks. If the reply is lost, Enter checks the outcome of the same change.
@@ -524,17 +517,11 @@ and workspace updates while suppressing its pane renames, configure
 
 ## Start from a delivered Task
 
-Run the delivered `task list --json` command before working. Read the allowed paths
-and acceptance criteria, then send your actual result on stdin using the
-delivered `task write` command. For blockers, use `--kind progress` and say
-what help you need. If reporting is unavailable, tell the coordinator in
-the current conversation. A Report records work evidence. Delivery
-Receipts are recorded by the existing Worker and agent hook path.
-
-Top-level `azami --help` explains Task reporting and links to the optional
-role guides. The delivery includes the commands needed to begin work from
-a verified seat. See the [first Task walkthrough](../getting-started.md#create-a-team-and-finish-a-task)
-for the receiving conversation's steps.
+Run the delivered `task list --json` command to check scope and acceptance
+from your verified seat. Read `azami skills read member` for reporting and
+Message handling. The [first Task walkthrough](../getting-started.md#create-a-team-and-finish-a-task)
+shows both sides of the exchange. The Worker and agent hooks record Delivery
+Receipts automatically.
 
 ## Bundled role skills
 
