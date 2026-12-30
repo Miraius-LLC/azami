@@ -47,21 +47,23 @@ its own. The user owns the shared server and receiver lifecycle.
 2. Verify the shared server generation and the receiver's live connection
    to it. An embedded receiver cannot satisfy this check.
 3. Verify the current conversation from the receiver's status callback.
-   SessionStart and PreInvocation can contribute when their origin is
-   verified against that receiver. Ambiguous evidence leaves the work
-   recorded and waiting.
+   SessionStart and PreInvocation can corroborate a conversation already
+   tied to the receiver. Shared hook ancestry cannot identify the window.
+   Ambiguous evidence leaves the work recorded and waiting.
 4. Use one eligibility decision for the CLI and Herdr Picker. Show
    embedded or unverified windows with the reason and how to reopen the
    same conversation. Recheck following loss or replacement.
 5. Verify the placement, offer, window, generations, live attachment and
    conversation just before starting an isolated notice sender. Send
-   only a reference and fixed read instruction in the startup prompt.
-   Send no terminal keys. The Member reads the body through existing
-   commands.
-6. Tie the notice input and invocation evidence to the original Delivery
-   before confirming start. A queued notice does not establish start,
-   and a started notice does not prove the body was read. Reconcile
-   any possibly submitted notice without replay or redirection.
+   only a short reference in the startup prompt and send no terminal keys.
+6. For the first top-level invocation of the exact notice, let the Worker
+   return the original work once via the official PreInvocation hook.
+   Verify the current placement and both process generations before
+   returning anything. The hook can request only the work in that offer.
+   Put the existing delivery rendering in the conversation via the hook
+   response. Keep the reference and read guidance if the full body cannot
+   fit. Require conversation history evidence before recording the start
+   Receipt. Reconcile a possible injection without replay or redirection.
 
 The provider offers no atomic window check and submission. If the user
 switches in that gap, the notice can enter the pinned old conversation.

@@ -33,18 +33,20 @@ visible and ineligible, with reopen guidance.
 Select the transport by runtime capability. Immediately before spawning
 the hidden sender, verify same-user process and window identity, both
 process generations, live loopback attachment, current conversation and
-the offer. Use `--server --resume ID -i NOTICE` without writing keys. The
-reference and fixed read instruction are the only notice content in argv.
-Use `azami message read ID`, `azami task list --json` and
-`azami task read ID` for Message, Task and Report respectively.
+the offer. Use `--server --resume ID -i NOTICE` without writing keys.
+The notice contains the work kind and reference. It carries no work body.
 
 A queue observation does not establish start. Match the notice USER_INPUT
-and top-level PreInvocation to the original delivery and recipient
-invocation. This establishes notice turn start. It cannot establish a
-successful read of the body. Preserve the existing start-unconfirmed
-outcome and notification. Close and reap the sender after definite
-acceptance or refusal, or at its deadline when the result remains unknown.
-Reconcile possible input against the original delivery without replay.
+and its first top-level PreInvocation to the original delivery, verified
+receiving conversation, and current placement. The local Worker may return
+that offer's original delivery rendering once through `injectSteps`. The
+hook grants no general read authority. Preserve receipt correlation in the
+injected content and require matching conversation history evidence before
+recording the existing Receipt. If the provider limit prevents returning the
+whole body, keep its reference and existing read guidance without truncating
+the body. Uncertain injection retains start-unconfirmed status. Close and reap
+the sender after definite acceptance or refusal, or at its deadline when the
+result remains unknown. Reconcile possible input without replay.
 
 The provider does not expose an atomic check and submit for the receiving
 TUI. A switch detected before submission stops it. A switch in that gap can

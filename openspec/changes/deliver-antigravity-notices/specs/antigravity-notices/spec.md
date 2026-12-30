@@ -54,10 +54,17 @@ submission, crash and reconciliation.
 
 #### Scenario: The notice starts a turn
 
-- **WHEN** the matching notice input and its top-level invocation establish start in the admitted conversation
-- **THEN** Azami records the existing start Receipt for the original Delivery
-- **AND** the notice directs the Member to the existing read command for its kind
-- **AND** the Receipt does not attest that the work body was read
+- **WHEN** the exact notice starts its first top-level invocation in the verified receiving conversation and the original placement still matches
+- **THEN** the Worker returns the original offer's Message, Task or Report through the provider hook once
+- **AND** Azami records the existing start Receipt only after the conversation history records the matching injected body
+- **AND** the hook does not grant access to another offer or conversation
+
+#### Scenario: The hook result is lost or exceeds the provider limit
+
+- **WHEN** the hook result might have been returned but there is no matching body in the conversation history
+- **THEN** Azami keeps delivery unconfirmed and reconciles against the same original Delivery without returning the body again
+- **WHEN** the body is too large for the provider's hook response
+- **THEN** Azami retains the reference and existing read guidance without returning a partial body
 
 #### Scenario: The receiver switches or loses its shared connection
 

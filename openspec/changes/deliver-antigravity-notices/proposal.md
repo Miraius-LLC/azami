@@ -14,7 +14,8 @@ conversation can start an invisible turn.
 - List ordinary Antigravity windows and make verified shared windows
   eligible for both CLI and Herdr Picker seating.
 - Deliver a short localized reference through the shared server. The
-  recipient uses existing CLI commands to read the work.
+  first matching invocation can receive the work once through the provider's
+  hook response. Record the Receipt after observing the body in the conversation.
 - Tie handoff and start evidence to the original delivery. Withhold notices
   when the current recipient cannot be verified.
 
