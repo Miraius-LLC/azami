@@ -453,7 +453,7 @@ async fn postgres_ambiguous_message_team_reference_is_unavailable() {
 async fn check_ambiguous_message_team_reference(url: &str) {
     let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
-    let _reader = storage.register_ledger_reader().await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
     worker(&storage, "node-a", 1).await;
     let [sender, _] = seed_team(&storage, "run:sender", "owner", "node-a", 1).await;
     let first = "run:start-1234abcd000000000000000000000001";
@@ -488,6 +488,8 @@ async fn check_ambiguous_message_team_reference(url: &str) {
             .await,
         Err(MessageError::DestinationUnavailable)
     );
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
 }
 
 async fn seed_team(
@@ -1085,16 +1087,16 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     assert_eq!(delivery.body, "Team closed");
     let delivery = &delivery.delivery_id;
     for (wrong_pane, wrong_window, wrong_session) in [
-        ("another-pane", "lead-window", session.as_str()),
-        (pane.as_str(), "another-window", session.as_str()),
-        (pane.as_str(), "lead-window", "another-session"),
+        (None, "lead-window", session.as_str()),
+        (Some(pane.as_str()), "another-window", session.as_str()),
+        (Some(pane.as_str()), "lead-window", "another-session"),
     ] {
         assert!(
             storage
                 .claim_direct_offer_with_body(
                     delivery,
                     node,
-                    (Some(wrong_pane), wrong_window, wrong_session),
+                    (wrong_pane, wrong_window, wrong_session),
                     (lead_member, DirectWindowKind::Adapter),
                     "abcdef12"
                 )
@@ -1108,7 +1110,7 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
             .claim_direct_offer_with_body(
                 delivery,
                 node,
-                (Some(pane), "lead-window", session),
+                (Some("renumbered-pane"), "lead-window", session),
                 (lead_member, DirectWindowKind::Adapter),
                 "abcdef12"
             )
