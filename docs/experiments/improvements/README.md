@@ -206,6 +206,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-31 | worker | Compare Claude and Codex delivery after resuming | On hold | The single-run Codex phases locate a wait before the Worker observation. Unequal load and an unrecorded companion slot exclude all samples from build comparisons. | [Record](../worker/agent-resume-timing-comparison.md) |
+| 2026-12-31 | worker | Advance Codex observation when a loaded thread closes | On hold | A real App Server emitted thread/closed and the focused guards passed. The quiet comparison awaits the scheduled measurement. | [Record](../worker/codex-thread-close-observation.md) |
 | 2026-12-30 | herdr | Picker startup file reads | On hold | Moving the measured warm local reads after the draw saves at most 0.21 ms at p95 in the tested inputs. | [Record](../herdr/picker-startup-file-reads.md) |
 | 2026-12-30 | server | Measure Task creation replies during a Worker capacity burst | On hold | All 28 creation replies arrived before handoff, even on the incident build. The 25-second CLI delay remains unconfirmed. | [Record](../server/batched-task-replies.md) |
 | 2026-12-30 | server | Measure the next Task offer after a cancellation | On hold | The cancellation preceded the Task in both candidate samples, and both offers arrived within the fixture deadline. Two samples at different host loads leave the latency effect undetermined. | [Record](../server/cancellation-publication-latency.md) |
@@ -466,6 +467,7 @@ for the source format.
 ## Revisit conditions
 
 - **Compare Claude and Codex delivery after resuming** — Capture the Codex close notification on the isolated two-to-one transition and reproduce the Claude wait with the observation and SessionStart order controlled. ([Record](../worker/agent-resume-timing-comparison.md))
+- **Advance Codex observation when a loaded thread closes** — Compare the two builds with the same isolated resume operation and a quiet adjacent slot. ([Record](../worker/codex-thread-close-observation.md))
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
 - **Picker startup file reads** — Repeat the paired measurement when a supported startup workload crosses the 1 ms p95 budget. ([Record](../herdr/picker-startup-file-reads.md))
 - **Measure Task creation replies during a Worker capacity burst** — Repeat the same batches through the real CLI with a representative Ledger if a creation reply stalls again. ([Record](../server/batched-task-replies.md))
