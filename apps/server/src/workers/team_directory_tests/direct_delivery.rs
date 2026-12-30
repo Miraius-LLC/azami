@@ -1985,24 +1985,27 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let reconcile = async |offer: &Delivery, pending: bool| {
             reconcile_at("codex-after-input", offer, pending).await
         };
-        let mut worker = connect("codex-worker");
-        observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
-        let first_id = send("run:b", "First Message").await;
-        let first = next(&mut worker).await;
-        let second_id = send("run:b", "Second Message").await;
-        let second = next(&mut worker).await;
         let storage = &fixture.transport.storage;
         let input_evidence = async |offer: &Delivery| {
             azami_storage::test_fixtures::direct_input_evidence(storage, &offer.delivery_id)
                 .await.unwrap().0
         };
-        assert_eq!(input_evidence(&first).await, 0);
         let lose_observation = async |offer: &Delivery| {
             storage.record_direct_unavailable(
                 &offer.delivery_id, "node", "run:b", "recipient-window",
                 (false, None), "The recipient's seated window is no longer available.",
             ).await.unwrap();
         };
+        // A single debug-build poll frame for these RPC sequences can exhaust the
+        // test thread's stack. Keep the phases separate while reusing the stream.
+        let mut replacement = Box::pin(async {
+        let mut worker = connect("codex-worker");
+        observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
+        let first_id = send("run:b", "First Message").await;
+        let first = next(&mut worker).await;
+        let second_id = send("run:b", "Second Message").await;
+        let second = next(&mut worker).await;
+        assert_eq!(input_evidence(&first).await, 0);
         // Finish recording the missing observation before releasing the Worker's reply.
         lose_observation(&first).await;
         assert_eq!(input_evidence(&first).await, 1);
@@ -2187,13 +2190,15 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .await
         .error_for_status()
         .unwrap();
+        replacement
+        }).await;
 
+        Box::pin(async {
         let expired_id = send("run:b", "No check arrives before expiry").await;
         let expired = next(&mut replacement).await;
         assert_eq!(expired.message.message_id, expired_id);
         outcome("codex-after-input", &expired, State::HeldBeforeInput, "").await;
         assert!(replacement.next().now_or_never().is_none());
-        let storage = &fixture.transport.storage;
         let sample_clock = async || {
             let as_of_ms = storage
                 .waiting_direct_messages_for_window("node", None, None)
@@ -2643,6 +2648,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             assert_ne!(frame.delivery_id, offer.delivery_id);
         }
         assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
+        }).await;
 
         Box::pin(async {
             use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
