@@ -41,7 +41,7 @@ use tokio::{
 
 use crate::observations::{
     BindingRevision, ObservationProjection, ObservationReport, OwnedLaunch, OwnedProvider,
-    PaneObservation, PaneView, ReportOutcome, SessionObservation,
+    PaneObservation, PaneView, ReportOutcome, SessionObservation, WindowLossSeatRead,
 };
 
 use super::{delivery_receipt_error, now_ms};
@@ -2375,7 +2375,7 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
         sequence: u64,
-        seated: &std::collections::HashSet<String>,
+        seated: WindowLossSeatRead<'_>,
     ) -> Option<(u64, Vec<String>)> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;
@@ -2390,7 +2390,7 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
         sequence: u64,
-        seated: Option<&std::collections::HashSet<String>>,
+        seated: WindowLossSeatRead<'_>,
     ) -> Option<Vec<String>> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;
