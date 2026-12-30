@@ -560,6 +560,9 @@ async fn report_continuing_offer(
         Err(error) if error.code() == "direct_delivery_offer_unavailable" => {
             Ok(AttemptOutcome::Complete)
         }
+        // The same offer can keep reconciling with its original reference.
+        // A missing outcome acknowledgement must not interrupt other input.
+        Err(ClientError::DeadlineExceeded) => Ok(disposition),
         result => result.map(|()| disposition),
     }
 }
@@ -4232,6 +4235,134 @@ mod tests {
                     DirectDeliveryOutcome::InputUnknown
                 })
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recheck_report_timeout_leaves_fresh_input_running() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_reply_gate,
+        };
+        use buffa::Message as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let capabilities = [
+            FIXTURE_DELIVERY_CAPABILITIES,
+            &[azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY],
+        ]
+        .concat();
+        for (status, content_type, body, connection_error) in [
+            ("", "application/proto", &b""[..], None),
+            (
+                "401 Unauthorized",
+                "application/json",
+                &br#"{"code":"unauthenticated"}"#[..],
+                Some("client_authentication_failed"),
+            ),
+            (
+                "400 Bad Request",
+                "application/json",
+                &br#"{"code":"failed_precondition","message":"worker_delivery_connection_expired"}"#[..],
+                Some("worker_delivery_connection_expired"),
+            ),
+        ] {
+            let (worker, server) = connect_fixture_worker_with_reply_gate(
+                vec![(
+                    "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    status,
+                    content_type,
+                    body.to_vec(),
+                )],
+                &capabilities,
+                |_| Duration::ZERO,
+                "fixture-generation",
+                |_| async {},
+                1_000,
+            )
+            .await;
+            let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+            let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks, None);
+            let (fresh_started, fresh_active) = tokio::sync::watch::channel(false);
+            let release = Arc::new(Notify::new());
+            let completed = Arc::new(AtomicUsize::new(0));
+            let submit = |offer: Delivery, retrying, tracking: DirectTracking| {
+                let worker = worker.clone();
+                let fresh_started = fresh_started.clone();
+                let mut fresh_active = fresh_active.clone();
+                let release = Arc::clone(&release);
+                let completed = Arc::clone(&completed);
+                async move {
+                    if !offer.retransmission {
+                        assert_eq!(offer.message.body, "fresh body");
+                        fresh_started.send_replace(true);
+                        release.notified().await;
+                        completed.fetch_add(1, Ordering::Relaxed);
+                        return Ok(AttemptOutcome::Complete);
+                    }
+                    if retrying {
+                        assert!(offer.message.body.is_empty());
+                        return Ok(AttemptOutcome::Complete);
+                    }
+                    fresh_active.wait_for(|active| *active).await.unwrap();
+                    report_attempt(
+                        &worker,
+                        offer,
+                        retrying,
+                        &tracking,
+                        (
+                            DirectDeliveryRoute::SessionQueue,
+                            Err(DirectFailure::CodexEndpointUnavailable),
+                        ),
+                    )
+                    .await
+                }
+            };
+            let mut old = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                delivery_id: "delivery:message:old".into(),
+                pane_id: "pane".into(),
+                window_id: Some("window".into()),
+                short_reference: "1234abcd".into(),
+                retransmission: true,
+                ..Default::default()
+            };
+            old.message.get_or_insert_default().message_id = "message:old".into();
+            let mut fresh = Delivery {
+                delivery_id: "delivery:message:fresh".into(),
+                short_reference: "1234abce".into(),
+                retransmission: false,
+                ..old.clone()
+            };
+            fresh.message.get_or_insert_default().message_id = "message:fresh".into();
+            fresh.message.get_or_insert_default().body = "fresh body".into();
+            deliveries.push(old, &submit);
+            deliveries.push(fresh, &submit);
+            deliveries.advance(&submit).await.unwrap();
+            let outcome = tokio::time::timeout(Duration::from_secs(4), deliveries.advance(&submit))
+                .await
+                .expect("the recheck report must complete");
+            let requests = server.await.unwrap();
+            let [request] = requests.as_slice() else {
+                panic!("the fixture must receive exactly one initial outcome");
+            };
+            let report = ReportDirectDeliveryOutcomeRequest::decode(&mut request.as_slice()).unwrap();
+            assert_eq!(report.reconciliation_pending, Some(true));
+            assert_eq!(report.delivery_id, "delivery:message:old");
+            assert_eq!(completed.load(Ordering::Relaxed), 0);
+            if let Some(code) = connection_error {
+                assert_eq!(outcome.unwrap_err().code(), code);
+                continue;
+            }
+            outcome.expect("a timeout on the old recheck must not end the connection");
+            assert!(deliveries.waiting_for_codex.contains_key("delivery:message:old"));
+            release.notify_one();
+            deliveries.advance(&submit).await.unwrap();
+            assert_eq!(completed.load(Ordering::Relaxed), 1);
+            heartbeat.send_replace(true);
+            deliveries.advance(&submit).await.unwrap();
+            deliveries.advance(&submit).await.unwrap();
+            assert!(deliveries.offers.is_empty());
         }
     }
 

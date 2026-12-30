@@ -36,10 +36,17 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn sqlite(check: impl AsyncFnOnce(&mut Self)) {
+        Self::sqlite_with_worker_lease(Duration::from_secs(30), check).await;
+    }
+
+    async fn sqlite_with_worker_lease(lease: Duration, check: impl AsyncFnOnce(&mut Self)) {
         let database = azami_storage::test_fixtures::SqliteFixture::new()
             .await
             .unwrap();
-        Self::with_database(database.url()).await.run(check).await;
+        Self::start_with_worker_lease(database.url(), None, None, true, lease)
+            .await
+            .run(check)
+            .await;
         database.close().expect("remove the closed SQLite fixture");
     }
 
@@ -116,6 +123,17 @@ impl Fixture {
         formation: Option<crate::FormationNoticeRenderer>,
         enroll: bool,
     ) -> Self {
+        Self::start_with_worker_lease(url, renderer, formation, enroll, Duration::from_secs(30))
+            .await
+    }
+
+    async fn start_with_worker_lease(
+        url: &str,
+        renderer: Option<crate::WindowTaskNoticeRenderer>,
+        formation: Option<crate::FormationNoticeRenderer>,
+        enroll: bool,
+        lease: Duration,
+    ) -> Self {
         let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
@@ -141,7 +159,7 @@ impl Fixture {
         let transport = Arc::new(
             WorkerTransport::new(
                 storage,
-                Duration::from_secs(30),
+                lease,
                 ServerCredentialLifetimes::resolve(None).unwrap(),
                 hashes,
             )
