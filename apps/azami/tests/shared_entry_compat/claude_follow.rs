@@ -134,11 +134,8 @@ async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
     let (windows, view) = tokio::sync::watch::channel(vec![("B", Some(process.clone()))]);
     let blocked = Arc::new(tokio::sync::Notify::new());
     let listener = fake_herdr(&fixture.socket, view, blocked.clone());
-    let host = claude_host(&fixture.socket).with_window_pins(
-        fixture.directory.path().join("window-pins"),
-        None,
-        true,
-    );
+    let host = claude_host(&fixture.socket)
+        .with_window_pins(fixture.directory.path().join("window-pins"), true);
     let refresh_native = async |pid| {
         let (start, _) = process_stamp(pid, worker_effective_uid().unwrap()).unwrap();
         let observation: LocalClaudeStart = serde_json::from_value(json!({

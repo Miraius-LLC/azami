@@ -65,7 +65,7 @@ async fn managed_worker_e2e_process() {
     let store = ReceiptStore::open(&data, &origin).unwrap();
     let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
     let provider = ClaudeHost::new(None)
-        .with_window_pins(receipt.with_file_name("claude-windows"), None, false)
+        .with_window_pins(receipt.with_file_name("claude-windows"), false)
         .with_native_codex_root(Some(native_codex_root(
             &receipt,
             &data.join("credentials"),

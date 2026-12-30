@@ -1914,7 +1914,7 @@ mod tests {
                 reused,
             });
             ClaudeHost::new(Some(terminal))
-                .with_window_pins(pins.clone(), None, true)
+                .with_window_pins(pins.clone(), true)
                 .with_test_config(root.path().to_owned())
         };
         let plain = ClaudeHost::new(None).with_test_config(root.path().to_owned());

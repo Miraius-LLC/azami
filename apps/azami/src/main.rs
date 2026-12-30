@@ -3926,7 +3926,6 @@ async fn run_worker(
                 local_host
                     .with_window_pins(
                         receipt_data_directory.join("claude-windows"),
-                        Some(receipt_socket.with_file_name("claude-windows")),
                         managed_plan.is_none()
                             || std::env::var_os(managed_worker::CHILD_TOKEN).is_some(),
                     )
