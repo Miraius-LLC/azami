@@ -385,6 +385,27 @@ impl WorkerConnections {
         self.direct_window(node, window)?.session
     }
 
+    pub(in crate::workers) fn observed_direct_window_missing(
+        &self,
+        node: &str,
+        window: &str,
+    ) -> bool {
+        let nodes = self.nodes();
+        let Some(node) = nodes.get(node) else {
+            return false;
+        };
+        if !node
+            .connection
+            .as_ref()
+            .is_some_and(|connection| connection.is_live(Instant::now()))
+        {
+            return false;
+        }
+        Self::observed_direct_panes(node).is_some_and(|(mut panes, _)| {
+            !panes.any(|pane| pane.observation.window_id.as_deref() == Some(window))
+        })
+    }
+
     pub(in crate::workers) fn direct_window(
         &self,
         node: &str,
@@ -1095,6 +1116,24 @@ mod selected_window_tests {
             )
             .unwrap();
         connections
+    }
+
+    #[test]
+    fn missing_message_window_requires_current_unambiguous_observation() {
+        let registry = observed_windows(2, true);
+        assert!(registry.observed_direct_window_missing("node", "gone"));
+        assert!(!registry.observed_direct_window_missing("node", "window-0"));
+        assert!(!registry.observed_direct_window_missing("other-node", "gone"));
+        registry.connect(
+            "node",
+            "new-generation",
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        assert!(!registry.observed_direct_window_missing("node", "gone"));
     }
 
     #[test]

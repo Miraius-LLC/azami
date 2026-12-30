@@ -139,6 +139,7 @@ fn render(catalog: &Catalog, key: &str, fields: &[(&str, &str)]) -> Option<Strin
 
 pub(super) fn delivery_reason(issue: DeliveryIssue) -> &'static str {
     match issue {
+        DeliveryIssue::WindowMissing => "formation-delivery-reason-window-missing",
         DeliveryIssue::Window => "formation-delivery-reason-window",
         DeliveryIssue::Checking => "formation-delivery-reason-checking",
         DeliveryIssue::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
@@ -191,6 +192,12 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
     let language = Language::from_locale(tag).unwrap_or_default();
     let issue = match notice.issue {
         Some(DeliveryIssue::WaitingForWindow) if notice.input_unknown => {
+            Some(DeliveryIssue::Unconfirmed)
+        }
+        Some(DeliveryIssue::WindowMissing) if notice.delivered || notice.report => {
+            Some(DeliveryIssue::Window)
+        }
+        Some(DeliveryIssue::WindowMissing) if notice.input_unknown => {
             Some(DeliveryIssue::Unconfirmed)
         }
         issue => issue,
@@ -275,6 +282,40 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_window_notice_describes_pending_delivery_in_both_languages() {
+        let mut notice = DirectDeliveryNotice {
+            language: None,
+            recipient_team: "recipient".into(),
+            recipient_member: "reader".into(),
+            sender_team: "sender".into(),
+            sender_member: "writer".into(),
+            written_ms: 2_000,
+            report: false,
+            excerpt: "Fixture Message".into(),
+            reason: azami_storage::messages::DIRECT_WINDOW_MISSING.into(),
+            issue: DeliveryIssue::from_legacy_reason(
+                azami_storage::messages::DIRECT_WINDOW_MISSING,
+            ),
+            input_unknown: false,
+            delivered: false,
+        };
+        for (tag, expected) in [
+            (
+                "en",
+                "The recipient's seated window is no longer available. The Message is still pending.",
+            ),
+            ("ja", "宛先の窓が見つかりません。便りは保留中です。"),
+        ] {
+            let text = for_server(tag, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            assert!(text.contains(expected), "{text}");
+            notice.delivered = true;
+            let delivered = for_server(tag, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            assert!(!delivered.contains(expected), "{delivered}");
+            notice.delivered = false;
+        }
+    }
 
     #[test]
     fn delivery_notice_names_the_seats_and_limits_the_excerpt() {

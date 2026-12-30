@@ -168,6 +168,7 @@ pub enum MessageOutcome {
 pub struct MessageRead {
     pub receipt: MessageReceipt,
     pub body: Option<String>,
+    pub awaiting_window_input: bool,
 }
 
 /// Inbox contents in newest-first order.
@@ -240,6 +241,7 @@ struct ReadRow {
     accepted_ms: i64,
     expires_ms: i64,
     body: Option<Vec<u8>>,
+    awaiting_window_input: bool,
 }
 
 impl ReadRow {
@@ -264,6 +266,7 @@ impl ReadRow {
                 },
                 accepted_ms: self.accepted_ms,
             },
+            awaiting_window_input: self.awaiting_window_input,
             body: self
                 .body
                 .map(String::from_utf8)
@@ -1477,11 +1480,15 @@ async fn insert_message(
     Ok(())
 }
 
-const MESSAGE_VIEW: &str =
-    "SELECT m.sequence, m.command_id, m.source_team, m.source_member, m.source_operator,
-    m.recipient_team, m.recipient_member, m.accepted_ms, m.expires_ms, b.body
-    FROM azami_messages m LEFT JOIN azami_message_bodies b
-      ON b.sequence = m.sequence AND m.expires_ms > $1";
+const MESSAGE_COLUMNS: &str =
+    "m.sequence, m.command_id, m.source_team, m.source_member, m.source_operator,
+     m.recipient_team, m.recipient_member, m.accepted_ms, m.expires_ms, b.body";
+const MESSAGE_FROM: &str = "FROM azami_messages m LEFT JOIN azami_message_bodies b
+     ON b.sequence = m.sequence AND m.expires_ms > $1";
+
+fn exact_message_view() -> String {
+    format!("SELECT {MESSAGE_COLUMNS}, FALSE AS awaiting_window_input {MESSAGE_FROM}")
+}
 
 // The reference lookup and optional notice use the same identity predicate.
 fn short_message_matches(tx: &mut LedgerTransaction, low: &str, high: &str) -> String {
@@ -1534,10 +1541,11 @@ async fn read_short_message(
     let high = format!("{low}g");
     let matches = short_message_matches(tx, "$2", "$3");
     let sql = format!(
-         "WITH matches AS ({matches})
-          {MESSAGE_VIEW} WHERE m.command_id = (SELECT MIN(command_id) FROM matches HAVING COUNT(*) = 1)
+        "WITH matches AS ({matches})
+          {view} WHERE m.command_id = (SELECT MIN(command_id) FROM matches HAVING COUNT(*) = 1)
             AND ((m.recipient_team = $4 AND m.recipient_member = $5)
-              OR (m.source_team = $4 AND m.source_member = $5))"
+              OR (m.source_team = $4 AND m.source_member = $5))",
+        view = exact_message_view(),
     );
     query!(tx, |conn| sqlx::query_as::<_, ReadRow>(
         sqlx::AssertSqlSafe(sql.as_str())
@@ -1592,8 +1600,9 @@ impl Storage {
             } else {
                 let command = id.strip_prefix("message:").ok_or(MessageError::NotFound)?;
                 let sql = format!(
-                    "{MESSAGE_VIEW} WHERE m.command_id = $2 AND
-                     ((m.recipient_team = $3 AND m.recipient_member = $4) OR (m.source_team = $3 AND m.source_member = $4))"
+                    "{view} WHERE m.command_id = $2 AND
+                     ((m.recipient_team = $3 AND m.recipient_member = $4) OR (m.source_team = $3 AND m.source_member = $4))",
+                    view = exact_message_view(),
                 );
                 query!(&mut tx, |conn| {
                     sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))
@@ -1635,8 +1644,15 @@ impl Storage {
                 (position.high, position.before)
             });
             let sql = format!(
-                "{MESSAGE_VIEW} WHERE m.recipient_team = $2 AND m.recipient_member = $3
-                 AND m.sequence <= $4 AND m.sequence < $5 ORDER BY m.sequence DESC LIMIT $6"
+                "SELECT {MESSAGE_COLUMNS}, EXISTS (
+                    SELECT 1 FROM azami_direct_deliveries d
+                    WHERE d.delivery_id = 'delivery:message:' || m.command_id
+                      AND d.team_id = m.recipient_team AND d.member_id = m.recipient_member
+                      AND ({waiting})
+                 ) AS awaiting_window_input
+                 {MESSAGE_FROM} WHERE m.recipient_team = $2 AND m.recipient_member = $3
+                 AND m.sequence <= $4 AND m.sequence < $5 ORDER BY m.sequence DESC LIMIT $6",
+                waiting = sent::waiting_message_predicate("$1"),
             );
             let mut rows = query!(&mut tx, |conn| {
                 sqlx::query_as::<_, ReadRow>(sqlx::AssertSqlSafe(sql.as_str()))

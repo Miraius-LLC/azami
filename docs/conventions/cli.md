@@ -676,13 +676,19 @@ Use `azami message read` for the latest received Message, `azami message read --
 for received Messages by page, or `azami message read MESSAGE_ID` for an exact read. Repeating a history
 page can show the same Messages again. Use the returned page token to reach
 older Messages. Expired Messages show their metadata. Reading can place the
-body in your terminal or agent transcript.
+body in your terminal or agent transcript. Exact text reads and history show
+the Member sender, for example `From 1a2b3c4d / lead`. A window notice includes
+the same eight digits of a generated Team ID in its existing heading. Use
+`--json` to read the full Team and Member IDs.
+If two Teams share a reference, use the full Team ID when addressing a reply.
 
 A successful Member command can end with a waiting-Message hint on standard
 error in human-readable mode. It counts readable Messages still awaiting
 input in the indicated Team. Open the inbox with the suggested
 `azami message read --history` command. If a Message with the same short
-number enters the conversation later, it is the same Message.
+number enters the conversation later, it is the same Message. History marks
+the row `Window delivery unconfirmed` while it is still waiting for window
+input. Reading history leaves delivery pending.
 
 For example, use `azami message write member lead` when the coordinator's
 Role is `lead`. A current exact Member ID takes precedence over a matching
@@ -702,9 +708,14 @@ awaiting confirmation, handed off to the window, started, not delivered, or unkn
 If a seat is removed before a Message is offered, the sent list shows
 `not_delivered`. An offered Message reaches the same status when the Worker
 confirms that it never entered the original conversation. A lookup of the
-original write with `azami message write -c COMMAND_ID` from the sender's
-seat also shows the Message as not delivered. While the Worker
-checks the offer, the list and lookup show `awaiting_confirmation`.
+original write with `azami message write -c COMMAND_ID` from the sender's seat
+also shows the Message as not delivered. While the Worker checks the offer,
+the list and lookup show `awaiting_confirmation`.
+
+When a recorded Message is still pending and the current Worker observation
+shows that the recipient's seated window is missing, the write explains that
+the Message remains pending. If window delivery is still unconfirmed, the
+write shows `Window delivery is unconfirmed.` and includes the lookup command.
 You can leave the original Message pending while it awaits confirmation. Waiting
 Messages can still reach their existing seat after a temporary window
 absence. If the Worker disconnects and its connection lease lapses, the next

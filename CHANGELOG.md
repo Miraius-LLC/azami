@@ -46,6 +46,7 @@
 
 ### Tasks and Messages
 
+- Message writes explain a missing window, received Messages identify their sending Team, and history marks Messages whose window delivery is still unconfirmed.
 - A delayed window check keeps the Worker connected so a waiting Task can continue when its window is verified again.
 - Avoid sending an unavailable-window notice when the recipient's original conversation has already returned.
 - Reconnecting a Worker no longer reissues a Report failure notice after the Report's start or handoff is confirmed.

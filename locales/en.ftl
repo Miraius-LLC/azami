@@ -918,6 +918,8 @@ cli-message-connection = The operation could not obtain a valid server reply. Ch
 cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
 cli-message-delivery-waiting = Waiting
+cli-message-write-unconfirmed = Window delivery is unconfirmed.
+cli-message-history-unconfirmed = Window delivery unconfirmed
 cli-message-delivery-agent-unavailable = Azami could not verify the agent in the recipient's window.
 cli-message-delivery-action-agent-unavailable = Azami will deliver the Message once it sees the agent is available again. Do not resend. Resending may deliver it twice. If it remains pending, check whether the agent is running in the recipient's window.
 cli-message-delivery-worker-offline = The recipient's machine is offline. Delivery will resume when it connects.
@@ -1016,7 +1018,9 @@ worker-picker-coordinator-guide =
     An enrolled Worker created Team { $run }. You are the coordinator.
     First, read `azami skills read coordinator`.
 
+cli-message-sender = From { $team } / { $member }
 cli-message-operator = Operator
+worker-team-sender-name-with-id = { $name } ({ $id })
 worker-team-message-operator = Operator
 worker-team-announcement = Announcement · { $address }
     { $command }
@@ -1256,6 +1260,7 @@ formation-delivery-notice =
 formation-delivery-kind-message = Message
 formation-delivery-kind-report = Report
 formation-delivery-preview-empty = No preview
+formation-delivery-reason-window-missing = The recipient's seated window is no longer available. The Message is still pending.
 formation-delivery-reason-window = Azami could not verify the recipient's window.
 formation-delivery-reason-checking = Azami is still checking the recipient's window.
 formation-delivery-reason-codex-awaiting-pickup = Codex queued the delivery, but Azami has not confirmed that the conversation started reading it.

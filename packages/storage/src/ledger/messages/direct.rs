@@ -778,7 +778,7 @@ pub(in crate::ledger) async fn state(
                     d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                         AND COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NOT NULL),
                     COALESCE(d.offer_route = 'direct', FALSE)
-                        AND (d.outcome_ms IS NULL OR d.input_unknown = 1), s.node_id,
+                        AND (d.outcome_ms IS NULL OR d.input_unknown = 1), s.node_id, s.window_id,
                     COALESCE(d.reason = 'codex_queued', FALSE),
                     COALESCE(d.reason = $2, FALSE), d.offer_route IS NULL AND d.input_unknown = 0
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
@@ -798,6 +798,7 @@ pub(in crate::ledger) async fn state(
                 bool,
                 bool,
                 Option<String>,
+                Option<String>,
                 bool,
                 bool,
                 bool,
@@ -815,6 +816,7 @@ pub(in crate::ledger) async fn state(
             unknown,
             unresolved,
             node,
+            window,
             codex_queued,
             reconciling,
             unoffered,
@@ -836,17 +838,15 @@ pub(in crate::ledger) async fn state(
                 (_, _, true, _) | (_, _, _, true) => "unknown",
                 _ => "waiting",
             };
+            let unoffered = unoffered && stage == "waiting" && compatibility == "pending";
             MessageNotice::Direct {
                 compatibility,
                 stage,
                 detail: (codex_queued
                     && matches!(stage, "handed_off" | "waiting" | "awaiting_confirmation"))
                 .then_some(CODEX_QUEUED),
-                unoffered_node: if unoffered && stage == "waiting" && compatibility == "pending" {
-                    node.clone()
-                } else {
-                    None
-                },
+                unoffered_node: node.clone().filter(|_| unoffered),
+                unoffered_window: window.filter(|_| unoffered),
                 awaiting_outcome: node
                     .filter(|_| {
                         unresolved && !expired && !started && !codex_queued && state == "waiting"

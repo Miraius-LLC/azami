@@ -2706,6 +2706,32 @@ pub mod native_input {
                     .map_err(|_| ClientError::InvalidConfiguration)?
             } else if message.source_team_id.is_empty() || message.source_member_id.is_empty() {
                 String::new()
+            } else if let Some(reference) =
+                azami_formation::ShortReference::from_team_id(&message.source_team_id)
+            {
+                let reference = reference.to_string();
+                let name = &message.source_team_name;
+                let team_label =
+                    if name.is_empty() || name == &reference || name == &message.source_team_id {
+                        Cow::Borrowed(reference.as_str())
+                    } else {
+                        let name = display_id(name);
+                        Cow::Owned(
+                            catalog
+                                .render(
+                                    "worker-team-sender-name-with-id",
+                                    &[
+                                        ("name", MessageValue::Text(&name)),
+                                        ("id", MessageValue::Text(&reference)),
+                                    ],
+                                )
+                                .map_err(|_| ClientError::InvalidConfiguration)?,
+                        )
+                    };
+                format!(
+                    "{team_label}/{}",
+                    azami_message::formation::member_label(&message.source_member_id)
+                )
             } else {
                 display_address(
                     &message.source_team_name,
@@ -8327,6 +8353,52 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             assert_eq!(written.lines().count(), 1);
             assert_eq!(written.matches("assignment body").count(), 1);
             server.await.unwrap();
+        }
+
+        #[test]
+        fn message_display_window_delivery_identifies_the_sending_team() {
+            let mut offer = offer();
+            offer.delivery_id =
+                format!("delivery:message:message-write-1a2b3c4d{}", "0".repeat(56));
+            offer.run_id = "run:destination-team".into();
+            offer.destination_team_name = "destination-team".into();
+            offer.member_id = "lead".into();
+            offer.assignment_id.clear();
+            offer.short_reference = "1a2b3c4d".into();
+            offer.purpose = azami_client::DeliveryPurpose::TeamMessage.into();
+            let message = offer.message.get_or_insert_default();
+            message.body.clear();
+            message.message_id = format!("message:message-write-1a2b3c4d{}", "0".repeat(56));
+            message.source_team_id = "run:start-7fa618ba000000000000000000000001".into();
+            message.source_team_name = "same-visible-name".into();
+            message.source_member_id = "lead".into();
+
+            for (name, sender) in [
+                ("same-visible-name", "same-visible-name (7fa618ba)/lead"),
+                ("", "7fa618ba/lead"),
+            ] {
+                offer.message.as_option_mut().unwrap().source_team_name = name.into();
+                for language in [Language::English, Language::Japanese] {
+                    let catalog = crate::product_catalog(language).unwrap();
+                    for body in [None, Some("A private cross-Team Message.")] {
+                        let text = render_native_delivery_text(
+                            &offer,
+                            &"A".repeat(22),
+                            &catalog,
+                            Some("5a17c0de"),
+                            body,
+                        )
+                        .unwrap();
+                        println!("WINDOW {language:?} inline={} {text}", body.is_some());
+                        let mut lines = text.lines();
+                        let heading = lines.next().unwrap();
+                        assert!(heading.contains(sender), "{text}");
+                        assert!(!text.contains("run:start-"), "{text}");
+                        let second = body.unwrap_or("azami message read 1a2b3c4d");
+                        assert_eq!(lines.next(), Some(second), "{text}");
+                    }
+                }
+            }
         }
 
         #[test]
