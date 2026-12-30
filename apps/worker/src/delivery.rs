@@ -3373,9 +3373,12 @@ pub mod native_input {
                 .ok()?;
         connection.initialize().await?;
         let mut signals = (false, false);
+        // An ambiguous inventory can leave thread/read replies in flight.
+        let mut request_id = 19;
         let conversation = selectable_codex_conversation(
             &mut connection,
             expected,
+            &mut request_id,
             readiness.is_some().then_some(&mut signals),
         )
         .await;
@@ -3391,7 +3394,12 @@ pub mod native_input {
                     signals.0 = false;
                     let observed = until(
                         Instant::now() + Duration::from_millis(150),
-                        selectable_codex_conversation(&mut connection, None, Some(&mut signals)),
+                        selectable_codex_conversation(
+                            &mut connection,
+                            None,
+                            &mut request_id,
+                            Some(&mut signals),
+                        ),
                     )
                     .await?;
                     match observed {
@@ -3408,6 +3416,7 @@ pub mod native_input {
     async fn selectable_codex_conversation(
         connection: &mut CodexConnection,
         expected: Option<&str>,
+        request_id: &mut u64,
         mut signals: Option<&mut (bool, bool)>,
     ) -> Option<String> {
         let mut reply = async |connection: &mut CodexConnection,
@@ -3429,13 +3438,12 @@ pub mod native_input {
         let mut conversation = None;
         let mut cursor = None;
         let mut seen_cursors = BTreeSet::new();
-        let mut request_id = 19;
         let mut checked = BTreeSet::new();
         let mut missing = BTreeSet::new();
         let mut confirming = false;
         let mut root_still_loaded = false;
         loop {
-            request_id += 1;
+            *request_id += 1;
             connection
                 .send(
                     &serde_json::json!({
@@ -3445,7 +3453,7 @@ pub mod native_input {
                 )
                 .await?;
             let mut reads = BTreeMap::new();
-            let response = reply(connection, Some(request_id), &reads).await?;
+            let response = reply(connection, Some(*request_id), &reads).await?;
             let result = response.get("result")?;
             for id in result.get("data")?.as_array()? {
                 let id = id.as_str().filter(|id| codex_thread_id(id))?;
@@ -3466,7 +3474,7 @@ pub mod native_input {
                     }
                     continue;
                 }
-                request_id += 1;
+                *request_id += 1;
                 connection
                     .send(
                         &serde_json::json!({
@@ -3476,7 +3484,7 @@ pub mod native_input {
                         .to_string(),
                     )
                     .await?;
-                reads.insert(request_id, id);
+                reads.insert(*request_id, id);
             }
             while !reads.is_empty() {
                 let response = reply(connection, None, &reads).await?;
@@ -3864,7 +3872,7 @@ pub mod native_input {
             endpoint.window.is_none()
                 || until(
                     request.deadline,
-                    selectable_codex_conversation(connection, None, None),
+                    selectable_codex_conversation(connection, None, &mut 19, None),
                 )
                 .await
                 .flatten()
@@ -8817,6 +8825,18 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                             )
                             .unwrap();
                             assert_eq!(request["method"], method);
+                            if request["params"]["threadId"] == ALTERNATE {
+                                // Fold the burst received during this inventory into one recheck.
+                                for thread in ["unrelated-1", "unrelated-2", ALTERNATE] {
+                                    wire.send(Message::Text(
+                                        json!({"method":"thread/closed","params":{"threadId":thread}})
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                                }
+                            }
                             wire.send(Message::Text(
                                 json!({"id":request["id"],"result":result})
                                     .to_string()
@@ -8825,13 +8845,6 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                             .await
                             .unwrap();
                         }
-                        wire.send(Message::Text(
-                            json!({"method":"thread/closed","params":{"threadId":ALTERNATE}})
-                                .to_string()
-                                .into(),
-                        ))
-                        .await
-                        .unwrap();
                     } else if !notification_first {
                         wire.send(Message::Text(r#"{"method":"thread/started"}"#.into()))
                             .await
@@ -8850,7 +8863,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         if during == "thread/read" {
                             stale.push(("thread/read", json!({"id":21,"result":{"thread":{"id":title,"threadSource":"thread_title"}}})));
                         }
-                        for (method, response) in stale {
+                        for (method, mut response) in stale {
                             let request: serde_json::Value = serde_json::from_str(
                                 &wire.next().await.unwrap().unwrap().into_text().unwrap(),
                             )
@@ -8861,6 +8874,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                                     .await
                                     .unwrap();
                             }
+                            response["id"] = request["id"].clone();
                             wire.send(Message::Text(response.to_string().into()))
                                 .await
                                 .unwrap();
@@ -8875,12 +8889,13 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                             json!({"id":21,"result":{"thread":{"id":SESSION}}}),
                         ));
                     }
-                    for (method, response) in replies {
+                    for (method, mut response) in replies {
                         let request: serde_json::Value = serde_json::from_str(
                             &wire.next().await.unwrap().unwrap().into_text().unwrap(),
                         )
                         .unwrap();
                         assert_eq!(request["method"], method);
+                        response["id"] = request["id"].clone();
                         wire.send(Message::Text(response.to_string().into()))
                             .await
                             .unwrap();
@@ -8908,6 +8923,136 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     panic!("readiness stalled with notification during {during:?}")
                 });
             }
+        }
+
+        #[tokio::test]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        async fn late_read_reply_does_not_cancel_codex_close_readiness() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use std::os::unix::fs::PermissionsExt as _;
+            use tokio_tungstenite::tungstenite::Message;
+
+            const CLOSED: &str = "a0000000-0000-0000-0000-000000000000";
+            const LATE: &str = "b0000000-0000-0000-0000-000000000000";
+            const SIDE: &str = "c0000000-0000-0000-0000-000000000000";
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            let path = directory.path().join("app.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let process_id = std::process::id();
+            let endpoint = NativeSocket {
+                path,
+                process_id,
+                process_generation: azami_plugin::claude_process::process_stamp(
+                    process_id,
+                    rustix::process::geteuid().as_raw(),
+                )
+                .unwrap()
+                .0,
+                #[cfg(target_os = "macos")]
+                identity: NativeSessionIdentity {
+                    target: TargetId("pane".into()),
+                    binding: SessionId(SESSION.into()),
+                    id: SESSION.into(),
+                    agent_label: "codex".into(),
+                },
+            };
+            let serve = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let read = async |wire: &mut tokio_tungstenite::WebSocketStream<
+                    tokio::net::UnixStream,
+                >| {
+                    serde_json::from_str::<Value>(
+                        &wire.next().await.unwrap().unwrap().into_text().unwrap(),
+                    )
+                    .unwrap()
+                };
+                let send = async |wire: &mut tokio_tungstenite::WebSocketStream<
+                    tokio::net::UnixStream,
+                >,
+                                  frame: Value| {
+                    wire.send(Message::Text(frame.to_string().into())).await
+                };
+                let initialize = read(&mut wire).await;
+                send(&mut wire, json!({"id":initialize["id"],"result":{}}))
+                    .await
+                    .unwrap();
+                assert_eq!(read(&mut wire).await["method"], "initialized");
+                let first = read(&mut wire).await;
+                assert_eq!(first["method"], "thread/loaded/list");
+                send(
+                    &mut wire,
+                    json!({"id":first["id"],"result":{"data":[SESSION,CLOSED,LATE]}}),
+                )
+                .await
+                .unwrap();
+                let root = read(&mut wire).await;
+                let closed = read(&mut wire).await;
+                let late = read(&mut wire).await;
+                assert_eq!(late["params"]["threadId"], LATE);
+                for (request, thread) in [(root, SESSION), (closed, CLOSED)] {
+                    send(
+                        &mut wire,
+                        json!({"id":request["id"],"result":{"thread":{"id":thread}}}),
+                    )
+                    .await
+                    .unwrap();
+                }
+                send(
+                    &mut wire,
+                    json!({"method":"thread/closed","params":{"threadId":CLOSED}}),
+                )
+                .await
+                .unwrap();
+                let second = read(&mut wire).await;
+                assert_eq!(second["method"], "thread/loaded/list");
+                send(
+                    &mut wire,
+                    json!({"id":second["id"],"result":{"data":[SESSION,LATE,SIDE]}}),
+                )
+                .await
+                .unwrap();
+                let mut current = Vec::new();
+                for thread in [SESSION, LATE, SIDE] {
+                    let request = read(&mut wire).await;
+                    assert_eq!(request["params"]["threadId"], thread);
+                    current.push((request, thread));
+                }
+                send(
+                    &mut wire,
+                    json!({"id":late["id"],"result":{"thread":{"id":LATE}}}),
+                )
+                .await
+                .unwrap();
+                for (request, thread) in current {
+                    let source = if thread == SESSION {
+                        "cli"
+                    } else {
+                        "thread_title"
+                    };
+                    let _ = send(&mut wire, json!({"id":request["id"],"result":{"thread":{"id":thread,"threadSource":source}}})).await;
+                }
+            };
+            let observe = async {
+                let mut readiness = None;
+                assert_eq!(
+                    codex_loaded_conversation(&endpoint, None, Some(&mut readiness)).await,
+                    None
+                );
+                assert_eq!(
+                    readiness.unwrap().await,
+                    Some(()),
+                    "the close revealed a sole root"
+                );
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(serve, observe);
+            })
+            .await
+            .unwrap();
         }
 
         #[tokio::test]
@@ -9043,7 +9188,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     let selection = until(start + Duration::from_millis(150), async {
                         let mut connection = CodexConnection::connect_socket(&path).await.ok()?;
                         connection.initialize().await?;
-                        selectable_codex_conversation(&mut connection, None, None).await
+                        selectable_codex_conversation(&mut connection, None, &mut 19, None).await
                     })
                     .await;
                     assert_eq!(
