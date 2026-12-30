@@ -158,6 +158,34 @@ fn codex_route(launch: super::native_codex::Route) -> Option<Route> {
     })
 }
 
+async fn verify_routes(
+    candidates: HashMap<TargetId, Route>,
+    previous: &HashMap<TargetId, Route>,
+) -> HashMap<TargetId, Route> {
+    use futures_util::{StreamExt as _, stream};
+
+    const CODEX_CHECKS_IN_FLIGHT: usize = 8;
+    let mut verified = HashMap::with_capacity(candidates.len());
+    let mut codex = Vec::new();
+    for (target, mut route) in candidates {
+        if route.identity.agent_label == "codex" {
+            codex.push((target, route));
+        } else if previous.get(&target) == Some(&route) || route.verify_observation().await {
+            verified.insert(target, route);
+        }
+    }
+    let verified_codex = stream::iter(codex)
+        .map(|(target, mut route)| async move {
+            route.verify_observation().await.then_some((target, route))
+        })
+        .buffer_unordered(CODEX_CHECKS_IN_FLIGHT)
+        .filter_map(std::future::ready)
+        .collect::<Vec<_>>()
+        .await;
+    verified.extend(verified_codex);
+    verified
+}
+
 fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     let start = process_stamp(pid, uid)?.0;
     let window = TerminalWindow::foreground(pid, uid)?;
@@ -388,15 +416,10 @@ impl PlainClaude {
                 Some((target.clone(), route.managed.as_ref()?.resume.clone()?))
             })
             .collect();
-        let mut verified = HashMap::with_capacity(candidates.len());
-        for (target, mut route) in candidates {
-            if (route.identity.agent_label != "codex" && previous.get(&target) == Some(&route))
-                || route.verify_observation().await
-            {
-                if route.managed.is_some() {
-                    codex_sessions.insert(target.clone(), route.identity.id.clone());
-                }
-                verified.insert(target, route);
+        let verified = verify_routes(candidates, previous).await;
+        for (target, route) in &verified {
+            if route.managed.is_some() {
+                codex_sessions.insert(target.clone(), route.identity.id.clone());
             }
         }
         let mut seen = HashSet::new();
@@ -860,6 +883,107 @@ impl ObservationUpdates for Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn unresponsive_codex_candidates_fit_the_observation_budget() {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use std::{
+            os::unix::fs::PermissionsExt as _,
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Instant,
+        };
+        use tokio_tungstenite::tungstenite::Message;
+
+        let mut stalled_budget_misses = 0;
+        for (count, responsive) in [10, 34, 50]
+            .into_iter()
+            .flat_map(|count| [(count, true), (count, false)])
+        {
+            let directory = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir_in("/tmp")
+                .unwrap();
+            let socket = directory.path().join("app.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let server = tokio::spawn({
+                let accepted = Arc::clone(&accepted);
+                async move {
+                    let mut peers = tokio::task::JoinSet::new();
+                    for _ in 0..count {
+                        let (stream, _) = listener.accept().await.unwrap();
+                        accepted.fetch_add(1, Ordering::Relaxed);
+                        peers.spawn(async move {
+                            let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
+                            let _initialize = wire.next().await.unwrap().unwrap();
+                            if responsive {
+                                wire.send(Message::Text(r#"{"id":1,"result":{}}"#.into()))
+                                    .await
+                                    .unwrap();
+                                let _initialized = wire.next().await.unwrap().unwrap();
+                                let _list = wire.next().await.unwrap().unwrap();
+                                wire.send(Message::Text(
+                                    r#"{"id":20,"result":{"data":[]}}"#.into(),
+                                ))
+                                .await
+                                .unwrap();
+                            } else {
+                                let _closed = wire.next().await;
+                            }
+                        });
+                    }
+                    while let Some(peer) = peers.join_next().await {
+                        peer.unwrap();
+                    }
+                }
+            });
+            let pid = std::process::id();
+            let uid = worker_effective_uid().unwrap();
+            let start = process_stamp(pid, uid).unwrap().0;
+            let candidates = (0..count)
+                .map(|index| {
+                    let target = TargetId(format!("fixture:{index}"));
+                    let route = Route {
+                        claude: None,
+                        managed: None,
+                        identity: NativeSessionIdentity {
+                            target: target.clone(),
+                            binding: SessionId(String::new()),
+                            agent_label: "codex".into(),
+                            id: String::new(),
+                        },
+                        config: directory.path().to_owned(),
+                        path: socket.clone(),
+                        pid,
+                        start,
+                        socket_file: (0, 0),
+                    };
+                    (target, route)
+                })
+                .collect();
+            let began = Instant::now();
+            let verified = verify_routes(candidates, &HashMap::new()).await;
+            let elapsed = began.elapsed();
+            server.abort();
+            let _stopped = server.await;
+            let checked = accepted.load(Ordering::Relaxed);
+            println!(
+                "windows={count} responsive={responsive} elapsed_us={} checked={checked} published={}",
+                elapsed.as_micros(),
+                verified.len()
+            );
+            assert_eq!(checked, count);
+            assert!(verified.is_empty());
+            if !responsive && count >= 34 && elapsed >= Duration::from_secs(5) {
+                stalled_budget_misses += 1;
+            }
+        }
+        assert_eq!(
+            stalled_budget_misses, 0,
+            "Codex verification exceeded the observation budget"
+        );
+    }
 
     #[test]
     fn cold_seeds_require_one_source_and_an_explicit_codex_resume() {
