@@ -186,6 +186,27 @@ impl Run {
             .map(|(_, prior)| Some(prior.to_owned()))
     }
 
+    /// Whether an earlier notice to this conversation still needs publication.
+    pub fn has_earlier_pending_cancellation(
+        &self,
+        destination: &SeatBinding,
+        before: Option<&DeliveryId>,
+        precedes: impl Fn(&DeliveryId, Option<&str>) -> bool,
+    ) -> bool {
+        let before = before
+            .and_then(|delivery| self.delivery_root(delivery))
+            .map_or(usize::MAX, |root| self.deliveries[root].registered_at);
+        self.cancellation_notices.keys().any(|notice| {
+            self.deliveries.get(notice).is_some_and(|state| {
+                state.registered_at < before
+                    && state.destination.session_id == destination.session_id
+                    && state.destination.same_delivery_window(destination)
+            }) && self
+                .cancellation_offer_target(notice, "")
+                .is_some_and(|generation| precedes(notice, generation.as_deref()))
+        })
+    }
+
     pub(super) fn unresolved_notice_input(
         &self,
         member: &MemberId,

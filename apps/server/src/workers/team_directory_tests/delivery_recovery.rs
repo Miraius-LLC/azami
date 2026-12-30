@@ -58,6 +58,341 @@ async fn delivery_recovery_capabilities_on_sqlite() {
 }
 
 #[tokio::test]
+async fn a_committed_cancellation_offer_precedes_the_next_task_for_the_same_window() {
+    cancellation_offer_order(true, false, false).await;
+}
+
+#[tokio::test]
+async fn a_reserved_cancellation_precedes_a_task_created_before_its_publication() {
+    cancellation_offer_order(true, true, false).await;
+}
+
+#[tokio::test]
+async fn a_worker_without_cancellation_support_still_gets_its_next_task() {
+    cancellation_offer_order(false, false, false).await;
+}
+
+#[tokio::test]
+async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_window() {
+    use azami_protocol::azami::v1::DeliveryPurpose;
+
+    Fixture::sqlite(async |fixture| {
+        for name in ["a", "b"] {
+            fixture.seed(name, "owner").await;
+        }
+        let transport = &fixture.transport;
+        let connect_both = async |generation: &str| {
+            connect(
+                fixture,
+                generation,
+                &[
+                    azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+                    azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY,
+                ],
+            )
+            .await;
+            transport
+                .connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence: 2,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: ["a", "b"]
+                                    .into_iter()
+                                    .map(|name| ObservedPane {
+                                        pane_id: name.into(),
+                                        window_id: Some(format!("window-{name}")),
+                                        session: ObservedSession {
+                                            session_id: name.into(),
+                                            ..Default::default()
+                                        }
+                                        .into(),
+                                        ..Default::default()
+                                    })
+                                    .collect(),
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            transport
+                .subscribe_node_deliveries(
+                    "node",
+                    generation,
+                    (&fixture.origin, digest("directory-worker")),
+                    NORMAL_WAIT,
+                )
+                .unwrap()
+        };
+        let issue = async |name: &str, command: &str| {
+            let run = RunId(name.into());
+            let mut principal = principal(&run);
+            if let RunPrincipal::Member { binding, .. } = &mut principal {
+                binding.pane_id = name.into();
+                binding.session_id = name.into();
+            }
+            crate::run_commands::create_task_with_authority(
+                &transport.lifecycle,
+                &transport.connections,
+                principal,
+                CreateAssignmentRequest {
+                    run_id: name.into(),
+                    command_id: command.into(),
+                    member_id: "leader".into(),
+                    summary: command.into(),
+                    acceptance_criteria: vec!["One result".into()],
+                    ..Default::default()
+                },
+                None,
+                Some(transport),
+            )
+            .await
+            .unwrap();
+        };
+        let mut original = connect_both("before-reconnect").await;
+        issue("b", "held-recovery").await;
+        let offer = timeout(NORMAL_WAIT, original.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, "delivery:held-recovery");
+        drop(original);
+        let mut replacement = connect_both("after-reconnect").await;
+        let offered = timeout(NORMAL_WAIT, replacement.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offered.delivery_id, "delivery:held-recovery");
+        assert_eq!(offered.pane_id, "b");
+        *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+        issue("a", "cancel-me").await;
+        let offer = timeout(NORMAL_WAIT, replacement.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.delivery_id, "delivery:cancel-me");
+
+        let run = RunId("a".into());
+        transport
+            .lifecycle
+            .cancel_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: "cancel-in-other-window",
+                    occurred_at: now_ms().unwrap(),
+                },
+                &principal(&run),
+                TaskId("task:cancel-me".into()),
+                "Use the replacement Task.".into(),
+            )
+            .await
+            .unwrap();
+        let receive = async {
+            let notice = timeout(Duration::from_secs(2), replacement.next())
+                .await
+                .expect("another window's unanswered recovery must not hold the cancellation")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                notice.purpose.as_known(),
+                Some(DeliveryPurpose::TaskCancellation)
+            );
+            assert_eq!(notice.delivery_id, "delivery:cancel:cancel-in-other-window");
+            let task = timeout(Duration::from_secs(2), replacement.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(task.purpose.as_known(), Some(DeliveryPurpose::Work));
+            assert_eq!(task.delivery_id, "delivery:next-in-a");
+        };
+        tokio::join!(issue("a", "next-in-a"), receive);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_delayed_cancellation_recovers_the_next_task_on_the_same_stream() {
+    cancellation_offer_order(true, true, true).await;
+}
+
+async fn cancellation_offer_order(
+    supports_notice: bool,
+    pause_publication: bool,
+    wait_for_timeout: bool,
+) {
+    Fixture::sqlite(async |fixture| {
+        use azami_protocol::azami::v1::DeliveryPurpose;
+
+        let run = RunId("a".into());
+        fixture.seed(&run.0, "owner").await;
+        let generation = "cancellation-before-next";
+        let mut capabilities = vec![azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+        if supports_notice {
+            capabilities.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY);
+        }
+        connect(fixture, generation, &capabilities).await;
+        let transport = &fixture.transport;
+        let mut stream = transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, digest("directory-worker")),
+                NORMAL_WAIT,
+            )
+            .unwrap();
+        let issue = async |command_id: &str| {
+            crate::run_commands::create_task_with_authority(
+                &transport.lifecycle,
+                &transport.connections,
+                principal(&run),
+                CreateAssignmentRequest {
+                    run_id: run.0.clone(),
+                    command_id: command_id.into(),
+                    member_id: "leader".into(),
+                    summary: command_id.into(),
+                    acceptance_criteria: vec!["One result".into()],
+                    ..Default::default()
+                },
+                None,
+                Some(transport),
+            )
+            .await
+            .unwrap().body
+        };
+        issue("before-cancel").await;
+        let original = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.delivery_id, "delivery:before-cancel");
+
+        transport
+            .lifecycle
+            .cancel_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: "cancel-before-next",
+                    occurred_at: now_ms().unwrap(),
+                },
+                &principal(&run),
+                TaskId("task:before-cancel".into()),
+                "Use the newer Task instead.".into(),
+            )
+            .await
+            .unwrap();
+        let first = if pause_publication {
+            let reserved = Arc::new(tokio::sync::Notify::new());
+            let publish = Arc::new(tokio::sync::Notify::new());
+            *transport.connections.recovery_commit_pause.lock().unwrap() =
+                Some((Arc::clone(&reserved), Arc::clone(&publish)));
+            let mut frame = std::pin::pin!(stream.next());
+            tokio::select! {
+                unexpected = &mut frame => panic!("an offer arrived before the pause: {unexpected:?}"),
+                reached = timeout(NORMAL_WAIT, reserved.notified()) => reached.unwrap(),
+            }
+            let mut create = std::pin::pin!(issue("after-cancel"));
+            let committed = async {
+                loop {
+                    let run = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+                    if run.task(&TaskId("task:after-cancel".into())).is_some() {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                _ = &mut create => panic!("the next Task replied before the cancellation was published"),
+                reached = timeout(NORMAL_WAIT, committed) => reached.unwrap(),
+            }
+            assert!(frame.as_mut().now_or_never().is_none());
+            if wait_for_timeout {
+                *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+                let created = timeout(NORMAL_WAIT, create)
+                    .await
+                    .expect("creation returns even while publication is paused");
+                publish.notify_one();
+                let first = timeout(NORMAL_WAIT, frame)
+                    .await
+                    .expect("the original stream must publish the cancellation")
+                    .expect("the original stream closed while publishing the cancellation")
+                    .expect("the original stream failed while publishing the cancellation");
+                assert_eq!(created.delivery_status.as_known(), Some(TaskCreateDeliveryStatus::Unspecified));
+                first
+            } else {
+                publish.notify_one();
+                tokio::join!(create, timeout(NORMAL_WAIT, frame)).1.unwrap().unwrap().unwrap()
+            }
+        } else {
+            tokio::join!(issue("after-cancel"), timeout(NORMAL_WAIT, stream.next()))
+                .1.unwrap().unwrap().unwrap()
+        };
+        if !supports_notice {
+            assert_eq!(first.purpose.as_known(), Some(DeliveryPurpose::Work));
+            assert_eq!(first.delivery_id, "delivery:after-cancel");
+            return;
+        }
+        assert_eq!(
+            first.purpose.as_known(),
+            Some(DeliveryPurpose::TaskCancellation),
+            "next Task overtook the earlier cancellation: {}",
+            first.delivery_id
+        );
+        assert_eq!(first.delivery_id, "delivery:cancel:cancel-before-next");
+        assert_eq!(first.expected_session_id, original.expected_session_id);
+
+        // Freeze the recovery clock before the notice's admission deadline.
+        // The Worker sends neither a Receipt nor a deferral for this notice.
+        if !wait_for_timeout {
+            *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+        }
+        transport
+            .connections
+            .wake_delivery_recovery("node", Some(generation));
+        if wait_for_timeout {
+            let check = timeout(Duration::from_secs(1), stream.next())
+                .await
+                .expect("the current stream must check the deferred Task without advancing the recovery clock")
+                .unwrap()
+                .unwrap();
+            assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+            assert_eq!(check.assignment_id, "task:after-cancel");
+            transport
+                .connections
+                .complete_recovery_check(
+                    &transport.storage,
+                    "node",
+                    (generation, &check.recovery_check_id, &check.delivery_id),
+                    azami_formation::DeliveryRecoveryOutcome::Ready,
+                    (&fixture.origin, &digest("directory-worker")),
+                )
+                .await
+                .unwrap();
+        }
+        let next = timeout(Duration::from_secs(2), stream.next())
+            .await
+            .expect("the next Task must not wait for the cancellation's answer")
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.purpose.as_known(), Some(DeliveryPurpose::Work));
+        assert_eq!(next.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        assert_eq!(next.assignment_id, "task:after-cancel");
+        assert_eq!(next.expected_session_id, original.expected_session_id);
+        assert!(stream.next().now_or_never().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn first_check_and_retry_share_registration_order() {
     Fixture::sqlite(async |fixture| {
         let run = RunId("a".into());

@@ -1203,15 +1203,24 @@ pub(super) async fn create_task_with_authority(
             .task_delivery_reference(&run, &TaskId(id.clone()), member, &destination)
             .await
             .map_or_else(String::new, |reference| reference.to_string());
-        Some(
+        if workers
+            .await_earlier_cancellations(lifecycle, &projection, &delivery, &reserved)
+            .await
+        {
+            Some(
+                workers
+                    .dispatch_task_offer(lifecycle, reserved, offer, |recipient| {
+                        if let Some(dispatcher) = dispatcher {
+                            dispatcher.wake_direct(recipient);
+                        }
+                    })
+                    .await,
+            )
+        } else {
             workers
-                .dispatch_task_offer(lifecycle, reserved, offer, |recipient| {
-                    if let Some(dispatcher) = dispatcher {
-                        dispatcher.wake_direct(recipient);
-                    }
-                })
-                .await,
-        )
+                .recover_task_after_publication_wait(lifecycle, reserved, &delivery, first_sequence)
+                .await
+        }
     } else {
         let reason = projection.current_task_delivery_deferral(&delivery);
         if reason == Some(DeliveryDeferralReason::AwaitingFirstTurn)

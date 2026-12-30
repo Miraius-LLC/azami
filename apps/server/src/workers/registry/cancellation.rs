@@ -9,7 +9,11 @@ impl DeliveryRecovery {
     pub(super) async fn next_cancellation_offer(
         &mut self,
     ) -> Result<Option<Delivery>, ConnectError> {
-        if Instant::now() < self.next_cancellation_scan {
+        let requested = std::mem::take(
+            &mut current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                .cancellation_scan_requested,
+        );
+        if !requested && Instant::now() < self.next_cancellation_scan {
             return Ok(None);
         }
         let (cursor, candidates) = self
@@ -47,6 +51,7 @@ impl DeliveryRecovery {
                 .then_some(())
                 .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
             };
+            let mut publication = None;
             let reserved = match self
                 .storage
                 .reserve_cancellation_offer(
@@ -54,7 +59,21 @@ impl DeliveryRecovery {
                     &self.generation,
                     (&self.credential.0, &self.credential.1),
                     supported,
-                    confirm,
+                    || {
+                        confirm()?;
+                        if supported {
+                            publication = Some(
+                                self.connections
+                                    .track_task_publication(
+                                        &candidate.delivery,
+                                        &candidate.destination,
+                                        &self.generation,
+                                    )
+                                    .ok_or(LedgerError::WorkerDeliveryConnectionExpired)?,
+                            );
+                        }
+                        Ok(())
+                    },
                 )
                 .await
             {
@@ -71,13 +90,11 @@ impl DeliveryRecovery {
             // Start a new sweep after emitting an offer: later candidates in
             // this page have not been consumed by this call.
             self.cancellation_cursor = 0;
-            self.in_flight = Some(InFlightReoffer {
-                run: candidate.run.clone(),
-                delivery: candidate.delivery.clone(),
-                deadline: self.connections.recovery_now() + self.admission_wait,
-                retry: RECOVERY_RETRY_INITIAL,
-                waiting_at_sequence: None,
-            });
+            self.publication = publication.map(Arc::new);
+            #[cfg(test)]
+            self.connections.pause_after_recovery_commit().await;
+            // The next Task depends on publication, not on a reply to this notice.
+            self.next_scan = Instant::now();
             return Ok(Some(Delivery {
                 delivery_id: candidate.delivery.0.clone(),
                 run_id: candidate.run.0,
