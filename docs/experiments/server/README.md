@@ -6,6 +6,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Records
 
+- [Conflicting window Heartbeat contention](conflicting-window-heartbeat.md)
 - [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
 - [Fixed waits in Server delivery and report reads](fixed-wait-survey.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
@@ -67,6 +68,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Reuse Ledger history for conflicting window Heartbeats | On hold | With one conflicting window, writer hold p95 changed from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. Integration review is pending. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-30 | CPU | Compare everyday Server CPU around the delivery history rollout | On hold | Server VM CPU fell from 81% to 3.8–4.1% of one core with 167–186 delivery starts per hour after the rollout and 145 before. Other fixes shipped together and their shares are unmeasured. | [Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout) |
 | 2026-12-29 | Latency | Measure Member Show through a managed Worker during delivery sweeps | On hold | The old build delayed four calls before Prepare by 8.43 to 8.80 seconds. The narrow Server removed that wait in the tested workload. No call reached the deadline. | [Record](../server/managed-member-show-dispatch-delay.md#managed-member-show) |
 | 2026-12-29 | Latency | Measure end-to-end Member Show deadlines during delivery | On hold | The HTTP fixture completed Prepare and Execute in about 0.344 seconds or less and omitted local caller verification. | [Record](../server/worker-dispatch-admission.md#member-show) |
@@ -114,6 +116,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Compile the concurrent writer fixture | Stopped | The fixture moved two identifiers that were needed for the subsequent probe. Cargo exited 101 before any measurement. | [Record](../server/conflicting-window-heartbeat.md#setup) |
+| 2026-12-30 | Latency | Seed the concurrent writer fixture in a long transaction | Stopped | Reader renewal expired during synthetic history setup under host load. The test exited 101 before recording a pair. | [Record](../server/conflicting-window-heartbeat.md#setup) |
 | 2026-12-24 | Diagnosis | Start a local PostgreSQL cancellation-index cohort | Stopped | Client tooling lacked the PostgreSQL server executable. No sample was collected, and the paired PostgreSQL cohort ran on a different Linux host. | [Record](../server/current-recovery-contention.md#stopped) |
 | 2026-12-21 | Latency | Compare recovery wakes using a shared Cargo build target | Stopped | Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts. | [Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt) |
 | 2026-12-21 | Latency | Warm the recovery wake comparison on macOS | Stopped | The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up. | [Record](../server/fixed-wait-survey.md#stopped-macos-warm-up) |
@@ -135,6 +139,9 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Reuse Ledger history for conflicting window Heartbeats** — Compare both writer timings against the zero-window control if the implementation changes or cold-cache behavior becomes material. ([Record](../server/conflicting-window-heartbeat.md#results))
+- **Compile the concurrent writer fixture** — Retain the Team and Member identifiers and rerun the 30,000-Event fixture in disposable PostgreSQL 19. ([Record](../server/conflicting-window-heartbeat.md#setup))
+- **Seed the concurrent writer fixture in a long transaction** — Seed the same Events in batches of 256 and repeat both arms on PostgreSQL 19 without changing the timing probes. ([Record](../server/conflicting-window-heartbeat.md#setup))
 - **Compare everyday Server CPU around the delivery history rollout** — Repeat the same counters after at least one week of uptime on the same build, and compare CPU and rows returned against the three samples taken after the rollout. ([Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout))
 - **Measure Member Show through a managed Worker during delivery sweeps** — Use the same CLI and managed Worker with a connected generation, recording local lookup failures and each Prepare request when the ten-second deadline is reached. ([Record](../server/managed-member-show-dispatch-delay.md#managed-member-show))
 - **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))

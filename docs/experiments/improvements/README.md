@@ -191,6 +191,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | server | Reuse Ledger history for conflicting window Heartbeats | On hold | With one conflicting window, writer hold p95 changed from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. Integration review is pending. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-30 | server | Compare everyday Server CPU around the delivery history rollout | On hold | Server VM CPU fell from 81% to 3.8–4.1% of one core with 167–186 delivery starts per hour after the rollout and 145 before. Other fixes shipped together and their shares are unmeasured. | [Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout) |
 | 2026-12-29 | herdr | Measure lifecycle events within the snapshot budget | On hold | The passive sample had events in 0 of 300 intervals. A separate live projection withdrawal had no recorded trigger. | [Record](../herdr/lifecycle-event-density.md) |
 | 2026-12-29 | server | Measure Member Show through a managed Worker during delivery sweeps | On hold | The old build delayed four calls before Prepare by 8.43 to 8.80 seconds. The narrow Server removed that wait in the tested workload. No call reached the deadline. | [Record](../server/managed-member-show-dispatch-delay.md#managed-member-show) |
@@ -371,6 +372,8 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | server | Compile the concurrent writer fixture | Stopped | The fixture moved two identifiers that were needed for the subsequent probe. Cargo exited 101 before any measurement. | [Record](../server/conflicting-window-heartbeat.md#setup) |
+| 2026-12-30 | server | Seed the concurrent writer fixture in a long transaction | Stopped | Reader renewal expired during synthetic history setup under host load. The test exited 101 before recording a pair. | [Record](../server/conflicting-window-heartbeat.md#setup) |
 | 2026-12-28 | storage | Stop the delivery page trial with duplicate executable digests | Stopped | The shared Cargo target supplied the baseline executable to both arms. | [Record](../storage/delivery-terminal-page-cost.md#stopped-attempt) |
 | 2026-12-27 | cli | Qualify the everyday read diagnosis fixture | Stopped | Early runs lacked a verified Team-list caller or a valid connection-control sample, or failed before starting PostgreSQL-backed reads. | [Record](../cli/read-tail-attribution.md#earlier-fixture-attempts) |
 | 2026-12-25 | distribution | First native Rust compiler image build attempt | Stopped | APT rejected the misspelled Debian cross-compiler package name. | [Record](../distribution/server-image-cross-compilation.md#first-attempt) |
@@ -434,6 +437,9 @@ for the source format.
 ## Revisit conditions
 
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
+- **Reuse Ledger history for conflicting window Heartbeats** — Compare both writer timings against the zero-window control if the implementation changes or cold-cache behavior becomes material. ([Record](../server/conflicting-window-heartbeat.md#results))
+- **Compile the concurrent writer fixture** — Retain the Team and Member identifiers and rerun the 30,000-Event fixture in disposable PostgreSQL 19. ([Record](../server/conflicting-window-heartbeat.md#setup))
+- **Seed the concurrent writer fixture in a long transaction** — Seed the same Events in batches of 256 and repeat both arms on PostgreSQL 19 without changing the timing probes. ([Record](../server/conflicting-window-heartbeat.md#setup))
 - **Compare everyday Server CPU around the delivery history rollout** — Repeat the same counters after at least one week of uptime on the same build, and compare CPU and rows returned against the three samples taken after the rollout. ([Record](../server/delivery-scan-rollout-cpu.md#everyday-rollout))
 - **Reuse the macOS process table for foreground verification** — Reopen after a PID-only enumeration is available through an approved safe API. Compare paired foreground behavior, including a stopped job in a different group on the same TTY. ([Record](../worker/macos-pid-enumeration.md))
 - **Compare concurrent dedicated Codex probe limits** — Repeat the matched 16-window sweep under both load patterns after changing scheduling. Require no median readiness loss at 45 ms under either load pattern. ([Record](../herdr/codex-probe-concurrency.md))

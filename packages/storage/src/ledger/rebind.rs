@@ -91,6 +91,31 @@ pub(super) fn current_rebind_source<'a>(
         .ok_or(LedgerError::SeatBindingChanged)
 }
 
+async fn record_blocked_rebind_notices(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+    member: &MemberId,
+    outcome: &mut ObservedWindowRebind,
+) -> Result<(), LedgerError> {
+    for task in run.delivery_recovery_summaries() {
+        if task.state != "recovered"
+            && run
+                .task(&TaskId(task.task_id))
+                .is_some_and(|state| !state.is_closed() && &state.task().member == member)
+            && let Some(sender) = messages::direct::register_task_failure(
+                tx,
+                run,
+                &DeliveryId(task.current_delivery_id.clone()),
+                true,
+            )
+            .await?
+        {
+            outcome.notices.push(sender);
+        }
+    }
+    Ok(())
+}
+
 pub enum RebindAuthority<'a> {
     Coordinator {
         placement: &'a MemberPlacement,
@@ -293,39 +318,35 @@ impl Storage {
                 };
                 let team = RunId(seat.team_id.clone());
                 let member = MemberId(seat.member_id.clone());
+                let old = seat.binding();
+                if !matches_launch
+                    || window.is_none()
+                    || (!matches!(source, ObservedRebindSource::Ended(_))
+                        && window != seat.window_id.as_deref())
+                {
+                    // A rejected rebind can still leave a notice for the coordinator.
+                    let history = tx.0.current_writer_history(&team).await?;
+                    let run = history.projection()?;
+                    if !run.is_ended()
+                        && run.seat_binding(&member) == Some(&old)
+                        && member_entry::placement_event_id_in(history.events(), &member)
+                            == Some(seat.placement_event_id.as_str())
+                    {
+                        record_blocked_rebind_notices(&mut tx, run, &member, &mut outcome).await?;
+                    }
+                    continue;
+                }
                 let rows = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
                 let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
                 let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-                let old = seat.binding();
                 if run.is_ended()
                     || current_rebind_source(&run, &rows, &member, &seat.placement_event_id).ok()
                         != Some(&old)
                 {
                     continue;
                 }
-                if !matches_launch
-                    || window.is_none()
-                    || (!matches!(source, ObservedRebindSource::Ended(_))
-                        && window != seat.window_id.as_deref())
-                    || !run.rebind_target_is_vacant(&member, destination)
-                {
-                    for task in &run.delivery_recovery_summaries() {
-                        let id = TaskId(task.task_id.clone());
-                        if task.state != "recovered"
-                            && run.task(&id).is_some_and(|state| {
-                                !state.is_closed() && state.task().member == member
-                            })
-                            && let Some(sender) = messages::direct::register_task_failure(
-                                &mut tx,
-                                &run,
-                                &DeliveryId(task.current_delivery_id.clone()),
-                                true,
-                            )
-                            .await?
-                        {
-                            outcome.notices.push(sender);
-                        }
-                    }
+                if !run.rebind_target_is_vacant(&member, destination) {
+                    record_blocked_rebind_notices(&mut tx, &run, &member, &mut outcome).await?;
                     continue;
                 }
                 let command = format!(
