@@ -111,11 +111,11 @@ impl Controls {
                 }
                 KeyCode::Enter => {
                     return match self.button {
-                        Some(Button::Confirm | Button::Disband) if self.loading => ShowLoadingHint,
-                        Some(Button::Confirm) if !self.loading && self.seated => ReviewAddition,
-                        Some(Button::Confirm) if !self.loading => ReviewCreate,
-                        Some(Button::Disband) if !self.loading => CloseReview,
                         Some(Button::Close) => Quit,
+                        _ if self.loading => ShowLoadingHint,
+                        Some(Button::Confirm) if self.seated => ReviewAddition,
+                        Some(Button::Confirm) => ReviewCreate,
+                        Some(Button::Disband) => CloseReview,
                         _ => None,
                     };
                 }
@@ -226,6 +226,24 @@ impl Place {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_during_initial_read_explains_why_the_window_list_must_wait() {
+        let action = |button| {
+            Controls {
+                tab: Tab::Picker,
+                panel: Panel::Windows,
+                loading: true,
+                seated: false,
+                multiple_seats: false,
+                dismissible: false,
+                button,
+            }
+            .action(KeyCode::Enter, &mut None)
+        };
+        assert!(matches!(action(None), Action::ShowLoadingHint));
+        assert!(matches!(action(Some(Button::Close)), Action::Quit));
+    }
 
     fn enter(button: Button, seated: bool, loading: bool) -> Action {
         Controls {

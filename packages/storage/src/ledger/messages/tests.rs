@@ -436,6 +436,60 @@ async fn worker(storage: &Storage, node: &str, id: u8) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn ambiguous_message_team_reference_is_unavailable() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    check_ambiguous_message_team_reference(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_ambiguous_message_team_reference_is_unavailable() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    check_ambiguous_message_team_reference(database.url()).await;
+}
+
+async fn check_ambiguous_message_team_reference(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "node-a", 1).await;
+    let [sender, _] = seed_team(&storage, "run:sender", "owner", "node-a", 1).await;
+    let first = "run:start-1234abcd000000000000000000000001";
+    seed_team_with_name(
+        &storage,
+        first,
+        "owner",
+        "node-a",
+        1,
+        Some(TeamName::parse("first").unwrap()),
+    )
+    .await;
+    let route = || MessageDestination::TeamName(TeamName::parse_selector("1234ABCD").unwrap());
+    let prepared = storage
+        .prepare_message(sender.scope(), route(), [0; 32])
+        .await
+        .unwrap();
+    assert_eq!(prepared.recipient.team, RunId(first.into()));
+
+    seed_team_with_name(
+        &storage,
+        "run:start-1234abcd000000000000000000000002",
+        "owner",
+        "node-a",
+        1,
+        Some(TeamName::parse("second").unwrap()),
+    )
+    .await;
+    assert_eq!(
+        storage
+            .prepare_message(sender.scope(), route(), [0; 32])
+            .await,
+        Err(MessageError::DestinationUnavailable)
+    );
+}
+
 async fn seed_team(
     storage: &Storage,
     id: &str,
