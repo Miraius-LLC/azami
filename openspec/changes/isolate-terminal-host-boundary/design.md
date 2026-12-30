@@ -875,7 +875,7 @@ observation alone grants no Server authority.
   endpoint and supplies fresh `pane.process_info` facts. Preserve the
   current liveness, ancestry, deadline, reply correlation and local pipe
   access restrictions.
-- Keep the owned relay ACK boundary, stream ownership, cancellation and
+- On Windows, keep the owned relay ACK boundary, stream ownership, cancellation and
   EOF handling in the core-owned supervisor. Preserve the fresh
   handshake, current provider image and same-process checks before
   publication, the registry's no-reuse rule, and the rechecks before

@@ -757,14 +757,14 @@ and [seed and seating trace](../fixtures/command-latency-baseline/evidence/censu
 The Worker already holds an ordered view of pane, session and window
 observations in
 [`WorkerObservations`](../../../../apps/worker/src/observations.rs).
-It invalidates the view when continuity is lost. The existing
-[owned caller endpoint](../../../../apps/azami/src/owned_worker/unix.rs)
-also proves what useful reuse looks like: it gets the caller from
-kernel peer credentials, checks the live provider ancestry and
-foreground instance, and returns the Worker-held launch identity only
-while that launch remains registered. It currently performs a fresh
-foreground check. The stock Herdr CLI path used in the traces did
-not get its seat evidence from that endpoint.
+It invalidates the view when continuity is lost. The
+[former Unix owned caller endpoint](https://github.com/Miraius-LLC/azami/blob/c76c90abd2fa8c6d22b955e730c765f830a75f51/apps/azami/src/owned_worker/unix.rs)
+illustrated reuse in this trial. It used kernel peer credentials, checked
+the live provider ancestry and foreground instance, and returned the
+Worker-held launch identity while that launch was still registered. The
+endpoint made a fresh foreground check. The stock Herdr CLI used a
+different source of seat evidence in these traces. See the
+[relay retirement record](../../worker/retired-unix-owned-codex.md).
 
 The first experiment should reuse an authorized Worker-held observation
 and its existing lifetime for the invocation. Measure four independent
