@@ -60,6 +60,7 @@
 - Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
 - A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
+- Retry a start-unconfirmed notice when the Worker disconnects before the notice can be sent.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads

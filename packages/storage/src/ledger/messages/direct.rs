@@ -1326,7 +1326,8 @@ impl Storage {
                                   THEN NULL ELSE reason END,
                          input_unknown = CASE
                              WHEN offer_route = 'direct' AND (outcome_ms IS NULL
-                                  OR (kind IN ('message', 'report') AND input_unknown <> 2))
+                                  OR ((kind IN ('message', 'report') OR delivery_id LIKE 'start-unconfirmed:%')
+                                      AND input_unknown <> 2))
                              THEN 1
                              WHEN input_unknown = 2 THEN 0
                              ELSE input_unknown END
@@ -1420,7 +1421,8 @@ impl Storage {
                        AND direct_session = $4
                        AND direct_reference IS NOT NULL",
                 )
-                .bind(delivery).bind(node).bind(window).bind(session).bind(is_task_notice).fetch_optional(conn)
+                .bind(delivery).bind(node).bind(window).bind(session)
+                .bind(is_task_notice || socket_notice.is_some()).fetch_optional(conn)
             })?;
             if let Some((reference, retry)) = existing {
                 return Ok(Some((reference, retry, task_body, placement)));
@@ -1501,10 +1503,12 @@ impl Storage {
             let now = database_time_ms(&mut tx).await?;
             execute!(&mut tx, |conn| {
                 sqlx::query(
-                    "UPDATE azami_direct_deliveries AS d SET input_unknown = 2, outcome_ms = $7
-                     WHERE d.delivery_id = $1 AND d.kind IN ('message', 'report')
+                    "UPDATE azami_direct_deliveries AS d SET input_unknown = 2,
+                     outcome_ms = CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%' THEN d.outcome_ms ELSE $7 END
+                     WHERE d.delivery_id = $1 AND (d.kind IN ('message', 'report') OR d.delivery_id LIKE 'start-unconfirmed:%')
                        AND d.state = 'waiting' AND d.offer_route = 'direct'
-                       AND d.input_unknown = 0 AND d.outcome_ms IS NULL AND d.started_ms IS NULL
+                       AND d.input_unknown = 0 AND d.started_ms IS NULL
+                       AND (d.outcome_ms IS NULL OR d.delivery_id LIKE 'start-unconfirmed:%')
                        AND EXISTS (
                            SELECT 1 FROM azami_delivery_references r
                            JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id

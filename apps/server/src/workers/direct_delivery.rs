@@ -1403,7 +1403,8 @@ impl DirectDispatcher {
                 }
                 let reference = preferred_reference(&message);
                 let can_record_unsent = message.delivery_id.starts_with("delivery:message:")
-                    || message.delivery_id.starts_with("delivery:report:");
+                    || message.delivery_id.starts_with("delivery:report:")
+                    || message.socket_start_notice.is_some();
                 let claim_guard = if can_record_unsent {
                     let Some(guard) = self.connections.try_direct_claim(node) else {
                         failed = true;

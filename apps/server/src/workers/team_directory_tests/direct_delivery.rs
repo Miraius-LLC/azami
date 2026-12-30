@@ -5007,6 +5007,7 @@ enum DirectReportCase<'a> {
     ChangedWindow(&'a str),
     CodexPickup,
     ClaudeSocketStart,
+    UnsentSocketNotice,
     UnsentClaim,
     WindowNotice(WindowNoticeCase),
 }
@@ -5041,6 +5042,22 @@ async fn report_socket_handoff_confirms_start_or_notifies_author() {
 async fn postgres_report_socket_handoff_confirms_start_or_notifies_author() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     exercise_direct_reports(database.url(), DirectReportCase::ClaudeSocketStart).await;
+}
+
+#[tokio::test]
+async fn sqlite_reconnect_reoffers_an_unsent_socket_notice() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::UnsentSocketNotice).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_reconnect_reoffers_an_unsent_socket_notice() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::UnsentSocketNotice).await;
 }
 
 #[tokio::test]
@@ -5374,7 +5391,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         assert!(incorrect_reoffers.is_empty(), "offers for input never sent became read-only: {incorrect_reoffers:?}");
         return;
     }
-    if matches!(case, DirectReportCase::ClaudeSocketStart) {
+    if matches!(case, DirectReportCase::ClaudeSocketStart | DirectReportCase::UnsentSocketNotice) {
         use azami_formation::message::MessageEndpoint;
 
         let storage = &transport.storage;
@@ -5427,6 +5444,47 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             );
             assert!(storage.waiting_direct_messages("node", Some("lead"))
                 .await.unwrap().iter().all(|row| row.delivery_id != id));
+            if matches!(case, DirectReportCase::UnsentSocketNotice) && !late_receipt {
+                let observe = |generation: &str| {
+                    transport.connections.report_observations("node", ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence: 1,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(snapshot.clone()))),
+                        ..Default::default()
+                    }).unwrap();
+                };
+                let (pause, claimed) = tokio::sync::oneshot::channel();
+                *transport.direct_dispatch.after_direct_claim.lock().unwrap() = Some(pause);
+                let replace = async {
+                    let resume = claimed.await.unwrap();
+                    drop(subscription);
+                    let replacement = connect("notice-replacement");
+                    observe("notice-replacement");
+                    resume.send(()).unwrap();
+                    replacement
+                };
+                let (_, replacement) = tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(transport.push_direct_to(&wakes[0]), replace)
+                }).await.unwrap();
+                subscription = replacement;
+                transport.push_direct_to(&wakes[0]).await;
+                let notice = next_for(&mut subscription, &notice_id).await;
+                assert_eq!(notice.member_id, "author");
+                assert_eq!(notice.action.as_known(), Some(DeliveryAction::DirectHandOff),
+                    "a notice that never reached the Worker must be offered for input");
+                assert!(!notice.retransmission);
+                assert!(!notice.message.body.contains(body));
+
+                drop(subscription);
+                let mut after_send = connect("notice-after-send");
+                observe("notice-after-send");
+                transport.push_direct_to(&wakes[0]).await;
+                let check = next_for(&mut after_send, &notice_id).await;
+                assert!(check.retransmission);
+                assert_eq!(check.action.as_known(), Some(DeliveryAction::Reconcile),
+                    "disconnecting after enqueue must not offer a second input");
+                return;
+            }
             if !late_receipt {
                 transport.push_direct_to(&wakes[0]).await;
                 let notice = next_for(&mut subscription, &notice_id).await;
