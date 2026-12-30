@@ -12,6 +12,7 @@ pub struct SentMessage {
     pub reason: Option<String>,
     pub awaiting_outcome_at: Option<String>,
     pub unoffered_node: Option<String>,
+    pub unoffered_window: Option<String>,
 }
 
 pub struct SentMessagePage {
@@ -31,6 +32,7 @@ struct SentRow {
     reason: Option<String>,
     awaiting_outcome_at: Option<String>,
     unoffered_node: Option<String>,
+    unoffered_window: Option<String>,
     total: i64,
 }
 
@@ -178,6 +180,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                         THEN s.node_id END AS unresolved_node,
                    CASE WHEN d.offer_route IS NULL AND COALESCE(d.input_unknown, 0) = 0
                              AND s.session_id <> '' THEN s.node_id END AS unoffered_node,
+                   s.window_id AS seat_window,
                    COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                        AND d.offer_route = 'direct'), FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
@@ -269,7 +272,9 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                 END AS reason,
                 CASE WHEN stage = 'unknown' AND expires_ms > $3
                      THEN unresolved_node END AS awaiting_outcome_at,
-                CASE WHEN stage = 'waiting' AND expires_ms > $3 THEN unoffered_node END AS unoffered_node
+                CASE WHEN stage = 'waiting' AND expires_ms > $3 THEN unoffered_node END AS unoffered_node,
+                CASE WHEN stage = 'waiting' AND expires_ms > $3 AND unoffered_node IS NOT NULL
+                     THEN seat_window END AS unoffered_window
          FROM selected
          LEFT JOIN azami_message_bodies b ON b.sequence = selected.sequence AND expires_ms > $3
          ORDER BY accepted_ms DESC, selected.sequence DESC",
@@ -296,6 +301,7 @@ impl SentRow {
             reason: self.reason,
             awaiting_outcome_at: self.awaiting_outcome_at,
             unoffered_node: self.unoffered_node,
+            unoffered_window: self.unoffered_window,
         }
     }
 }
@@ -414,9 +420,10 @@ mod tests {
         );
         CREATE INDEX azami_ledger_events_run_sequence ON azami_ledger_events (run_id, sequence);
         CREATE TEMP TABLE azami_delivery_seats (
-            team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, PRIMARY KEY (team_id, member_id)
+            team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, window_id TEXT,
+            PRIMARY KEY (team_id, member_id)
         );
-        INSERT INTO azami_delivery_seats VALUES ('destination', 'member', 'session', 'recipient-node');
+        INSERT INTO azami_delivery_seats VALUES ('destination', 'member', 'session', 'recipient-node', 'window');
         INSERT INTO azami_messages VALUES
             (31, 'delivered', 'team', 'me', NULL, 'destination', 'member', 31, 1000),
             (30, 'old-pending', 'team', 'me', NULL, 'destination', 'member', 30, 1000),
@@ -683,7 +690,8 @@ mod tests {
                 run_id TEXT, event_type TEXT, occurred_at INTEGER
              );
              CREATE TABLE azami_delivery_seats (
-                team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, PRIMARY KEY (team_id, member_id)
+                team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, window_id TEXT,
+            PRIMARY KEY (team_id, member_id)
              );",
         )
         .execute(&mut db)

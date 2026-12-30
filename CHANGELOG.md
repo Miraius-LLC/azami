@@ -72,6 +72,7 @@
   coordinator, another Team's coordinator. Use `message list` to check
   delivery and `message write -c` to look up an uncertain send.
 - Message lookup shows when delivery is waiting for the recipient's Worker to reconnect.
+- The sent Message list now explains a wait when the recipient's conversation cannot be observed.
 - **Recover delivery without duplicating input.** Codex delivery supports
   helper agents and `/side`. Queue acceptance can remain pending during
   an active turn. A pending Message can follow a verified move when there

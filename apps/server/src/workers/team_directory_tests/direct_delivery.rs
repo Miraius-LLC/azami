@@ -9168,3 +9168,179 @@ async fn message_waking_a_finishing_runner_gets_a_second_read(fixture: &mut Fixt
         Some("handed_off")
     );
 }
+
+#[tokio::test]
+async fn sqlite_sent_list_explains_a_recipient_without_a_visible_conversation() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    sent_list_explains_a_recipient_without_a_visible_conversation(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_sent_list_explains_a_recipient_without_a_visible_conversation() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    sent_list_explains_a_recipient_without_a_visible_conversation(database.url()).await;
+}
+
+async fn sent_list_reasons(fixture: &Fixture, message_id: &str) -> Vec<Option<String>> {
+    use azami_protocol::azami::v1::{
+        ListSentTeamMessages, TeamMessageRequest,
+        execute_formation_entry_response::Result as Entry, team_message_request::Action,
+        team_message_response::Result as MessageResult,
+    };
+
+    let mut reasons = Vec::new();
+    for undelivered in [false, true] {
+        let request = TeamMessageRequest {
+            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
+                undelivered,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let (proof, _) = prepare_message_reply(fixture, Intent::MessageRead(&request), None).await;
+        let response =
+            execute_message_reply(fixture, proof, Command::ReadMessage(Box::new(request)))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        let response: ExecuteFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let Some(Entry::Message(message)) = response.result else {
+            panic!("expected a Message reply");
+        };
+        let Some(MessageResult::Sent(page)) = message.result else {
+            panic!("expected the sent list");
+        };
+        let item = page
+            .messages
+            .iter()
+            .find(|item| item.receipt.message_id == message_id)
+            .expect("the Message stays listed");
+        assert_eq!(item.receipt.delivery_stage.as_deref(), Some("waiting"));
+        reasons.push(item.receipt.notice_reason.clone());
+    }
+    reasons
+}
+
+async fn sent_list_explains_a_recipient_without_a_visible_conversation(url: &str) {
+    use futures_util::FutureExt as _;
+
+    Fixture::with_database(url)
+        .await
+        .run(async |fixture| {
+            let _sender = message_reply_nodes(fixture, false).await;
+            let place = async |session: &str| {
+                azami_storage::test_fixtures::place_direct_notice_sender(
+                    &fixture.transport.storage,
+                    MESSAGE_REPLY_RECIPIENT,
+                    "leader",
+                    &SeatBinding {
+                        node_id: "offline-node".into(),
+                        pane_id: MESSAGE_REPLY_RECIPIENT.into(),
+                        session_id: session.into(),
+                        window_id: Some("recipient-window".into()),
+                    },
+                )
+                .await
+                .unwrap();
+            };
+            place(MESSAGE_REPLY_RECIPIENT).await;
+            let (_, request) = prepare_message_write(fixture, "Waiting for a conversation").await;
+            let message_id = recorded_message_reply(request.send().await.unwrap())
+                .await
+                .message_id;
+            let both = |reason: Option<&str>| vec![reason.map(str::to_owned); 2];
+            assert_eq!(
+                sent_list_reasons(fixture, &message_id).await,
+                both(Some("worker_offline"))
+            );
+
+            let connections = &fixture.transport.connections;
+            connections.connect(
+                "offline-node",
+                "recipient-generation",
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                ],
+            );
+            let mut offers = connections
+                .subscribe("offline-node", "recipient-generation")
+                .unwrap();
+            let observe = async |sequence, panes: &[(&str, Option<&str>)]| {
+                let panes = panes
+                    .iter()
+                    .map(|&(pane, session)| ObservedPane {
+                        pane_id: pane.into(),
+                        window_id: Some("recipient-window".into()),
+                        session: session
+                            .map(|session| ObservedSession {
+                                session_id: session.into(),
+                                ..Default::default()
+                            })
+                            .into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                fixture
+                    .transport
+                    .connections
+                    .report_observations(
+                        "offline-node",
+                        ReportObservationsRequest {
+                            connection_generation: "recipient-generation".into(),
+                            sequence,
+                            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                                ObservationSnapshot {
+                                    panes,
+                                    ..Default::default()
+                                },
+                            ))),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                fixture
+                    .transport
+                    .push_direct_node("offline-node", None)
+                    .await;
+            };
+            let seated = (MESSAGE_REPLY_RECIPIENT, Some(MESSAGE_REPLY_RECIPIENT));
+            let mut seen = Vec::new();
+            observe(1, &[(MESSAGE_REPLY_RECIPIENT, None)]).await;
+            seen.push(sent_list_reasons(fixture, &message_id).await);
+            observe(2, &[seated, ("copy", Some("copy"))]).await;
+            seen.push(sent_list_reasons(fixture, &message_id).await);
+            assert!(offers.next().now_or_never().is_none());
+            assert_eq!(seen, vec![both(Some("observation_unavailable")); 2]);
+
+            observe(3, &[seated]).await;
+            let delivery = format!("delivery:{message_id}");
+            let offer = next_for(&mut offers, &delivery).await;
+            assert!(!offer.retransmission);
+            assert_eq!(sent_list_reasons(fixture, &message_id).await, both(None));
+            observe(4, &[seated]).await;
+            while let Some(frame) = offers.next().now_or_never() {
+                assert_ne!(frame.unwrap().unwrap().delivery_id, delivery);
+            }
+
+            place("").await;
+            observe(5, &[(MESSAGE_REPLY_RECIPIENT, None)]).await;
+            let (_, request) = prepare_message_write(fixture, "Before the first turn").await;
+            let unstarted = recorded_message_reply(request.send().await.unwrap())
+                .await
+                .message_id;
+            assert_eq!(
+                sent_list_reasons(fixture, &unstarted).await,
+                both(Some("awaiting_first_turn"))
+            );
+        })
+        .await;
+}
