@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Bound parallel Codex window verification | Adopted | Verification of 34 unresponsive candidates fell from 5.178 s to 0.762 s, and 50 fell from 7.616 s to 1.066 s. All candidates were still checked. | [Record](../worker/codex-window-verification.md) |
 | 2026-12-28 | Latency | Trace Message start evidence through a held Codex turn | Adopted | Two notices sent about 34 seconds into a 61-second held turn fell to zero in both runs, and the second Message still reached the same turn within 76 ms. | [Record](../worker/busy-codex-message-timing.md#held-turn) |
 | 2026-12-28 | CPU | Share a fresh PID enumeration within each Worker observation sweep | Adopted | In the 13-pane fixture, the candidate cut full PID enumerations from 13 to 1 per complete sweep in each Worker process and showed no slower pane appearance or removal. | [Record](../worker/managed-worker-sweep-pid-enumeration.md) |
 | 2026-12-27 | Latency | Observe Claude socket delivery in the transcript | Adopted | Enqueue appeared in all twenty writes and the applied records depended on turn state. Use matching rows as positive evidence only. | [Record](../worker/claude-socket-transcript-evidence.md) |
