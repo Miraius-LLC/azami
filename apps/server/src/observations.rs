@@ -2,10 +2,11 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::SystemTime,
 };
 
+use azami_agent_runtime::AgentCatalog;
 use azami_formation::SeatBinding;
 use azami_protocol::azami::v1::ObservedTargetKind;
 #[cfg(test)]
@@ -80,10 +81,16 @@ impl PaneObservation {
     }
 
     pub(crate) fn shared_receiver_busy(&self) -> bool {
+        static AGENTS: LazyLock<Option<AgentCatalog>> =
+            LazyLock::new(|| AgentCatalog::bundled().ok());
         self.session.as_ref().is_some_and(|session| {
             !session.continuity_only
-                && session.agent_runtime_id.as_deref() == Some("agy")
                 && session.activity.as_deref() == Some("working")
+                && session
+                    .agent_runtime_id
+                    .as_deref()
+                    .and_then(|id| AGENTS.as_ref()?.resolve(id))
+                    .is_some_and(|runtime| runtime.shared_server_conversations)
         })
     }
 

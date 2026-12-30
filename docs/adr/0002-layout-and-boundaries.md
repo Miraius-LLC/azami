@@ -119,8 +119,9 @@ on `packages/message` for reply guidance. The Worker may depend on
 for handoff contracts. The Worker uses the public plugin API. The bundled
 Herdr provider uses that API and has a development dependency on `azami-e2e`
 for its end-to-end scenarios. The harness has no
-workspace dependencies. The server calls application use cases
-and storage through their declared boundaries. The workspace check
+workspace dependencies. The server reads agent capabilities from
+`packages/agent-runtime` and calls application use cases and storage
+through their declared boundaries. The workspace check
 rejects every dependency path from the API server to `packages/i18n`.
 The configuration and client crates share origin validation through the
 leaf crate `azami-origin`. The Formation domain keeps transport, storage,

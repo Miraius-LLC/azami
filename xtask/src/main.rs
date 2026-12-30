@@ -753,6 +753,7 @@ const DEPENDENCY_RULES: &[DependencyRule] = &[
         crates: &["azami-server"],
         row: "apps/server",
         allowed: Some(&[
+            "packages/agent-runtime",
             "packages/application",
             "packages/config",
             "packages/storage",

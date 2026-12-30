@@ -494,6 +494,12 @@ pub async fn agy_work_response(
         let created = lead.invoke(&args, None).await?;
         let task = required_string(&created, "/result/task_id")?;
         assert_eq!(task, format!("task:{command}"));
+        let companion_body = "Receive this Message after the same busy turn.";
+        let companion = if matches!(case, AgyWorkCase::Task) {
+            Some(lead.sends_to(&recipient, companion_body).await?)
+        } else {
+            None
+        };
         if is_task {
             assert_eq!(created["result"]["delivery"]["status"], "deferred", "{created}");
             crate::scenarios::agy::assert_no_send(&world)?;
@@ -503,6 +509,11 @@ pub async fn agy_work_response(
                 assert!(row["delivery_deferral"]["non_submission"].is_null(), "{row}");
                 assert!(row["delivery_recovery"].as_array().is_some_and(|items|
                     items.iter().all(|item| item["reason_code"] == "observation_unavailable")), "{row}");
+                if let Some(id) = &companion {
+                    let row = list::sent_message(&mut lead, &team, id).await?;
+                    assert_eq!(row["delivery_stage"], "waiting", "{row}");
+                    assert!(row["reason"].is_null(), "{row}");
+                }
                 crate::scenarios::agy::assert_no_send(&world)?;
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
@@ -512,17 +523,38 @@ pub async fn agy_work_response(
                 AgyWorkCase::Task | AgyWorkCase::FirstTurnTask => {
                     let idle_at = tokio::time::Instant::now();
                     reviewer.provider_event("turn-idle").await?;
-                    let notice = agy_work_notice(&reviewer, "Azami Task (delivery ", ").").await?;
-                    let response = fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
-                    assert_eq!(response["response"]["injectSteps"][2]["systemMessage"]["systemMessage"],
-                        format!("Azami delivery identity: {}", serde_json::json!({"kind":"Task","id":task})));
-                    reviewer
-                        .await_input(
-                            || crate::providers::has_task_input(&reviewer, &task, summary),
-                            summary,
-                        )
-                        .await?;
-                    let body_elapsed = idle_at.elapsed();
+                    let mut task_body_elapsed = None;
+                    let mut pending_message = companion.as_deref();
+                    while task_body_elapsed.is_none() || pending_message.is_some() {
+                        let is_next = |input: &str| {
+                            (task_body_elapsed.is_none() && fixture::notice::is_task_notice(input))
+                                || pending_message.is_some_and(|id| {
+                                    fixture::notice::names_item(input, team::NoticeKind::Message, id)
+                                })
+                        };
+                        reviewer
+                            .await_input(|| reviewer.has_matching_input(is_next), "next Task or Message notice")
+                            .await?;
+                        let notice = reviewer.inputs()?.into_iter().find(|input| is_next(input))
+                            .ok_or("missing next notice")?;
+                        let response = fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                        if fixture::notice::is_task_notice(&notice) {
+                            assert_eq!(response["response"]["injectSteps"][2]["systemMessage"]["systemMessage"],
+                                format!("Azami delivery identity: {}", serde_json::json!({"kind":"Task","id":task})));
+                            reviewer.await_input(
+                                || crate::providers::has_task_input(&reviewer, &task, summary),
+                                summary,
+                            ).await?;
+                            task_body_elapsed = Some(idle_at.elapsed());
+                        } else {
+                            reviewer.await_input(|| has_message_input(&reviewer, companion_body), companion_body).await?;
+                            pending_message = None;
+                        }
+                        if task_body_elapsed.is_none() || pending_message.is_some() {
+                            reviewer.provider_event("turn-idle").await?;
+                        }
+                    }
+                    let body_elapsed = task_body_elapsed.ok_or("missing Task body")?;
                     team::wait_for_task_receipt(
                         &mut lead,
                         &team,
@@ -531,8 +563,13 @@ pub async fn agy_work_response(
                         team::TaskReceipt::STARTED,
                     )
                     .await?;
+                    if let Some(id) = &companion {
+                        crate::scenarios::agy::confirm_started(&mut lead, &team, &member, id).await?;
+                        assert!(has_message_input(&reviewer, companion_body)?);
+                        assert!(crate::providers::has_task_input(&reviewer, &task, summary)?);
+                    }
                     println!(
-                        "agy {} Task idle to body: {:.3} s, to started: {:.3} s",
+                        "agy {} Task idle to body: {:.3} s, to observed started: {:.3} s",
                         if first_turn { "first" } else { "later" },
                         body_elapsed.as_secs_f64(),
                         idle_at.elapsed().as_secs_f64()

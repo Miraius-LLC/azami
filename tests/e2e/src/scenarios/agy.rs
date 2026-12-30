@@ -324,7 +324,12 @@ async fn receive_message(
         .await
 }
 
-async fn confirm_started(lead: &mut Member, team: &str, member: &str, id: &str) -> Result<()> {
+pub(crate) async fn confirm_started(
+    lead: &mut Member,
+    team: &str,
+    member: &str,
+    id: &str,
+) -> Result<()> {
     let mut deadline = Instant::now() + Duration::from_secs(8);
     wait_for_message_receipts(lead, team, &[id], &mut deadline, true, |row| {
         assert_eq!(row["recipient_team_id"], team, "{row}");
