@@ -1,6 +1,9 @@
 //! Node Worker application surface for azami.
 
 mod catalog;
+#[path = "claude/qualified/session_start.rs"]
+mod claude_session_start;
+pub use claude_session_start::matches_claude_session;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod claude;
 mod connection;

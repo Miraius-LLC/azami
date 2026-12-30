@@ -111,6 +111,15 @@ Worker over HTTPS using disposable storage, without a Unix coordinator.
 Automatic delivery capability is determined by the existing provider
 qualification.
 
+For an owned Claude Code launch, treat its first startup or resume
+`SessionStart` as a candidate conversation. Use the same hook parsing and
+launch/conversation match as on macOS and Linux. Publish the conversation
+only when the checked hook peer belongs to the current launch and the
+reported conversation agrees with the current evidence for that window.
+A delayed hook, an adjacent window, or an unknown conversation supplies no
+new binding. Windows launch and peer verification must be qualified before
+connecting this evidence to Team creation.
+
 ### Writes and seat continuity
 
 An unseated window creates its Team through the enrolled-create

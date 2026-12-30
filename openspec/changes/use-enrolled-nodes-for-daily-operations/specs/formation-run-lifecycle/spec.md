@@ -17,13 +17,13 @@ seat and role that permit the requested operation.
 
 #### Scenario: Create the first Team from a native Windows launch
 
-- **WHEN** an enrolled Windows Worker verifies the invoking CLI and its current vacant foreground Codex launch
-- **THEN** the CLI can discover its own exact target and create a Team with that target as coordinator without a Client credential or a terminal label
+- **WHEN** an enrolled Windows Worker verifies the invoking CLI and its current vacant foreground Codex or Claude Code launch
+- **THEN** `azami team create NAME` creates one Team and seats that exact conversation as coordinator without a Client credential, Formation file, or terminal label
 - **AND** the verified Windows coordinator can use the normal CLI management operations
 
 #### Scenario: Refuse an unrelated Windows caller
 
-- **WHEN** the caller does not belong to the verified launch, the Worker generation or foreground conversation changed, or the proposed coordinator target is not the caller's
+- **WHEN** the Node is unenrolled, the caller belongs to another window or launch, the Worker generation or foreground conversation changed, or the proposed coordinator binding is stale or belongs to another conversation
 - **THEN** first creation records no Team or seats
 - **AND** the Member MCP tool channel does not acquire coordinator authority
 
