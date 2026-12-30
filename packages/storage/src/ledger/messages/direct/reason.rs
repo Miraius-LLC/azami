@@ -30,7 +30,7 @@ const REASONS: &[(&str, &str)] = &[
     ("direct_worker_disconnected", CODEX_WORKER_DISCONNECTED),
 ];
 
-pub(super) fn code(reason: &str) -> &str {
+pub(in crate::ledger) fn code(reason: &str) -> &str {
     REASONS
         .iter()
         .find_map(|(code, text)| (*text == reason).then_some(*code))

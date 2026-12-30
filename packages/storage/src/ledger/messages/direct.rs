@@ -9,7 +9,7 @@ use message_notices::{
 use std::collections::{HashMap, HashSet};
 
 pub(in crate::ledger) mod first_input;
-pub(super) mod reason;
+pub(in crate::ledger) mod reason;
 #[cfg(test)]
 mod waiting_tests;
 mod window_notices;

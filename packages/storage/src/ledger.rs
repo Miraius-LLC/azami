@@ -2819,7 +2819,7 @@ impl Storage {
             }
             let order = azami_formation::WindowTaskOrder::Recovery(generation, order_probe);
             if projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
-                || recovery::other_team_has_earlier_window_task(
+                || recovery::window_has_earlier_delivery(
                     &mut transaction.0,
                     &candidate.run,
                     destination,
@@ -5103,7 +5103,7 @@ async fn reoffer_unadmitted_delivery(
     }
     let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.checks.order_probe);
     if projection.has_earlier_window_task(destination, Some(&delivery), order)
-        || recovery::other_team_has_earlier_window_task(
+        || recovery::window_has_earlier_delivery(
             &mut transaction.0,
             projection.id(),
             destination,
