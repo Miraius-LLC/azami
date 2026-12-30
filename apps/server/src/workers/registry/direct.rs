@@ -358,12 +358,20 @@ impl WorkerConnections {
         node: &str,
         window: &str,
     ) -> Option<String> {
+        self.direct_window(node, window)?.session
+    }
+
+    pub(in crate::workers) fn direct_window(
+        &self,
+        node: &str,
+        window: &str,
+    ) -> Option<DirectWindow> {
         let mut matching = self
             .direct_windows(node)?
             .into_values()
             .filter(|pane| pane.window_id.as_deref() == Some(window));
         let pane = matching.next()?;
-        matching.next().is_none().then_some(pane.session).flatten()
+        matching.next().is_none().then_some(pane)
     }
 
     pub(in crate::workers) fn retry_direct_window(&self, node: &str, generation: &str, pane: &str) {

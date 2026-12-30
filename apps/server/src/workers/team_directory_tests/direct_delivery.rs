@@ -15,6 +15,9 @@ use azami_protocol::{
 use futures_util::StreamExt as _;
 use sha2::Sha256;
 
+mod window_notice;
+use window_notice::WindowNoticeCase;
+
 #[derive(Clone, Copy, Debug)]
 enum ClosureHandoff {
     Receipt,
@@ -2043,7 +2046,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let lose_observation = async |offer: &Delivery| {
             storage.record_direct_unavailable(
                 &offer.delivery_id, "node", "run:b", "recipient-window",
-                (false, None), "The recipient's seated window is no longer available.",
+                (false, || None), "The recipient's seated window is no longer available.",
             ).await.unwrap();
         };
         // A single debug-build poll frame for these RPC sequences can exhaust the
@@ -5005,6 +5008,7 @@ enum DirectReportCase<'a> {
     CodexPickup,
     ClaudeSocketStart,
     UnsentClaim,
+    WindowNotice(WindowNoticeCase),
 }
 
 #[tokio::test]
@@ -5215,10 +5219,15 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
 
     let body = "Committed without waiting for dispatch.\nReport continuation";
     let command = "blocked-dispatch-report";
+    let report_kind = if matches!(case, DirectReportCase::WindowNotice(_)) {
+        ReportKind::Result
+    } else {
+        ReportKind::Progress
+    };
     let submit = async |command: &str, body: &str| {
         let intent = Intent::TaskWrite {
             task: Some(&task.0),
-            kind: ReportKind::Progress,
+            kind: report_kind,
             body: body.as_bytes(),
         };
         let prepared = fixture
@@ -5251,7 +5260,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                     command: Some(Command::WriteTask(Box::new(SubmitReportRequest {
                         command_id: command.into(),
                         assignment_id: task.0.clone(),
-                        kind: ReportKind::Progress.into(),
+                        kind: report_kind.into(),
                         body: body.into(),
                         ..Default::default()
                     }))),
@@ -5262,6 +5271,16 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             .send()
             .await
     };
+    if let DirectReportCase::WindowNotice(case) = case {
+        let delivery = if case == WindowNoticeCase::MessageRestored {
+            window_notice::send_message(fixture, &team, &author, body).await
+        } else {
+            submit(command, body).await.unwrap().error_for_status().unwrap();
+            format!("delivery:report:{command}")
+        };
+        window_notice::check(fixture, snapshot, subscription, &delivery, body, case).await;
+        return;
+    }
     if matches!(case, DirectReportCase::UnsentClaim) {
         use azami_formation::message::MessageRoute;
         use azami_storage::messages::MessageScope;

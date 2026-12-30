@@ -1794,8 +1794,8 @@ impl Storage {
     }
 
     /// Record unavailable delivery while leaving the Message waiting.
-    /// If an observed session is supplied, record the outcome only while the
-    /// current placement still lacks that conversation.
+    /// Read the observed session after entering the write transaction. If it
+    /// matches the current placement, leave the delivery available.
     ///
     /// # Errors
     /// Returns a Storage error if the outcome or sender notice cannot be recorded.
@@ -1805,12 +1805,17 @@ impl Storage {
         node: &str,
         pane: &str,
         window: &str,
-        (unknown_only, observed_session): (bool, Option<(&str, DirectWindowKind)>),
+        (unknown_only, observe_session): (
+            bool,
+            impl FnOnce() -> Option<(String, DirectWindowKind)> + Send,
+        ),
         reason: &str,
     ) -> Result<Option<MessageEndpoint>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
+            let observed_session = observe_session();
+            let observed_session = observed_session.as_ref();
             let changed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d
@@ -1834,8 +1839,8 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
                 .bind(unknown_only).bind(CODEX_THREAD_MISSING)
-                .bind(observed_session.map(|(session, _)| session))
-                .bind(observed_session.is_some_and(|(_, kind)| kind == DirectWindowKind::NativeTerminal))
+                .bind(observed_session.map(|(session, _)| session.as_str()))
+                .bind(observed_session.is_some_and(|(_, kind)| *kind == DirectWindowKind::NativeTerminal))
                 .bind(CODEX_QUEUED)
                 .execute(conn)
             })?;
