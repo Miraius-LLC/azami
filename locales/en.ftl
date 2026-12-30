@@ -1126,6 +1126,7 @@ cli-setup-name-prompt =
     Name of this machine
 cli-setup-name-none = (Enter to leave unnamed)
 cli-setup-name-saved = Machine name saved
+cli-setup-name-save-conflict = The Worker configuration is being updated or has changed. Review it and run setup again.
 cli-setup-name-foreground = Restart the foreground Worker with the same command and configuration.
 cli-error-setup-terminal-required = Setup requires terminal input and a terminal for prompts. Use --yes to apply the local plan without prompting.
 cli-error-setup-input-closed = Setup stopped because its input ended. Restart setup in a terminal. Components already installed are kept.

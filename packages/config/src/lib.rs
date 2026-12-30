@@ -478,12 +478,7 @@ pub fn save_user_language(
         let start = usize::from(source.starts_with('\u{feff}')) * '\u{feff}'.len_utf8();
         source.insert_str(start, &format!("lang = {value}\n"));
     }
-    write_config_atomically(
-        &path,
-        source.as_bytes(),
-        permissions,
-        Some(original.as_deref()),
-    )
+    write_config_atomically(&path, source.as_bytes(), permissions, original.as_deref())
 }
 
 /// Save an approved Worker adapter setting.
@@ -574,17 +569,19 @@ pub fn prepare_worker_adapter(
         if unchanged {
             return Ok(());
         }
-        write_config_atomically(
-            &path,
-            contents.as_bytes(),
-            permissions,
-            Some(original.as_deref()),
-        )
+        write_config_atomically(&path, contents.as_bytes(), permissions, original.as_deref())
     })
 }
 
 /// Save one Worker setting without rewriting adjacent TOML.
 pub fn save_worker_display_name(path: PathBuf, name: &str) -> io::Result<()> {
+    prepare_worker_display_name(path, name)?()
+}
+
+fn prepare_worker_display_name(
+    path: PathBuf,
+    name: &str,
+) -> io::Result<impl FnOnce() -> io::Result<()>> {
     use toml_edit::{DocumentMut, Item, Table, Value};
     let (path, source, permissions) = editable_user_config(path)?;
     let mut document = if permissions.is_some() {
@@ -603,7 +600,11 @@ pub fn save_worker_display_name(path: PathBuf, name: &str) -> io::Result<()> {
         *value.decor_mut() = previous.decor().clone();
     }
     table.insert("display_name", Item::Value(value));
-    write_config_atomically(&path, document.to_string().as_bytes(), permissions, None)
+    let contents = document.to_string();
+    let original = permissions.as_ref().map(|_| source);
+    Ok(move || {
+        write_config_atomically(&path, contents.as_bytes(), permissions, original.as_deref())
+    })
 }
 
 fn editable_user_config(path: PathBuf) -> io::Result<(PathBuf, String, Option<fs::Permissions>)> {
@@ -666,7 +667,7 @@ fn write_config_atomically(
     path: &Path,
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
-    original: Option<Option<&str>>,
+    original: Option<&str>,
 ) -> io::Result<()> {
     use io::Write as _;
 
@@ -685,12 +686,7 @@ fn write_config_atomically(
         }
         file.write_all(bytes)?;
         file.sync_all()?;
-        match original {
-            Some(original) => {
-                publish_user_config_if_current(path, original, || fs::rename(&staged, path))
-            }
-            None => fs::rename(&staged, path),
-        }
+        publish_user_config_if_current(path, original, || fs::rename(&staged, path))
     })();
     if write.is_err() {
         let _ = fs::remove_file(staged);
@@ -878,4 +874,22 @@ fn read_error(path: &Path, error: io::Error) -> ConfigError {
         path: path.to_owned(),
         kind: error.kind(),
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn saving_worker_display_name_rejects_a_stale_configuration() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("worker.toml");
+    fs::write(&path, "version = 1\n").unwrap();
+    let save = prepare_worker_display_name(path.clone(), "Desk").unwrap();
+    let current = "version = 1\n[worker]\nheartbeat_ms = 1500\n";
+    fs::write(&path, current).unwrap();
+
+    assert_eq!(save().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read_to_string(&path).unwrap(), current);
+    save_worker_display_name(path.clone(), "Desk").unwrap();
+    let saved = fs::read_to_string(path).unwrap();
+    assert!(saved.contains("heartbeat_ms = 1500"));
+    assert!(saved.contains("display_name = \"Desk\""));
 }

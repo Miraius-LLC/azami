@@ -958,7 +958,15 @@ fn name_machine(yes: bool, language: Language) -> Result<(Option<String>, bool),
                 .map(|path| path.with_file_name("worker.toml"))
         })
         .ok_or_else(invalid)?;
-    save_worker_display_name(path, name).map_err(|_| invalid())?;
+    save_worker_display_name(path, name).map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            Failure::InvalidConfiguration {
+                diagnostic: setup_message(language, "name-save-conflict"),
+            }
+        } else {
+            invalid()
+        }
+    })?;
     Ok((Some(name.into()), managed))
 }
 

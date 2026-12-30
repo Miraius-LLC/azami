@@ -57,6 +57,7 @@
 
 ### Setup and operations
 
+- Setup preserves concurrent Worker configuration changes when saving the display name.
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` now checks the Ledger URL, PostgreSQL CA file,
   and enrollment socket path without opening the Ledger.

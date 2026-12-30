@@ -1126,6 +1126,7 @@ cli-setup-name-prompt =
     この機械の名前
 cli-setup-name-none = （Enter で名前なし）
 cli-setup-name-saved = 機械の名前を保存しました
+cli-setup-name-save-conflict = Worker の設定が更新中か、変更されています。設定を確認し、もう一度 setup を実行してください。
 cli-setup-name-foreground = 手動で起動した Worker は、同じコマンドと設定で起動し直してください。
 cli-error-setup-terminal-required = setup の一覧表示と入力には端末が必要です。対話せずに設定する場合は --yes を指定してください。
 cli-error-setup-input-closed = 入力が終了したためセットアップを中断しました。端末からやり直してください。導入済みの部品はそのまま使えます。
