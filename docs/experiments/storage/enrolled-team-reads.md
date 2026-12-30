@@ -4,7 +4,7 @@ topic = "storage"
 trial_kind = "latency"
 title = "Limit enrolled Team reads to selected histories"
 status = "Adopted"
-reason = "Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. Both backends replayed only the selected Team in the contract test."
+reason = "Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. The follow-up kept both foreground replay slots available and brought short-read p95 under Node directory contention from 1389.205 to 12.491 ms on SQLite and 705.605 to 594.416 ms on PostgreSQL 19."
 revisit_when = "Repeat the paired same-Node workload if the directory projection or history cache changes, or if concurrent reads approach the replay slot limit."
 +++
 
@@ -97,6 +97,120 @@ history cache. Keep credential checks, the final live-window check and
 ambiguous selector behavior on this path. The summary meets the
 20 ms and A/A criteria on both databases. The second endpoint also
 improves on both. No schema or public command changes are required.
+
+## Foreground reads during cold directories
+
+Review found that the first candidate also reserved a foreground replay
+permit for an enrolled Node's directory. With two cold directories in
+flight, both permits could stay occupied through every listed Team and
+delay a short Member read or a Task wait. The pre-change enrolled
+directory did not reserve this permit. The single-Team summary and the
+seated directory have separate, existing foreground read paths.
+
+Compare the pre-change revision, the first candidate `bc82e961c`, and
+a follow-up whose Node directory reuses the cache without reserving a
+foreground replay permit. The same baseline and read snapshot continue
+to apply. Only the Node directory changes in the follow-up.
+
+The contention fixture reuses the 29-Team layout above and adds a
+separate two-Event Team for the short read. For each race, open a
+Storage with an empty committed history cache, bring two directory
+calls to a test synchronization point after entering their read
+transactions, then release them and start the short Member read. The
+timed short read includes permit and connection acquisition, history
+validation, and completion of the snapshot. Run the same comparison
+with the existing seated directory and also measure warmed Node and
+seated directories. This is a storage-level trial. Its times cover a
+different interval from the earlier loopback RPC measurements.
+
+Per backend, collect twelve samples in each of two pre-change A/A
+blocks, then twelve per block in candidate, follow-up, pre-change,
+pre-change, follow-up, candidate order. Require correct outputs, the
+foreground regression on both databases, and a short read near the
+pre-change distribution during Node directory contention while
+retaining the warmed Node directory's benefit. Report the seated
+directory as a comparison.
+
+### Foreground contention results
+
+The regression failed on the first candidate on both backends because
+the Member read and Task wait did not finish while the two cold Node
+directories were paused. Both reads completed while the directories
+were still paused after the fix. The fixture and the assertion deadline
+were the same in both revisions.
+
+The contention fixture had 30 Teams and 71,171 Events, including the
+separate two-Event Team for the short read. The two cold directories ran
+on a single Storage instance in each race. Waiting at the test signal was
+outside the timed interval. The warm measurements used a retained
+Storage after three warmups on each directory path. The same
+directory Team IDs and short-read result were verified on every run.
+All times below are nearest-rank p95 in milliseconds, with 24 samples
+per entry per revision. The warm and cold measurements use the storage
+methods, without a Server or terminal provider.
+
+| Backend | Measurement | Pre-change | First candidate | Follow-up |
+| --- | --- | ---: | ---: | ---: |
+| SQLite | Short read with two cold Node directories | 3.917 | 1389.205 | 12.491 |
+| SQLite | Last of the two cold Node directories | 1159.481 | 1387.738 | 1249.442 |
+| SQLite | Warm Node directory | 550.299 | 1.673 | 1.595 |
+| SQLite | Short read with two cold seated directories | 1408.346 | 1640.920 | 1754.291 |
+| SQLite | Last of the two cold seated directories | 1407.130 | 1640.901 | 1753.192 |
+| SQLite | Warm seated directory | 34.772 | 35.720 | 38.985 |
+| PostgreSQL 19 | Short read with two cold Node directories | 785.825 | 705.605 | 594.416 |
+| PostgreSQL 19 | Last of the two cold Node directories | 780.980 | 669.518 | 591.363 |
+| PostgreSQL 19 | Warm Node directory | 398.872 | 8.808 | 9.227 |
+| PostgreSQL 19 | Short read with two cold seated directories | 757.698 | 815.190 | 838.273 |
+| PostgreSQL 19 | Last of the two cold seated directories | 714.166 | 778.269 | 800.756 |
+| PostgreSQL 19 | Warm seated directory | 18.497 | 23.144 | 18.737 |
+
+SQLite host one-minute load was 11.58–16.00. The largest absolute baseline A/A difference was 1.799 ms for the contested Member read, 94.113 ms for the warm Node directory, and 182.320 ms for the contested seated comparison.
+
+PostgreSQL 19 host one-minute load was 13.95–25.95. The largest absolute baseline A/A difference was 50.266 ms for the contested Member read, 19.618 ms for the warm Node directory, and 41.464 ms for the contested seated comparison. Both baselines and the follow-up used the same
+arm64 macOS host, unoptimized Rust 1.101.0 test profile, and the same
+PostgreSQL 19 image and size of disposable VM as the first trial.
+Host load was sampled at block boundaries. CPU use and the share of
+wall time spent waiting for a permit were not measured separately.
+The seated directory keeps its earlier permit behavior. Its short-read
+comparison measures the same path in all three builds.
+
+The follow-up retains the warm directory improvement on both backends.
+During two cold Node directories, SQLite's short read finishes well
+before the pair. On PostgreSQL 19 its end-to-end time still approaches
+the pair's completion time. The regression test isolates the foreground
+permit from the effects of concurrent database and host work.
+
+The initial archive build stopped at toolchain config trust. The next
+attempt exposed benchmark fixture helpers absent from the pre-change
+revision. A later build succeeded and stopped at the same config trust
+check when collecting the binary. The measured builds use one pinned
+toolchain and the same fixture harness in all three revisions. The
+regression's first helper refactor overflowed the stack in an existing
+delivery-scan test. Restoring that test's original helper made both
+regression tests and the existing delivery-scan tests pass on both
+backends.
+
+### PostgreSQL interval check
+
+The follow-up's Member read still took more than half as long as the
+cold directory pair, so a separate instrumented run timed the stages
+of that read. Four fresh races per revision gave these ranges in
+milliseconds. These samples are separate from the p95 table.
+
+| Revision | Acquire foreground permit | Open read snapshot | Complete Member read after snapshot opens |
+| --- | ---: | ---: | ---: |
+| Pre-change | 0.003–0.007 | 732.8–908.6 | 3.3–4.9 |
+| First candidate | 515.5–542.7 | 32.2–34.5 | 3.8–4.1 |
+| Follow-up | 0.003–0.004 | 522.4–590.0 | 3.2–5.0 |
+
+The follow-up removed the permit wait in all four races. The remaining
+time accrued while opening the read snapshot, a stage that includes
+obtaining a connection and beginning the PostgreSQL transaction.
+This trial does not isolate pool acquisition, connection setup, and
+the transaction round trip within that stage.
+
+[Contention summaries and A/A deltas](enrolled-team-reads-contention.tsv).
+Summary SHA-256: `770da256ee2ac02d981b3f14aeb4204793207ec12a0d823a047afb9c031f511b`.
 
 ## Originals
 

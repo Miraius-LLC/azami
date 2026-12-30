@@ -1855,7 +1855,13 @@ impl Storage {
         team: Option<Result<&RunId, &TeamName>>,
         confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<Run>, LedgerError> {
-        let mut transaction = self.begin_ledger_history_read().await?;
+        // A Node directory may replay every Team it created. Leave the
+        // foreground replay slots available for reads of a single Team.
+        let mut transaction = if team.is_some() {
+            self.begin_ledger_history_read().await?
+        } else {
+            self.begin_ledger_read().await?
+        };
         let result = async {
             crate::workers::require_worker_on_connection(
                 transaction.connection(),
@@ -1864,6 +1870,10 @@ impl Storage {
                 credential.1,
             )
             .await?;
+            #[cfg(test)]
+            if team.is_none() {
+                delivery_scan_tests::pause_candidate_page().await;
+            }
             let exact_id = team.and_then(Result::ok).map(|id| id.0.as_str());
             let mut candidates =
                 enrolled_team_heads(transaction.connection(), node, exact_id).await?;
@@ -1882,17 +1892,23 @@ impl Storage {
             let cache = transaction.0.committed_histories.clone();
             let mut teams = Vec::with_capacity(candidates.len());
             for (id, _, through) in candidates {
-                let run = cache
-                    .read_snapshot(&mut transaction.0, &RunId(id), Some(through), |run, _| {
-                        let created_here = run
-                            .start_facts()
-                            .enrolled_create
-                            .as_ref()
-                            .is_some_and(|source| source.node_id == node);
-                        Ok((created_here && !run.is_ended()).then(|| run.clone()))
-                    })
-                    .await?;
-                teams.extend(run);
+                let history = cache
+                    .snapshot_with_optional_replay_slot(
+                        &mut transaction.0,
+                        &RunId(id),
+                        Some(through),
+                    )
+                    .await?
+                    .ok_or(LedgerError::InvalidEvent)?;
+                let run = history.projection()?;
+                let created_here = run
+                    .start_facts()
+                    .enrolled_create
+                    .as_ref()
+                    .is_some_and(|source| source.node_id == node);
+                if created_here && !run.is_ended() {
+                    teams.push(run.clone());
+                }
             }
             confirm()?;
             Ok(teams)
