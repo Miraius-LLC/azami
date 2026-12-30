@@ -23,6 +23,10 @@ pub(in crate::ledger) async fn remember(
          FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
          WHERE d.delivery_id = $2 AND d.kind = 'message' AND d.started_ms IS NULL AND m.source_member IS NOT NULL
          UNION ALL
+         SELECT $1, 'non_delivery', e.run_id, e.actor_member_id, NULL, e.sequence, 'socket_start_pending', $3
+         FROM azami_direct_deliveries d JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+         WHERE d.delivery_id = $2 AND d.kind = 'report' AND d.started_ms IS NULL AND e.actor_member_id IS NOT NULL
+         UNION ALL
          SELECT $1, 'non_delivery', e.run_id, $6, NULL, e.sequence, 'socket_start_pending', $3
          FROM azami_ledger_events e WHERE e.run_id = $4 AND e.assignment_id = $5 AND e.event_type = 'assignment_issued'
          ON CONFLICT (delivery_id) DO NOTHING")

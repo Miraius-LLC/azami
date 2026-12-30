@@ -2080,7 +2080,7 @@ impl DirectDeliveryService for WorkerTransport {
             outcome
         };
 
-        let original_handoff = message
+        let original_handoff = (message || report)
             && matches!(outcome, DirectMessageOutcome::HandedOff)
             && request.direct_offer_reference.is_some();
         let outcome = if original_handoff {
@@ -2092,7 +2092,11 @@ impl DirectDeliveryService for WorkerTransport {
                         && azami_storage::messages::valid_socket_process(process)
                 })
                 .map_or(
-                    DirectMessageOutcome::HandedOffWithOfferReference,
+                    if message {
+                        DirectMessageOutcome::HandedOffWithOfferReference
+                    } else {
+                        outcome
+                    },
                     DirectMessageOutcome::SocketHandoff,
                 )
         } else {

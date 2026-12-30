@@ -1242,6 +1242,7 @@ formation-notice-assign = 仕事を頼む: azami task create --team { $team } { 
 formation-notice-role-changed = チーム「{ $team }」で役割が { $role } に変わりました。azami skills read { $guide } で手引きを読んでください。
 formation-message-start-unconfirmed = Message { $id } は相手の会話に渡りました。読み始めたことを確認できないまま、受け付けたプロセスが終了しました。送り直す前に azami message list と相手の元の会話で、状態と本文を確認してください。（配送 { $delivery }）
 formation-task-start-unconfirmed = Task { $id } は担当者の会話に渡りました。読み始めたことを確認できないまま、受け付けたプロセスが終了しました。送り直す前に azami task list と担当者の元の会話で、状態と本文を確認してください。（配送 { $delivery }）
+formation-report-start-unconfirmed = Task { $id } へのあなたの報告は履歴に保存されています。司令塔の会話に渡りましたが、読み始めたことを確認できないまま、受け付けたプロセスが終了しました。送り直す前に、司令塔と元の会話を確認してください。（配送 { $delivery }）
 formation-notice-closure = チーム「{ $team }」は解散しました。席は無くなりましたが、この会話はそのまま使えます。返事は要りません。
 
 cli-message-notice-awaiting-first-turn = 席あり・会話の開始待ち

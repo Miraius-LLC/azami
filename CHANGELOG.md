@@ -33,6 +33,7 @@
 
 ### Tasks and Messages
 
+- A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads

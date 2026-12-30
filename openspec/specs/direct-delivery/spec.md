@@ -126,7 +126,7 @@ dedicated listener peer and the unique selectable conversation.
 
 ### Requirement: Notify the sender when a native socket handoff has no confirmed start
 
-The Server SHALL preserve the original native socket handoff and notify the Message sender or Task coordinator once when the receiving process has verifiably exited and the Hook retry grace period ends without a matching start Receipt. The notice SHALL identify the original Delivery and explain how to check the original conversation before sending again. The Server SHALL NOT automatically resubmit the original input.
+The Server SHALL preserve the original native socket handoff and notify the Message sender, Report author, or Task coordinator once when the receiving process has verifiably exited and the Hook retry grace period ends without a matching start Receipt. The notice SHALL identify the original Delivery and explain how to check the original conversation before sending again. The Server SHALL NOT automatically resubmit the original input.
 
 #### Scenario: The original process is alive or its state is unknown
 
@@ -141,6 +141,11 @@ The Server SHALL preserve the original native socket handoff and notify the Mess
 - **AND** without a matching start Receipt the Server preserves the handoff and records one start-unconfirmed notice
 - **AND** a restart or uncertain commit response does not duplicate the notice
 - **AND** a valid late Receipt still settles the original Delivery and suppresses any notice that has not been offered
+
+#### Scenario: A Report has no confirmed start
+
+- **WHEN** the original coordinator’s conversation accepted the Report but its process exited before a matching start Receipt
+- **THEN** the notice tells the Report author that the Report remains in Task history and the coordinator’s start could not be confirmed
 
 #### Scenario: A different delivery route records its outcome
 
