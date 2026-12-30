@@ -12,6 +12,8 @@ check also advances past other waiting Tasks in the same scan page.
   when an initial deferral commits or its matching observation returns.
 - Continue the existing scan from the checked Task so each remaining Task
   can be checked after the prior offer settles.
+- Retain a restored Task's registration position while earlier work holds
+  its window, and revisit it when the earlier work makes progress.
 
 ## Capabilities
 

@@ -204,6 +204,7 @@ impl WorkerTransport {
         let Some(&first_sequence) = first_sequence else {
             return;
         };
+        self.connections.wake_observation_order(None);
         let dispatcher = self.direct_dispatcher();
         for (node, generation) in self.connections.live_direct_subscriptions() {
             if let Some(retry) = self.connections.direct_retry(&node, &generation) {
@@ -218,6 +219,7 @@ impl WorkerTransport {
     }
 
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
+        self.connections.wake_observation_order(None);
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.
         let gates = self.connections.direct_dispatch_gates();

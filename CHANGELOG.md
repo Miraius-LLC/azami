@@ -61,6 +61,7 @@
 - Message writes explain a missing window, received Messages identify their sending Team, and history marks Messages whose window delivery is still unconfirmed.
 - A delayed window check keeps the Worker connected so a waiting Task can continue when its window is verified again.
 - Tasks created during an observation gap resume when their windows return, even on Nodes with long delivery histories.
+  A Task that waits for an earlier cancellation notice resumes without scanning the delivery history again.
 - Tasks waiting for Worker capacity are checked again when delivery slots free up, including after a reconnect.
 - A Task waits while the recipient's temporarily unavailable conversation has a Message scheduled for retry.
 - Avoid sending an unavailable-window notice when the recipient's original conversation has already returned.

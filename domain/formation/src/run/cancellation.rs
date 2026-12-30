@@ -193,17 +193,42 @@ impl Run {
         before: Option<&DeliveryId>,
         precedes: impl Fn(&DeliveryId, Option<&str>) -> bool,
     ) -> bool {
+        self.pending_cancellations_before(destination, before)
+            .any(|(notice, prior)| precedes(notice, prior.as_deref()))
+    }
+
+    /// Return the oldest earlier cancellation that still needs publication.
+    pub fn earliest_pending_cancellation<'a>(
+        &'a self,
+        destination: &'a SeatBinding,
+        before: &DeliveryId,
+        precedes: impl Fn(&DeliveryId, Option<&str>) -> bool,
+    ) -> Option<&'a DeliveryId> {
+        self.pending_cancellations_before(destination, Some(before))
+            .filter(|(notice, prior)| precedes(notice, prior.as_deref()))
+            .min_by_key(|(notice, _)| self.deliveries[*notice].registered_at)
+            .map(|(notice, _)| notice)
+    }
+
+    fn pending_cancellations_before<'a>(
+        &'a self,
+        destination: &'a SeatBinding,
+        before: Option<&DeliveryId>,
+    ) -> impl Iterator<Item = (&'a DeliveryId, Option<String>)> + 'a {
         let before = before
             .and_then(|delivery| self.delivery_root(delivery))
             .map_or(usize::MAX, |root| self.deliveries[root].registered_at);
-        self.cancellation_notices.keys().any(|notice| {
-            self.deliveries.get(notice).is_some_and(|state| {
-                state.registered_at < before
-                    && state.destination.session_id == destination.session_id
-                    && state.destination.same_delivery_window(destination)
-            }) && self
-                .cancellation_offer_target(notice, "")
-                .is_some_and(|generation| precedes(notice, generation.as_deref()))
+        self.cancellation_notices.keys().filter_map(move |notice| {
+            let state = self.deliveries.get(notice)?;
+            if state.registered_at < before
+                && state.destination.session_id == destination.session_id
+                && state.destination.same_delivery_window(destination)
+            {
+                self.cancellation_offer_target(notice, "")
+                    .map(|generation| (notice, generation))
+            } else {
+                None
+            }
         })
     }
 

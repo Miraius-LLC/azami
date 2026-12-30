@@ -139,6 +139,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
 pub struct DeliveryRecoveryCandidate {
     pub registration_sequence: i64,
     pub waiting_for_earlier_work: bool,
+    pub blocking_cancellation: Option<CancellationOffer>,
     pub has_fenced_offer: bool,
     pub deferral: Option<azami_formation::DeliveryDeferralReason>,
     pub run: RunId,
@@ -349,6 +350,7 @@ impl Storage {
                         waiting_for_earlier_work: projection.has_earlier_window_task(
                             destination, Some(&delivery), WindowTaskOrder::Recovery(generation, order_probe),
                         ),
+                        blocking_cancellation: None,
                         has_fenced_offer: projection.fenced_delivery_generation(&delivery).is_some(),
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
@@ -357,6 +359,23 @@ impl Storage {
                         task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
                         destination: destination.clone(), delivery,
                     };
+                    if candidate.waiting_for_earlier_work
+                        && !candidate.has_fenced_offer
+                        && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable)
+                        && let Some(probe) = order_probe
+                        && let Some(notice) = projection.earliest_pending_cancellation(
+                            destination, &candidate.delivery, |notice, prior| {
+                                prior != Some(generation) && probe(
+                                    generation, notice, destination,
+                                    azami_formation::WindowTaskProbeKind::Cancellation { needs_reservation: true },
+                                )
+                            },
+                        )
+                    {
+                        let mut offer = cancellation::cancellation_offer(projection, notice.clone())?;
+                        offer.following_task = Some(candidate.delivery.clone());
+                        candidate.blocking_cancellation = Some(offer);
+                    }
                     if !candidate.waiting_for_earlier_work {
                         candidate.waiting_for_earlier_work = window_has_earlier_delivery(
                             &mut tx.0, &candidate.run, &candidate.destination,
