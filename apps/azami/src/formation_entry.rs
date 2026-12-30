@@ -846,22 +846,26 @@ fn windows_saved_report_retry(
 fn windows_saved_report_retry_keeps_input_until_success() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("report with 'quote'.txt");
-    let request = azami_client::SubmitReportRequest {
-        assignment_id: "task:assigned".into(),
+    let mut request = azami_client::SubmitReportRequest {
         command_id: "report-id".into(),
         ..Default::default()
     };
     let body = "Report \u{65e5}\n";
     std::fs::write(&path, body).unwrap();
-    let retry = windows_saved_report_retry("run:fixture", &request, &path);
-    for exit in [17, 0] {
+    for (assignment_id, expected_task, exit) in [
+        ("", "TASK_ID", 17),
+        ("task:assigned", "task:assigned", 17),
+        ("task:assigned", "task:assigned", 0),
+    ] {
+        request.assignment_id = assignment_id.into();
+        let retry = windows_saved_report_retry("run:fixture", &request, &path);
         let script = format!(
             r#"$ErrorActionPreference = 'Stop'
 function Start-Process {{
     param($FilePath, $ArgumentList, $RedirectStandardInput,
         [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru, $ErrorAction)
     if ($FilePath -ne 'azami.exe' -or
-        $ArgumentList -cne 'task write "task:assigned" --team="run:fixture" -k result -c "report-id"' -or
+        $ArgumentList -cne 'task write "{expected_task}" --team="run:fixture" -k result -c "report-id"' -or
         -not $NoNewWindow -or -not $Wait -or -not $PassThru) {{ throw 'Incorrect retry invocation' }}
     if (([IO.File]::ReadAllBytes($RedirectStandardInput) -join ',') -ne '{}') {{ throw 'Changed report bytes' }}
     [pscustomobject]@{{ ExitCode = {exit} }}
@@ -878,6 +882,9 @@ function Start-Process {{
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(path.is_file(), exit != 0);
+        if exit != 0 {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        }
     }
 }
 

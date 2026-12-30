@@ -10566,6 +10566,24 @@ async fn check_member_rebind(database: Option<&str>) {
         retry.starts_with("azami task write 'TASK_ID' "),
         "{refusal}"
     );
+    assert_eq!(retry_count(), 1);
+    let saved = std::fs::read_dir(&retries)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), REPORT);
+    let unedited = format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {retry}"#);
+    let denied = shell(SUCCESSOR_PANE, other_tmp.path())
+        .args(["-c", &unedited])
+        .output()
+        .await
+        .unwrap();
+    assert!(!denied.status.success(), "{denied:?}");
+    assert_eq!(retry_count(), 1);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), REPORT);
+
     let edited_retry = retry.replacen("'TASK_ID'", "'task:matrix-task'", 1);
     let command =
         format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {edited_retry}"#);
