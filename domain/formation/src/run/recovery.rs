@@ -36,17 +36,11 @@ pub enum DeliveryRecoveryProof {
     ConfirmedNonSubmission,
 }
 
-/// The publication step that an earlier Delivery still needs.
-#[derive(Clone, Copy)]
-pub enum WindowTaskProbeKind {
-    NeedsReservation,
-    InPublication,
-    Cancellation,
-}
-
-/// Current Worker evidence about an earlier intent.
+/// Current Worker evidence about an earlier intent. The boolean is true when
+/// the intent still needs a reservation, false while its current fence may be
+/// in publication.
 pub type WindowTaskProbe<'a> =
-    &'a (dyn Fn(&str, &DeliveryId, &SeatBinding, WindowTaskProbeKind) -> bool + Send + Sync);
+    &'a (dyn Fn(&str, &DeliveryId, &SeatBinding, bool) -> bool + Send + Sync);
 
 /// Which pending intents must keep their place when offering a Task.
 #[derive(Clone, Copy)]
@@ -66,12 +60,7 @@ impl WindowTaskOrder<'_> {
     ) -> bool {
         match self {
             Self::Recovery(generation, Some(probe)) => {
-                let kind = if needs_reservation {
-                    WindowTaskProbeKind::NeedsReservation
-                } else {
-                    WindowTaskProbeKind::InPublication
-                };
-                probe(generation, delivery, destination, kind)
+                probe(generation, delivery, destination, needs_reservation)
             }
             _ => needs_reservation,
         }
@@ -297,18 +286,6 @@ impl Run {
         before: Option<&DeliveryId>,
         order: WindowTaskOrder<'_>,
     ) -> bool {
-        if let WindowTaskOrder::Recovery(generation, Some(probe)) = order
-            && self.has_earlier_unoffered_cancellation(destination, before, |notice| {
-                probe(
-                    generation,
-                    notice,
-                    destination,
-                    WindowTaskProbeKind::Cancellation,
-                )
-            })
-        {
-            return true;
-        }
         let before = before
             .and_then(|delivery| self.delivery_root(delivery))
             .map_or(usize::MAX, |root| self.deliveries[root].registered_at);

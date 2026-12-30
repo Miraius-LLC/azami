@@ -53,16 +53,7 @@ pub(super) async fn prepare_task_delivery(
         &mut HashMap::new(),
     )
     .await?;
-    let earlier_cancellation = reserve
-        .checks
-        .cancellation_order
-        .is_some_and(|worker_can_offer| {
-            projection.has_earlier_unoffered_cancellation(destination, None, |_| {
-                worker_can_offer(destination)
-            })
-        });
     let reservation = if other_team_waiting
-        || earlier_cancellation
         || projection.has_earlier_window_task(destination, None, WindowTaskOrder::Capacity)
     {
         Err(DeliveryDeferralReason::WorkerQueueFull)

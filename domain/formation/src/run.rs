@@ -12,7 +12,7 @@ mod recovery;
 mod seating;
 pub use recovery::{
     DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary, WindowTaskOrder,
-    WindowTaskProbe, WindowTaskProbeKind,
+    WindowTaskProbe,
 };
 
 pub use seating::{SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError};

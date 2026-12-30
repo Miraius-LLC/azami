@@ -27,7 +27,7 @@ pub use run::{
     DeliveryRecoveryProof, DeliveryRecoverySummary, DeliveryRoute, OwnedDeliveryEvidence,
     ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId, RunStart, RunTransition,
     SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError, TaskState,
-    TransitionError, WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
+    TransitionError, WindowTaskOrder, WindowTaskProbe,
 };
 pub use team_name::{TeamName, TeamNameError};
 

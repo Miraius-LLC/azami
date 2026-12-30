@@ -939,7 +939,6 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                     },
                     azami_storage::TaskOfferChecks {
                         order_probe: Some(&transport.connections.task_order_probe()),
-                        cancellation_order: None,
                         ..Default::default()
                     },
                     |destination, previous| {

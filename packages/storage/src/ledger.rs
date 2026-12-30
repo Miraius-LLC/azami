@@ -3563,8 +3563,6 @@ type ReserveTaskOffer<'a> = dyn FnMut(&SeatBinding, Option<&str>) -> Result<(Str
 #[derive(Clone, Copy, Default)]
 pub struct TaskOfferChecks<'a> {
     pub order_probe: Option<azami_formation::WindowTaskProbe<'a>>,
-    /// Whether the current Worker can offer an earlier cancellation before this Task.
-    pub cancellation_order: Option<&'a (dyn Fn(&SeatBinding) -> bool + Sync)>,
     /// Set when a transaction is about to commit a new input fence.
     pub fence_commit: Option<&'a AtomicBool>,
 }
