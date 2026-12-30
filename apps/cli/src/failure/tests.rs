@@ -273,7 +273,7 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             true,
             "azami task write --team='fixture-run' --as-member='fixture-member' 'fixture-assignment' --kind=result --command-id='fixture-report'",
             7,
-            "The server call exceeded its deadline. Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input.",
+            "The server call exceeded its deadline. Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input. If the command shows TASK_ID, replace it with the Task ID.",
             "サーバー呼び出しが期限を超えました。 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。",
         ),
         (
