@@ -175,7 +175,13 @@ impl WorkerTransport {
                             && snapshot.destination == observed.destination
                             && observed_anchor().as_ref() == Some(&anchor)
                     })
-                    .map(|snapshot| snapshot.window)
+                    .map(|snapshot| {
+                        self.connections.verified_continuation_window(
+                            generation,
+                            &destination,
+                            snapshot.window,
+                        )
+                    })
                     .ok_or(LedgerError::TargetSessionIneligible);
                 (guard, checked)
             })
@@ -198,6 +204,23 @@ struct ContinuationObservations {
 }
 
 impl WorkerConnections {
+    pub(super) fn verified_continuation_window(
+        &self,
+        generation: &str,
+        destination: &SeatBinding,
+        window: Option<String>,
+    ) -> Option<String> {
+        let binding = SeatBinding {
+            window_id: Some(window?),
+            ..destination.clone()
+        };
+        if self.window_session_is_current(&binding, generation, &destination.session_id) {
+            binding.window_id
+        } else {
+            None
+        }
+    }
+
     fn continuation_observations(
         &self,
         generation: &str,

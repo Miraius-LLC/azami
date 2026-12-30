@@ -8668,3 +8668,230 @@ async fn initial_snapshot_reads_unchanged_seats_in_one_batch(url: &str) {
         })
         .await;
 }
+
+#[tokio::test]
+async fn sqlite_initial_snapshot_keeps_a_concurrent_continuation_addressable_for_close() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    concurrent_continuation_during_initial_snapshot(database.url(), false).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_initial_snapshot_keeps_a_concurrent_continuation_addressable_for_close() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    concurrent_continuation_during_initial_snapshot(database.url(), false).await;
+}
+
+#[tokio::test]
+async fn sqlite_initial_snapshot_leaves_ambiguous_continuation_window_unmarked() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    concurrent_continuation_during_initial_snapshot(database.url(), true).await;
+    database.close().unwrap();
+}
+
+async fn concurrent_continuation_during_initial_snapshot(url: &str, ambiguous: bool) {
+    use crate::workers::direct_delivery::ObservedWindowWork;
+    use azami_storage::continuation::ContinuationUse;
+
+    Fixture::with_renderers(url, None, Some(|_, _| Some("Team closed".into())))
+        .await
+        .run(async |fixture| {
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let resumed = reopened(true, false);
+        let anchor = SeatBinding {
+            node_id: "node".into(),
+            pane_id: FOLLOW_OLD.into(),
+            window_id: None,
+            session_id: FOLLOW_SESSION.into(),
+        };
+        let destination = SeatBinding {
+            pane_id: FOLLOW_NEW.into(),
+            session_id: resumed.session.session_id.clone(),
+            ..anchor.clone()
+        };
+        let sender = pane("sender", 43, "sender-conversation", true, false);
+        let sender_binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: sender.pane_id.clone(),
+            window_id: None,
+            session_id: sender.session.session_id.clone(),
+        };
+        let run = RunId("run:continuation-during-snapshot".into());
+        let recipient = MemberId("recipient".into());
+        transport
+            .lifecycle
+            .start_named_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "start",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "owner".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n",
+                        ).unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "test".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "owner".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![
+                        SeatingChange::Add {
+                            role: RoleId("lead".into()),
+                            member: MemberId("sender".into()),
+                            binding: sender_binding.clone(),
+                        },
+                        SeatingChange::Add {
+                            role: RoleId("reader".into()),
+                            member: recipient.clone(),
+                            binding: anchor.clone(),
+                        },
+                    ],
+                },
+                azami_formation::TeamName::parse("continuation-snapshot").unwrap(),
+                None,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        for seat in [&anchor, &sender_binding] {
+            storage
+                .remember_direct_window("node", &seat.pane_id, &seat.session_id, &seat.pane_id)
+                .await
+                .unwrap();
+        }
+        let generation = "first";
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into(), WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+        );
+        let _subscription = transport.connections.subscribe("node", generation).unwrap();
+        let mut panes = vec![original(), resumed, sender];
+        if ambiguous {
+            let mut duplicate = second(true);
+            duplicate.window_id = Some(FOLLOW_NEW.into());
+            panes.push(duplicate);
+        }
+        transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let dispatcher = transport.direct_dispatcher();
+        let seats = dispatcher.observation_seats("node").await.unwrap();
+        let window = transport
+            .connections
+            .direct_windows("node")
+            .unwrap()
+            .remove(FOLLOW_NEW)
+            .unwrap();
+        assert!(!seats.contains_key(FOLLOW_NEW));
+        let work = ObservedWindowWork::for_window(&[], &window);
+
+        // The initial snapshot has published its view and read the old seats.
+        // Commit the continuation before it completes the destination window.
+        let now = crate::workers::now_ms().unwrap();
+        let continuation = ContinuationUse {
+            anchor: &anchor,
+            destination: &destination,
+            generation,
+            order: 1,
+            prompt: "first-continuation",
+            revision: "destination-revision",
+            scope_revision: "source-scope",
+            expires_at_ms: now + 30_000,
+            anchor_launch: "original-launch",
+            anchor_transcript: "original-transcript",
+            destination_launch: "resumed-launch",
+            destination_transcript: "resumed-transcript",
+        };
+        let digest = digest("directory-worker");
+        let credential = (fixture.origin.as_str(), &digest);
+        let plan = storage
+            .plan_continuation(credential, &continuation)
+            .await
+            .unwrap();
+        let outcome = storage
+            .commit_continuation(credential, &continuation, &plan, now, async || {
+                let guard = transport.connections.create_observations.clone().read_owned().await;
+                let window = transport.connections.verified_continuation_window(
+                    generation,
+                    &destination,
+                    Some(FOLLOW_NEW.into()),
+                );
+                (guard, Ok(window))
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome.teams.len(), 1);
+        assert!(outcome.teams[0].moved);
+
+        dispatcher
+            .complete_observed_window(
+                "node",
+                generation,
+                FOLLOW_NEW,
+                &window,
+                credential,
+                Some(work),
+            )
+            .await;
+        let response = crate::run_commands::end_run_with_authority(
+            &transport.lifecycle,
+            &RunPrincipal::Operator {
+                operator_id: "owner".into(),
+            },
+            azami_protocol::azami::v1::EndRunRequest {
+                command_id: "close".into(),
+                run_id: run.0.clone(),
+                closure_notice_language: Some("en".into()),
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap()
+        .body;
+        assert_eq!(response.closure_notices_reported, Some(true));
+        if ambiguous {
+            assert_eq!(response.notice_roles_without_window, ["reader"]);
+            assert_eq!(response.unconfirmed_notice_roles, ["lead"]);
+        } else {
+            assert!(
+                response.notice_roles_without_window.is_empty(),
+                "the new window must be available for the closure notice: {:?}",
+                response.notice_roles_without_window
+            );
+            assert_eq!(response.unconfirmed_notice_roles, ["lead", "reader"]);
+        }
+    })
+    .await;
+}
