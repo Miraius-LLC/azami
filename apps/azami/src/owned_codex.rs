@@ -618,6 +618,16 @@ struct AdmittedDelivery {
     outcome: oneshot::Sender<DeliveryOutcome>,
 }
 
+impl AdmittedDelivery {
+    fn refuse_before_write(self, admissions: &mut BTreeMap<String, Duration>) {
+        // A Task permit stays consumed even if nothing was written.
+        if self.message.is_some() {
+            admissions.remove(&self.id);
+        }
+        let _ = self.outcome.send(DeliveryOutcome::NotSubmitted);
+    }
+}
+
 enum DeliveryOffer {
     Ready(oneshot::Sender<bool>),
     Submit(AdmittedDelivery),
@@ -845,13 +855,14 @@ impl TurnWrite {
         }
     }
 
-    fn abandoned(self) {
-        let outcome = if self.offset == 0 {
-            DeliveryOutcome::NotSubmitted
+    fn abandoned(self, admissions: &mut BTreeMap<String, Duration>) {
+        if self.offset == 0 {
+            if let Some(admitted) = self.admitted {
+                admitted.refuse_before_write(admissions);
+            }
         } else {
-            DeliveryOutcome::Unknown
-        };
-        self.finish(outcome);
+            self.finish(DeliveryOutcome::Unknown);
+        }
     }
 }
 
@@ -1147,7 +1158,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 })
         }) && let Some(pending) = write.take()
         {
-            pending.abandoned();
+            pending.abandoned(&mut admissions);
         }
         // A partial JSON line owns stdin until it is finished or the
         // connection closes. Interactive writes must never enter that line.
@@ -1166,7 +1177,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 if !partial && write.as_ref().is_some_and(TurnWrite::is_automatic)
                     && let Some(write) = write.take()
                 {
-                    write.abandoned();
+                    write.abandoned(&mut admissions);
                 }
                 let line = match event {
                     None => break Ok(()),
@@ -1196,7 +1207,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     break signal.map_err(Error::Console);
                 }
                 if let Some(write) = write.take() {
-                    write.abandoned();
+                    write.abandoned(&mut admissions);
                 }
                 signal.map_err(Error::Console)?;
                 if state.starting.is_none() && state.turn.is_none() {
@@ -1236,7 +1247,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     Ok(message) => message,
                     Err(error) => {
                         if let Some(write) = write.take() {
-                            write.abandoned();
+                            write.abandoned(&mut admissions);
                         }
                         if let Some(evidence) = evidence.take() {
                             let _ = evidence.outcome.send(DeliveryOutcome::Unknown);
@@ -1248,7 +1259,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 if provider_request && write.as_ref().is_some_and(TurnWrite::is_automatic)
                     && let Some(write) = write.take()
                 {
-                    write.abandoned();
+                    write.abandoned(&mut admissions);
                 }
                 if let Some(outcome) = steering.as_mut().and_then(|steer| steer.observe(thread, &message))
                     && let Some(steer) = steering.take()
@@ -1356,7 +1367,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     if write.is_some() || evidence.is_some() || steering.is_some() || state.starting.is_some()
                         || state.approval.is_some() || (!idle && state.turn.is_none())
                     {
-                        let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
+                        admitted.refuse_before_write(&mut admissions);
                         continue;
                     }
                     let expected_turn = state.turn.clone();
@@ -1365,7 +1376,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                         None => connection.turn_frame(thread, body),
                     };
                     let Ok((request, frame)) = frame else {
-                        let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
+                        admitted.refuse_before_write(&mut admissions);
                         continue;
                     };
                     write = Some(TurnWrite { admitted: Some(admitted), request, frame, expected_turn, offset: 0, deadline });
@@ -1430,7 +1441,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                             write = Some(writing);
                         }
                     }
-                    None if writing.offset == 0 && writing.is_automatic() => writing.abandoned(),
+                    None if writing.offset == 0 && writing.is_automatic() => writing.abandoned(&mut admissions),
                     _ => {
                         writing.finish(DeliveryOutcome::Unknown);
                         return Err(Error::Connection);
@@ -1442,7 +1453,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     input.close();
     if let Some(write) = write {
         let partial = write.offset != 0;
-        write.abandoned();
+        write.abandoned(&mut admissions);
         if partial {
             return result;
         }
@@ -2034,6 +2045,143 @@ mod tests {
             provider.read_to_end(&mut bytes).await.unwrap();
             assert!(bytes.is_empty(), "{event}: provider got input");
         }
+    }
+
+    #[test]
+    fn abandoning_a_turn_releases_only_an_unwritten_message() {
+        for (message, offset, retained, expected) in [
+            (true, 0, false, DeliveryOutcome::NotSubmitted),
+            (true, 1, true, DeliveryOutcome::Unknown),
+            (false, 0, true, DeliveryOutcome::NotSubmitted),
+        ] {
+            let expires = Duration::from_secs(30);
+            let (mut admitted, mut outcome) = offer("admission", expires);
+            admitted.message = message.then(|| "fixture".into());
+            let mut admissions = BTreeMap::from([(admitted.id.clone(), expires)]);
+            TurnWrite {
+                admitted: Some(admitted),
+                request: 1,
+                frame: b"frame".to_vec(),
+                expected_turn: None,
+                offset,
+                deadline: Instant::now(),
+            }
+            .abandoned(&mut admissions);
+
+            assert_eq!(outcome.try_recv().unwrap(), expected);
+            assert_eq!(admissions.contains_key("admission"), retained);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn owned_message_retries_after_confirmed_no_input() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let mut frames = BufReader::new(read).lines();
+        let (shown, displayed) = oneshot::channel();
+        let mut display = ApprovalDisplay {
+            bytes: Vec::new(),
+            ready: Some(shown),
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let clock = Instant::now();
+        let reference = "12345678";
+        let body = azami_message::DeliveryFrame::append_reference("fixture message", reference);
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(DeliveryOffers::Owner(deliveries)),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                terminal.send(Ok("manual prompt".into())).await.unwrap();
+                let start = provider_frame(&mut frames).await;
+                let response =
+                    json!({"id": start["id"], "result": {"turn": {"id": "manual-turn"}}});
+                let approval = json!({
+                    "id": "approval", "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": THREAD, "turnId": "manual-turn", "command": "fixture", "cwd": "fixture"}
+                });
+                provider
+                    .write_all(format!("{response}\n{approval}\n").as_bytes())
+                    .await
+                    .unwrap();
+                displayed.await.unwrap();
+
+                let (mut first, refused) = offer(reference, Duration::from_secs(30));
+                first.message = Some(body.clone());
+                offers.send(DeliveryOffer::Submit(first)).await.unwrap();
+                assert_eq!(refused.await.unwrap(), DeliveryOutcome::NotSubmitted);
+                terminal.send(Ok("/deny".into())).await.unwrap();
+                assert_eq!(provider_frame(&mut frames).await["id"], "approval");
+                let completed = json!({
+                    "method": "turn/completed",
+                    "params": {"threadId": THREAD, "turn": {"id": "manual-turn"}}
+                });
+                provider
+                    .write_all(format!("{completed}\n").as_bytes())
+                    .await
+                    .unwrap();
+                tokio::time::advance(Duration::from_millis(250)).await;
+                let (ready, checked) = oneshot::channel();
+                offers.send(DeliveryOffer::Ready(ready)).await.unwrap();
+                assert!(checked.await.unwrap());
+
+                let (mut retry, mut outcome) =
+                    offer(reference, clock.elapsed() + Duration::from_secs(30));
+                retry.message = Some(body.clone());
+                offers.send(DeliveryOffer::Submit(retry)).await.unwrap();
+                let frame = tokio::select! {
+                    result = &mut outcome => panic!("refused a new attempt before writing: {:?}", result.unwrap()),
+                    frame = provider_frame(&mut frames) => frame,
+                };
+                assert_eq!(frame["method"], "turn/start");
+                assert_eq!(frame["params"]["input"][0]["text"], body);
+                for event in [
+                    json!({"id": frame["id"], "result": {"threadId": THREAD, "turn": {"id": "message-turn"}}}),
+                    json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "message-turn"}}}),
+                    json!({"method": "item/started", "params": {
+                        "threadId": THREAD, "turnId": "message-turn",
+                        "item": {"type": "userMessage", "content": [{"type": "text", "text": body}]}
+                    }}),
+                    json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "message-turn"}}}),
+                ] {
+                    provider
+                        .write_all(format!("{event}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(
+                    outcome.await.unwrap(),
+                    DeliveryOutcome::TurnStarted("message-turn".into())
+                );
+
+                let (mut duplicate, outcome) =
+                    offer(reference, clock.elapsed() + Duration::from_secs(30));
+                duplicate.message = Some(body);
+                offers.send(DeliveryOffer::Submit(duplicate)).await.unwrap();
+                tokio::select! {
+                    result = outcome => assert_eq!(result.unwrap(), DeliveryOutcome::Ignored),
+                    frame = provider_frame(&mut frames) => panic!("duplicate entered the provider: {frame:?}"),
+                }
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
     }
 
     #[tokio::test(start_paused = true)]
@@ -2704,8 +2852,10 @@ mod tests {
         assert!(frames.next_line().await.unwrap().is_none());
     }
 
+    #[cfg(windows)]
     const APPROVAL_FIXTURE_MODE: &str = "AZAMI_TEST_WINDOWS_APPROVAL_FIXTURE";
 
+    #[cfg(windows)]
     fn approval_fixture_command(mode: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -2719,6 +2869,7 @@ mod tests {
         command
     }
 
+    #[cfg(windows)]
     async fn run_approval_fixture_provider() {
         use std::io::BufRead as _;
 
@@ -2770,6 +2921,7 @@ mod tests {
         descendant.wait().await.unwrap();
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn worker_pipe_disconnect_cancels_approval_and_reaps_provider_job() {
         use crate::owned_worker::windows::{Process, connect, image, listen, rendezvous};
