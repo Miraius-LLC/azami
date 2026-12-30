@@ -820,6 +820,8 @@ fn picker(
         let state_width = match p.w {
             76.. => 20,
             72.. => 18,
+            // Leave room for window names in the narrowest Picker.
+            ..=43 => 0,
             _ => 11,
         };
         let agent_width = if p.w >= 68 { 16 } else { 0 };
@@ -831,7 +833,7 @@ fn picker(
         for (x, label, shown) in [
             (name_x, "herdr-picker-window", true),
             (agent_x, "herdr-picker-agent", agent_width != 0),
-            (state_x, "herdr-picker-state", true),
+            (state_x, "herdr-picker-state", state_width != 0),
             (seat_x, "herdr-picker-seat", seat_width != 0),
             (role_x, "herdr-picker-roles", true),
         ] {
@@ -924,20 +926,22 @@ fn picker(
                 };
                 canvas.badge(agent_x, y, &agent, color)?;
             }
-            let mut status = format!("{marker} {}", t(activity));
-            if pane.blocked_by_task {
-                let mut badge = t("herdr-picker-seat-open-badge");
-                if cells(&status) + 3 + cells(&badge) > state_width - 2 {
-                    badge = t("herdr-picker-seat-open-short");
+            if state_width != 0 {
+                let mut status = format!("{marker} {}", t(activity));
+                if pane.blocked_by_task {
+                    let mut badge = t("herdr-picker-seat-open-badge");
+                    if cells(&status) + 3 + cells(&badge) > state_width - 2 {
+                        badge = t("herdr-picker-seat-open-short");
+                    }
+                    status = format!("{badge} · {status}");
                 }
-                status = format!("{badge} · {status}");
+                canvas.badge(
+                    state_x,
+                    y,
+                    &shorten(canvas.display, &status, state_width - 2),
+                    ink,
+                )?;
             }
-            canvas.badge(
-                state_x,
-                y,
-                &shorten(canvas.display, &status, state_width - 2),
-                ink,
-            )?;
             let source_seat = team.filter(|_| pane.source);
             if seat_width != 0
                 && let Some(name) = pane
@@ -1644,11 +1648,8 @@ mod tests {
         }
     }
 
-    fn panel_frame(
-        size: (u16, u16),
-        draw_panel: impl FnOnce(&mut Canvas<'_, Vec<u8>>, Panel) -> io::Result<()>,
-    ) -> String {
-        let display = Display {
+    fn test_display() -> Display<'static> {
+        Display {
             label: &str::to_owned,
             count: &|_, count, _| count.to_string(),
             language: "",
@@ -1657,7 +1658,14 @@ mod tests {
             clip: |text, width| text.chars().take(usize::from(width)).collect(),
             plain: str::to_owned,
             wrap: |text, _| vec![text.to_owned()],
-        };
+        }
+    }
+
+    fn panel_frame(
+        size: (u16, u16),
+        draw_panel: impl FnOnce(&mut Canvas<'_, Vec<u8>>, Panel) -> io::Result<()>,
+    ) -> String {
+        let display = test_display();
         let mut output = Vec::new();
         let mut canvas = Canvas {
             output: &mut output,
@@ -1855,6 +1863,40 @@ mod tests {
         });
         assert!(frame.contains("No coordinator"), "{frame:?}");
         assert!(frame.contains("local-team"), "{frame:?}");
+    }
+
+    #[test]
+    fn picker_keeps_window_names_at_forty_columns() {
+        let mut popup = empty_view();
+        popup.panes = vec![pane("Build shell", None), pane("Review", None)];
+        let label = |key: &str| {
+            crate::picker::catalog_source("en")
+                .lines()
+                .filter_map(|line| line.split_once(" = "))
+                .find_map(|(name, value)| (name == key).then_some(value))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let display = Display {
+            label: &label,
+            ..test_display()
+        };
+        let frame = |width| {
+            let mut output = Vec::new();
+            draw(&mut output, &popup, width, 18, &display).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let wide = frame(80);
+        assert!(wide.contains("Status") && wide.contains("Role"));
+        assert!(wide.contains("Build shell") && wide.contains("Review"));
+
+        let narrow = frame(40);
+        assert!(
+            narrow.contains("Build shell") && narrow.contains("Review"),
+            "a 40-column Picker must show window names"
+        );
+        assert!(narrow.contains("Role") && narrow.contains("Unselected"));
+        assert!(!narrow.contains("Status"));
     }
 
     #[test]
