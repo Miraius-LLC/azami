@@ -2787,8 +2787,7 @@ mod tests {
             end_report: Some(Arc::clone(&end_report)),
             ..Default::default()
         };
-        let (worker, server) =
-            crate::delivery::tests::connect_fixture_worker_with_capabilities(Vec::new(), &[]).await;
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker(Vec::new()).await;
         let outcome = submit_current(std::future::ready(DirectInput::SharedReceiverBusy), async {
             panic!("a busy shared receiver must not fall back to its terminal")
         })
