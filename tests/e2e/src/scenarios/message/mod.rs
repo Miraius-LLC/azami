@@ -149,7 +149,14 @@ async fn basic(action: &str, world: &mut World) -> Result<()> {
         (&seats.author_id, &mut author),
         TeamCheck::new(&seats.team),
     )
-    .await
+    .await?;
+    if action == "message/write"
+        && let Some(approval) = recipient.arm_tool_approval(&mut reviewer).await?
+    {
+        write::leaves_tool_approval_unanswered(world, &mut lead, &mut reviewer, &seats, approval)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn start_author_with_held_receipts(provider: &Provider, world: &World) -> Result<Member> {

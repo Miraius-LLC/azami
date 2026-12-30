@@ -83,6 +83,7 @@ pub struct Provider {
     pub(crate) first_task_route: Option<fn(&serde_json::Value, &str) -> bool>,
     substitute: &'static str,
     fixture_only: bool,
+    tool_approval: bool,
     hosted_substitute_resumes: bool,
     launch: Launch,
     real: Option<Launch>,
@@ -145,6 +146,21 @@ impl Provider {
 
     pub(crate) fn holds_turn(&self) -> bool {
         self.held_launch.is_some()
+    }
+
+    pub(crate) async fn arm_tool_approval(
+        &self,
+        member: &mut Member,
+    ) -> Result<Option<UnixListener>> {
+        if !self.tool_approval {
+            return Ok(None);
+        }
+        let status = member.provider_event("approval-pending").await?;
+        let signal = status["approval_signal"].as_str().ok_or_else(invalid)?;
+        if status["confirmation_pending"] != true || status["queued_inputs"] != 0 {
+            return Err(io::Error::other("expected an unanswered approval before delivery").into());
+        }
+        Ok(Some(UnixListener::bind(signal)?))
     }
 
     pub fn defers_receipts(&self) -> bool {

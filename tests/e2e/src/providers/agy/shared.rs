@@ -66,16 +66,23 @@ struct Conversation {
     observers: Vec<PathBuf>,
     turns: usize,
     input_gate: Option<InputGate>,
-    approval_queue: Option<Vec<String>>,
+    approval: Option<Approval>,
     pending: VecDeque<String>,
+}
+
+struct Approval {
+    answered: bool,
+    signal: PathBuf,
+    queue: Vec<String>,
 }
 
 impl Conversation {
     fn status(&self, id: &str) -> Value {
         json!({
             "conversation_id": id,
-            "confirmation_pending": self.approval_queue.is_some(),
-            "queued_inputs": self.approval_queue.as_ref().map_or(0, Vec::len)
+            "confirmation_pending": self.approval.as_ref().is_some_and(|approval| !approval.answered),
+            "queued_inputs": self.approval.as_ref().map_or(0, |approval| approval.queue.len()),
+            "approval_allowed": self.approval.as_ref().is_some_and(|approval| approval.answered)
         })
     }
 }
@@ -163,26 +170,32 @@ impl Sessions {
                     .push_back(body);
                 Ok(json!({"accepted":true}))
             }
-            // Only pending approval was measured for startup input. There is
-            // deliberately no operation to answer or clear the approval.
             "approval-pending" => {
+                let window = window_path()?;
                 let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
-                state.approval_queue.get_or_insert_with(Vec::new);
-                Ok(state.status(conversation()?))
+                let signal = window.join("approval-answer.sock");
+                state.approval = Some(Approval { answered: false, signal: signal.clone(), queue: Vec::new() });
+                let mut status = state.status(conversation()?);
+                status["approval_signal"] = json!(signal);
+                Ok(status)
             }
             "status" => Ok(self.conversations.get(conversation()?).ok_or_else(invalid)?.status(conversation()?)),
-            "input" | "paste" => {
+            "input" | "paste" | "enter" => {
                 let session = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
-                let body = text(request, "body")?;
-                if let Some(queue) = session.approval_queue.as_mut() {
-                    if request["action"] == "paste" {
-                        return Err(io::Error::other("paste is unsupported while approval is pending"));
+                if let Some(approval) = session.approval.as_mut().filter(|approval| !approval.answered) {
+                    if request["action"] == "input" {
+                        approval.queue.push(text(request, "body")?.to_owned());
+                    } else {
+                        // An attached terminal mirrors the modal. Enter chooses Allow.
+                        // Keep queued input parked: this fault does not model its pickup.
+                        approval.answered = true;
+                        let _ = UnixStream::connect(&approval.signal).await;
                     }
-                    queue.push(body.to_owned());
                     let mut receipt = session.status(conversation()?);
-                    receipt["accepted"] = json!(true);
+                    receipt["accepted"] = json!(request["action"] == "input");
                     return Ok(receipt);
                 }
+                let body = text(request, "body")?;
                 if let Some(gate) = session.input_gate.as_mut()
                     && body.lines().any(|line| line.starts_with(&gate.prefix))
                 {
@@ -206,7 +219,7 @@ impl Sessions {
 
     async fn start_pending(&mut self, root: &Path) -> io::Result<()> {
         for (id, session) in &mut self.conversations {
-            if session.approval_queue.is_some() {
+            if session.approval.as_ref().is_some_and(|approval| !approval.answered) {
                 continue;
             }
             while let Some(body) = session.pending.pop_front() {
@@ -384,7 +397,7 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn pending_approval_holds_startup_input_without_answering() -> crate::Result<()> {
+    async fn startup_input_leaves_approval_pending_and_enter_fails_the_delivery_guard() -> crate::Result<()> {
         let root = tempfile::tempdir()?;
         let session = uuid::Uuid::new_v4().to_string();
         let _server = Server::start(root.path())?;
@@ -396,16 +409,32 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(4), async {
             command("open", "").await?;
-            let status = command("approval-pending", "").await?;
-            assert_eq!(status["confirmation_pending"], true);
-            assert_eq!(status["queued_inputs"], 0);
-            let accepted = command("input", "one input waiting for approval").await?;
-            assert_eq!(accepted["accepted"], true);
-            assert_eq!(accepted["confirmation_pending"], true);
-            assert_eq!(accepted["queued_inputs"], 1);
-            assert!(command("paste", "must not confirm the modal").await.is_err());
-            assert_eq!(command("status", "").await?["queued_inputs"], 1);
-            assert!(!root.path().join("brain").exists());
+            let answer = UnixListener::bind(root.path().join("approval-answer.sock"))?;
+            for (action, body) in [("enter", ""), ("paste", "draft in the attached sender")] {
+                let status = command("approval-pending", "").await?;
+                assert_eq!(status["confirmation_pending"], true);
+                assert_eq!(status["queued_inputs"], 0);
+                let accepted = command("input", "one input waiting for approval").await?;
+                assert_eq!(accepted["accepted"], true);
+                assert_eq!(accepted["confirmation_pending"], true);
+                assert_eq!(accepted["queued_inputs"], 1);
+                assert!(!root.path().join("brain").exists());
+
+                let (status, guard) = tokio::join!(
+                    command(action, body),
+                    crate::scenarios::message::write::assert_approval_unanswered(
+                        &answer,
+                        tokio::time::Instant::now() + Duration::from_secs(2),
+                    )
+                );
+                let status = status?;
+                assert_eq!(status["approval_allowed"], true);
+                assert_eq!(status["confirmation_pending"], false);
+                assert_eq!(status["queued_inputs"], 1);
+                assert_eq!(status["accepted"], false);
+                assert!(guard.unwrap_err().to_string().contains("answered a pending tool approval"));
+                assert!(!root.path().join("brain").exists());
+            }
             Ok::<_, io::Error>(())
         }).await??;
         Ok(())

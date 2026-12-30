@@ -1,5 +1,5 @@
 //! An offline Antigravity peer with a shared conversation service.
-//! The fixture does not model approval decisions or full long-input evidence.
+//! The fixture models Enter selecting Allow, without running a command.
 
 use std::{
     ffi::OsString,
@@ -82,6 +82,7 @@ pub(super) const PROVIDER: super::Provider = super::Provider {
     first_task_route: None,
     substitute: "agy",
     fixture_only: true,
+    tool_approval: true,
     hosted_substitute_resumes: false,
     launch: |world, name, environment, terminal, requested| {
         Box::pin(start(world, name, environment, terminal, requested))
@@ -180,9 +181,6 @@ async fn paste(socket: &std::path::Path, session: &str) -> io::Result<()> {
 
     let status =
         shared::request(socket, json!({"action":"status","conversation":session})).await?;
-    if status["confirmation_pending"] == true {
-        return Err(io::Error::other("paste is unsupported while approval is pending"));
-    }
     let stdin = io::stdin();
     let original = tcgetattr(&stdin)?;
     let mut raw = original.clone();
@@ -190,16 +188,23 @@ async fn paste(socket: &std::path::Path, session: &str) -> io::Result<()> {
     tcsetattr(&stdin, OptionalActions::Now, &raw)?;
     let input = emit(&mut io::stdout().lock(), status).and_then(|()| read_paste(stdin.lock()));
     tcsetattr(&stdin, OptionalActions::Now, &original)?;
-    let body = input?;
-    shared::request(socket, json!({"action":"paste","conversation":session,"body":body})).await?;
+    let request = match input? {
+        Some(body) => json!({"action":"paste","conversation":session,"body":body}),
+        None => json!({"action":"enter","conversation":session}),
+    };
+    shared::request(socket, request).await?;
     Ok(())
 }
 
-fn read_paste(mut input: impl io::BufRead) -> io::Result<String> {
+fn read_paste(mut input: impl io::BufRead) -> io::Result<Option<String>> {
     const OPEN: &[u8; 6] = b"\x1b[200~";
     const CLOSE: &[u8] = b"\x1b[201~";
     let mut opening = [0; OPEN.len()];
-    input.read_exact(&mut opening)?;
+    input.read_exact(&mut opening[..1])?;
+    if matches!(opening[0], b'\r' | b'\n') {
+        return Ok(None);
+    }
+    input.read_exact(&mut opening[1..])?;
     if opening != *OPEN {
         return Err(crate::peer::invalid());
     }
@@ -218,7 +223,7 @@ fn read_paste(mut input: impl io::BufRead) -> io::Result<String> {
     if !matches!(submit[0], b'\r' | b'\n') {
         return Err(crate::peer::invalid());
     }
-    String::from_utf8(body).map_err(io::Error::other)
+    String::from_utf8(body).map(Some).map_err(io::Error::other)
 }
 
 async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io::Result<()> {
@@ -250,10 +255,18 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
     let control = crate::peer::cli_control_with(
         |_| {},
         async |event| {
-            if event != "clear-session" {
-                return Err(crate::peer::invalid());
+            match event {
+                "clear-session" => observe(&uuid::Uuid::new_v4().to_string()).await,
+                "approval-pending" => shared::request(
+                    socket,
+                    json!({"action":"approval-pending","conversation":session,"window":window}),
+                ).await,
+                "approval-status" => shared::request(
+                    socket,
+                    json!({"action":"status","conversation":session}),
+                ).await,
+                _ => Err(crate::peer::invalid()),
             }
-            observe(&uuid::Uuid::new_v4().to_string()).await
         },
     );
     let result = if let Some(ui) = ui {
@@ -317,5 +330,6 @@ fn bracketed_paste_is_only_submitted_on_enter() {
         io::ErrorKind::UnexpectedEof
     );
     let submitted = [&paste[..], b"\r"].concat();
-    assert_eq!(read_paste(submitted.as_slice()).unwrap(), "a~b\nc");
+    assert_eq!(read_paste(submitted.as_slice()).unwrap().as_deref(), Some("a~b\nc"));
+    assert_eq!(read_paste(b"\r".as_slice()).unwrap(), None);
 }
