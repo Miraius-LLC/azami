@@ -214,6 +214,7 @@ fn pane(session: Option<&str>) -> ObservedPane {
         pane_id: PANE.into(),
         window_id: Some(WINDOW.into()),
         target_kind: ObservedTargetKind::Adapter.into(),
+        window_seatable: true,
         session: session
             .map(|session| ObservedSession {
                 session_id: session.into(),
