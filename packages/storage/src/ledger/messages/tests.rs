@@ -6585,9 +6585,9 @@ async fn window_notices_isolate_teams(url: &str, full_mailbox: bool) {
     });
     let render: WindowTaskNoticeRenderer = |_, _, _, _, _| Some("Window closed".into());
 
-    let recorded = storage
-        .record_window_task_notices(node, lost, std::future::ready(Some(())), render)
-        .await;
+    let record =
+        || storage.record_window_task_notices(node, lost, std::future::ready(Some(())), render);
+    let recorded = record().await.unwrap();
     let addressed = storage
         .address_pending_window_notices(node, None, render)
         .await;
@@ -6596,9 +6596,11 @@ async fn window_notices_isolate_teams(url: &str, full_mailbox: bool) {
         member: MemberId("lead".into()),
     };
     assert_eq!(
-        (recorded, addressed),
-        (Ok(vec![healthy.clone()]), Ok(vec![healthy]))
+        recorded.recipients.as_slice(),
+        std::slice::from_ref(&healthy)
     );
+    assert_eq!(recorded.retry_needed, full_mailbox);
+    assert_eq!(addressed, Ok(vec![healthy.clone()]));
     let mut tx = storage.begin_ledger_read().await.unwrap();
     let (pending, bytes) = query!(&mut tx, |conn| {
         sqlx::query_as::<_, (i64, i64)>(
@@ -6611,6 +6613,53 @@ async fn window_notices_isolate_teams(url: &str, full_mailbox: bool) {
     tx.finish(Ok(())).await.unwrap();
     assert_eq!(pending, 1);
     assert_eq!(bytes, 2 * i64::try_from("Window closed".len()).unwrap());
+    if full_mailbox {
+        let still_full = record().await.unwrap();
+        assert!(still_full.retry_needed);
+        assert_eq!(still_full.recipients, [healthy]);
+
+        let mut write = storage.begin_ledger_write().await.unwrap();
+        execute!(&mut write, |conn| {
+            sqlx::query(
+                "UPDATE azami_message_body_usage SET bytes = 0 WHERE team = $1 AND member = 'lead'",
+            )
+            .bind(bad)
+            .execute(conn)
+        })
+        .unwrap();
+        write.finish(Ok(())).await.unwrap();
+        let previously_full = MessageEndpoint {
+            team: RunId(bad.into()),
+            member: MemberId("lead".into()),
+        };
+        for _ in 0..2 {
+            let retried = record().await.unwrap();
+            assert!(!retried.retry_needed);
+            assert!(retried.recipients.contains(&previously_full));
+        }
+        let mut read = storage.begin_ledger_read().await.unwrap();
+        let counts = query!(&mut read, |conn| {
+            sqlx::query_as::<_, (i64, i64, i64)>(
+                "WITH initial_notices AS (
+                    SELECT m.recipient_team FROM azami_messages m
+                    JOIN azami_direct_deliveries d ON d.message_sequence = m.sequence
+                    WHERE m.command_id NOT LIKE 'window-task-notice:pending-%'
+                 )
+                 SELECT (SELECT COUNT(*) FROM initial_notices WHERE recipient_team = $1),
+                        (SELECT COUNT(*) FROM initial_notices WHERE recipient_team = $2),
+                        (SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = '')",
+            )
+            .bind(bad)
+            .bind(good)
+            .fetch_one(conn)
+        })
+        .unwrap();
+        read.finish(Ok(())).await.unwrap();
+        assert_eq!(
+            counts,
+            (1, 1, 3 * i64::try_from("Window closed".len()).unwrap())
+        );
+    }
     drop(reader);
     crate::test_fixtures::close_pool(&storage).await;
 }
@@ -6710,7 +6759,8 @@ async fn window_loss_notices_read_only_the_warm_team_suffix(url: &str) {
                         render
                     )
                     .await
-                    .unwrap(),
+                    .unwrap()
+                    .recipients,
                 [MessageEndpoint {
                     team: run.clone(),
                     member: lead_member.clone()
@@ -6958,6 +7008,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 .record_window_task_notices(node, lost_window, std::future::ready(Some(())), render)
                 .await
                 .unwrap()
+                .recipients
                 .is_empty()
         );
     }
@@ -7067,7 +7118,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     #[cfg(feature = "test-fixtures")]
     assert_eq!(publication.unwrap_err(), MessageError::CommitUnknown);
     #[cfg(not(feature = "test-fixtures"))]
-    assert_eq!(publication.unwrap().len(), 1);
+    assert_eq!(publication.unwrap().recipients.len(), 1);
 
     let committed = status().await;
     let admitted = committed
@@ -7091,7 +7142,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         reopened
             .record_window_task_notices(node, admitted_window, std::future::ready(Some(())), render)
             .await
-            .unwrap(),
+            .unwrap()
+            .recipients,
         [MessageEndpoint {
             team: run.clone(),
             member: successor.clone()
@@ -7153,6 +7205,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             )
             .await
             .unwrap()
+            .recipients
             .len(),
         1
     );
@@ -7190,6 +7243,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             )
             .await
             .unwrap()
+            .recipients
             .len(),
         1
     );
@@ -7446,6 +7500,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .record_window_task_notices(node, legacy_window, std::future::ready(Some(())), render)
             .await
             .unwrap()
+            .recipients
             .len(),
         1
     );
@@ -7693,6 +7748,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             )
             .await
             .unwrap()
+            .recipients
             .is_empty()
     );
     assert_eq!(status().await, before.1);
@@ -7741,6 +7797,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             )
             .await
             .unwrap()
+            .recipients
             .len(),
         1
     );

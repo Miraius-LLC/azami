@@ -4698,7 +4698,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
         .unwrap();
     assert!(transport.storage.record_window_task_notices(
         "node", "lost-window", std::future::ready(Some(())), render,
-    ).await.unwrap().is_empty());
+    ).await.unwrap().recipients.is_empty());
     let pending = lifecycle
         .read_status(&operator, &run)
         .await

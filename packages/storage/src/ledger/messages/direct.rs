@@ -13,7 +13,7 @@ pub(in crate::ledger) mod first_input;
 mod waiting_tests;
 mod window_notices;
 pub(in crate::ledger) use window_notices::read_window_notice_status;
-pub use window_notices::{WindowNoticeStatus, WindowTaskNoticeRenderer};
+pub use window_notices::{WindowNoticeStatus, WindowTaskNoticeBatch, WindowTaskNoticeRenderer};
 
 /// The short retry after a Message was refused before input.
 pub const AGENT_UNAVAILABLE_RETRY_MS: u32 = 250;

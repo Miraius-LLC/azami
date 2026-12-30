@@ -24,7 +24,8 @@ pub use direct::first_input::FirstInputOffer;
 pub use direct::{AGENT_UNAVAILABLE_RETRY_MS, DIRECT_WINDOW_MISSING};
 pub use direct::{
     CODEX_HOLD_EXPIRED, CODEX_QUEUED, DELIVERY_BODY_EXPIRED, DirectMessageOutcome,
-    NON_DELIVERY_PREFIX, WindowNoticeStatus, WindowTaskNoticeRenderer, is_closing_notice,
+    NON_DELIVERY_PREFIX, WindowNoticeStatus, WindowTaskNoticeBatch, WindowTaskNoticeRenderer,
+    is_closing_notice,
 };
 
 const PREPARE_MS: i64 = 120_000;
