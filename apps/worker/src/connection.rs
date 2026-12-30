@@ -847,16 +847,27 @@ async fn serve_connection(
 
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
-    let renew = async {
+    let mut renewals = tokio::task::JoinSet::new();
+    let heartbeat_worker = worker.clone();
+    // Synchronous observation or receipt storage must not stop lease renewal.
+    // Dropping the connection also drops the task for its generation.
+    renewals.spawn(async move {
         let mut interval = interval_at(Instant::now() + heartbeat, heartbeat);
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            if let Err(error) = worker.heartbeat().await {
+            if let Err(error) = heartbeat_worker.heartbeat().await {
                 return error;
             }
             renewed_tx.send_replace(true);
         }
+    });
+    let renew = async {
+        renewals
+            .join_next()
+            .await
+            .and_then(Result::ok)
+            .unwrap_or(ClientError::Unavailable)
     };
     let managed = control.is_some();
     let direct_input = reports
