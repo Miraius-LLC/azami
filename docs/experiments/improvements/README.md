@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 | server | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
 | 2026-12-30 | application | Index Member overview records in one history pass | Adopted | With 12,083 Events and 80 open Tasks, the median Member projection fell from 141.664 ms to 3.621 ms and Task order and latest Report selection matched. | [Record](../application/member-overview-retained-history.md) |
 | 2026-12-30 | herdr | Measure pending delivery after returning to a managed Codex conversation | Adopted | Two seconds reduced the measured wait to 5.24–5.34 seconds and all 20 automatic reconnects retained the draft without a closing-thread refusal. | [Record](../herdr/codex-resume-delivery.md) |
 | 2026-12-30 | server | Reuse Ledger history for conflicting window Heartbeats | Adopted | With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks. | [Record](../server/conflicting-window-heartbeat.md#results) |
