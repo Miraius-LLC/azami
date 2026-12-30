@@ -7,7 +7,7 @@ use std::{
 };
 
 use azami_plugin::{
-    HostFuture,
+    HostFuture, HostUnavailable,
     setup::{Action, Applied, Failure, Offer, Reason, Registration, Selection},
 };
 
@@ -113,8 +113,13 @@ fn installed_without_writes(
     )
 }
 
-pub(super) fn registered(home: Option<&Path>, config: Option<&Path>) -> bool {
-    matches!(installed_without_writes(home, config), Some(Some(plugin)) if plugin.enabled)
+pub(super) fn registered(
+    home: Option<&Path>,
+    config: Option<&Path>,
+) -> Result<bool, HostUnavailable> {
+    installed_without_writes(home, config)
+        .map(|plugin| plugin.is_some_and(|plugin| plugin.enabled))
+        .ok_or(HostUnavailable)
 }
 
 impl HerdrPlugin {

@@ -163,6 +163,64 @@ pub(super) fn endpoint_fixture(path: &Path) -> tokio::task::JoinHandle<()> {
 }
 
 #[tokio::test]
+async fn unreadable_terminal_registry_does_not_plan_adapter_removal() {
+    let (_home, paths, plan) = fixture(Platform::Mac);
+    approve(&paths, &plan, "enabled = true");
+    let config = Path::new(&plan.environment["XDG_CONFIG_HOME"]);
+    let registry = config.join("herdr/plugins.json");
+    assert!(plan.provider_socket.is_some());
+    assert_eq!(
+        desired_plan(&paths, &plan).unwrap().provider_socket,
+        plan.provider_socket
+    );
+
+    // A truncated registry is not evidence that Herdr removed the registration.
+    fs::write(&registry, b"[").unwrap();
+    assert!(matches!(
+        desired_plan(&paths, &plan),
+        Err(Error::AdapterRegistrationUnverified)
+    ));
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let definition = fs::read(&paths.plist).unwrap();
+    let manifest = fs::read(paths.manifest()).unwrap();
+    let manager = FakeManager {
+        paths: &paths,
+        job: RefCell::new(None),
+        actions: RefCell::new(Vec::new()),
+        fail_bootstrap: Cell::new(false),
+        needs_reload: Cell::new(false),
+    };
+    assert!(matches!(
+        restart_with_approved_adapter(&paths, &manager).await,
+        Err(Error::AdapterRegistrationUnverified)
+    ));
+    assert!(manager.actions.borrow().is_empty());
+    assert_eq!(fs::read(&paths.plist).unwrap(), definition);
+    assert_eq!(fs::read(paths.manifest()).unwrap(), manifest);
+
+    fs::write(
+        &registry,
+        br#"[{"plugin_id":"azami","manifest_path":"herdr-plugin.toml","enabled":false}]"#,
+    )
+    .unwrap();
+    assert!(
+        desired_plan(&paths, &plan)
+            .unwrap()
+            .provider_socket
+            .is_none()
+    );
+
+    fs::remove_file(registry).unwrap();
+    assert!(
+        desired_plan(&paths, &plan)
+            .unwrap()
+            .provider_socket
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_saved_endpoint_without_plugin_registration_is_never_contacted() {
     for (platform, repair) in [
         (Platform::Linux, false),

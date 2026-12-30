@@ -391,6 +391,7 @@ cli-error-service-activation-replacement-unsupported = サーバーが Worker �
 
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
+cli-error-service-adapter-registration-unverified = 端末アダプターの登録を確認できませんでした。保存済みの設定はそのままです。登録を確認して再試行してください。
 cli-error-service-provider-unavailable = 設定した端末アダプターが socket で応答しません。設定を確認し、アダプターを起動して再試行するか、任意の連携を無効にしてください。
 cli-error-service-provider-pane-unverified = 選ばれたアダプターの socket で、この端末を確認できませんでした。承認済みのアダプター設定で socket を確認し、azami node add SERVER をやり直してください。導入済みのサービスで接続先を変えるには、その設定に新しい socket を指定して azami worker restart を実行してください。
 

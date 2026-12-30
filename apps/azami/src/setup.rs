@@ -1187,7 +1187,7 @@ pub(super) async fn run(
             let enabled = enabled.map(|_| {
                 local.as_ref().is_some_and(|local| {
                     super::composition::approved_terminal(local, home.as_deref(), xdg.as_deref())
-                        .is_some()
+                        .is_ok_and(|approval| approval.is_some())
                 })
             });
             if let Some(offer) = plugin.setup(Selection::Automatic { enabled }).await {

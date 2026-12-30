@@ -152,7 +152,8 @@ impl Failure {
             }
             Self::Service(
                 error @ (ServiceFailure::AdapterRestartRequired
-                | ServiceFailure::AdapterStartFailed),
+                | ServiceFailure::AdapterStartFailed
+                | ServiceFailure::AdapterRegistrationUnverified),
             ) => (error.code(), true, "azami worker restart", 5),
             Self::Service(error @ ServiceFailure::ReceiptSocketPathTooLong { .. }) => {
                 (error.code(), false, "azami worker --help", 78)

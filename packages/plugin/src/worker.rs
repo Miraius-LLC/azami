@@ -219,7 +219,11 @@ pub trait WorkerServiceAdapter: Send + Sync {
     fn id(&self) -> &'static str;
 
     /// Check whether the plugin has an enabled local registration without contacting the host.
-    fn registered(&self, home: Option<&Path>, config: Option<&Path>) -> bool;
+    fn registered(
+        &self,
+        home: Option<&Path>,
+        config: Option<&Path>,
+    ) -> Result<bool, crate::HostUnavailable>;
 
     /// Locate the configured endpoint or detect that the adapter is absent.
     fn endpoint(

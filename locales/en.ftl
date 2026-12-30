@@ -391,6 +391,7 @@ cli-error-service-activation-replacement-unsupported = The server does not suppo
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
+cli-error-service-adapter-registration-unverified = Could not verify the terminal adapter registration. The saved settings were left unchanged. Check the registration and retry.
 cli-error-service-provider-unavailable = The configured terminal adapter did not respond at its socket. Check its settings and start it before retrying, or disable the optional integration.
 cli-error-service-provider-pane-unverified = The service could not verify this terminal at the selected adapter socket. Check the socket in the approved adapter settings, then run azami node add SERVER again. For an existing service, set the new socket in those settings and run azami worker restart.
 

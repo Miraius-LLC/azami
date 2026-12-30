@@ -16,7 +16,11 @@ impl WorkerServiceAdapter for ServiceAdapter {
         "herdr"
     }
 
-    fn registered(&self, home: Option<&Path>, config: Option<&Path>) -> bool {
+    fn registered(
+        &self,
+        home: Option<&Path>,
+        config: Option<&Path>,
+    ) -> Result<bool, HostUnavailable> {
         crate::setup::registered(home, config)
     }
 
