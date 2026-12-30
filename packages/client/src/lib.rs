@@ -1624,38 +1624,36 @@ impl ConnectedWorker {
     }
 
     /// Sends existing evidence. Retrying does not send any agent input.
-    pub fn record_delivery_receipt(
+    pub async fn record_delivery_receipt(
         &self,
         mut request: RecordDeliveryReceiptRequest,
-    ) -> impl Future<Output = Result<String, ClientError>> + Send + '_ {
-        async move {
-            if self.supports_direct_delivery() {
-                self.observe_direct_start(&request);
-            }
-            if !self.supports_delivery_receipts() {
-                return Err(ClientError::ProtocolIncompatible);
-            }
-            if (request.require_input_admission && !self.late_receipts_supported)
-                || (request.owned_evidence.as_option().is_some() && !self.owned_receipts_supported)
-            {
-                return Err(ClientError::ProtocolIncompatible);
-            }
-            request.connection_generation = Some(self.generation.clone());
-            let deadline = deadline_after(self.unary_budget)?;
-            let result = self.record_receipt_before(request.clone(), deadline).await;
-            let event_id = if matches!(&result, Err(ClientError::Unavailable))
-                && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
-            {
-                sleep(UNARY_RETRY_DELAY).await;
-                self.record_receipt_before(request, deadline).await?
-            } else {
-                result?
-            };
-            if event_id.is_empty() {
-                return Err(ClientError::ProtocolIncompatible);
-            }
-            Ok(event_id)
+    ) -> Result<String, ClientError> {
+        if self.supports_direct_delivery() {
+            self.observe_direct_start(&request);
         }
+        if !self.supports_delivery_receipts() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        if (request.require_input_admission && !self.late_receipts_supported)
+            || (request.owned_evidence.as_option().is_some() && !self.owned_receipts_supported)
+        {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        request.connection_generation = Some(self.generation.clone());
+        let deadline = deadline_after(self.unary_budget)?;
+        let result = self.record_receipt_before(request.clone(), deadline).await;
+        let event_id = if matches!(&result, Err(ClientError::Unavailable))
+            && deadline.saturating_duration_since(Instant::now()) > UNARY_RETRY_DELAY
+        {
+            sleep(UNARY_RETRY_DELAY).await;
+            self.record_receipt_before(request, deadline).await?
+        } else {
+            result?
+        };
+        if event_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(event_id)
     }
 
     async fn record_receipt_before(

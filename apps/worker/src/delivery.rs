@@ -1311,6 +1311,11 @@ pub mod native_input {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
     }
 
+    type DirectStartWatch<'a> = (
+        tokio::sync::watch::Receiver<bool>,
+        &'a azami_client::DirectStart,
+    );
+
     /// Submit the body to the route of the agent currently at the target.
     pub(crate) async fn try_direct_input<
         F: Future<Output = Result<(), DirectWindowError>> + Send,
@@ -1326,10 +1331,7 @@ pub mod native_input {
             bool,
             &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
-            Option<(
-                tokio::sync::watch::Receiver<bool>,
-                &azami_client::DirectStart,
-            )>,
+            Option<DirectStartWatch<'_>>,
         ),
         (watch, check_receipt): (
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1368,10 +1370,7 @@ pub mod native_input {
             bool,
             &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
-            Option<(
-                tokio::sync::watch::Receiver<bool>,
-                &azami_client::DirectStart,
-            )>,
+            Option<DirectStartWatch<'_>>,
         ),
         (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
