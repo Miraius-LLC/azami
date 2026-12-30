@@ -373,7 +373,22 @@ impl WorkerTransport {
         {
             receipt.notice_reason = Some(reason);
         }
-        receipt.delivery_stage = Some(self.delivery_stage(&write.notice, code).into());
+        let stage = self.delivery_stage(&write.notice, code);
+        if stage == "waiting"
+            && receipt.notice_reason.is_none()
+            && let MessageNotice::Direct {
+                unoffered_node: Some(node),
+                unoffered_window: Some(window),
+                ..
+            } = &write.notice
+            && dispatch_node.is_none_or(|current| current == node)
+            && self
+                .connections
+                .observed_direct_window_missing(node, window)
+        {
+            receipt.notice_reason = Some(azami_storage::messages::DIRECT_WINDOW_MISSING.into());
+        }
+        receipt.delivery_stage = Some(stage.into());
         receipt
     }
 
@@ -472,8 +487,12 @@ fn wire_receipt(receipt: MessageReceipt) -> TeamMessageReceipt {
 }
 
 fn wire_item(record: MessageRead) -> TeamMessageItem {
+    let mut receipt = wire_receipt(record.receipt);
+    if record.awaiting_window_input {
+        receipt.notice_state = "pending".into();
+    }
     TeamMessageItem {
-        receipt: wire_receipt(record.receipt).into(),
+        receipt: receipt.into(),
         body: record.body,
         ..Default::default()
     }

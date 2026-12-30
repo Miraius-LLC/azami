@@ -4723,7 +4723,7 @@ async fn check_team_write_references(database: Option<&str>) {
     .await;
     assert_eq!(created["result"]["team_id"], team);
     let original_id = RunId(team.clone());
-    let duplicate_id = RunId("run:colliding-team-name".into());
+    let duplicate_id = RunId("run:start-abcdabcd0123456789abcdef01234568".into());
     let storage = std::sync::Arc::new(storage);
     let lifecycle = RunLifecycle::new(std::sync::Arc::clone(&storage));
     let original = lifecycle.load_run(&original_id).await.unwrap().unwrap();
@@ -4731,8 +4731,9 @@ async fn check_team_write_references(database: Option<&str>) {
     let binding = original
         .seat_binding(original.occupant(&lead).unwrap())
         .unwrap();
+    let owner = original.operator_id().unwrap();
     let operator = SeatingActor::Operator {
-        operator_id: "fixture".into(),
+        operator_id: owner.into(),
     };
     lifecycle
         .start_named_with_seating(
@@ -4750,7 +4751,7 @@ async fn check_team_write_references(database: Option<&str>) {
                     policy_version: "1".into(),
                     enrolled_create: None,
                 },
-                operator_id: "fixture".into(),
+                operator_id: owner.into(),
                 communication_tag: None,
                 source_run: None,
                 seats: vec![SeatingChange::Add {
@@ -4759,7 +4760,7 @@ async fn check_team_write_references(database: Option<&str>) {
                     binding: binding.clone(),
                 }],
             },
-            TeamName::parse(colliding).unwrap(),
+            TeamName::parse("colliding-team-name").unwrap(),
             None,
             |_| true,
         )
@@ -4782,6 +4783,13 @@ async fn check_team_write_references(database: Option<&str>) {
                 .await;
             assert_eq!(status.code(), Some(5), "{refusal}");
             assert_eq!(refusal["code"], code);
+            if selector == colliding {
+                let message = refusal["message"].as_str().unwrap();
+                assert!(
+                    message.contains(&team) && message.contains(duplicate),
+                    "{refusal}"
+                );
+            }
             assert_eq!(
                 refusal["next_commands"],
                 serde_json::json!(["azami member show"])
@@ -4796,6 +4804,24 @@ async fn check_team_write_references(database: Option<&str>) {
     assert_eq!(
         storage.read_run_events(&duplicate_id).await.unwrap(),
         duplicate_before
+    );
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", colliding, "--team", TEAM],
+            Some("A reply must select one destination Team."),
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{refusal}");
+    assert_eq!(
+        refusal["code"], "message_destination_unavailable",
+        "{refusal}"
+    );
+    assert_eq!(
+        refusal["next_commands"],
+        serde_json::json!(["azami team list"])
     );
 
     successful_member(
@@ -6705,6 +6731,7 @@ async fn retired_announcement_keeps_message_history(database: Option<&str>) {
     let reference = azami_formation::ShortReference::from_message_id(&operator_message).unwrap();
     let attribution = format!("{reference}  Operator");
     assert!(text.lines().any(|line| line == attribution), "{text}");
+    assert!(!text.contains("From "), "{text}");
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
@@ -7452,28 +7479,7 @@ async fn seat_fixture(
 ) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
     let enrollment = register_worker(&fixture).await;
     if fixture.listeners.is_some() && binary == Path::new(CURRENT) {
-        let client = with_fixture_ca(
-            &fixture,
-            Client::new(
-                &fixture.origin,
-                4_000,
-                Credential::Worker(enrollment.credential),
-            )
-            .unwrap(),
-        );
-        let leader =
-            std::fs::read_to_string(fixture.socket.with_file_name("fixture-leader-session"))
-                .unwrap_or_else(|_| "fixture-session".into());
-        let session = serde_json::json!(["fixture", "codex", leader]).to_string();
-        let launch = azami_cli::enrolled_create_source((PANE, &session), &"entry-compat").unwrap();
-        let (worker, seats) = start_worker_with_view(
-            &fixture,
-            binary,
-            |_| true,
-            async || fixture_enrolled_view(&client, &launch).await,
-        )
-        .await;
-        start_fixture_team_with(&client, seats, Some(launch)).await;
+        let worker = seat_enrolled_fixture(&fixture, binary, enrollment).await;
         return (fixture, worker, herdr);
     }
     let operator = Client::new(
@@ -7486,6 +7492,35 @@ async fn seat_fixture(
     let (worker, seats) = start_worker(&fixture, binary, &operator).await;
     start_fixture_team(&operator, seats).await;
     (fixture, worker, herdr)
+}
+
+async fn seat_enrolled_fixture(
+    fixture: &Fixture,
+    binary: &Path,
+    enrollment: enrolled_worker::EnrolledWorker,
+) -> Child {
+    let client = with_fixture_ca(
+        fixture,
+        Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Worker(enrollment.credential),
+        )
+        .unwrap(),
+    );
+    let leader = std::fs::read_to_string(fixture.socket.with_file_name("fixture-leader-session"))
+        .unwrap_or_else(|_| "fixture-session".into());
+    let session = serde_json::json!(["fixture", "codex", leader]).to_string();
+    let launch = azami_cli::enrolled_create_source((PANE, &session), &"entry-compat").unwrap();
+    let (worker, seats) = start_worker_with_view(
+        fixture,
+        binary,
+        |_| true,
+        async || fixture_enrolled_view(&client, &launch).await,
+    )
+    .await;
+    start_fixture_team_with(&client, seats, Some(launch)).await;
+    worker
 }
 
 async fn fixture_enrolled_view(
@@ -11892,15 +11927,27 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", PANE)
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
-                .args(["message", "read", &message_id, "--team", TEAM])
+                .args([
+                    "--lang",
+                    "en",
+                    "message",
+                    "read",
+                    &message_id,
+                    "--team",
+                    TEAM,
+                ])
                 .output()
                 .await
                 .unwrap();
             assert!(sent_read.status.success(), "{sent_read:?}");
-            assert_eq!(
-                String::from_utf8(sent_read.stdout).unwrap().trim_end(),
-                body
+            let sent_text = String::from_utf8(sent_read.stdout).unwrap();
+            let sender_label = azami_formation::ShortReference::from_member_id(sender)
+                .map_or_else(|| sender.to_owned(), |reference| reference.to_string());
+            assert!(
+                sent_text.starts_with(&format!("From {TEAM} / {sender_label}\n")),
+                "{sent_text}"
             );
+            assert!(sent_text.ends_with(&format!("{body}\n")), "{sent_text}");
             let reply = successful_member(
                 &fixture,
                 current,
@@ -15405,4 +15452,323 @@ async fn task_close_reports_the_local_verification_stage() {
         stages,
         ["local_observation", "local_recheck"].map(serde_json::Value::from)
     );
+}
+
+#[cfg(feature = "bundled-herdr")]
+async fn message_display_text(
+    fixture: &Fixture,
+    pane: &str,
+    language: &str,
+    args: &[&str],
+    body: Option<&str>,
+) -> (String, String) {
+    let mut child = fixture
+        .member_command(Path::new(CURRENT), pane)
+        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .args(["--lang", language])
+        .args(args)
+        .stdin(if body.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    if let Some(body) = body {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .await
+            .unwrap();
+    }
+    let output = timeout(Duration::from_secs(10), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn message_display_distinguishes_an_unconfirmed_write_from_a_missing_window() {
+    let binary = Path::new(CURRENT);
+    let fixture = Fixture::start_with_reader_lifetime(binary, false, None, true, None).await;
+    std::fs::write(fixture.socket.with_file_name("native-delivery-windows"), "").unwrap();
+    let herdr = start_fake_herdr(&fixture.socket);
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let args = ["message", "write", "member", "reviewer", "--team", TEAM];
+    let (live, _) =
+        message_display_text(&fixture, PANE, "en", &args, Some("Live window control.")).await;
+    std::fs::write(fixture.socket.with_file_name("fixture-review-hidden"), "").unwrap();
+    timeout(Duration::from_secs(8), async {
+        loop {
+            if fixture_seating_view(&fixture).await.is_some_and(|view| {
+                view.panes
+                    .iter()
+                    .all(|pane| pane.pane.pane_id != REVIEW_PANE)
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the Worker publishes the missing window");
+
+    let (en, _) =
+        message_display_text(&fixture, PANE, "en", &args, Some("English missing window.")).await;
+    let (ja, _) = message_display_text(
+        &fixture,
+        PANE,
+        "ja",
+        &args,
+        Some("Japanese missing window."),
+    )
+    .await;
+    let listed = timeout(Duration::from_secs(8), async {
+        loop {
+            let outbox = successful_member(
+                &fixture,
+                binary,
+                PANE,
+                &["message", "list", "--team", TEAM],
+                None,
+            )
+            .await;
+            let rows = outbox["messages"].as_array().unwrap();
+            if let Some(message) = rows.iter().find(|row| {
+                row["reason"] == "The recipient's seated window is no longer available."
+                    && row["preview"] == "English missing window."
+            }) {
+                break message.clone();
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the sent list records the missing window");
+    let id = listed["message_id"].as_str().unwrap();
+    let command_id = id.strip_prefix("message:").unwrap();
+    let looked_up = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["message", "write", "-c", command_id, "--team", TEAM],
+        None,
+    )
+    .await;
+    assert_eq!(
+        looked_up["result"]["delivery_stage"], "waiting",
+        "{looked_up}"
+    );
+    assert!(
+        looked_up["result"].get("notice_reason").is_none(),
+        "{looked_up}"
+    );
+    let (list_en, _) = message_display_text(
+        &fixture,
+        PANE,
+        "en",
+        &["message", "list", "--team", TEAM],
+        None,
+    )
+    .await;
+    let (list_ja, _) = message_display_text(
+        &fixture,
+        PANE,
+        "ja",
+        &["message", "list", "--team", TEAM],
+        None,
+    )
+    .await;
+    println!(
+        "LIVE_WRITE_EN {live}\nMISSING_WRITE_EN {en}\nMISSING_WRITE_JA {ja}\nLATER_JSON {listed}\nLATER_EN {list_en}\nLATER_JA {list_ja}"
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+    assert!(live.contains("Window delivery is unconfirmed."), "{live}");
+    assert!(
+        !live.contains("The recipient's seated window is no longer available."),
+        "{live}"
+    );
+    assert!(
+        en.contains(
+            "The recipient's seated window is no longer available. The Message is still pending."
+        ),
+        "{en}"
+    );
+    assert!(
+        ja.contains("宛先の窓が見つかりません。便りは保留中です。"),
+        "{ja}"
+    );
+    assert!(
+        list_en.contains("The recipient's seated window is no longer available."),
+        "{list_en}"
+    );
+    assert!(list_ja.contains("宛先の窓が見つかりません。"), "{list_ja}");
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn message_display_exact_and_history_reads_identify_the_sending_team() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let source = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "create", "message-display-source"],
+        None,
+    )
+    .await;
+    let source_team = source["result"]["team_id"].as_str().unwrap();
+    let short = azami_formation::ShortReference::from_team_id(source_team).unwrap();
+    let sent = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["message", "write", TEAM, "--team", source_team],
+        Some("Cross-Team display fixture."),
+    )
+    .await;
+    let id = sent["result"]["message_id"].as_str().unwrap();
+    let exact = ["message", "read", id, "--team", TEAM];
+    let history = ["message", "read", "--history", "--team", TEAM];
+    let json = successful_member(&fixture, binary, PANE, &exact, None).await;
+    assert_eq!(json["result"]["messages"][0]["source_team_id"], source_team);
+    println!("SENDING_TEAM_ID {source_team} SHORT {short}");
+    let mut outputs = Vec::new();
+    for (mode, args) in [("EXACT", exact.as_slice()), ("HISTORY", history.as_slice())] {
+        for (language, label) in [("en", "From "), ("ja", "送信元 ")] {
+            let (text, _) = message_display_text(&fixture, PANE, language, args, None).await;
+            println!("{mode}_{language} {text}");
+            outputs.push((text, format!("{label}{short} / lead")));
+        }
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+    for (text, sender) in outputs {
+        assert!(text.contains(&sender), "{text}");
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(feature = "bundled-herdr")]
+#[tokio::test]
+#[ignore = "requires the previous enrollment-capable binary"]
+async fn message_display_keeps_delivery_compatible_across_builds() {
+    let previous = PathBuf::from(std::env::var_os("AZAMI_TEST_PREVIOUS_ENROLLED_BINARY").unwrap());
+    let current = Path::new(CURRENT);
+    for (server, worker) in [(current, previous.as_path()), (&previous, current)] {
+        let mut fixture = Fixture::start(current, false).await;
+        if server != current {
+            fixture.restart(server).await;
+        }
+        let capture = fixture.directory.path().join("native-input");
+        let mut peer = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
+        let (_foreground, updates) = tokio::sync::watch::channel(peer.observation());
+        let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
+        if worker != current {
+            let config = fixture.directory.path().join("config");
+            azami_config::save_worker_adapter(
+                &config.join("azami/config.toml"),
+                "herdr",
+                true,
+                None,
+            )
+            .unwrap();
+            herdr_registration::register(&config);
+        }
+        let enrollment = register_worker(&fixture).await;
+        let mut worker = seat_enrolled_fixture(&fixture, worker, enrollment).await;
+        let body = "A Message crosses the Server and Worker version boundary.";
+        let sent = send_fixture_direct_message(&fixture, current, body).await;
+        await_fixture_native_input(&capture, body).await;
+        let message = sent["result"]["message_id"].as_str().unwrap();
+        let read = successful_member(
+            &fixture,
+            current,
+            REVIEW_PANE,
+            &["message", "read", message, "--team", TEAM],
+            None,
+        )
+        .await;
+        assert_eq!(read["result"]["messages"][0]["source_team_id"], TEAM);
+        assert_eq!(read["result"]["messages"][0]["body"], body);
+        stop(&mut worker).await;
+        peer.process.kill().await.unwrap();
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn message_display_inbox_hint_points_to_unconfirmed_history_rows() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let (message, _) = seed_message(&fixture, binary).await;
+    let reference = azami_formation::ShortReference::from_message_id(&message)
+        .unwrap()
+        .to_string();
+    let show = ["task", "list", "--team", TEAM];
+    let history = ["message", "read", "--history", "--team", TEAM];
+    let json = successful_member(&fixture, binary, REVIEW_PANE, &history, None).await;
+    let item = &json["result"]["messages"][0];
+    assert_eq!(item["message_id"], message);
+    assert!(item.get("notice_state").is_none(), "{json}");
+    let mut outputs = Vec::new();
+    for (language, marker, hint_prefix) in [
+        (
+            "en",
+            "Window delivery unconfirmed",
+            "Receipt is unconfirmed for 1 Message.",
+        ),
+        (
+            "ja",
+            "窓への配送未確認",
+            "受け取りを確認できていない便りが 1 通あります。",
+        ),
+    ] {
+        let (_, before) = message_display_text(&fixture, REVIEW_PANE, language, &show, None).await;
+        let (inbox, _) =
+            message_display_text(&fixture, REVIEW_PANE, language, &history, None).await;
+        let (_, after) = message_display_text(&fixture, REVIEW_PANE, language, &show, None).await;
+        println!("HINT_{language} {before}\nINBOX_{language} {inbox}\nAFTER_{language} {after}");
+        assert_eq!(before, after, "history does not confirm window delivery");
+        assert!(before.contains("azami message read --history"), "{before}");
+        assert!(before.starts_with(hint_prefix), "{before}");
+        let (exact, _) = message_display_text(
+            &fixture,
+            REVIEW_PANE,
+            language,
+            &["message", "read", &message, "--team", TEAM],
+            None,
+        )
+        .await;
+        assert!(!exact.contains(marker), "{exact}");
+        outputs.push((inbox, marker));
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+    for (inbox, marker) in outputs {
+        assert!(
+            inbox
+                .lines()
+                .any(|line| line.contains(&reference) && line.contains(marker)),
+            "{inbox}"
+        );
+    }
 }

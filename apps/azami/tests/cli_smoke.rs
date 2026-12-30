@@ -9026,21 +9026,30 @@ mod worker_connection {
                 let short: serde_json::Value = serde_json::from_slice(&short.stdout).unwrap();
                 assert_eq!(short["result"]["messages"][0]["body"], PRIVATE_TEXT);
                 let text = String::from_utf8(read.stdout).unwrap();
-                assert_eq!(text, format!("{PRIVATE_TEXT}\n"));
+                let sender_label = if language_flag == "ja" {
+                    "送信元"
+                } else {
+                    "From"
+                };
+                assert_eq!(
+                    text,
+                    format!("{sender_label} run:member-cli / leader\n{PRIVATE_TEXT}\n")
+                );
                 assert_eq!(
                     short["result"]["messages"][0]["message_id"],
                     message.message_id
                 );
                 assert_eq!(short["result"]["messages"][0]["recipient_team_id"], target);
+                let has_sender = |line: &str| line.contains("member-cli/leader");
                 assert!(
-                    rendered.contains("member-cli/leader"),
-                    "notice must identify the original sender"
+                    rendered.lines().any(has_sender),
+                    "notice must identify the original sender: {rendered}"
                 );
                 println!(
                     "notice ({language_flag}): {}",
                     rendered
                         .lines()
-                        .filter(|line| line.contains("member-cli/leader")
+                        .filter(|line| has_sender(line)
                             || *line == PRIVATE_TEXT
                             || line.starts_with("[azami-delivery:"))
                         .collect::<Vec<_>>()

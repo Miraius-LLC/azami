@@ -918,6 +918,8 @@ cli-message-connection = 有効なサーバー応答を確認できませんで�
 cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
 cli-message-delivery-waiting = 待っている
+cli-message-write-unconfirmed = 窓への配送は未確認です。
+cli-message-history-unconfirmed = 窓への配送未確認
 cli-message-delivery-agent-unavailable = 宛先の窓でエージェントを確認できませんでした。
 cli-message-delivery-action-agent-unavailable = エージェントの復帰を確認できれば、便りは自動で届きます。送り直さないでください。送り直すと二重に届くことがあります。待機が続く場合は、宛先の窓でエージェントが動いているかを確かめてください。
 cli-message-delivery-worker-offline = 宛先の機械がつながっていません。つながったら届けます。
@@ -1016,7 +1018,9 @@ worker-picker-coordinator-guide =
     登録済み Worker がチーム { $run } を作成しました。あなたはコーディネーターです。
     まず `azami skills read coordinator` を読んでください。
 
+cli-message-sender = 送信元 { $team } / { $member }
 cli-message-operator = Operator
+worker-team-sender-name-with-id = { $name } ({ $id })
 worker-team-message-operator = Operator
 worker-team-announcement = お知らせ · { $address }
     { $command }
@@ -1256,6 +1260,7 @@ formation-delivery-notice =
 formation-delivery-kind-message = 便り
 formation-delivery-kind-report = 報告
 formation-delivery-preview-empty = 本文の抜粋なし
+formation-delivery-reason-window-missing = 宛先の窓が見つかりません。便りは保留中です。
 formation-delivery-reason-window = 宛先の窓を確認できませんでした。
 formation-delivery-reason-checking = 宛先の窓を引き続き確認しています。
 formation-delivery-reason-codex-awaiting-pickup = Codex の列に入りましたが、会話が読み始めたことは確認できていません。

@@ -267,6 +267,9 @@ pub(super) fn render_message_notice(
     reason: Option<&str>,
     short: bool,
 ) -> String {
+    if stage == Some("waiting") && reason == Some(azami_storage::messages::DIRECT_WINDOW_MISSING) {
+        return render(language, "formation-delivery-reason-window-missing", &[]);
+    }
     let Some(label) = stage.and_then(|stage| delivery_stage_key(stage, reason)) else {
         return render(language, &notice_label(state, reason, short), &[]);
     };
@@ -357,11 +360,12 @@ fn render_receipt(
     });
     if json {
         let mut result = message_metadata_json(receipt);
-        add_notice_json(
-            &mut result,
-            &receipt.notice_state,
-            receipt.notice_reason.as_deref(),
-        );
+        // Current observations add human guidance without changing the write JSON.
+        let reason = receipt
+            .notice_reason
+            .as_deref()
+            .filter(|reason| *reason != azami_storage::messages::DIRECT_WINDOW_MISSING);
+        add_notice_json(&mut result, &receipt.notice_state, reason);
         if let Some(stage) = &receipt.delivery_stage {
             result["delivery_stage"] = json!(stage);
         }
@@ -381,13 +385,20 @@ fn render_receipt(
                 team_display_id(&receipt.recipient_team_id).escape_debug(),
                 member_display_id(&receipt.recipient_member_id).escape_debug(),
                 render(language, "cli-message-notice", &[]),
-                render_message_notice(
-                    language,
-                    receipt.delivery_stage.as_deref(),
-                    &receipt.notice_state,
-                    receipt.notice_reason.as_deref(),
-                    false
-                ),
+                if receipt.delivery_stage.as_deref() == Some("waiting")
+                    && receipt.notice_state == "pending"
+                    && receipt.notice_reason.is_none()
+                {
+                    render(language, "cli-message-write-unconfirmed", &[])
+                } else {
+                    render_message_notice(
+                        language,
+                        receipt.delivery_stage.as_deref(),
+                        &receipt.notice_state,
+                        receipt.notice_reason.as_deref(),
+                        false,
+                    )
+                },
             )?;
             if let Some(next) = next {
                 writeln!(output, "{next}")?;
@@ -536,6 +547,7 @@ pub(super) fn write_page(
     page: &TeamMessagePage,
     actor: &MemberArgs,
     exact: bool,
+    history: bool,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -566,22 +578,49 @@ pub(super) fn write_page(
             .receipt
             .as_option()
             .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP))?;
-        if !exact {
+        if !exact || !receipt.operator_sender {
             let sender = if receipt.operator_sender {
                 render(language, "cli-message-operator", &[])
-            } else {
+            } else if !exact && !history {
                 format!(
                     "{} / {}",
                     team_display_id(&receipt.source_team_id).escape_debug(),
                     member_display_id(&receipt.source_member_id).escape_debug()
                 )
+            } else {
+                let team = team_display_id(&receipt.source_team_id)
+                    .escape_debug()
+                    .to_string();
+                let member = member_display_id(&receipt.source_member_id)
+                    .escape_debug()
+                    .to_string();
+                render(
+                    language,
+                    "cli-message-sender",
+                    &[
+                        ("team", azami_i18n::MessageValue::Text(&team)),
+                        ("member", azami_i18n::MessageValue::Text(&member)),
+                    ],
+                )
             };
-            writeln!(
-                output,
-                "{}  {sender}",
-                message_display_id(&receipt.message_id).escape_debug()
-            )
-            .map_err(Failure::OutputFailed)?;
+            if !exact {
+                write!(
+                    output,
+                    "{}  ",
+                    message_display_id(&receipt.message_id).escape_debug()
+                )
+                .map_err(Failure::OutputFailed)?;
+            }
+            write!(output, "{sender}").map_err(Failure::OutputFailed)?;
+            if history && receipt.notice_state == "pending" && item.body.is_some() {
+                write!(
+                    output,
+                    "  {}",
+                    render(language, "cli-message-history-unconfirmed", &[])
+                )
+                .map_err(Failure::OutputFailed)?;
+            }
+            writeln!(output).map_err(Failure::OutputFailed)?;
         }
         if !receipt.operator_sender
             && actor.run == receipt.recipient_team_id

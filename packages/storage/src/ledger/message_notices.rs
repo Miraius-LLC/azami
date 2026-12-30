@@ -17,6 +17,7 @@ pub enum MessageNotice {
         stage: &'static str,
         detail: Option<&'static str>,
         unoffered_node: Option<String>,
+        unoffered_window: Option<String>,
         // Only a live, unresolved offer can turn this provisional unknown
         // into waiting. The pair identifies the Node and Delivery to check.
         awaiting_outcome: Option<(String, String)>,
@@ -35,6 +36,7 @@ pub(super) const LEGACY_EXPIRED_UNCONFIRMED: &str =
 /// A delivery issue selected from recorded delivery facts and legacy reasons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryIssue {
+    WindowMissing,
     Window,
     Checking,
     CodexAwaitingPickup,
@@ -54,8 +56,8 @@ impl DeliveryIssue {
     pub fn from_legacy_reason(reason: &str) -> Option<Self> {
         use messages::direct::reason as stored;
         Some(match reason {
-            stored::WINDOW_MISSING
-            | stored::SEAT_MOVED
+            stored::WINDOW_MISSING => Self::WindowMissing,
+            stored::SEAT_MOVED
             | "The recipient's window changed before input."
             | "The Worker could not identify the recipient's current window."
             | "The previous delivery route found a different conversation."

@@ -103,8 +103,14 @@ pub(crate) fn waiting_message_count_sql(clock: &str) -> String {
     format!(
         "SELECT COUNT(*) FROM azami_direct_deliveries d
          JOIN azami_messages m ON m.sequence = d.message_sequence
-         WHERE d.team_id = seat.team_id AND d.member_id = seat.member_id
-           AND d.kind = 'message' AND d.state = 'waiting' AND d.started_ms IS NULL
+         WHERE d.team_id = seat.team_id AND d.member_id = seat.member_id AND ({})",
+        waiting_message_predicate(clock),
+    )
+}
+
+pub(super) fn waiting_message_predicate(clock: &str) -> String {
+    format!(
+        "d.kind = 'message' AND d.state = 'waiting' AND d.started_ms IS NULL
            AND d.offer_route IS DISTINCT FROM 'retired'
            AND m.body_swept = 0 AND m.expires_ms > ({clock})
            AND CASE WHEN {LEGACY_MESSAGE_ROUTE} THEN NOT EXISTS (

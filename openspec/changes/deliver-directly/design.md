@@ -26,3 +26,5 @@ owns sender and recipient authority, body retention, and inbox reads. Task
 cancellation owns the state transition, the identity of the assignee notified,
 and cancellation-specific guidance. The delivery path handles the committed
 notification from either command.
+
+Message display uses existing delivery evidence and authorized history. The write response reads current Worker observations without waiting for a new report. Read and delivery presentation derive the eight-digit reference from the recorded sender Team ID. The history marker uses the same pending predicate as the command hint. The CLI commands, JSON contract, persisted schema, and response wait stay the same.
