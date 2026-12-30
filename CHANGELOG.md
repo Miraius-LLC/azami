@@ -22,6 +22,7 @@
 - The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
 - Window-loss notices wait for a successful Herdr window check when the previous check timed out.
 - Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
+- When a coordinator moves to another Node, pending Tasks whose input has not started can follow the seat.
 - Recover a Member at a new window address without moving its seat away from a live conversation.
 - Skip already seated windows when choosing the only available window for a Member addition.
 - Show retained Member observations as stale while the window cannot be checked.
