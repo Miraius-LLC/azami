@@ -1304,3 +1304,27 @@ pub fn fail_next_moved_sender_read(storage: &crate::Storage) {
         .fail_next_moved_sender_read
         .store(true, std::sync::atomic::Ordering::Release);
 }
+
+/// Insert an unreadable input admission from a different Team.
+pub async fn seed_unreadable_input_admission(storage: &Storage) {
+    const INSERT: &str = "INSERT INTO azami_ledger_events
+        (event_id, run_id, event_type, schema_version, occurred_at, transition)
+        VALUES ('delivery-input:unreadable', 'unreadable', 'delivery_input_admitted', 1, 1, '{}')";
+    let mut transaction = storage
+        .begin_named_ledger_write("seed_unreadable_input_admission")
+        .await
+        .unwrap();
+    match transaction.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(INSERT)
+            .execute(conn)
+            .await
+            .unwrap()
+            .rows_affected(),
+        LedgerConnection::Postgres(conn) => sqlx::query(INSERT)
+            .execute(conn)
+            .await
+            .unwrap()
+            .rows_affected(),
+    };
+    transaction.finish(Ok(())).await.unwrap();
+}

@@ -74,7 +74,7 @@ impl Storage {
     /// Read a bounded page ahead of the caller's durable-history cursor.
     ///
     /// # Errors
-    /// Returns a ledger error if the snapshot or an admission cannot be read.
+    /// Returns a ledger error if the database snapshot cannot be read.
     pub async fn scan_delivery_input_expiries(
         &self,
         after: i64,
@@ -121,20 +121,22 @@ impl Storage {
                 through = rows.last().expect("full page").0;
             }
             let mut admissions = Vec::with_capacity(rows.len());
-            for (_, run, id, admitted_at, version, payload) in rows {
-                let RunTransition::AdmitDeliveryInput {
-                    delivery,
-                    admission,
-                } = v1::decode_event(&payload, &id, admitted_at, None, version)
-                    .map_err(|_| LedgerError::InvalidEvent)?
-                else {
-                    return Err(LedgerError::InvalidEvent);
+            for (sequence, run, id, admitted_at, version, payload) in rows {
+                let decoded = v1::decode_event(&payload, &id, admitted_at, None, version);
+                let (delivery, admission) = match decoded {
+                    Ok(RunTransition::AdmitDeliveryInput {
+                        delivery,
+                        admission,
+                    }) if version == SCHEMA_VERSION
+                        && id.strip_prefix("delivery-input:") == Some(delivery.0.as_str()) =>
+                    {
+                        (delivery, admission)
+                    }
+                    _ => {
+                        tracing::warn!(sequence, "Skipping unreadable Delivery input admission");
+                        continue;
+                    }
                 };
-                if version != SCHEMA_VERSION
-                    || id.strip_prefix("delivery-input:") != Some(delivery.0.as_str())
-                {
-                    return Err(LedgerError::InvalidEvent);
-                }
                 admissions.push(DeliveryInputExpiry {
                     run: RunId(run),
                     delivery,
@@ -163,6 +165,21 @@ impl Storage {
             admitted_at,
             deadline,
         } = candidate;
+        // Checked again under the writer fence. Most admissions encountered
+        // after restart already have an outcome, so avoid a write for those.
+        let mut read = self.begin_ledger_read().await?;
+        let unresolved = self
+            .writer_histories
+            .snapshot_with_optional_replay_slot(&mut read.0, run, None)
+            .await
+            .and_then(|history| {
+                let history = history.ok_or(LedgerError::InvalidEvent)?;
+                let current = history.projection()?;
+                Ok(!current.is_ended() && current.has_unresolved_delivery_input(delivery))
+            });
+        if !read.finish(unresolved).await? {
+            return Ok(InputExpiryOutcome::Finished(None));
+        }
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let outcome = async {
             let history = tx.0.current_writer_history(run).await?;

@@ -3620,6 +3620,38 @@ async fn postgres_automatic_input_expiry_replays_both_event_versions_once() {
 }
 
 #[tokio::test]
+async fn sqlite_unreadable_input_admission_leaves_other_teams_eligible() {
+    sqlite_expiry(ExpiryProbe::UnreadableAdmission).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_unreadable_input_admission_leaves_other_teams_eligible() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::UnreadableAdmission),
+        database.url(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_slow_input_expiry_does_not_starve_the_next_candidate() {
+    sqlite_expiry(ExpiryProbe::SlowCandidate).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_slow_input_expiry_does_not_starve_the_next_candidate() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::SlowCandidate),
+        database.url(),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_current_result_ends_the_assignee_task_waiting_display() {
     sqlite_expiry(ExpiryProbe::Result).await;
 }
@@ -3686,6 +3718,8 @@ async fn sqlite_expiry(probe: ExpiryProbe) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpiryProbe {
     Replay,
+    UnreadableAdmission,
+    SlowCandidate,
     Result,
     ClosedWindow,
     Handoff,
@@ -3949,6 +3983,9 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .unwrap();
             admission
         };
+        if probe == ExpiryProbe::UnreadableAdmission {
+            azami_storage::test_fixtures::seed_unreadable_input_admission(&storage).await;
+        }
         admit(&delivery, &bind_event_id).await;
         // Seed a stored v1 record to exercise replay alongside automatic v2 settlement.
         let actor = SeatingActor::Member {
@@ -3984,6 +4021,38 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             })
             .await
             .unwrap();
+
+        if probe == ExpiryProbe::Replay {
+            for index in 0..64 {
+                let past = DeliveryId(format!("past-expiry-{index}"));
+                let bound = prepare_delivery(&past, [13; 32], false).await;
+                admit(&past, &bound).await;
+                let mut decided = historic.clone();
+                decided.event_id = format!("historic-expiry-{index}");
+                decided.command_id = Some(decided.event_id.clone());
+                let RunTransition::AbandonDeliveryInput { delivery, .. } =
+                    &mut decided.event.transition
+                else {
+                    unreachable!("historic fixture is an abandonment");
+                };
+                *delivery = past;
+                storage
+                    .append_delivery_input_abandonment(
+                        &decided,
+                        &actor,
+                        Some(&sender_seat),
+                        |_, _, _| Ok(()),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let slow = DeliveryId("slow-expiry".into());
+        if probe == ExpiryProbe::SlowCandidate {
+            let bound = prepare_delivery(&slow, [14; 32], false).await;
+            admit(&slow, &bound).await;
+        }
 
         let automatic = DeliveryId("automatic-expiry".into());
         let automatic_bind = prepare_delivery(&automatic, [9; 32], false).await;
@@ -4134,6 +4203,23 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert_eq!(changed.projection.occupant(&role), Some(&successor));
 
         let reopened = Arc::new(Storage::connect(url).await.unwrap());
+        if probe == ExpiryProbe::UnreadableAdmission {
+            let (through, candidates) = reopened.scan_delivery_input_expiries(0).await.unwrap();
+            let deliveries: Vec<_> = candidates
+                .iter()
+                .map(|candidate| candidate.delivery())
+                .collect();
+            assert!(deliveries.contains(&&automatic));
+            assert!(deliveries.iter().all(|delivery| delivery.0 != "unreadable"));
+            assert!(
+                reopened
+                    .scan_delivery_input_expiries(through)
+                    .await
+                    .unwrap()
+                    .1
+                    .is_empty()
+            );
+        }
         let restarted = WorkerTransport::new(
             Arc::clone(&reopened),
             Duration::from_secs(30),
@@ -4206,7 +4292,39 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         }
         let first = Instant::now();
         let mut sweep = super::InputExpirySweep::default();
+        if probe == ExpiryProbe::SlowCandidate {
+            let deadline = first + Duration::from_secs(5);
+            for _ in 0..2 {
+                use tokio::{sync::oneshot, time::timeout_at};
+
+                let (entered, waiting) = oneshot::channel();
+                let (_resume, paused) = oneshot::channel();
+                sweep.pause_candidate = Some((slow.clone(), entered, paused));
+                let tick = sweep.sweep(&restarted, first);
+                tokio::pin!(tick);
+                tokio::select! {
+                    () = &mut tick => panic!("expiry did not reach the stalled candidate"),
+                    signal = timeout_at(deadline, waiting) => signal.unwrap().unwrap(),
+                }
+            }
+            assert_eq!(
+                restarted
+                    .connections
+                    .input_admission_observed_at(&automatic),
+                Some(first)
+            );
+            return;
+        }
         sweep.sweep(&restarted, first).await;
+        if probe == ExpiryProbe::Replay {
+            assert_eq!(
+                restarted
+                    .connections
+                    .input_admission_observed_at(&automatic),
+                Some(first),
+                "a settled first page must not defer the first lease check to the next tick"
+            );
+        }
         sweep
             .sweep(&restarted, first + Duration::from_millis(6_000))
             .await;
@@ -4456,21 +4574,25 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 )
             })
             .collect();
-        assert_eq!(settlements.len(), 2);
+        assert_eq!(
+            settlements.len(),
+            2 + if probe == ExpiryProbe::Replay { 64 } else { 0 }
+        );
         assert_eq!(settlements[0].schema_version, 1);
         assert!(matches!(
             settlements[0].seating_actor,
             Some(SeatingActor::Member { .. })
         ));
-        assert_eq!(settlements[1].schema_version, 2);
-        assert_eq!(settlements[1].seating_actor, None);
-        assert!(settlements[1].entry.command_id.is_none());
+        let last = settlements.last().unwrap();
+        assert_eq!(last.schema_version, 2);
+        assert_eq!(last.seating_actor, None);
+        assert!(last.entry.command_id.is_none());
         assert_eq!(
-            settlements[1].entry.event_id,
+            last.entry.event_id,
             "expired-input-unknown:automatic-expiry"
         );
         assert_eq!(
-            settlements[1].entry.causation_id.as_deref(),
+            last.entry.causation_id.as_deref(),
             Some("delivery-input:automatic-expiry")
         );
         let replay = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
