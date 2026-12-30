@@ -542,7 +542,18 @@ impl Windows {
                 let mut local = local.clone();
                 if let Some(alias) = shared_aliases.get(target.0.as_str()).copied().flatten()
                     && alias.kind == local.observation.kind
-                    && alias.session == local.observation.session
+                    // Both sources read the same receiver. The native poll can
+                    // see its new activity before the adapter refreshes.
+                    && match (&alias.session, &local.observation.session) {
+                        (Some(adapter), Some(native)) => {
+                            adapter.id == native.id
+                                && adapter.agent_label == native.agent_label
+                                && adapter.window_rebind_verified == native.window_rebind_verified
+                                && adapter.ended_predecessor == native.ended_predecessor
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    }
                 {
                     local.observation.alternate_target_id = Some(alias.target.0.clone());
                     local.observation.label.clone_from(&alias.label);
@@ -2644,6 +2655,72 @@ mod tests {
         plugin = Panes::from([pane("pane", "plugin-id", SYNTHETIC_PID)]);
         let verified = windows.merge(&native, &plugin, None, observed_terminal);
         assert_eq!(verified, plugin);
+    }
+
+    #[test]
+    fn a_shared_receiver_updates_activity_without_an_adapter_event() {
+        use azami_plugin::worker::TargetKind;
+
+        let windows = Windows::default();
+        let (tty, mut terminal) = pane("tty:shared", "tty:shared", SYNTHETIC_PID);
+        terminal.observation.kind = TargetKind::AttachedSharedTerminal;
+        let session = terminal.observation.session.as_mut().unwrap();
+        session.agent_label = Some("agy".into());
+        session.activity = Some("working".into());
+        let adapter = TargetId("pane".into());
+        let mut plugin_pane = terminal.clone();
+        plugin_pane.observation.target = adapter.clone();
+        plugin_pane.observation.window_id = Some("adapter-window".into());
+        plugin_pane.observation.alternate_target_id = Some(tty.0.clone());
+        plugin_pane.observation.label = Some("Shared receiver".into());
+        let mut plugin = Panes::from([(adapter.clone(), plugin_pane)]);
+
+        let busy = windows.merge(
+            &Panes::from([(tty.clone(), terminal.clone())]),
+            &plugin,
+            None,
+            |_| None,
+        );
+        assert_eq!(
+            busy[&tty].observation.alternate_target_id,
+            Some(adapter.0.clone())
+        );
+
+        terminal.observation.session.as_mut().unwrap().activity = Some("idle".into());
+        let native = Panes::from([(tty.clone(), terminal)]);
+        let idle = windows.merge(&native, &plugin, None, |_| None);
+        assert_eq!(
+            idle[&tty].observation.alternate_target_id,
+            Some(adapter.0.clone())
+        );
+        assert_eq!(idle[&tty].observation.window_id, Some(tty.0.clone()));
+        assert_eq!(
+            idle[&tty]
+                .observation
+                .session
+                .as_ref()
+                .unwrap()
+                .activity
+                .as_deref(),
+            Some("idle")
+        );
+
+        let missing = windows.merge(&Panes::new(), &plugin, None, |_| None);
+        assert!(
+            missing.is_empty(),
+            "an old adapter row cannot keep a missing receiver busy"
+        );
+
+        plugin
+            .get_mut(&adapter)
+            .unwrap()
+            .observation
+            .session
+            .as_mut()
+            .unwrap()
+            .id = SessionId("different-conversation".into());
+        let changed = windows.merge(&native, &plugin, None, |_| None);
+        assert!(changed[&tty].observation.alternate_target_id.is_none());
     }
 
     #[test]
