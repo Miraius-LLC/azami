@@ -49,7 +49,10 @@ it starts.
 
 To change the saved socket, update `[plugins.herdr.worker].socket` in the
 trusted user configuration, start Herdr at the new socket, and run
-`azami worker restart`. Verify the socket with `azami node show`.
+`azami worker restart`. Verify the socket with `azami node show`. If restart
+cannot read the Herdr plugin registration, it leaves the saved adapter
+settings in place. Check the registration and retry the restart.
+
 `azami node delete` removes the service and forgets the local registration.
 Receipt files remain. A later `azami node add SERVER` requires a new approval.
 

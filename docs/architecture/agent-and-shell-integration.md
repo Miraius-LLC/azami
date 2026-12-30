@@ -627,7 +627,9 @@ Worker availability, observation and a temporarily missing native endpoint)
 are checked automatically. The original Task stays open. Each actual retry
 has a new Delivery ID linked to the original Task Delivery. The Worker retries
 automatically through the existing native Codex queue or Claude Code socket.
-Readiness checks do not enqueue or submit text.
+Readiness checks do not enqueue or submit text. If the Worker verifies
+the same window and conversation on its existing connection, a Task waiting
+for observation can be checked before its next scheduled retry.
 
 Use `azami team show <team> --json` or the corresponding
 `azami task list --all --json` to inspect `delivery_recovery`.

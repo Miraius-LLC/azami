@@ -5,7 +5,7 @@ trial_kind = "latency"
 title = "Compare Claude and Codex delivery after resuming"
 status = "On hold"
 experiment = "Compare the same queued Message and resume operation on two Azami builds."
-reason = "The Codex sample locates the remaining delay before the Worker observation. The Claude samples do not reproduce a five-second wait."
+reason = "The single-run Codex phases locate a wait before the Worker observation. Unequal load and an unrecorded companion slot exclude all samples from build comparisons."
 revisit_when = "Capture the Codex close notification on the isolated two-to-one transition and reproduce the Claude wait with the observation and SessionStart order controlled."
 +++
 
@@ -44,9 +44,14 @@ The two debug builds ran on an Apple M1 Max with macOS 27.3. The
 ordinary Claude binary was Claude Code 2.1.358. The managed Codex case
 used Codex 0.180.0 and Herdr 0.9.5. The samples ran serially under the
 shared check runner. The workspace was otherwise active. Raw logs
-record the load at the start of each sample.
+record the load at the start of each sample. End-of-sample load and
+companion-slot work were not recorded. In the third Claude pair the
+one-minute load started at 17.23 on the old run and 25.94 on the new run.
 
 ## Results
+
+The eight samples describe delivery and per-run timing under shared load.
+They are excluded from estimates of the effect of changing builds.
 
 ### Managed Codex returns to the original conversation
 
@@ -83,8 +88,8 @@ its input path.
 All six samples reopened the same conversation in a different terminal.
 Each saw exactly one queued body, passed the Team check, and exited 0.
 The observed old range was 255–324 ms and the new range was 269–310 ms.
-The alternating comparison includes ordinary run-to-run variation and
-does not establish a speed gain. The roughly five-second report did
+The old and new timings were collected under unequal load and cannot
+be used to compare build performance. The roughly five-second report did
 not reproduce in this isolated ordinary-terminal workload.
 
 ### Original evidence
@@ -105,13 +110,12 @@ retained as experiment artifacts.
 | `i87-head-3.log` | `db47f226a2ff8a64c6adaf6ebf7433aac58cb6f3884541e046501a63d30d5c48` |
 | `old-harness.patch` | `6a6318a019782e60053520f27ef9701a86e69660b17af4390cb566ff1f69ba45` |
 | `head-harness.patch` | `34fa79c49343d8042af457a22e5a4db0bbea82d2b6cd3f0e791c68eb19cb250f` |
-
 | `i83-two-roots-red-run.log` | `04db2b6c4320b7c2411009403cdea806c1d61f2055c7a3f171503858fb04aae8` |
 
 ## Decision
 
-The two builds show distinct Codex waiting intervals on this host. The
-remaining interval in the new sample is predominantly before the Worker
+The elapsed times describe individual Codex runs under shared load.
+The largest remaining interval in the new sample is before the Worker
 publishes the recovered observation. The quiet Herdr reconciliation
 interval is five seconds. The current dedicated App Server watch is kept
 for the empty-thread case and listens for `thread/started`. Two eligible
@@ -136,7 +140,9 @@ arrived first. Machine dependence is undetermined.
 ## Revisit conditions
 
 For Codex, capture `thread/closed` during an isolated two-to-one transition
-with the supported CLI. Require a read-only reprobe and observation before
+with the supported CLI. Before repeating the timing, keep the companion
+slot quiet and record start and end load and slot occupancy for each run.
+Require a read-only reprobe and observation before
 the existing quiet refresh. Compare the same return operation and confirm
 that a competing live root, a changed window or process, and a lost socket
 never authorize writing. Preserve the empty-to-started behavior and the

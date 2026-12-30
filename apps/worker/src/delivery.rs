@@ -3352,7 +3352,15 @@ pub mod native_input {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub type CodexReadiness = Option<HostFuture<'static, Option<()>>>;
 
-    /// Verify the current conversation and retain an empty App Server connection on request.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn codex_conversation_changed(frame: &serde_json::Value) -> bool {
+        matches!(
+            frame["method"].as_str(),
+            Some("thread/started" | "thread/closed")
+        )
+    }
+
+    /// Verify the current conversation and optionally wait for the loaded set to change.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub async fn codex_loaded_conversation(
         socket: &NativeSocket,
@@ -3376,7 +3384,7 @@ pub mod native_input {
                 loop {
                     if !std::mem::take(&mut signals.1) {
                         connection
-                            .read_matching(usize::MAX, |frame| frame["method"] == "thread/started")
+                            .read_matching(usize::MAX, codex_conversation_changed)
                             .await
                             .ok()?;
                     }
@@ -3408,8 +3416,8 @@ pub mod native_input {
             // The caller bounds the probe by time. Busy children can emit many notifications.
             connection
                 .read_matching(usize::MAX, |frame| {
-                    if let Some((_, started)) = signals.as_deref_mut() {
-                        *started |= frame["method"] == "thread/started";
+                    if let Some((_, changed)) = signals.as_deref_mut() {
+                        *changed |= codex_conversation_changed(frame);
                     }
                     frame["id"]
                         .as_u64()
@@ -3451,6 +3459,9 @@ pub mod native_input {
                 checked.insert(id.to_owned());
                 if expected == Some(id) {
                     if conversation.replace(id.to_owned()).is_some() {
+                        if let Some((waiting, _)) = &mut signals {
+                            *waiting = true;
+                        }
                         return None;
                     }
                     continue;
@@ -3486,6 +3497,9 @@ pub mod native_input {
                     continue;
                 }
                 if conversation.replace(id.to_owned()).is_some() {
+                    if let Some((waiting, _)) = &mut signals {
+                        *waiting = true;
+                    }
                     return None;
                 }
             }
@@ -8704,12 +8718,13 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             use std::os::unix::fs::PermissionsExt as _;
             use tokio_tungstenite::tungstenite::Message;
 
-            for (notification_first, loaded, during) in [
-                (true, true, None),
-                (false, true, None),
-                (false, false, None),
-                (false, true, Some("thread/loaded/list")),
-                (false, true, Some("thread/read")),
+            for (notification_first, loaded, during, ambiguous) in [
+                (true, true, None, false),
+                (false, true, None, false),
+                (false, false, None, false),
+                (false, true, Some("thread/loaded/list"), false),
+                (false, true, Some("thread/read"), false),
+                (false, true, None, true),
             ] {
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
@@ -8734,6 +8749,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         agent_label: "codex".into(),
                     },
                 };
+                const ALTERNATE: &str = "a0000000-0000-0000-0000-000000000000";
                 let (waits_for_start, pending) = tokio::sync::oneshot::channel();
                 let serve = async {
                     let (stream, _) = listener.accept().await.unwrap();
@@ -8743,7 +8759,9 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         ("initialized", None),
                         (
                             "thread/loaded/list",
-                            Some(json!({"id":20,"result":{"data":[]}})),
+                            Some(
+                                json!({"id":20,"result":{"data":if ambiguous { vec![SESSION, ALTERNATE] } else { vec![] }}}),
+                            ),
                         ),
                     ] {
                         let request: serde_json::Value = serde_json::from_str(
@@ -8762,8 +8780,59 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                                 .unwrap();
                         }
                     }
+                    if ambiguous {
+                        for (id, thread) in [(21, SESSION), (22, ALTERNATE)] {
+                            let request: serde_json::Value = serde_json::from_str(
+                                &wire.next().await.unwrap().unwrap().into_text().unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(request["method"], "thread/read");
+                            assert_eq!(request["params"]["threadId"], thread);
+                            wire.send(Message::Text(
+                                json!({"id":id,"result":{"thread":{"id":thread}}})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                    }
                     pending.await.unwrap();
-                    if !notification_first {
+                    if ambiguous {
+                        // Closing an unrelated thread leaves both roots eligible.
+                        wire.send(Message::Text(
+                            json!({"method":"thread/closed","params":{"threadId":"unrelated"}})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                        for (method, result) in [
+                            ("thread/loaded/list", json!({"data":[SESSION, ALTERNATE]})),
+                            ("thread/read", json!({"thread":{"id":SESSION}})),
+                            ("thread/read", json!({"thread":{"id":ALTERNATE}})),
+                        ] {
+                            let request: serde_json::Value = serde_json::from_str(
+                                &wire.next().await.unwrap().unwrap().into_text().unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(request["method"], method);
+                            wire.send(Message::Text(
+                                json!({"id":request["id"],"result":result})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        }
+                        wire.send(Message::Text(
+                            json!({"method":"thread/closed","params":{"threadId":ALTERNATE}})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                    } else if !notification_first {
                         wire.send(Message::Text(r#"{"method":"thread/started"}"#.into()))
                             .await
                             .unwrap();
@@ -8823,8 +8892,11 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         codex_loaded_conversation(&endpoint, None, Some(&mut readiness)).await,
                         None
                     );
-                    let readiness =
-                        readiness.expect("the empty App Server connection must stay open");
+                    let readiness = readiness.expect(if ambiguous {
+                        "the observation must wait for a closed thread when two roots are loaded"
+                    } else {
+                        "the empty App Server connection must stay open"
+                    });
                     waits_for_start.send(()).unwrap();
                     assert_eq!(readiness.await, loaded.then_some(()));
                 };
