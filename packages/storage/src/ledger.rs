@@ -33,16 +33,15 @@ pub(crate) use ledger_write;
 
 pub(super) mod event_registry;
 pub mod managed_restart;
-// Frozen persistence codecs own serialized vocabulary; domain names are not
 pub(super) mod member_entry;
 mod message_notices;
 pub(crate) use message_notices::NoticeHistory;
 pub mod messages;
 mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
-// Storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
 mod command_delivery;
+// Frozen persistence codecs own the serialized vocabulary independently of domain names.
 mod event_encoding;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
