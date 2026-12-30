@@ -47,6 +47,7 @@ struct WaitingRow {
     legacy_expiry_waiting: bool,
     original_body_expired: bool,
     original_delivered: Option<bool>,
+    first_input_notice: bool,
     require_loaded_codex: bool,
     waiting_for_codex_load: bool,
     agent_unavailable_ms: Option<i64>,
@@ -68,6 +69,7 @@ pub struct DirectMessage {
     pub report: Option<DirectReport>,
     pub notice: Option<DirectDeliveryNotice>,
     pub socket_start_notice: Option<(Option<String>, String, bool)>,
+    pub first_input_notice: bool,
     pub require_loaded_codex: bool,
     pub waiting_for_codex_load: bool,
     pub agent_unavailable_ms: Option<i64>,
@@ -223,6 +225,7 @@ impl WaitingRow {
             report,
             notice,
             socket_start_notice,
+            first_input_notice: self.first_input_notice,
             require_loaded_codex: self.require_loaded_codex,
             waiting_for_codex_load: self.waiting_for_codex_load,
             agent_unavailable_ms: self.agent_unavailable_ms,
@@ -1330,6 +1333,20 @@ impl Storage {
                 None
             };
             let is_task_notice = task_body.is_some();
+            let first_input_notice = if let Some(original) = delivery
+                .strip_prefix(NON_DELIVERY_PREFIX)
+                .filter(|original| original.starts_with("delivery:message:"))
+            {
+                query!(&mut tx, |conn| {
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT 1 FROM azami_direct_deliveries
+                         WHERE delivery_id = $1 AND kind = 'message' AND offer_route = 'first_input')",
+                    )
+                    .bind(original).fetch_one(conn)
+                })?
+            } else {
+                false
+            };
             let placement = query!(&mut tx, |conn| {
                 sqlx::query_scalar::<_, String>(
                     "UPDATE azami_direct_deliveries
@@ -1338,7 +1355,7 @@ impl Storage {
                                   THEN NULL ELSE reason END,
                          input_unknown = CASE
                              WHEN offer_route = 'direct' AND (outcome_ms IS NULL
-                                  OR ((kind IN ('message', 'report') OR delivery_id LIKE 'start-unconfirmed:%')
+                                  OR ((kind IN ('message', 'report') OR delivery_id LIKE 'start-unconfirmed:%' OR $17)
                                       AND input_unknown <> 2))
                              THEN 1
                              WHEN input_unknown = 2 THEN 0
@@ -1397,12 +1414,13 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).bind(is_task_notice).bind(CODEX_THREAD_MISSING)
+                .bind(session).bind(is_task_notice || first_input_notice).bind(CODEX_THREAD_MISSING)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
                 .bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
                 .bind(window_kind == DirectWindowKind::NativeTerminal)
                 .bind(closing_placement.as_deref())
                 .bind(super::super::input_expiry::REASON)
+                .bind(first_input_notice)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -1434,7 +1452,7 @@ impl Storage {
                        AND direct_reference IS NOT NULL",
                 )
                 .bind(delivery).bind(node).bind(window).bind(session)
-                .bind(is_task_notice || socket_notice.is_some()).fetch_optional(conn)
+                .bind(is_task_notice || socket_notice.is_some() || first_input_notice).fetch_optional(conn)
             })?;
             if let Some((reference, retry)) = existing {
                 return Ok(Some((reference, retry, task_body, placement)));
@@ -1442,7 +1460,7 @@ impl Storage {
             let reference = register_direct_reference(
                 &mut tx, (delivery, delivery), (node, window, session), Some(preferred_reference)
             ).await?;
-            inserted_task_notice = is_task_notice || socket_notice.is_some();
+            inserted_task_notice = is_task_notice || socket_notice.is_some() || first_input_notice;
             Ok(Some((reference, false, task_body, placement)))
         }
         .await;
@@ -1517,7 +1535,10 @@ impl Storage {
                 sqlx::query(
                     "UPDATE azami_direct_deliveries AS d SET input_unknown = 2,
                      outcome_ms = CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%' THEN d.outcome_ms ELSE $7 END
-                     WHERE d.delivery_id = $1 AND (d.kind IN ('message', 'report') OR d.delivery_id LIKE 'start-unconfirmed:%')
+                     WHERE d.delivery_id = $1 AND (d.kind IN ('message', 'report') OR d.delivery_id LIKE 'start-unconfirmed:%'
+                       OR (d.kind = 'non_delivery' AND EXISTS (SELECT 1 FROM azami_direct_deliveries original
+                           WHERE original.delivery_id = substr(d.delivery_id, $8)
+                             AND original.kind = 'message' AND original.offer_route = 'first_input')))
                        AND d.state = 'waiting' AND d.offer_route = 'direct'
                        AND d.input_unknown = 0 AND d.started_ms IS NULL
                        AND (d.outcome_ms IS NULL OR d.delivery_id LIKE 'start-unconfirmed:%')
@@ -1530,7 +1551,9 @@ impl Storage {
                              AND s.placement_event_id = $6)",
                 )
                 .bind(delivery).bind(reference).bind(node).bind(window)
-                .bind(session).bind(placement).bind(now).execute(conn)
+                .bind(session).bind(placement).bind(now)
+                .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
+                .execute(conn)
             })?;
             Ok(())
         }
@@ -2742,6 +2765,8 @@ fn waiting_statement(postgres: bool) -> String {
                             AS original_body_expired,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered,
+                        COALESCE(original.kind = 'message' AND original.offer_route = 'first_input', FALSE)
+                            AS first_input_notice,
                         (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
                         CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
@@ -2796,8 +2821,11 @@ fn waiting_statement(postgres: bool) -> String {
                      OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
                          AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
-                   -- A claimed start notice can be reconciled only at its original binding.
-                   AND (d.delivery_id NOT LIKE 'start-unconfirmed:%' OR d.offer_route IS DISTINCT FROM 'direct'
+                   -- A claimed notice can be reconciled only at its original binding.
+                   AND ((d.delivery_id NOT LIKE 'start-unconfirmed:%'
+                           AND NOT COALESCE(original.kind = 'message' AND original.offer_route = 'first_input', FALSE))
+                       OR d.offer_route IS DISTINCT FROM 'direct'
+                       OR (d.input_unknown = 2 AND d.delivery_id NOT LIKE 'start-unconfirmed:%')
                        OR EXISTS (SELECT 1 FROM azami_delivery_references r
                            WHERE r.delivery_id = d.delivery_id AND r.direct_node = s.node_id
                              AND r.direct_window = s.window_id AND r.direct_session = s.session_id

@@ -110,6 +110,14 @@ pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
 pub(crate) fn is_reconcilable_notice(offer: &Delivery) -> bool {
     offer.delivery_id.starts_with("non-delivery:task-notice:")
         || offer.delivery_id.starts_with("start-unconfirmed:")
+        || is_message_failure_recheck(offer)
+}
+
+pub(crate) fn is_message_failure_recheck(offer: &Delivery) -> bool {
+    offer.action.as_known() == Some(DeliveryAction::Reconcile)
+        && offer
+            .delivery_id
+            .starts_with("non-delivery:delivery:message:")
 }
 
 pub(crate) fn validate_received_offer(offer: &Delivery) -> Result<(), OfferRejection> {
@@ -1400,7 +1408,8 @@ pub mod native_input {
         if route == Some(&NativeRoute::SessionSocket)
             && reconciliation == CodexReconciliation::Check
             && (offer.delivery_id.starts_with("delivery:message:")
-                || offer.delivery_id.starts_with("delivery:report:"))
+                || offer.delivery_id.starts_with("delivery:report:")
+                || is_message_failure_recheck(offer))
         {
             check_receipt().await?;
             if identity.binding.0 == offer.expected_session_id
@@ -6880,6 +6889,21 @@ done
             offer.retransmission = true;
             let recheck = input(&offer, "First report", CodexReconciliation::Check).await;
 
+            let mut notice = offer.clone();
+            notice.delivery_id = "non-delivery:delivery:message:fixture".into();
+            notice.short_reference = "1234abcf".into();
+            notice.retransmission = false;
+            assert!(matches!(
+                input(&notice, "First input notice", CodexReconciliation::None).await,
+                DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_))
+            ));
+            notice.action = DeliveryAction::Reconcile.into();
+            notice.retransmission = true;
+            assert!(matches!(
+                input(&notice, "First input notice", CodexReconciliation::Check).await,
+                DirectInput::SocketInputUnconfirmed
+            ));
+
             // A different Report was definitely refused before input and has a
             // fresh offer. It must still reach the same conversation.
             offer.delivery_id = "delivery:report:definitely-unsent".into();
@@ -6921,6 +6945,14 @@ done
                 inputs
                     .iter()
                     .filter(|input| input.contains("Definitely unsent report"))
+                    .count(),
+                1,
+                "{inputs:?}"
+            );
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input.contains("First input notice"))
                     .count(),
                 1,
                 "{inputs:?}"
