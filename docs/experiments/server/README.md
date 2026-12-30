@@ -29,6 +29,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-31 | Diagnosis | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
+| 2026-12-31 | Latency | Exercise Task recovery and cancellation for ten minutes | Adopted | The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-30 | Latency | Reuse Ledger history for conflicting window Heartbeats | Adopted | With one conflicting window, writer hold p95 fell from 238.823 to 4.662 ms and concurrent writer acquisition p95 from 224.139 to 2.861 ms. The change preserves seat and notice checks. | [Record](../server/conflicting-window-heartbeat.md#results) |
 | 2026-12-30 | Latency | Batch seat checks for the initial observation Snapshot | Adopted | The initial Snapshot used one Ledger read at both widths. At 50 panes the paired PostgreSQL median went from 322.40 to 4.03 ms. | [Record](../server/initial-observation-and-formation-reads.md#batch-initial-seat-checks) |
 | 2026-12-30 | Latency | Project only the selected direct window | Adopted | A unique lookup projects one window. At 32 and 128 windows, paired median lookup cost fell by 9.361 and 38.186 microseconds. | [Record](../server/single-direct-window-projection.md) |
@@ -128,7 +129,6 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-31 | Latency | Exercise Task recovery and cancellation for ten minutes | Stopped | The long run exposed two ordering delays. Verification paused before the cancellation scan change. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-30 | Latency | Compile the concurrent writer fixture | Stopped | The fixture moved two identifiers that were needed for the subsequent probe. Cargo exited 101 before any measurement. | [Record](../server/conflicting-window-heartbeat.md#setup) |
 | 2026-12-30 | Latency | Seed the concurrent writer fixture in a long transaction | Stopped | Reader renewal expired during synthetic history setup under host load. The test exited 101 before recording a pair. | [Record](../server/conflicting-window-heartbeat.md#setup) |
 | 2026-12-30 | Latency | Compile the instrumented fixture | Stopped | The test crate did not depend on the URL type; cargo exited 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
@@ -159,7 +159,6 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
-- **Exercise Task recovery and cancellation for ten minutes** — Run the same ten-minute sequence with 4,762 historical registrations and twelve seated windows. ([Record](../server/observation-recovery-soak.md))
 - **Measure Task creation replies during a Worker capacity burst** — Repeat the same batches through the real CLI with a representative Ledger if a creation reply stalls again. ([Record](../server/batched-task-replies.md))
 - **Measure the next Task offer after a cancellation** — Repeat the two SQLite CLI smoke scenarios on the same macOS host at matched load. Measure from a successful cancellation response to the next ordinary Task offer. Investigate any two-second deadline miss or a paired median increase above the A/A spread. ([Record](../server/cancellation-publication-latency.md))
 - **Measure CLI contention during conflicting window Heartbeats** — Repeat the 0-, 1-, and 3-window comparison at the deployment's Heartbeat cadence and traffic, and examine writer hold and CLI p95 against the zero-window control. ([Record](../server/conflicting-window-heartbeat-cli.md#decision))

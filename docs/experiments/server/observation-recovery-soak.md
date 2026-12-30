@@ -4,9 +4,9 @@ date = "2026-12-31"
 topic = "server"
 trial_kind = "latency"
 title = "Exercise Task recovery and cancellation for ten minutes"
-status = "Stopped"
-reason = "The long run exposed two ordering delays. Verification paused before the cancellation scan change."
-revisit_when = "Run the same ten-minute sequence with 4,762 historical registrations and twelve seated windows."
+status = "Adopted"
+reason = "The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer."
+revisit_when = "Repeat the same ten-minute sequence if delivery resumes late after an observation returns."
 +++
 
 # Task recovery and cancellation soak
@@ -130,10 +130,42 @@ The first PostgreSQL 19 run at that revision recorded 84 timely offers
 before the subscription ended with a recovery error during burst 25.
 That interrupted run did not pass the checkpoint for a completed soak.
 
+At `96dbab91c`, SQLite and PostgreSQL 19 completed 600.142 and
+600.117 seconds respectively on a shared Apple M1 Max development host
+with macOS 27.3 and Rust 1.101.0. Each run issued 480 Tasks in 120 bursts.
+The 60 earlier cancellations each had zero offers. The remaining 420
+Tasks each had one matching offer and one Receipt. Each run had zero
+offers past five seconds, zero missing offers, and zero duplicates.
+
+| Ledger | Origin of timing | Samples | p50 (s) | p95 (s) | p99 (s) | Max (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | Creation | 420 | 0.361291 | 0.800189 | 0.997591 | 1.145144 |
+| SQLite | Restored observation | 420 | 0.251410 | 0.693137 | 0.889099 | 1.036690 |
+| PostgreSQL 19 | Creation | 420 | 0.411413 | 0.850266 | 1.037760 | 1.087250 |
+| PostgreSQL 19 | Restored observation | 420 | 0.276939 | 0.735754 | 0.920429 | 0.967004 |
+
+The previous PostgreSQL subscription error did not recur in the
+diagnostic run or the final run. Its cause remains unconfirmed.
+The fixed-clock controls restored all four Tasks at virtual time zero
+with four recovery page reads in both registration layouts on both
+Ledgers. Three idle scans still used three page reads.
+
+Retain the targeted publication and recovery changes. These are
+descriptive measurements from one final run per Ledger under shared
+load.
+
 The [first attempt](fixtures/observation-recovery-soak/first-attempt.tsv)
 and the [diagnostic baseline](fixtures/observation-recovery-soak/baseline.tsv)
-contain the synthetic sample records. Full logs include local paths.
-Authorized readers can obtain them from the project maintainers.
+contain the earlier synthetic samples. The final journals preserve the
+original event rows and microsecond timing values.
+
+| Final sample journal | Journal SHA-256 | Full log SHA-256 |
+| --- | --- | --- |
+| [SQLite](fixtures/observation-recovery-soak/final-sqlite.tsv) | `bf772d141c528a8ffa601c92128ae882a4236c447d38c9ea26765a0c281000a4` | `1436f3b4b4d71568e25da2b89637fde63fc995ad6cc2f2715c56b955339bb4f5` |
+| [PostgreSQL 19](fixtures/observation-recovery-soak/final-pg19.tsv) | `ec43917750dfc5ee8943bb8d368c38662ea32963ebf4c83f47fbb5ff06775be3` | `8124b0c14ae293e566d81bef2bc43e7427b5c2518ca7e406fc1ea6484dddf9d7` |
+
+The full logs contain local paths. Authorized readers can obtain
+them from the project maintainers.
 
 ## Revisit conditions
 

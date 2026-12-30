@@ -1,0 +1,1442 @@
+config	600	12	4762	5000	100
+cancel-before	0	task:soak:0:0
+restored	0	0
+check	0	task:soak:0:1	279142	1
+handoff	0	task:soak:0:1	2	388534	281492
+check	0	task:soak:0:2	385857	2
+handoff	0	task:soak:0:2	3	492448	387605
+check	0	task:soak:0:3	490830	3
+handoff	0	task:soak:0:3	4	595571	492309
+cancel-after	0	task:soak:0:1
+cancel-after	0	task:soak:0:2
+cancel-after	0	task:soak:0:3
+restored	1	21
+check	1	task:soak:1:0	1976	10
+handoff	1	task:soak:1:0	5	115556	3842
+check	1	task:soak:1:1	111045	11
+handoff	1	task:soak:1:1	6	221889	113015
+check	1	task:soak:1:2	217865	12
+handoff	1	task:soak:1:2	7	325153	219616
+check	1	task:soak:1:3	324300	13
+handoff	1	task:soak:1:3	8	429384	325798
+cancel-after	1	task:soak:1:0
+cancel-after	1	task:soak:1:1
+cancel-after	1	task:soak:1:2
+cancel-after	1	task:soak:1:3
+cancel-before	2	task:soak:2:0
+restored	2	44
+check	2	task:soak:2:1	2163	10
+handoff	2	task:soak:2:1	10	113592	4229
+check	2	task:soak:2:2	111561	11
+handoff	2	task:soak:2:2	11	220625	113656
+check	2	task:soak:2:3	233819	12
+handoff	2	task:soak:2:3	1	339536	234911
+cancel-after	2	task:soak:2:1
+cancel-after	2	task:soak:2:2
+cancel-after	2	task:soak:2:3
+restored	3	66
+check	3	task:soak:3:0	2211	10
+handoff	3	task:soak:3:0	2	116481	4270
+check	3	task:soak:3:1	112851	11
+handoff	3	task:soak:3:1	3	223904	114569
+check	3	task:soak:3:2	223873	12
+handoff	3	task:soak:3:2	4	332279	225927
+check	3	task:soak:3:3	336941	13
+handoff	3	task:soak:3:3	5	442855	339144
+cancel-after	3	task:soak:3:0
+cancel-after	3	task:soak:3:1
+cancel-after	3	task:soak:3:2
+cancel-after	3	task:soak:3:3
+cancel-before	4	task:soak:4:0
+restored	4	89
+check	4	task:soak:4:1	2116	10
+handoff	4	task:soak:4:1	7	114822	3606
+check	4	task:soak:4:2	113083	11
+handoff	4	task:soak:4:2	8	223471	114542
+check	4	task:soak:4:3	222481	12
+handoff	4	task:soak:4:3	9	330857	224283
+cancel-after	4	task:soak:4:1
+cancel-after	4	task:soak:4:2
+cancel-after	4	task:soak:4:3
+restored	5	113
+check	5	task:soak:5:0	2232	10
+handoff	5	task:soak:5:0	10	116377	3747
+check	5	task:soak:5:1	114079	11
+handoff	5	task:soak:5:1	11	225593	115566
+check	5	task:soak:5:2	225784	12
+handoff	5	task:soak:5:2	1	335051	227681
+check	5	task:soak:5:3	339398	13
+handoff	5	task:soak:5:3	2	446007	341358
+cancel-after	5	task:soak:5:0
+cancel-after	5	task:soak:5:1
+cancel-after	5	task:soak:5:2
+cancel-after	5	task:soak:5:3
+cancel-before	6	task:soak:6:0
+restored	6	135
+check	6	task:soak:6:1	1959	10
+handoff	6	task:soak:6:1	4	115246	3551
+check	6	task:soak:6:2	113988	11
+handoff	6	task:soak:6:2	5	224579	115803
+check	6	task:soak:6:3	225106	12
+handoff	6	task:soak:6:3	6	332465	226491
+cancel-after	6	task:soak:6:1
+cancel-after	6	task:soak:6:2
+cancel-after	6	task:soak:6:3
+restored	7	154
+check	7	task:soak:7:0	2130	10
+handoff	7	task:soak:7:0	7	115771	4073
+check	7	task:soak:7:1	119021	11
+handoff	7	task:soak:7:1	8	230143	120913
+check	7	task:soak:7:2	237583	12
+handoff	7	task:soak:7:2	9	346542	239913
+check	7	task:soak:7:3	354070	13
+handoff	7	task:soak:7:3	10	459987	355730
+cancel-after	7	task:soak:7:0
+cancel-after	7	task:soak:7:1
+cancel-after	7	task:soak:7:2
+cancel-after	7	task:soak:7:3
+cancel-before	8	task:soak:8:0
+restored	8	174
+check	8	task:soak:8:1	2101	10
+handoff	8	task:soak:8:1	1	114001	3576
+check	8	task:soak:8:2	120664	11
+handoff	8	task:soak:8:2	2	230697	122701
+check	8	task:soak:8:3	238012	12
+handoff	8	task:soak:8:3	3	345271	239653
+cancel-after	8	task:soak:8:1
+cancel-after	8	task:soak:8:2
+cancel-after	8	task:soak:8:3
+restored	9	193
+check	9	task:soak:9:0	2240	10
+handoff	9	task:soak:9:0	4	115539	3919
+check	9	task:soak:9:1	120514	11
+handoff	9	task:soak:9:1	5	231442	122669
+check	9	task:soak:9:2	237570	12
+handoff	9	task:soak:9:2	6	345641	239567
+check	9	task:soak:9:3	353810	13
+handoff	9	task:soak:9:3	7	459461	355666
+cancel-after	9	task:soak:9:0
+cancel-after	9	task:soak:9:1
+cancel-after	9	task:soak:9:2
+cancel-after	9	task:soak:9:3
+cancel-before	10	task:soak:10:0
+restored	10	213
+check	10	task:soak:10:1	2212	10
+handoff	10	task:soak:10:1	9	116656	4064
+check	10	task:soak:10:2	119887	11
+handoff	10	task:soak:10:2	10	230977	121567
+check	10	task:soak:10:3	237313	12
+handoff	10	task:soak:10:3	11	345199	238797
+cancel-after	10	task:soak:10:1
+cancel-after	10	task:soak:10:2
+cancel-after	10	task:soak:10:3
+restored	11	232
+check	11	task:soak:11:0	2725	10
+handoff	11	task:soak:11:0	1	119828	4952
+check	11	task:soak:11:1	127047	11
+handoff	11	task:soak:11:1	2	240140	129016
+check	11	task:soak:11:2	250415	12
+handoff	11	task:soak:11:2	3	359505	252114
+check	11	task:soak:11:3	373728	13
+handoff	11	task:soak:11:3	4	480951	376624
+cancel-after	11	task:soak:11:0
+cancel-after	11	task:soak:11:1
+cancel-after	11	task:soak:11:2
+cancel-after	11	task:soak:11:3
+cancel-before	12	task:soak:12:0
+restored	12	253
+check	12	task:soak:12:1	2603	10
+handoff	12	task:soak:12:1	6	117399	4666
+check	12	task:soak:12:2	127366	11
+handoff	12	task:soak:12:2	7	238712	129121
+check	12	task:soak:12:3	253029	12
+handoff	12	task:soak:12:3	8	361219	254756
+cancel-after	12	task:soak:12:1
+cancel-after	12	task:soak:12:2
+cancel-after	12	task:soak:12:3
+restored	13	273
+check	13	task:soak:13:0	2442	10
+handoff	13	task:soak:13:0	9	129407	4277
+check	13	task:soak:13:1	124133	11
+handoff	13	task:soak:13:1	10	238139	125893
+check	13	task:soak:13:2	246574	12
+handoff	13	task:soak:13:2	11	356994	248233
+check	13	task:soak:13:3	368345	13
+handoff	13	task:soak:13:3	1	475905	370084
+cancel-after	13	task:soak:13:0
+cancel-after	13	task:soak:13:1
+cancel-after	13	task:soak:13:2
+cancel-after	13	task:soak:13:3
+cancel-before	14	task:soak:14:0
+restored	14	294
+check	14	task:soak:14:1	1518	10
+handoff	14	task:soak:14:1	3	118337	3225
+check	14	task:soak:14:2	129153	12
+handoff	14	task:soak:14:2	4	240707	131501
+check	14	task:soak:14:3	256709	14
+handoff	14	task:soak:14:3	5	364126	258127
+cancel-after	14	task:soak:14:1
+cancel-after	14	task:soak:14:2
+cancel-after	14	task:soak:14:3
+restored	15	315
+check	15	task:soak:15:0	2326	10
+handoff	15	task:soak:15:0	6	117505	4390
+check	15	task:soak:15:1	127500	11
+handoff	15	task:soak:15:1	7	239771	129822
+check	15	task:soak:15:2	251041	12
+handoff	15	task:soak:15:2	8	375244	267959
+check	15	task:soak:15:3	394319	14
+handoff	15	task:soak:15:3	9	499599	395816
+cancel-after	15	task:soak:15:0
+cancel-after	15	task:soak:15:1
+cancel-after	15	task:soak:15:2
+cancel-after	15	task:soak:15:3
+cancel-before	16	task:soak:16:0
+restored	16	337
+check	16	task:soak:16:1	1749	10
+handoff	16	task:soak:16:1	11	116719	3879
+check	16	task:soak:16:2	131922	12
+handoff	16	task:soak:16:2	1	242963	133571
+check	16	task:soak:16:3	262901	14
+handoff	16	task:soak:16:3	2	370926	264675
+cancel-after	16	task:soak:16:1
+cancel-after	16	task:soak:16:2
+cancel-after	16	task:soak:16:3
+restored	17	358
+check	17	task:soak:17:0	2080	10
+handoff	17	task:soak:17:0	3	117128	4128
+check	17	task:soak:17:1	126960	11
+handoff	17	task:soak:17:1	4	238792	128884
+check	17	task:soak:17:2	252131	12
+handoff	17	task:soak:17:2	5	361217	254483
+check	17	task:soak:17:3	384160	14
+handoff	17	task:soak:17:3	6	490109	385944
+cancel-after	17	task:soak:17:0
+cancel-after	17	task:soak:17:1
+cancel-after	17	task:soak:17:2
+cancel-after	17	task:soak:17:3
+cancel-before	18	task:soak:18:0
+restored	18	382
+check	18	task:soak:18:1	1785	10
+handoff	18	task:soak:18:1	8	117488	3570
+check	18	task:soak:18:2	132388	12
+handoff	18	task:soak:18:2	9	244962	134343
+check	18	task:soak:18:3	262324	14
+handoff	18	task:soak:18:3	10	371045	263758
+cancel-after	18	task:soak:18:1
+cancel-after	18	task:soak:18:2
+cancel-after	18	task:soak:18:3
+restored	19	404
+check	19	task:soak:19:0	1995	10
+handoff	19	task:soak:19:0	11	119012	4483
+check	19	task:soak:19:1	134278	11
+handoff	19	task:soak:19:1	1	246898	136871
+check	19	task:soak:19:2	284922	13
+handoff	19	task:soak:19:2	2	393800	286926
+check	19	task:soak:19:3	419880	15
+handoff	19	task:soak:19:3	3	525723	421433
+cancel-after	19	task:soak:19:0
+cancel-after	19	task:soak:19:1
+cancel-after	19	task:soak:19:2
+cancel-after	19	task:soak:19:3
+cancel-before	20	task:soak:20:0
+restored	20	428
+check	20	task:soak:20:1	6093	11
+handoff	20	task:soak:20:1	5	120714	7824
+check	20	task:soak:20:2	143923	13
+handoff	20	task:soak:20:2	6	255511	146205
+check	20	task:soak:20:3	281604	15
+handoff	20	task:soak:20:3	7	390472	283838
+cancel-after	20	task:soak:20:1
+cancel-after	20	task:soak:20:2
+cancel-after	20	task:soak:20:3
+restored	21	450
+check	21	task:soak:21:0	1634	10
+handoff	21	task:soak:21:0	8	115449	3505
+check	21	task:soak:21:1	130664	11
+handoff	21	task:soak:21:1	9	242353	132919
+check	21	task:soak:21:2	263913	13
+handoff	21	task:soak:21:2	10	372337	265744
+check	21	task:soak:21:3	398328	15
+handoff	21	task:soak:21:3	11	504144	399917
+cancel-after	21	task:soak:21:0
+cancel-after	21	task:soak:21:1
+cancel-after	21	task:soak:21:2
+cancel-after	21	task:soak:21:3
+cancel-before	22	task:soak:22:0
+restored	22	474
+check	22	task:soak:22:1	1842	10
+handoff	22	task:soak:22:1	2	118499	3986
+check	22	task:soak:22:2	145692	12
+handoff	22	task:soak:22:2	3	258637	147600
+check	22	task:soak:22:3	284824	14
+handoff	22	task:soak:22:3	4	393724	286566
+cancel-after	22	task:soak:22:1
+cancel-after	22	task:soak:22:2
+cancel-after	22	task:soak:22:3
+restored	23	497
+check	23	task:soak:23:0	1325	10
+handoff	23	task:soak:23:0	5	117454	2974
+check	23	task:soak:23:1	135779	12
+handoff	23	task:soak:23:1	6	248772	137334
+check	23	task:soak:23:2	272265	14
+handoff	23	task:soak:23:2	7	381779	273709
+check	23	task:soak:23:3	409562	16
+handoff	23	task:soak:23:3	8	516039	411352
+cancel-after	23	task:soak:23:0
+cancel-after	23	task:soak:23:1
+cancel-after	23	task:soak:23:2
+cancel-after	23	task:soak:23:3
+cancel-before	24	task:soak:24:0
+restored	24	521
+check	24	task:soak:24:1	1929	10
+handoff	24	task:soak:24:1	10	119893	3906
+check	24	task:soak:24:2	146659	12
+handoff	24	task:soak:24:2	11	260756	148694
+check	24	task:soak:24:3	294861	14
+handoff	24	task:soak:24:3	1	405138	296741
+cancel-after	24	task:soak:24:1
+cancel-after	24	task:soak:24:2
+cancel-after	24	task:soak:24:3
+restored	25	544
+check	25	task:soak:25:0	1961	10
+handoff	25	task:soak:25:0	2	120767	3936
+check	25	task:soak:25:1	139256	11
+handoff	25	task:soak:25:1	3	254816	141444
+check	25	task:soak:25:2	286271	13
+handoff	25	task:soak:25:2	4	397353	287869
+check	25	task:soak:25:3	427466	15
+handoff	25	task:soak:25:3	5	534934	429525
+cancel-after	25	task:soak:25:0
+cancel-after	25	task:soak:25:1
+cancel-after	25	task:soak:25:2
+cancel-after	25	task:soak:25:3
+cancel-before	26	task:soak:26:0
+restored	26	569
+check	26	task:soak:26:1	6577	11
+handoff	26	task:soak:26:1	7	124338	8688
+check	26	task:soak:26:2	152558	13
+handoff	26	task:soak:26:2	8	266053	154426
+check	26	task:soak:26:3	299687	15
+handoff	26	task:soak:26:3	9	409143	301614
+cancel-after	26	task:soak:26:1
+cancel-after	26	task:soak:26:2
+cancel-after	26	task:soak:26:3
+restored	27	593
+check	27	task:soak:27:0	1656	10
+handoff	27	task:soak:27:0	10	120420	3461
+check	27	task:soak:27:1	142706	12
+handoff	27	task:soak:27:1	11	257888	144317
+check	27	task:soak:27:2	286134	14
+handoff	27	task:soak:27:2	1	397078	287889
+check	27	task:soak:27:3	428827	16
+handoff	27	task:soak:27:3	2	536124	430725
+cancel-after	27	task:soak:27:0
+cancel-after	27	task:soak:27:1
+cancel-after	27	task:soak:27:2
+cancel-after	27	task:soak:27:3
+cancel-before	28	task:soak:28:0
+restored	28	616
+check	28	task:soak:28:1	2021	10
+handoff	28	task:soak:28:1	4	121449	4262
+check	28	task:soak:28:2	150202	12
+handoff	28	task:soak:28:2	5	265072	152382
+check	28	task:soak:28:3	299569	14
+handoff	28	task:soak:28:3	6	410033	301624
+cancel-after	28	task:soak:28:1
+cancel-after	28	task:soak:28:2
+cancel-after	28	task:soak:28:3
+restored	29	640
+check	29	task:soak:29:0	1814	10
+handoff	29	task:soak:29:0	7	121062	4158
+check	29	task:soak:29:1	154346	12
+handoff	29	task:soak:29:1	8	269329	156300
+check	29	task:soak:29:2	303579	14
+handoff	29	task:soak:29:2	9	414193	305714
+check	29	task:soak:29:3	453207	16
+handoff	29	task:soak:29:3	10	560154	455235
+cancel-after	29	task:soak:29:0
+cancel-after	29	task:soak:29:1
+cancel-after	29	task:soak:29:2
+cancel-after	29	task:soak:29:3
+cancel-before	30	task:soak:30:0
+restored	30	665
+check	30	task:soak:30:1	7321	11
+handoff	30	task:soak:30:1	1	125288	9488
+check	30	task:soak:30:2	161558	13
+handoff	30	task:soak:30:2	2	275508	163554
+check	30	task:soak:30:3	314394	15
+handoff	30	task:soak:30:3	3	424617	316369
+cancel-after	30	task:soak:30:1
+cancel-after	30	task:soak:30:2
+cancel-after	30	task:soak:30:3
+restored	31	686
+check	31	task:soak:31:0	1579	9
+handoff	31	task:soak:31:0	4	119506	3607
+check	31	task:soak:31:1	148309	11
+handoff	31	task:soak:31:1	5	262378	150002
+check	31	task:soak:31:2	293392	13
+handoff	31	task:soak:31:2	6	403473	295054
+check	31	task:soak:31:3	441374	15
+handoff	31	task:soak:31:3	7	547819	442906
+cancel-after	31	task:soak:31:0
+cancel-after	31	task:soak:31:1
+cancel-after	31	task:soak:31:2
+cancel-after	31	task:soak:31:3
+cancel-before	32	task:soak:32:0
+restored	32	708
+check	32	task:soak:32:1	8657	11
+handoff	32	task:soak:32:1	9	129805	10920
+check	32	task:soak:32:2	160626	13
+handoff	32	task:soak:32:2	10	276098	162443
+check	32	task:soak:32:3	307230	15
+handoff	32	task:soak:32:3	11	417869	308880
+cancel-after	32	task:soak:32:1
+cancel-after	32	task:soak:32:2
+cancel-after	32	task:soak:32:3
+restored	33	737
+check	33	task:soak:33:0	2026	11
+handoff	33	task:soak:33:0	1	122312	4347
+check	33	task:soak:33:1	147903	12
+handoff	33	task:soak:33:1	2	263979	150222
+check	33	task:soak:33:2	296816	14
+handoff	33	task:soak:33:2	3	408557	298820
+check	33	task:soak:33:3	446490	16
+handoff	33	task:soak:33:3	4	554107	448237
+cancel-after	33	task:soak:33:0
+cancel-after	33	task:soak:33:1
+cancel-after	33	task:soak:33:2
+cancel-after	33	task:soak:33:3
+cancel-before	34	task:soak:34:0
+restored	34	765
+check	34	task:soak:34:1	7059	12
+handoff	34	task:soak:34:1	6	127317	9521
+check	34	task:soak:34:2	161016	14
+handoff	34	task:soak:34:2	7	275639	162738
+check	34	task:soak:34:3	311149	16
+handoff	34	task:soak:34:3	8	422049	313100
+cancel-after	34	task:soak:34:1
+cancel-after	34	task:soak:34:2
+cancel-after	34	task:soak:34:3
+restored	35	793
+check	35	task:soak:35:0	1964	11
+handoff	35	task:soak:35:0	9	120459	4319
+check	35	task:soak:35:1	157185	13
+handoff	35	task:soak:35:1	10	272135	159285
+check	35	task:soak:35:2	312944	15
+handoff	35	task:soak:35:2	11	423890	314763
+check	35	task:soak:35:3	462462	17
+handoff	35	task:soak:35:3	1	569100	464169
+cancel-after	35	task:soak:35:0
+cancel-after	35	task:soak:35:1
+cancel-after	35	task:soak:35:2
+cancel-after	35	task:soak:35:3
+cancel-before	36	task:soak:36:0
+restored	36	822
+check	36	task:soak:36:1	7034	12
+handoff	36	task:soak:36:1	3	124743	9104
+check	36	task:soak:36:2	161938	14
+handoff	36	task:soak:36:2	4	275831	164226
+check	36	task:soak:36:3	316381	16
+handoff	36	task:soak:36:3	5	425989	318289
+cancel-after	36	task:soak:36:1
+cancel-after	36	task:soak:36:2
+cancel-after	36	task:soak:36:3
+restored	37	848
+check	37	task:soak:37:0	1461	11
+handoff	37	task:soak:37:0	6	121996	3464
+check	37	task:soak:37:1	159249	13
+handoff	37	task:soak:37:1	7	276629	161477
+check	37	task:soak:37:2	317521	15
+handoff	37	task:soak:37:2	8	430442	319907
+check	37	task:soak:37:3	472609	17
+handoff	37	task:soak:37:3	9	581158	475015
+cancel-after	37	task:soak:37:0
+cancel-after	37	task:soak:37:1
+cancel-after	37	task:soak:37:2
+cancel-after	37	task:soak:37:3
+cancel-before	38	task:soak:38:0
+restored	38	875
+check	38	task:soak:38:1	7248	12
+handoff	38	task:soak:38:1	11	126056	9792
+check	38	task:soak:38:2	167686	14
+handoff	38	task:soak:38:2	1	281313	169509
+check	38	task:soak:38:3	324974	16
+handoff	38	task:soak:38:3	2	435019	327430
+cancel-after	38	task:soak:38:1
+cancel-after	38	task:soak:38:2
+cancel-after	38	task:soak:38:3
+restored	39	903
+check	39	task:soak:39:0	1957	10
+handoff	39	task:soak:39:0	3	123037	4774
+check	39	task:soak:39:1	163991	12
+handoff	39	task:soak:39:1	4	280129	165801
+check	39	task:soak:39:2	322355	14
+handoff	39	task:soak:39:2	5	433810	324337
+check	39	task:soak:39:3	482973	16
+handoff	39	task:soak:39:3	6	590099	484953
+cancel-after	39	task:soak:39:0
+cancel-after	39	task:soak:39:1
+cancel-after	39	task:soak:39:2
+cancel-after	39	task:soak:39:3
+cancel-before	40	task:soak:40:0
+restored	40	931
+check	40	task:soak:40:1	7896	11
+handoff	40	task:soak:40:1	8	125984	10128
+check	40	task:soak:40:2	171819	13
+handoff	40	task:soak:40:2	9	285842	173995
+check	40	task:soak:40:3	332694	15
+handoff	40	task:soak:40:3	10	442392	334644
+cancel-after	40	task:soak:40:1
+cancel-after	40	task:soak:40:2
+cancel-after	40	task:soak:40:3
+restored	41	959
+check	41	task:soak:41:0	1688	10
+handoff	41	task:soak:41:0	11	119630	3852
+check	41	task:soak:41:1	172052	12
+handoff	41	task:soak:41:1	1	288271	175508
+check	41	task:soak:41:2	336345	14
+handoff	41	task:soak:41:2	2	448410	339197
+check	41	task:soak:41:3	503684	16
+handoff	41	task:soak:41:3	3	611477	505826
+cancel-after	41	task:soak:41:0
+cancel-after	41	task:soak:41:1
+cancel-after	41	task:soak:41:2
+cancel-after	41	task:soak:41:3
+cancel-before	42	task:soak:42:0
+restored	42	987
+check	42	task:soak:42:1	8149	11
+handoff	42	task:soak:42:1	5	128279	10565
+check	42	task:soak:42:2	181092	13
+handoff	42	task:soak:42:2	6	296005	183250
+check	42	task:soak:42:3	347414	15
+handoff	42	task:soak:42:3	7	458493	349861
+cancel-after	42	task:soak:42:1
+cancel-after	42	task:soak:42:2
+cancel-after	42	task:soak:42:3
+restored	43	1016
+check	43	task:soak:43:0	1784	10
+handoff	43	task:soak:43:0	8	121352	4355
+check	43	task:soak:43:1	165819	12
+handoff	43	task:soak:43:1	9	281242	167652
+check	43	task:soak:43:2	332191	14
+handoff	43	task:soak:43:2	10	444001	334070
+check	43	task:soak:43:3	501304	16
+handoff	43	task:soak:43:3	11	608933	503257
+cancel-after	43	task:soak:43:0
+cancel-after	43	task:soak:43:1
+cancel-after	43	task:soak:43:2
+cancel-after	43	task:soak:43:3
+cancel-before	44	task:soak:44:0
+restored	44	1047
+check	44	task:soak:44:1	7312	11
+handoff	44	task:soak:44:1	2	125613	9216
+check	44	task:soak:44:2	173938	13
+handoff	44	task:soak:44:2	3	288438	176238
+check	44	task:soak:44:3	347061	15
+handoff	44	task:soak:44:3	4	457330	349032
+cancel-after	44	task:soak:44:1
+cancel-after	44	task:soak:44:2
+cancel-after	44	task:soak:44:3
+restored	45	1077
+check	45	task:soak:45:0	7914	11
+handoff	45	task:soak:45:0	5	127528	10485
+check	45	task:soak:45:1	178530	13
+handoff	45	task:soak:45:1	6	293853	180547
+check	45	task:soak:45:2	346143	15
+handoff	45	task:soak:45:2	7	456856	348112
+check	45	task:soak:45:3	511328	17
+handoff	45	task:soak:45:3	8	618065	513164
+cancel-after	45	task:soak:45:0
+cancel-after	45	task:soak:45:1
+cancel-after	45	task:soak:45:2
+cancel-after	45	task:soak:45:3
+cancel-before	46	task:soak:46:0
+restored	46	1105
+check	46	task:soak:46:1	8218	11
+handoff	46	task:soak:46:1	10	129220	10676
+check	46	task:soak:46:2	189526	13
+handoff	46	task:soak:46:2	11	305678	192018
+check	46	task:soak:46:3	365255	15
+handoff	46	task:soak:46:3	1	476189	367159
+cancel-after	46	task:soak:46:1
+cancel-after	46	task:soak:46:2
+cancel-after	46	task:soak:46:3
+restored	47	1133
+check	47	task:soak:47:0	2614	10
+handoff	47	task:soak:47:0	2	122734	5664
+check	47	task:soak:47:1	191342	12
+handoff	47	task:soak:47:1	3	306809	193361
+check	47	task:soak:47:2	364773	14
+handoff	47	task:soak:47:2	4	476275	366893
+check	47	task:soak:47:3	539312	16
+handoff	47	task:soak:47:3	5	647421	541391
+cancel-after	47	task:soak:47:0
+cancel-after	47	task:soak:47:1
+cancel-after	47	task:soak:47:2
+cancel-after	47	task:soak:47:3
+cancel-before	48	task:soak:48:0
+restored	48	1161
+check	48	task:soak:48:1	7563	11
+handoff	48	task:soak:48:1	7	128146	9895
+check	48	task:soak:48:2	178044	13
+handoff	48	task:soak:48:2	8	295121	181331
+check	48	task:soak:48:3	350835	15
+handoff	48	task:soak:48:3	9	461765	352782
+cancel-after	48	task:soak:48:1
+cancel-after	48	task:soak:48:2
+cancel-after	48	task:soak:48:3
+restored	49	1192
+check	49	task:soak:49:0	1795	10
+handoff	49	task:soak:49:0	10	121721	4161
+check	49	task:soak:49:1	175019	12
+handoff	49	task:soak:49:1	11	290963	177252
+check	49	task:soak:49:2	348077	14
+handoff	49	task:soak:49:2	1	459464	350442
+check	49	task:soak:49:3	520430	16
+handoff	49	task:soak:49:3	2	627681	522545
+cancel-after	49	task:soak:49:0
+cancel-after	49	task:soak:49:1
+cancel-after	49	task:soak:49:2
+cancel-after	49	task:soak:49:3
+cancel-before	50	task:soak:50:0
+restored	50	1223
+check	50	task:soak:50:1	8052	11
+handoff	50	task:soak:50:1	4	128314	10767
+check	50	task:soak:50:2	187409	13
+handoff	50	task:soak:50:2	5	303356	189605
+check	50	task:soak:50:3	362677	15
+handoff	50	task:soak:50:3	6	474875	365210
+cancel-after	50	task:soak:50:1
+cancel-after	50	task:soak:50:2
+cancel-after	50	task:soak:50:3
+restored	51	1250
+check	51	task:soak:51:0	7133	11
+handoff	51	task:soak:51:0	7	128137	9155
+check	51	task:soak:51:1	186826	13
+handoff	51	task:soak:51:1	8	303966	188957
+check	51	task:soak:51:2	363375	15
+handoff	51	task:soak:51:2	9	475695	365389
+check	51	task:soak:51:3	538496	17
+handoff	51	task:soak:51:3	10	646004	540599
+cancel-after	51	task:soak:51:0
+cancel-after	51	task:soak:51:1
+cancel-after	51	task:soak:51:2
+cancel-after	51	task:soak:51:3
+cancel-before	52	task:soak:52:0
+restored	52	1281
+check	52	task:soak:52:1	9130	11
+handoff	52	task:soak:52:1	1	128541	11382
+check	52	task:soak:52:2	189976	13
+handoff	52	task:soak:52:2	2	305614	192647
+check	52	task:soak:52:3	368063	15
+handoff	52	task:soak:52:3	3	478806	370249
+cancel-after	52	task:soak:52:1
+cancel-after	52	task:soak:52:2
+cancel-after	52	task:soak:52:3
+restored	53	1313
+check	53	task:soak:53:0	2018	10
+handoff	53	task:soak:53:0	4	123817	4726
+check	53	task:soak:53:1	185247	12
+handoff	53	task:soak:53:1	5	302410	187583
+check	53	task:soak:53:2	366029	14
+handoff	53	task:soak:53:2	6	477316	368324
+check	53	task:soak:53:3	547897	16
+handoff	53	task:soak:53:3	7	655043	550108
+cancel-after	53	task:soak:53:0
+cancel-after	53	task:soak:53:1
+cancel-after	53	task:soak:53:2
+cancel-after	53	task:soak:53:3
+cancel-before	54	task:soak:54:0
+restored	54	1345
+check	54	task:soak:54:1	8724	11
+handoff	54	task:soak:54:1	9	127013	10806
+check	54	task:soak:54:2	185645	13
+handoff	54	task:soak:54:2	10	299489	187661
+check	54	task:soak:54:3	364765	15
+handoff	54	task:soak:54:3	11	475002	367006
+cancel-after	54	task:soak:54:1
+cancel-after	54	task:soak:54:2
+cancel-after	54	task:soak:54:3
+restored	55	1374
+check	55	task:soak:55:0	8684	11
+handoff	55	task:soak:55:0	1	128090	11079
+check	55	task:soak:55:1	192932	13
+handoff	55	task:soak:55:1	2	308474	195046
+check	55	task:soak:55:2	374241	15
+handoff	55	task:soak:55:2	3	486125	377069
+check	55	task:soak:55:3	555217	17
+handoff	55	task:soak:55:3	4	662652	557481
+cancel-after	55	task:soak:55:0
+cancel-after	55	task:soak:55:1
+cancel-after	55	task:soak:55:2
+cancel-after	55	task:soak:55:3
+cancel-before	56	task:soak:56:0
+restored	56	1404
+check	56	task:soak:56:1	8562	11
+handoff	56	task:soak:56:1	6	128033	10978
+check	56	task:soak:56:2	189601	13
+handoff	56	task:soak:56:2	7	304127	191591
+check	56	task:soak:56:3	373258	15
+handoff	56	task:soak:56:3	8	484364	375705
+cancel-after	56	task:soak:56:1
+cancel-after	56	task:soak:56:2
+cancel-after	56	task:soak:56:3
+restored	57	1430
+check	57	task:soak:57:0	8840	11
+handoff	57	task:soak:57:0	9	126289	11239
+check	57	task:soak:57:1	194202	13
+handoff	57	task:soak:57:1	10	308026	196499
+check	57	task:soak:57:2	377668	15
+handoff	57	task:soak:57:2	11	487396	379729
+check	57	task:soak:57:3	568103	17
+handoff	57	task:soak:57:3	1	674732	570670
+cancel-after	57	task:soak:57:0
+cancel-after	57	task:soak:57:1
+cancel-after	57	task:soak:57:2
+cancel-after	57	task:soak:57:3
+cancel-before	58	task:soak:58:0
+restored	58	1454
+check	58	task:soak:58:1	8879	11
+handoff	58	task:soak:58:1	3	128623	11206
+check	58	task:soak:58:2	197003	13
+handoff	58	task:soak:58:2	4	312487	199439
+check	58	task:soak:58:3	384833	15
+handoff	58	task:soak:58:3	5	495613	387018
+cancel-after	58	task:soak:58:1
+cancel-after	58	task:soak:58:2
+cancel-after	58	task:soak:58:3
+restored	59	1479
+check	59	task:soak:59:0	2005	10
+handoff	59	task:soak:59:0	6	121229	5055
+check	59	task:soak:59:1	203652	12
+handoff	59	task:soak:59:1	7	319592	207009
+check	59	task:soak:59:2	406696	14
+handoff	59	task:soak:59:2	8	517481	409019
+check	59	task:soak:59:3	605423	16
+handoff	59	task:soak:59:3	9	724648	619934
+cancel-after	59	task:soak:59:0
+cancel-after	59	task:soak:59:1
+cancel-after	59	task:soak:59:2
+cancel-after	59	task:soak:59:3
+cancel-before	60	task:soak:60:0
+restored	60	1506
+check	60	task:soak:60:1	8591	11
+handoff	60	task:soak:60:1	11	128460	10983
+check	60	task:soak:60:2	195346	13
+handoff	60	task:soak:60:2	1	310135	197629
+check	60	task:soak:60:3	384767	15
+handoff	60	task:soak:60:3	2	495909	387149
+cancel-after	60	task:soak:60:1
+cancel-after	60	task:soak:60:2
+cancel-after	60	task:soak:60:3
+restored	61	1530
+check	61	task:soak:61:0	10413	11
+handoff	61	task:soak:61:0	3	130961	13314
+check	61	task:soak:61:1	205737	13
+handoff	61	task:soak:61:1	4	322302	208032
+check	61	task:soak:61:2	395321	15
+handoff	61	task:soak:61:2	5	507388	397580
+check	61	task:soak:61:3	592642	17
+handoff	61	task:soak:61:3	6	700931	595046
+cancel-after	61	task:soak:61:0
+cancel-after	61	task:soak:61:1
+cancel-after	61	task:soak:61:2
+cancel-after	61	task:soak:61:3
+cancel-before	62	task:soak:62:0
+restored	62	1558
+check	62	task:soak:62:1	10121	11
+handoff	62	task:soak:62:1	8	132484	12605
+check	62	task:soak:62:2	205911	13
+handoff	62	task:soak:62:2	9	323528	208524
+check	62	task:soak:62:3	397962	15
+handoff	62	task:soak:62:3	10	511569	401555
+cancel-after	62	task:soak:62:1
+cancel-after	62	task:soak:62:2
+cancel-after	62	task:soak:62:3
+restored	63	1585
+check	63	task:soak:63:0	9032	11
+handoff	63	task:soak:63:0	11	130748	11758
+check	63	task:soak:63:1	205817	13
+handoff	63	task:soak:63:1	1	323465	208062
+check	63	task:soak:63:2	395410	15
+handoff	63	task:soak:63:2	2	508041	397478
+check	63	task:soak:63:3	587362	17
+handoff	63	task:soak:63:3	3	696282	590021
+cancel-after	63	task:soak:63:0
+cancel-after	63	task:soak:63:1
+cancel-after	63	task:soak:63:2
+cancel-after	63	task:soak:63:3
+cancel-before	64	task:soak:64:0
+restored	64	1611
+check	64	task:soak:64:1	8809	11
+handoff	64	task:soak:64:1	5	129363	11024
+check	64	task:soak:64:2	210068	13
+handoff	64	task:soak:64:2	6	325970	212271
+check	64	task:soak:64:3	407085	15
+handoff	64	task:soak:64:3	7	518586	409613
+cancel-after	64	task:soak:64:1
+cancel-after	64	task:soak:64:2
+cancel-after	64	task:soak:64:3
+restored	65	1637
+check	65	task:soak:65:0	10925	11
+handoff	65	task:soak:65:0	8	131477	13770
+check	65	task:soak:65:1	219284	13
+handoff	65	task:soak:65:1	9	336081	221948
+check	65	task:soak:65:2	448931	15
+handoff	65	task:soak:65:2	10	560705	451624
+check	65	task:soak:65:3	662387	17
+handoff	65	task:soak:65:3	11	770329	665634
+cancel-after	65	task:soak:65:0
+cancel-after	65	task:soak:65:1
+cancel-after	65	task:soak:65:2
+cancel-after	65	task:soak:65:3
+cancel-before	66	task:soak:66:0
+restored	66	1659
+check	66	task:soak:66:1	9873	10
+handoff	66	task:soak:66:1	2	137234	12689
+check	66	task:soak:66:2	219037	12
+handoff	66	task:soak:66:2	3	342263	221874
+check	66	task:soak:66:3	422078	14
+handoff	66	task:soak:66:3	4	540776	424847
+cancel-after	66	task:soak:66:1
+cancel-after	66	task:soak:66:2
+cancel-after	66	task:soak:66:3
+restored	67	1685
+check	67	task:soak:67:0	14077	9
+handoff	67	task:soak:67:0	5	137538	16830
+check	67	task:soak:67:1	225354	11
+handoff	67	task:soak:67:1	6	344671	227562
+check	67	task:soak:67:2	429738	13
+handoff	67	task:soak:67:2	7	543984	432266
+check	67	task:soak:67:3	631214	15
+handoff	67	task:soak:67:3	8	739407	633709
+cancel-after	67	task:soak:67:0
+cancel-after	67	task:soak:67:1
+cancel-after	67	task:soak:67:2
+cancel-after	67	task:soak:67:3
+cancel-before	68	task:soak:68:0
+restored	68	1713
+check	68	task:soak:68:1	8504	12
+handoff	68	task:soak:68:1	10	128832	10778
+check	68	task:soak:68:2	217544	14
+handoff	68	task:soak:68:2	11	333159	219896
+check	68	task:soak:68:3	418822	16
+handoff	68	task:soak:68:3	1	530115	421414
+cancel-after	68	task:soak:68:1
+cancel-after	68	task:soak:68:2
+cancel-after	68	task:soak:68:3
+restored	69	1739
+check	69	task:soak:69:0	2445	12
+handoff	69	task:soak:69:0	2	124906	5409
+check	69	task:soak:69:1	219659	14
+handoff	69	task:soak:69:1	3	337385	222372
+check	69	task:soak:69:2	427750	16
+handoff	69	task:soak:69:2	4	540559	430279
+check	69	task:soak:69:3	631929	18
+handoff	69	task:soak:69:3	5	739991	634499
+cancel-after	69	task:soak:69:0
+cancel-after	69	task:soak:69:1
+cancel-after	69	task:soak:69:2
+cancel-after	69	task:soak:69:3
+cancel-before	70	task:soak:70:0
+restored	70	1766
+check	70	task:soak:70:1	9145	12
+handoff	70	task:soak:70:1	7	130468	12292
+check	70	task:soak:70:2	212729	14
+handoff	70	task:soak:70:2	8	329169	215481
+check	70	task:soak:70:3	417720	16
+handoff	70	task:soak:70:3	9	529912	420315
+cancel-after	70	task:soak:70:1
+cancel-after	70	task:soak:70:2
+cancel-after	70	task:soak:70:3
+restored	71	1790
+check	71	task:soak:71:0	10638	12
+handoff	71	task:soak:71:0	10	131673	13880
+check	71	task:soak:71:1	230144	14
+handoff	71	task:soak:71:1	11	346948	232843
+check	71	task:soak:71:2	437048	16
+handoff	71	task:soak:71:2	1	549188	439491
+check	71	task:soak:71:3	647627	18
+handoff	71	task:soak:71:3	2	756418	650673
+cancel-after	71	task:soak:71:0
+cancel-after	71	task:soak:71:1
+cancel-after	71	task:soak:71:2
+cancel-after	71	task:soak:71:3
+cancel-before	72	task:soak:72:0
+restored	72	1818
+check	72	task:soak:72:1	10550	12
+handoff	72	task:soak:72:1	4	134409	13543
+check	72	task:soak:72:2	239629	14
+handoff	72	task:soak:72:2	5	358452	242514
+check	72	task:soak:72:3	461062	16
+handoff	72	task:soak:72:3	6	574105	463571
+cancel-after	72	task:soak:72:1
+cancel-after	72	task:soak:72:2
+cancel-after	72	task:soak:72:3
+restored	73	1843
+check	73	task:soak:73:0	11519	12
+handoff	73	task:soak:73:0	7	134559	14508
+check	73	task:soak:73:1	226133	14
+handoff	73	task:soak:73:1	8	344793	228798
+check	73	task:soak:73:2	435485	16
+handoff	73	task:soak:73:2	9	548979	437812
+check	73	task:soak:73:3	646630	18
+handoff	73	task:soak:73:3	10	755458	649090
+cancel-after	73	task:soak:73:0
+cancel-after	73	task:soak:73:1
+cancel-after	73	task:soak:73:2
+cancel-after	73	task:soak:73:3
+cancel-before	74	task:soak:74:0
+restored	74	1877
+check	74	task:soak:74:1	11074	13
+handoff	74	task:soak:74:1	1	134741	14511
+check	74	task:soak:74:2	238777	15
+handoff	74	task:soak:74:2	2	356645	241677
+check	74	task:soak:74:3	459961	17
+handoff	74	task:soak:74:3	3	572253	462503
+cancel-after	74	task:soak:74:1
+cancel-after	74	task:soak:74:2
+cancel-after	74	task:soak:74:3
+restored	75	1899
+check	75	task:soak:75:0	12792	11
+handoff	75	task:soak:75:0	4	135031	15758
+check	75	task:soak:75:1	231539	13
+handoff	75	task:soak:75:1	5	349443	233858
+check	75	task:soak:75:2	440669	15
+handoff	75	task:soak:75:2	6	553858	443213
+check	75	task:soak:75:3	654123	17
+handoff	75	task:soak:75:3	7	762669	657250
+cancel-after	75	task:soak:75:0
+cancel-after	75	task:soak:75:1
+cancel-after	75	task:soak:75:2
+cancel-after	75	task:soak:75:3
+cancel-before	76	task:soak:76:0
+restored	76	1930
+check	76	task:soak:76:1	12726	11
+handoff	76	task:soak:76:1	9	137045	15774
+check	76	task:soak:76:2	242888	13
+handoff	76	task:soak:76:2	10	361188	245571
+check	76	task:soak:76:3	466607	15
+handoff	76	task:soak:76:3	11	579697	469544
+cancel-after	76	task:soak:76:1
+cancel-after	76	task:soak:76:2
+cancel-after	76	task:soak:76:3
+restored	77	1955
+check	77	task:soak:77:0	11967	11
+handoff	77	task:soak:77:0	1	137431	15309
+check	77	task:soak:77:1	240167	13
+handoff	77	task:soak:77:1	2	361345	243592
+check	77	task:soak:77:2	465715	15
+handoff	77	task:soak:77:2	3	580356	468599
+check	77	task:soak:77:3	690995	17
+handoff	77	task:soak:77:3	4	800189	693571
+cancel-after	77	task:soak:77:0
+cancel-after	77	task:soak:77:1
+cancel-after	77	task:soak:77:2
+cancel-after	77	task:soak:77:3
+cancel-before	78	task:soak:78:0
+restored	78	1985
+check	78	task:soak:78:1	11314	11
+handoff	78	task:soak:78:1	6	134357	14586
+check	78	task:soak:78:2	248154	13
+handoff	78	task:soak:78:2	7	365970	251410
+check	78	task:soak:78:3	474806	15
+handoff	78	task:soak:78:3	8	587360	477741
+cancel-after	78	task:soak:78:1
+cancel-after	78	task:soak:78:2
+cancel-after	78	task:soak:78:3
+restored	79	2009
+check	79	task:soak:79:0	11053	11
+handoff	79	task:soak:79:0	9	134628	14115
+check	79	task:soak:79:1	241725	13
+handoff	79	task:soak:79:1	10	361291	244541
+check	79	task:soak:79:2	468863	15
+handoff	79	task:soak:79:2	11	582118	471512
+check	79	task:soak:79:3	690413	17
+handoff	79	task:soak:79:3	1	798793	693137
+cancel-after	79	task:soak:79:0
+cancel-after	79	task:soak:79:1
+cancel-after	79	task:soak:79:2
+cancel-after	79	task:soak:79:3
+cancel-before	80	task:soak:80:0
+restored	80	2039
+check	80	task:soak:80:1	11889	11
+handoff	80	task:soak:80:1	3	133454	14903
+check	80	task:soak:80:2	246725	13
+handoff	80	task:soak:80:2	4	363931	249953
+check	80	task:soak:80:3	475573	15
+handoff	80	task:soak:80:3	5	588223	478823
+cancel-after	80	task:soak:80:1
+cancel-after	80	task:soak:80:2
+cancel-after	80	task:soak:80:3
+restored	81	2062
+check	81	task:soak:81:0	11294	11
+handoff	81	task:soak:81:0	6	136429	14648
+check	81	task:soak:81:1	249390	13
+handoff	81	task:soak:81:1	7	369396	252190
+check	81	task:soak:81:2	491066	15
+handoff	81	task:soak:81:2	8	607166	495278
+check	81	task:soak:81:3	728105	17
+handoff	81	task:soak:81:3	9	838458	731472
+cancel-after	81	task:soak:81:0
+cancel-after	81	task:soak:81:1
+cancel-after	81	task:soak:81:2
+cancel-after	81	task:soak:81:3
+cancel-before	82	task:soak:82:0
+restored	82	2088
+check	82	task:soak:82:1	12169	11
+handoff	82	task:soak:82:1	11	135165	15100
+check	82	task:soak:82:2	254843	13
+handoff	82	task:soak:82:2	1	372549	257835
+check	82	task:soak:82:3	484705	15
+handoff	82	task:soak:82:3	2	597030	487398
+cancel-after	82	task:soak:82:1
+cancel-after	82	task:soak:82:2
+cancel-after	82	task:soak:82:3
+restored	83	2114
+check	83	task:soak:83:0	11599	11
+handoff	83	task:soak:83:0	3	137574	14561
+check	83	task:soak:83:1	258602	13
+handoff	83	task:soak:83:1	4	380226	261723
+check	83	task:soak:83:2	513010	15
+handoff	83	task:soak:83:2	5	628837	516674
+check	83	task:soak:83:3	753178	17
+handoff	83	task:soak:83:3	6	862637	755949
+cancel-after	83	task:soak:83:0
+cancel-after	83	task:soak:83:1
+cancel-after	83	task:soak:83:2
+cancel-after	83	task:soak:83:3
+cancel-before	84	task:soak:84:0
+restored	84	2140
+check	84	task:soak:84:1	11829	11
+handoff	84	task:soak:84:1	8	141775	14907
+check	84	task:soak:84:2	258283	13
+handoff	84	task:soak:84:2	9	381734	261785
+check	84	task:soak:84:3	508921	15
+handoff	84	task:soak:84:3	10	625100	512104
+cancel-after	84	task:soak:84:1
+cancel-after	84	task:soak:84:2
+cancel-after	84	task:soak:84:3
+restored	85	2170
+check	85	task:soak:85:0	11789	11
+handoff	85	task:soak:85:0	11	136930	14979
+check	85	task:soak:85:1	254027	13
+handoff	85	task:soak:85:1	1	375368	257304
+check	85	task:soak:85:2	496825	15
+handoff	85	task:soak:85:2	2	612111	499954
+check	85	task:soak:85:3	729051	17
+handoff	85	task:soak:85:3	3	838348	731806
+cancel-after	85	task:soak:85:0
+cancel-after	85	task:soak:85:1
+cancel-after	85	task:soak:85:2
+cancel-after	85	task:soak:85:3
+cancel-before	86	task:soak:86:0
+restored	86	2200
+check	86	task:soak:86:1	12743	13
+handoff	86	task:soak:86:1	5	140254	16268
+check	86	task:soak:86:2	277209	15
+handoff	86	task:soak:86:2	6	397683	280407
+check	86	task:soak:86:3	519827	17
+handoff	86	task:soak:86:3	7	634211	522783
+cancel-after	86	task:soak:86:1
+cancel-after	86	task:soak:86:2
+cancel-after	86	task:soak:86:3
+restored	87	2231
+check	87	task:soak:87:0	12244	14
+handoff	87	task:soak:87:0	8	140155	15170
+check	87	task:soak:87:1	274035	16
+handoff	87	task:soak:87:1	9	398266	278517
+check	87	task:soak:87:2	529711	18
+handoff	87	task:soak:87:2	10	646390	532424
+check	87	task:soak:87:3	769321	20
+handoff	87	task:soak:87:3	11	879987	772490
+cancel-after	87	task:soak:87:0
+cancel-after	87	task:soak:87:1
+cancel-after	87	task:soak:87:2
+cancel-after	87	task:soak:87:3
+cancel-before	88	task:soak:88:0
+restored	88	2260
+check	88	task:soak:88:1	11916	12
+handoff	88	task:soak:88:1	2	140229	15690
+check	88	task:soak:88:2	262204	14
+handoff	88	task:soak:88:2	3	383349	265303
+check	88	task:soak:88:3	506544	16
+handoff	88	task:soak:88:3	4	621441	509352
+cancel-after	88	task:soak:88:1
+cancel-after	88	task:soak:88:2
+cancel-after	88	task:soak:88:3
+restored	89	2289
+check	89	task:soak:89:0	16054	11
+handoff	89	task:soak:89:0	5	141061	19043
+check	89	task:soak:89:1	268017	13
+handoff	89	task:soak:89:1	6	388657	270991
+check	89	task:soak:89:2	505718	15
+handoff	89	task:soak:89:2	7	620454	508889
+check	89	task:soak:89:3	743964	17
+handoff	89	task:soak:89:3	8	853160	746691
+cancel-after	89	task:soak:89:0
+cancel-after	89	task:soak:89:1
+cancel-after	89	task:soak:89:2
+cancel-after	89	task:soak:89:3
+cancel-before	90	task:soak:90:0
+restored	90	2320
+check	90	task:soak:90:1	12012	12
+handoff	90	task:soak:90:1	10	137717	15095
+check	90	task:soak:90:2	264137	14
+handoff	90	task:soak:90:2	11	383695	266993
+check	90	task:soak:90:3	518718	16
+handoff	90	task:soak:90:3	1	633310	522027
+cancel-after	90	task:soak:90:1
+cancel-after	90	task:soak:90:2
+cancel-after	90	task:soak:90:3
+restored	91	2346
+check	91	task:soak:91:0	11895	12
+handoff	91	task:soak:91:0	2	139924	15506
+check	91	task:soak:91:1	267909	14
+handoff	91	task:soak:91:1	3	389152	271091
+check	91	task:soak:91:2	522298	16
+handoff	91	task:soak:91:2	4	637395	525227
+check	91	task:soak:91:3	772426	18
+handoff	91	task:soak:91:3	5	882102	775699
+cancel-after	91	task:soak:91:0
+cancel-after	91	task:soak:91:1
+cancel-after	91	task:soak:91:2
+cancel-after	91	task:soak:91:3
+cancel-before	92	task:soak:92:0
+restored	92	2374
+check	92	task:soak:92:1	12413	11
+handoff	92	task:soak:92:1	7	139047	15392
+check	92	task:soak:92:2	295143	13
+handoff	92	task:soak:92:2	8	417839	300058
+check	92	task:soak:92:3	566848	15
+handoff	92	task:soak:92:3	9	681831	569767
+cancel-after	92	task:soak:92:1
+cancel-after	92	task:soak:92:2
+cancel-after	92	task:soak:92:3
+restored	93	2403
+check	93	task:soak:93:0	10897	11
+handoff	93	task:soak:93:0	10	137122	14128
+check	93	task:soak:93:1	259165	13
+handoff	93	task:soak:93:1	11	380616	262044
+check	93	task:soak:93:2	510042	15
+handoff	93	task:soak:93:2	1	626401	513340
+check	93	task:soak:93:3	756773	17
+handoff	93	task:soak:93:3	2	867240	760022
+cancel-after	93	task:soak:93:0
+cancel-after	93	task:soak:93:1
+cancel-after	93	task:soak:93:2
+cancel-after	93	task:soak:93:3
+cancel-before	94	task:soak:94:0
+restored	94	2431
+check	94	task:soak:94:1	13784	11
+handoff	94	task:soak:94:1	4	141575	16839
+check	94	task:soak:94:2	283203	13
+handoff	94	task:soak:94:2	5	404414	286161
+check	94	task:soak:94:3	536420	15
+handoff	94	task:soak:94:3	6	651431	539256
+cancel-after	94	task:soak:94:1
+cancel-after	94	task:soak:94:2
+cancel-after	94	task:soak:94:3
+restored	95	2459
+check	95	task:soak:95:0	12992	11
+handoff	95	task:soak:95:0	7	138696	16512
+check	95	task:soak:95:1	281393	13
+handoff	95	task:soak:95:1	8	402377	284615
+check	95	task:soak:95:2	537994	15
+handoff	95	task:soak:95:2	9	653444	541413
+check	95	task:soak:95:3	790517	17
+handoff	95	task:soak:95:3	10	901459	794879
+cancel-after	95	task:soak:95:0
+cancel-after	95	task:soak:95:1
+cancel-after	95	task:soak:95:2
+cancel-after	95	task:soak:95:3
+cancel-before	96	task:soak:96:0
+restored	96	2489
+check	96	task:soak:96:1	13255	11
+handoff	96	task:soak:96:1	1	142689	16470
+check	96	task:soak:96:2	270254	13
+handoff	96	task:soak:96:2	2	393433	273442
+check	96	task:soak:96:3	557008	16
+handoff	96	task:soak:96:3	3	672280	560250
+cancel-after	96	task:soak:96:1
+cancel-after	96	task:soak:96:2
+cancel-after	96	task:soak:96:3
+restored	97	2515
+check	97	task:soak:97:0	13016	11
+handoff	97	task:soak:97:0	4	139693	16604
+check	97	task:soak:97:1	270550	13
+handoff	97	task:soak:97:1	5	392562	273284
+check	97	task:soak:97:2	523062	15
+handoff	97	task:soak:97:2	6	639768	526149
+check	97	task:soak:97:3	779560	17
+handoff	97	task:soak:97:3	7	890399	782878
+cancel-after	97	task:soak:97:0
+cancel-after	97	task:soak:97:1
+cancel-after	97	task:soak:97:2
+cancel-after	97	task:soak:97:3
+cancel-before	98	task:soak:98:0
+restored	98	2541
+check	98	task:soak:98:1	13554	11
+handoff	98	task:soak:98:1	9	139374	16712
+check	98	task:soak:98:2	278787	13
+handoff	98	task:soak:98:2	10	398942	281918
+check	98	task:soak:98:3	546976	15
+handoff	98	task:soak:98:3	11	661268	550173
+cancel-after	98	task:soak:98:1
+cancel-after	98	task:soak:98:2
+cancel-after	98	task:soak:98:3
+restored	99	2570
+check	99	task:soak:99:0	18178	11
+handoff	99	task:soak:99:0	1	148680	24660
+check	99	task:soak:99:1	285350	13
+handoff	99	task:soak:99:1	2	407472	288208
+check	99	task:soak:99:2	545179	15
+handoff	99	task:soak:99:2	3	661973	548516
+check	99	task:soak:99:3	804942	17
+handoff	99	task:soak:99:3	4	915417	807866
+cancel-after	99	task:soak:99:0
+cancel-after	99	task:soak:99:1
+cancel-after	99	task:soak:99:2
+cancel-after	99	task:soak:99:3
+cancel-before	100	task:soak:100:0
+restored	100	2597
+check	100	task:soak:100:1	15423	11
+handoff	100	task:soak:100:1	6	143129	18757
+check	100	task:soak:100:2	287365	13
+handoff	100	task:soak:100:2	7	409354	290942
+check	100	task:soak:100:3	552916	15
+handoff	100	task:soak:100:3	8	668190	556042
+cancel-after	100	task:soak:100:1
+cancel-after	100	task:soak:100:2
+cancel-after	100	task:soak:100:3
+restored	101	2623
+check	101	task:soak:101:0	12386	11
+handoff	101	task:soak:101:0	9	140428	15513
+check	101	task:soak:101:1	274431	13
+handoff	101	task:soak:101:1	10	397880	277751
+check	101	task:soak:101:2	541152	15
+handoff	101	task:soak:101:2	11	657568	544096
+check	101	task:soak:101:3	798974	17
+handoff	101	task:soak:101:3	1	909332	802064
+cancel-after	101	task:soak:101:0
+cancel-after	101	task:soak:101:1
+cancel-after	101	task:soak:101:2
+cancel-after	101	task:soak:101:3
+cancel-before	102	task:soak:102:0
+restored	102	2651
+check	102	task:soak:102:1	14582	12
+handoff	102	task:soak:102:1	3	143197	18659
+check	102	task:soak:102:2	290054	14
+handoff	102	task:soak:102:2	4	412093	293607
+check	102	task:soak:102:3	559002	16
+handoff	102	task:soak:102:3	5	674937	562235
+cancel-after	102	task:soak:102:1
+cancel-after	102	task:soak:102:2
+cancel-after	102	task:soak:102:3
+restored	103	2680
+check	103	task:soak:103:0	12988	11
+handoff	103	task:soak:103:0	6	139684	16291
+check	103	task:soak:103:1	291590	13
+handoff	103	task:soak:103:1	7	414033	294783
+check	103	task:soak:103:2	561374	15
+handoff	103	task:soak:103:2	8	677783	564747
+check	103	task:soak:103:3	823888	17
+handoff	103	task:soak:103:3	9	934614	826895
+cancel-after	103	task:soak:103:0
+cancel-after	103	task:soak:103:1
+cancel-after	103	task:soak:103:2
+cancel-after	103	task:soak:103:3
+cancel-before	104	task:soak:104:0
+restored	104	2708
+check	104	task:soak:104:1	13174	11
+handoff	104	task:soak:104:1	11	143840	17625
+check	104	task:soak:104:2	297148	13
+handoff	104	task:soak:104:2	1	420542	300613
+check	104	task:soak:104:3	570919	15
+handoff	104	task:soak:104:3	2	687921	574223
+cancel-after	104	task:soak:104:1
+cancel-after	104	task:soak:104:2
+cancel-after	104	task:soak:104:3
+restored	105	2734
+check	105	task:soak:105:0	13315	11
+handoff	105	task:soak:105:0	3	148993	16305
+check	105	task:soak:105:1	286895	13
+handoff	105	task:soak:105:1	4	417012	290303
+check	105	task:soak:105:2	570082	15
+handoff	105	task:soak:105:2	5	690900	574979
+check	105	task:soak:105:3	896129	17
+handoff	105	task:soak:105:3	6	1009821	901201
+cancel-after	105	task:soak:105:0
+cancel-after	105	task:soak:105:1
+cancel-after	105	task:soak:105:2
+cancel-after	105	task:soak:105:3
+cancel-before	106	task:soak:106:0
+restored	106	2760
+check	106	task:soak:106:1	13970	12
+handoff	106	task:soak:106:1	8	156219	17631
+check	106	task:soak:106:2	294637	14
+handoff	106	task:soak:106:2	9	429610	299015
+check	106	task:soak:106:3	598072	17
+handoff	106	task:soak:106:3	10	721256	601294
+cancel-after	106	task:soak:106:1
+cancel-after	106	task:soak:106:2
+cancel-after	106	task:soak:106:3
+restored	107	2789
+check	107	task:soak:107:0	13218	12
+handoff	107	task:soak:107:0	11	142630	16648
+check	107	task:soak:107:1	289457	14
+handoff	107	task:soak:107:1	1	414539	292989
+check	107	task:soak:107:2	559119	16
+handoff	107	task:soak:107:2	2	676272	562464
+check	107	task:soak:107:3	823208	18
+handoff	107	task:soak:107:3	3	934407	826447
+cancel-after	107	task:soak:107:0
+cancel-after	107	task:soak:107:1
+cancel-after	107	task:soak:107:2
+cancel-after	107	task:soak:107:3
+cancel-before	108	task:soak:108:0
+restored	108	2818
+check	108	task:soak:108:1	15076	11
+handoff	108	task:soak:108:1	5	153469	18420
+check	108	task:soak:108:2	310823	13
+handoff	108	task:soak:108:2	6	442392	314437
+check	108	task:soak:108:3	635690	15
+handoff	108	task:soak:108:3	7	757065	639258
+cancel-after	108	task:soak:108:1
+cancel-after	108	task:soak:108:2
+cancel-after	108	task:soak:108:3
+restored	109	2845
+check	109	task:soak:109:0	12845	11
+handoff	109	task:soak:109:0	8	144119	16541
+check	109	task:soak:109:1	310331	13
+handoff	109	task:soak:109:1	9	436675	314095
+check	109	task:soak:109:2	610656	15
+handoff	109	task:soak:109:2	10	729754	614107
+check	109	task:soak:109:3	883758	17
+handoff	109	task:soak:109:3	11	997591	889099
+cancel-after	109	task:soak:109:0
+cancel-after	109	task:soak:109:1
+cancel-after	109	task:soak:109:2
+cancel-after	109	task:soak:109:3
+cancel-before	110	task:soak:110:0
+restored	110	2871
+check	110	task:soak:110:1	14991	11
+handoff	110	task:soak:110:1	2	147234	18662
+check	110	task:soak:110:2	313847	13
+handoff	110	task:soak:110:2	3	438396	316968
+check	110	task:soak:110:3	611072	15
+handoff	110	task:soak:110:3	4	729697	615245
+cancel-after	110	task:soak:110:1
+cancel-after	110	task:soak:110:2
+cancel-after	110	task:soak:110:3
+restored	111	2895
+check	111	task:soak:111:0	13238	11
+handoff	111	task:soak:111:0	5	144428	16298
+check	111	task:soak:111:1	294568	13
+handoff	111	task:soak:111:1	6	421191	297753
+check	111	task:soak:111:2	583070	15
+handoff	111	task:soak:111:2	7	703282	586338
+check	111	task:soak:111:3	870438	17
+handoff	111	task:soak:111:3	8	983315	874456
+cancel-after	111	task:soak:111:0
+cancel-after	111	task:soak:111:1
+cancel-after	111	task:soak:111:2
+cancel-after	111	task:soak:111:3
+cancel-before	112	task:soak:112:0
+restored	112	2921
+check	112	task:soak:112:1	13064	12
+handoff	112	task:soak:112:1	10	145405	16299
+check	112	task:soak:112:2	289736	14
+handoff	112	task:soak:112:2	11	415185	293192
+check	112	task:soak:112:3	588072	17
+handoff	112	task:soak:112:3	1	706746	591599
+cancel-after	112	task:soak:112:1
+cancel-after	112	task:soak:112:2
+cancel-after	112	task:soak:112:3
+restored	113	2947
+check	113	task:soak:113:0	13332	12
+handoff	113	task:soak:113:0	2	145763	16753
+check	113	task:soak:113:1	302805	14
+handoff	113	task:soak:113:1	3	430066	306253
+check	113	task:soak:113:2	587104	16
+handoff	113	task:soak:113:2	4	705543	590247
+check	113	task:soak:113:3	860878	18
+handoff	113	task:soak:113:3	5	971812	863889
+cancel-after	113	task:soak:113:0
+cancel-after	113	task:soak:113:1
+cancel-after	113	task:soak:113:2
+cancel-after	113	task:soak:113:3
+cancel-before	114	task:soak:114:0
+restored	114	2974
+check	114	task:soak:114:1	15392	11
+handoff	114	task:soak:114:1	7	147548	18869
+check	114	task:soak:114:2	319496	13
+handoff	114	task:soak:114:2	8	444731	323084
+check	114	task:soak:114:3	626357	15
+handoff	114	task:soak:114:3	9	745862	630646
+cancel-after	114	task:soak:114:1
+cancel-after	114	task:soak:114:2
+cancel-after	114	task:soak:114:3
+restored	115	3002
+check	115	task:soak:115:0	23850	11
+handoff	115	task:soak:115:0	10	158778	27629
+check	115	task:soak:115:1	339288	13
+handoff	115	task:soak:115:1	11	468588	343041
+check	115	task:soak:115:2	681923	15
+handoff	115	task:soak:115:2	1	804043	687055
+check	115	task:soak:115:3	999567	17
+handoff	115	task:soak:115:3	2	1111624	1002709
+cancel-after	115	task:soak:115:0
+cancel-after	115	task:soak:115:1
+cancel-after	115	task:soak:115:2
+cancel-after	115	task:soak:115:3
+cancel-before	116	task:soak:116:0
+restored	116	3031
+check	116	task:soak:116:1	17907	12
+handoff	116	task:soak:116:1	4	150519	21325
+check	116	task:soak:116:2	312364	14
+handoff	116	task:soak:116:2	5	437472	315952
+check	116	task:soak:116:3	622277	16
+handoff	116	task:soak:116:3	6	740668	626023
+cancel-after	116	task:soak:116:1
+cancel-after	116	task:soak:116:2
+cancel-after	116	task:soak:116:3
+restored	117	3055
+check	117	task:soak:117:0	18247	11
+handoff	117	task:soak:117:0	7	154830	27032
+check	117	task:soak:117:1	337774	13
+handoff	117	task:soak:117:1	8	464034	341296
+check	117	task:soak:117:2	646283	15
+handoff	117	task:soak:117:2	9	766434	650925
+check	117	task:soak:117:3	1028541	17
+handoff	117	task:soak:117:3	10	1145144	1036690
+cancel-after	117	task:soak:117:0
+cancel-after	117	task:soak:117:1
+cancel-after	117	task:soak:117:2
+cancel-after	117	task:soak:117:3
+cancel-before	118	task:soak:118:0
+restored	118	3083
+check	118	task:soak:118:1	14095	11
+handoff	118	task:soak:118:1	1	146296	17527
+check	118	task:soak:118:2	324834	13
+handoff	118	task:soak:118:2	2	450469	329198
+check	118	task:soak:118:3	644024	15
+handoff	118	task:soak:118:3	3	762680	647876
+cancel-after	118	task:soak:118:1
+cancel-after	118	task:soak:118:2
+cancel-after	118	task:soak:118:3
+restored	119	3109
+check	119	task:soak:119:0	13926	11
+handoff	119	task:soak:119:0	4	149059	17057
+check	119	task:soak:119:1	318028	13
+handoff	119	task:soak:119:1	5	446670	321785
+check	119	task:soak:119:2	621301	15
+handoff	119	task:soak:119:2	6	741923	625148
+check	119	task:soak:119:3	916433	17
+handoff	119	task:soak:119:3	7	1028746	919681
+cancel-after	119	task:soak:119:0
+cancel-after	119	task:soak:119:1
+cancel-after	119	task:soak:119:2
+cancel-after	119	task:soak:119:3
+summary	120	420	60	480	600142	0	0
