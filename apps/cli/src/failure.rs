@@ -446,7 +446,7 @@ pub enum Failure {
         retry_command: String,
     },
     ReportTooLarge {
-        bytes: usize,
+        bytes: Option<usize>,
         retry_command: String,
     },
     TeamDirectoryCursor {
@@ -1398,6 +1398,10 @@ impl Failure {
             );
         }
         if let Self::ReportTooLarge { bytes, .. } = self {
+            let Some(bytes) = bytes else {
+                return product_message(language, "cli-error-report-input-over-limit")
+                    .unwrap_or_else(|| "The Report exceeds 64 KiB. Shorten the text before submitting and reuse the Command ID if supplied.".into());
+            };
             let bytes = bytes.to_string();
             return crate::formation::render_run_message(
                 language,

@@ -291,6 +291,7 @@ cli-error-recorded-output = 結果を書き込めませんでした。次のコ�
 cli-error-invalid-team-directory-cursor = このチーム一覧のページトークンは、現在の選択や絞り込み条件では無効です。同じ team list コマンドから --page-token を外して最初のページを取得してください。
 cli-error-report-body-too-large = Report が上限の 64 KiB を超えています。本文を短くしてから、同じ Command ID で送信してください。
 cli-error-report-body-size = Report は { $bytes } バイトです。上限は 64 KiB です。本文を短くしてから、同じ Command ID で送信してください。
+cli-error-report-input-over-limit = Report が上限の 64 KiB を超えています。本文を短くし、Command ID を指定していた場合は同じ ID で送信してください。
 cli-error-ledger-invalid-command = 台帳が無効な Command を拒否しました。再送信する前にコマンドの引数と入力を確認してください。
 cli-error-ledger-invalid-event = 台帳が無効な Event を拒否しました。再試行する前にチームの状態を確認し、管理者に伝えてください。
 cli-error-check-failed = 検査は完了しましたが、不合格でした。
