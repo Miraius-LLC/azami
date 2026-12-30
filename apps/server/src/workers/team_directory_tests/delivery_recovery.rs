@@ -2109,7 +2109,12 @@ mod soak;
 
 #[tokio::test]
 async fn an_observation_wake_survives_waiting_for_an_earlier_cancellation() {
-    Fixture::sqlite(async |fixture| verify_observation_order_wait(fixture).await).await;
+    Fixture::sqlite(async |fixture| verify_observation_order_wait(fixture, false).await).await;
+}
+
+#[tokio::test]
+async fn a_restored_task_finds_its_earlier_cancellation_past_terminal_pages() {
+    Fixture::sqlite(async |fixture| verify_observation_order_wait(fixture, true).await).await;
 }
 
 #[tokio::test]
@@ -2118,15 +2123,18 @@ async fn postgres_an_observation_wake_survives_waiting_for_an_earlier_cancellati
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     Fixture::with_database(database.url())
         .await
-        .run(async |fixture| verify_observation_order_wait(fixture).await)
+        .run(async |fixture| verify_observation_order_wait(fixture, false).await)
         .await;
 }
 
-async fn verify_observation_order_wait(fixture: &Fixture) {
+async fn verify_observation_order_wait(fixture: &Fixture, terminal_notices: bool) {
     use azami_protocol::azami::v1::DeliveryPurpose;
     use std::sync::atomic::Ordering;
 
     seed_completed_registrations(fixture, 0, 512).await;
+    if terminal_notices {
+        seed_terminal_cancellations(fixture).await;
+    }
     let run = RunId("a".into());
     let other = RunId("b".into());
     fixture.seed(&run.0, "owner").await;
@@ -2221,6 +2229,37 @@ async fn verify_observation_order_wait(fixture: &Fixture) {
         .await
         .unwrap();
     issue(&run, "later").await;
+    if terminal_notices {
+        observe(3, &["a"]);
+        let mut recovery = connections.recover_deliveries(
+            Arc::clone(&transport.storage),
+            Arc::clone(&transport.lifecycle),
+            "node".into(),
+            generation.into(),
+            (fixture.origin.clone(), digest("directory-worker")),
+            NORMAL_WAIT,
+        );
+        let scan_idle = connections.recovery_scan_idle.notified();
+        let first = tokio::select! {
+            result = recovery.next() => result.unwrap().unwrap(),
+            () = scan_idle => panic!("the earlier cancellation must not wait for the history scan"),
+        };
+        assert_eq!(
+            first.purpose.as_known(),
+            Some(DeliveryPurpose::TaskCancellation)
+        );
+        assert_eq!(first.assignment_id, "task:earlier");
+        connections.finish_task_publication("node", generation, &DeliveryId(first.delivery_id));
+        let next = timeout(NORMAL_WAIT, recovery.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(next.assignment_id, "task:later");
+        assert_eq!(*connections.recovery_clock.lock().unwrap(), Some(clock));
+        return;
+    }
     issue(&other, "other-window").await;
 
     let mut step = connections.step_deferred_recovery(
@@ -2230,9 +2269,27 @@ async fn verify_observation_order_wait(fixture: &Fixture) {
     );
     assert!(step().await.unwrap().is_none());
     observe(3, &["a", "b"]);
+    let digest = digest("directory-worker");
+    let mut recovery = connections.recover_deliveries(
+        Arc::clone(&transport.storage),
+        Arc::clone(&transport.lifecycle),
+        "node".into(),
+        generation.into(),
+        (fixture.origin.clone(), digest),
+        NORMAL_WAIT,
+    );
+    let notice = timeout(NORMAL_WAIT, recovery.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        notice.purpose.as_known(),
+        Some(DeliveryPurpose::TaskCancellation)
+    );
+    assert_eq!(notice.assignment_id, "task:earlier");
     let other_check = step().await.unwrap().expect("another window can proceed");
     assert_eq!(other_check.assignment_id, "task:other-window");
-    let digest = digest("directory-worker");
     connections
         .complete_recovery_check(
             &transport.storage,
@@ -2265,24 +2322,6 @@ async fn verify_observation_order_wait(fixture: &Fixture) {
         "an unchanged ordering wait adds no page reads to the normal scan"
     );
 
-    let mut recovery = connections.recover_deliveries(
-        Arc::clone(&transport.storage),
-        Arc::clone(&transport.lifecycle),
-        "node".into(),
-        generation.into(),
-        (fixture.origin.clone(), digest),
-        NORMAL_WAIT,
-    );
-    let notice = timeout(NORMAL_WAIT, recovery.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        notice.purpose.as_known(),
-        Some(DeliveryPurpose::TaskCancellation)
-    );
-    assert_eq!(notice.assignment_id, "task:earlier");
     connections.finish_task_publication("node", generation, &DeliveryId(notice.delivery_id));
     let check = step()
         .await
@@ -2305,4 +2344,54 @@ async fn verify_observation_order_wait(fixture: &Fixture) {
     assert_eq!(offer.assignment_id, "task:later");
     assert!(step().await.unwrap().is_none());
     assert_eq!(*connections.recovery_clock.lock().unwrap(), Some(clock));
+}
+
+async fn seed_terminal_cancellations(fixture: &Fixture) {
+    use azami_storage::{LedgerActor, NewLedgerEvent};
+
+    for start in [0, 32] {
+        let run = RunId(format!("completed-{start}"));
+        let member = MemberId("leader".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: run.0.clone(),
+            session_id: run.0.clone(),
+            window_id: None,
+        };
+        let entry = |event_id: String, transition| NewLedgerEvent {
+            event_id,
+            occurred_at: 3,
+            source_at: None,
+            actor: LedgerActor::default(),
+            node_id: Some("node".into()),
+            command_id: None,
+            causation_id: None,
+            event: azami_formation::RunEvent {
+                run: run.clone(),
+                transition,
+            },
+        };
+        let mut entries = (start..start + 32)
+            .map(|index| {
+                let delivery = DeliveryId(format!("delivery:cancel:history-{index}"));
+                entry(
+                    delivery.0.clone(),
+                    RunTransition::RegisterCancellationNotice {
+                        delivery,
+                        task: TaskId(format!("task:history-{index}")),
+                        member: member.clone(),
+                        destination: Some(binding.clone()),
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        entries.push(entry(format!("end-{}", run.0), RunTransition::End));
+        azami_storage::test_fixtures::seed_unkeyed_operator_history(
+            &fixture.transport.storage,
+            "owner",
+            &entries,
+        )
+        .await
+        .unwrap();
+    }
 }

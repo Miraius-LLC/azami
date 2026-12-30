@@ -1,0 +1,122 @@
++++
+[[trials]]
+date = "2026-12-31"
+topic = "server"
+trial_kind = "latency"
+title = "Exercise Task recovery and cancellation for ten minutes"
+status = "Stopped"
+reason = "The long run exposed two ordering delays. Verification paused before the cancellation scan change."
+revisit_when = "Run the same ten-minute sequence with 4,762 historical registrations and twelve seated windows."
++++
+
+# Task recovery and cancellation soak
+
+## Preregistration
+
+Exercise the merged Server revision `8bf203360` with a disposable SQLite
+Ledger. Seed 4,762 completed Task registrations on the same Node. Start
+one Team with a coordinator and eleven Members in twelve observed
+windows. Every five seconds, remove the observations for four recipients
+and issue four Tasks from the same coordinator without a pause between
+commands. Restore the observations after a 100 ms gap. In alternating
+bursts, cancel the first Task before restoration. Cancel the remaining
+Tasks individually after the Worker substitute records their handoffs.
+
+Measure wall time from the start of each create call to its work offer,
+and from the matching observation returning to that offer. On receipt,
+the Worker substitute checks the assignment ID, body, pane and
+conversation before recording one pane handoff Receipt. Earlier-cancelled
+Tasks must have zero offers and zero Receipts. Every other Task must have
+one offer and one Receipt. Count cancelled Tasks in the Ledger. Report
+the sample count, p50, p95, p99, max, and samples at or above one second.
+The timings cover the Server subscription and substitute handoff on the
+local development host.
+
+## Conditions
+
+The fixture drives the Server command, observation, recovery, cancellation
+and subscription paths with a single Worker generation. It uses a
+disposable SQLite Ledger and the locked Rust debug test profile.
+The timed interval begins after seeding and seating. The
+[Server fixture](../../../apps/server/src/workers/team_directory_tests/delivery_soak.rs)
+uses the real Ledger and Server delivery subscription. Its Worker
+substitute verifies offers and writes Receipts. The measurement ends at
+the offer received by the substitute and does not cover a terminal or
+agent processing the body. The post-merge exercise retains incomplete and
+failed runs alongside the ten-minute diagnostics.
+
+```sh
+cargo test --locked -p azami-server --lib observation_gap_cancellation_soak \
+  -- --ignored --nocapture
+```
+
+Set `AZAMI_RECOVERY_SOAK_SECONDS=10` for the fixture preflight. Leave it
+unset for the ten-minute run.
+
+The first attempt stopped if a Task was absent for five seconds after
+observation returned. In the follow-up, record pending Tasks and the
+recovery page count at five seconds. Keep renewing the same connection
+and observing it until the delivery arrives or the ten-minute interval
+ends. Keep the original deadline miss in the results.
+
+## Results
+
+The ten-second preflight completed two bursts with seven offers and
+seven Receipts. One Task was cancelled before observation returned.
+
+The first ten-minute attempt stopped in burst 15. The first surviving
+Task arrived 3.243 ms after observation returned and two others had no
+offer by the five-second checkpoint. The early cancellation had no
+offer. Later delivery of the two pending Tasks was unobserved in this
+attempt.
+
+The diagnostic run completed 600.044 seconds, 30 bursts, and 120
+cancellations. It recorded one matching offer and Receipt for each of
+105 Tasks and zero offers for the 15 earlier cancellations. Seven Tasks
+missed the five-second checkpoint and later arrived on the same
+subscription. There were no missing or duplicate offers at completion.
+
+| Time to offer | Count | p50 (s) | p95 (s) | p99 (s) | Max (s) | At least 1 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| From creation | 105 | 0.273529 | 92.301411 | 101.252561 | 125.292812 | 7 |
+| From restored observation | 105 | 0.159874 | 92.189740 | 101.144149 | 125.186922 | 7 |
+
+At the first miss, the Server skipped two candidates while they waited
+for earlier work. The scan discarded both restored positions. The
+positions were no longer subject to ordering at the checkpoint, but
+the two offers only arrived after the ordinary cursor reached their
+registrations, at 94.081 and 94.207 seconds after restoration.
+
+Keeping the skipped positions removed the history walk for those
+Tasks. A separate delay still appeared when a needed cancellation was
+behind completed cancellation pages. The five-second checkpoint
+recorded its still-pending notice while the Worker generation remained
+live.
+
+## Decision
+
+At `0d06fcf3c`, SQLite completed 600.098 seconds. It issued 192 Tasks,
+cancelled 24 before restoration, and recorded 165 offers and Receipts.
+Three Tasks still lacked an offer at the end of the interval. There were
+no duplicate offers. The five-second checkpoint caught 97 distinct
+Tasks, and the longest observed time from restoration was 23.915978
+seconds. In PostgreSQL 19 the fixed-clock checks passed, including both
+4,762-registration layouts. Its intermediate soak was stopped after
+observing the cancellation delay, so it does not count as a completed
+600-second run.
+
+The cancellation scan still restarts at the beginning after each
+notice. The next trial will check whether continuing from the notice
+that was sent keeps ready cancellations and their dependent Tasks moving
+while retaining earlier positions for later wakes.
+
+The [first attempt](fixtures/observation-recovery-soak/first-attempt.tsv)
+and the [diagnostic baseline](fixtures/observation-recovery-soak/baseline.tsv)
+contain the synthetic sample records. Full logs include local paths.
+Authorized readers can obtain them from the project maintainers.
+
+## Revisit conditions
+
+Repeat the same duration, burst, observation and cancellation sequence
+if delivery resumes late after a known observation returns. Compare the
+counts and latency distributions before assigning a delay to recovery.

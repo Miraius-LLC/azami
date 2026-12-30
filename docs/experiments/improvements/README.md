@@ -394,6 +394,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 | server | Exercise Task recovery and cancellation for ten minutes | Stopped | The long run exposed two ordering delays. Verification paused before the cancellation scan change. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-30 | server | Compile the concurrent writer fixture | Stopped | The fixture moved two identifiers that were needed for the subsequent probe. Cargo exited 101 before any measurement. | [Record](../server/conflicting-window-heartbeat.md#setup) |
 | 2026-12-30 | server | Seed the concurrent writer fixture in a long transaction | Stopped | Reader renewal expired during synthetic history setup under host load. The test exited 101 before recording a pair. | [Record](../server/conflicting-window-heartbeat.md#setup) |
 | 2026-12-30 | server | Compile the instrumented fixture | Stopped | The test crate did not depend on the URL type; cargo exited 101. | [Record](../server/initial-observation-and-formation-reads.md#setup-attempts) |
@@ -465,6 +466,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Exercise Task recovery and cancellation for ten minutes** — Run the same ten-minute sequence with 4,762 historical registrations and twelve seated windows. ([Record](../server/observation-recovery-soak.md))
 - **Compare Claude and Codex delivery after resuming** — Capture the Codex close notification on the isolated two-to-one transition and reproduce the Claude wait with the observation and SessionStart order controlled. ([Record](../worker/agent-resume-timing-comparison.md))
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
 - **Picker startup file reads** — Repeat the paired measurement when a supported startup workload crosses the 1 ms p95 budget. ([Record](../herdr/picker-startup-file-reads.md))
