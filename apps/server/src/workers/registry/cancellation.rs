@@ -46,8 +46,8 @@ impl DeliveryRecovery {
                     self.cancellation_cursor = 0;
                     return Ok(Some(offer));
                 }
-                Ok(None) | Err(LedgerError::DeliveryObservationUnavailable) => {}
-                Err(error) => return Err(recovery_error(error)),
+                Ok(None) | Err((_, LedgerError::DeliveryObservationUnavailable)) => {}
+                Err((phase, error)) => return Err(recovery_error_at(phase, error)),
             }
         }
         Ok(None)
@@ -58,7 +58,7 @@ impl DeliveryRecovery {
         candidate: azami_storage::CancellationOffer,
         capabilities: &[String],
         supported: bool,
-    ) -> Result<Option<Delivery>, LedgerError> {
+    ) -> Result<Option<Delivery>, (&'static str, LedgerError)> {
         let Some(revision) = self
             .connections
             .native_recovery_binding(&candidate.destination, &self.generation)
@@ -119,7 +119,7 @@ impl DeliveryRecovery {
         {
             Ok(value) => value,
             Err(LedgerError::EventKindUnavailable) => return Ok(None),
-            Err(error) => return Err(error),
+            Err(error) => return Err(("cancellation_reservation", error)),
         };
         if !reserved {
             #[cfg(test)]
@@ -129,7 +129,7 @@ impl DeliveryRecovery {
         #[cfg(test)]
         self.connections.pause_after_recovery_commit().await;
         // The committed reservation cannot be issued again on this generation.
-        confirm()?;
+        confirm().map_err(|error| ("cancellation_after_commit", error))?;
         self.publication = publication.map(Arc::new);
         // The next Task depends on publication, not on a reply to this notice.
         self.next_scan = Instant::now();

@@ -114,8 +114,10 @@ impl DeliveryRecovery {
                         TransitionError::InvalidDeliveryDestination
                         | TransitionError::DeliveryOutcomeRecorded,
                     )) => continue,
-                    Ok(None) => return Err(recovery_error(binding_lost)),
-                    Err(error) => return Err(recovery_error(error)),
+                    Ok(None) => {
+                        return Err(recovery_error_at("message_notice_release", binding_lost));
+                    }
+                    Err(error) => return Err(recovery_error_at("message_notice_release", error)),
                 }
             }
             let (continuation_member_id, continuation_moved) = offer.continuation.map_or_else(

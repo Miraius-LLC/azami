@@ -788,17 +788,7 @@ impl WorkerConnections {
             recovery,
             |mut recovery| async move {
                 let next = recovery.next_offer().await.inspect_err(|error| {
-                    let kind = error
-                        .source_arc()
-                        .and_then(|source| {
-                            source.downcast_ref::<LedgerError>().map(LedgerError::code)
-                        })
-                        .unwrap_or_else(|| error.code.as_str());
-                    tracing::warn!(
-                        node = %recovery.node,
-                        error_kind = kind,
-                        "Delivery recovery subscription ended"
-                    );
+                    warn_recovery_failure(&recovery.node, error);
                 })?;
                 Ok(next.map(|item| (item, recovery)))
             },
@@ -3292,7 +3282,9 @@ impl DeliveryRecovery {
                         // The write has committed. If the binding changed in
                         // the meantime, close this stream so the replacement
                         // generation can recover again from the ledger.
-                        confirm().map_err(recovery_error)?;
+                        confirm().map_err(|error| {
+                            recovery_error_at("task_reoffer_after_commit", error)
+                        })?;
                         let command_id = candidate
                             .delivery
                             .0
@@ -3359,7 +3351,7 @@ impl DeliveryRecovery {
                         self.gate_retry = Some(RECOVERY_RETRY_INITIAL);
                         break;
                     }
-                    Err(error) => return Err(recovery_error(error)),
+                    Err(error) => return Err(recovery_error_at("task_reoffer_reservation", error)),
                 }
             }
             if let Some(offer) = self.next_message_notice().await? {
@@ -3394,14 +3386,42 @@ impl DeliveryRecovery {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{phase}: {error}")]
+struct RecoveryFailure {
+    phase: &'static str,
+    #[source]
+    error: LedgerError,
+}
+
 fn recovery_error(error: LedgerError) -> ConnectError {
+    recovery_error_at("scan", error)
+}
+
+fn recovery_error_at(phase: &'static str, error: LedgerError) -> ConnectError {
     let response = match error {
         LedgerError::WorkerCredentialRejected => delivery_receipt_error(
             DeliveryReceiptError::Ledger(LedgerError::WorkerCredentialRejected),
         ),
         _ => ConnectError::unavailable("Could not recover pending Deliveries"),
     };
-    response.with_source(error)
+    response.with_source(RecoveryFailure { phase, error })
+}
+
+pub(super) fn recovery_failure_details(error: &ConnectError) -> (&'static str, &'static str) {
+    error
+        .source_arc()
+        .and_then(|source| {
+            source
+                .downcast_ref::<RecoveryFailure>()
+                .map(|failure| (failure.phase, failure.error.code()))
+        })
+        .unwrap_or_else(|| ("stream", error.code.as_str()))
+}
+
+pub(super) fn warn_recovery_failure(node: &str, error: &ConnectError) {
+    let (phase, kind) = recovery_failure_details(error);
+    tracing::warn!(%node, phase, error_kind = kind, "Delivery recovery subscription ended");
 }
 
 struct Subscription {

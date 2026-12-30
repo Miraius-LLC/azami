@@ -1483,10 +1483,18 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
             resume.notify_one();
             let changed = read(&mut stream).await;
             assert_eq!(changed.action.as_known(), Some(DeliveryAction::CheckRecovery));
-            let result = report(&changed, azami_formation::DeliveryRecoveryOutcome::Ready).await;
-            assert!(result.is_err(), "a read-only check adopted the replacement window");
+            report(&changed, azami_formation::DeliveryRecoveryOutcome::Ready)
+                .await
+                .expect("stale readiness must not close the current generation");
+            assert!(scan(&mut stream).await.is_none(), "a read-only check adopted the replacement window");
             assert!(!transport.storage.read_run_events(&run).await.unwrap().iter().any(|event|
                 matches!(&event.entry.event.transition, RunTransition::RegisterDeliverySuccessor { .. })));
+            observe(8, window, Some("a"), false).await;
+            let recheck = read(&mut stream).await;
+            assert_eq!(recheck.action.as_known(), Some(DeliveryAction::CheckRecovery));
+            assert_ne!(recheck.recovery_check_id, changed.recovery_check_id);
+            report(&recheck, azami_formation::DeliveryRecoveryOutcome::Ready).await.unwrap();
+            assert_eq!(read(&mut stream).await.action.as_known(), Some(DeliveryAction::FencedHandOff));
             return;
         }
         let immediate = timeout(NORMAL_WAIT, stream.next())
@@ -3017,10 +3025,15 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
                 LedgerError::WorkerDeliveryConnectionExpired
             };
             assert_eq!(
-                error
-                    .source_arc()
-                    .and_then(|cause| cause.downcast_ref::<LedgerError>().cloned()),
-                Some(expected)
+                registry::recovery_failure_details(&error),
+                (
+                    if race == CancellationRace::ObservationAfterCommit {
+                        "cancellation_after_commit"
+                    } else {
+                        "cancellation_reservation"
+                    },
+                    expected.code()
+                )
             );
             reconnect_started = Some(std::time::Instant::now());
         }
@@ -3133,10 +3146,11 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
             .unwrap()
             .unwrap_err();
         assert_eq!(
-            error
-                .source_arc()
-                .and_then(|cause| cause.downcast_ref::<LedgerError>().cloned()),
-            Some(LedgerError::WorkerDeliveryConnectionExpired)
+            registry::recovery_failure_details(&error),
+            (
+                "successor_after_commit",
+                LedgerError::WorkerDeliveryConnectionExpired.code()
+            )
         );
         task_reconnect_started = Some(std::time::Instant::now());
         drop(recovery);
