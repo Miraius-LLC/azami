@@ -31,6 +31,8 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-daemon-replaced",
     "message/write-agy-hook-restart",
     "message/write-agy-hook-no-trace",
+    "message/write-agy-hook-no-transcript",
+    "message/write-agy-hook-replaced-transcript",
     "task/create-agy-hook",
     "task/write-agy-hook",
     "task/write-agy-reference",
@@ -88,6 +90,8 @@ fn main() -> ExitCode {
                     | "message/write-agy-daemon-replaced"
                     | "message/write-agy-hook-restart"
                     | "message/write-agy-hook-no-trace"
+                    | "message/write-agy-hook-no-transcript"
+                    | "message/write-agy-hook-replaced-transcript"
                     | "task/create-agy-hook"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
@@ -137,6 +141,8 @@ fn main() -> ExitCode {
                     | "message/write-agy-daemon-replaced"
                     | "message/write-agy-hook-restart"
                     | "message/write-agy-hook-no-trace"
+                    | "message/write-agy-hook-no-transcript"
+                    | "message/write-agy-hook-replaced-transcript"
                     | "task/create-agy-hook"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
@@ -211,9 +217,15 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     message::agy_hook_response(binary, &peer, coordinator, case).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
-                if selection == "message/write-agy-hook-no-trace" {
+                if matches!(selection, "message/write-agy-hook-no-trace" | "message/write-agy-hook-no-transcript" | "message/write-agy-hook-replaced-transcript") {
+                    use message::agy_missing_trace::History;
+                    let history = match selection {
+                        "message/write-agy-hook-no-transcript" => History::Missing,
+                        "message/write-agy-hook-replaced-transcript" => History::Replaced,
+                        _ => History::Unchanged,
+                    };
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
-                    message::agy_missing_trace::run(binary, &peer, coordinator).await?;
+                    message::agy_missing_trace::run(binary, &peer, coordinator, history).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if selection == "message/write-agy-hook-restart" {

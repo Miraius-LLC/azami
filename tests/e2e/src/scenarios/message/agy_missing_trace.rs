@@ -11,7 +11,14 @@ use crate::{
 
 use super::{finish_agy_hook_world, list, seat_at, start_agy_hook_worker};
 
-pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<()> {
+#[derive(Clone, Copy)]
+pub enum History {
+    Unchanged,
+    Missing,
+    Replaced,
+}
+
+pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: History) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
     let launcher = std::env::var_os("AZAMI_E2E_MANAGED_LAUNCHER");
     let outcome = async {
@@ -41,10 +48,20 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
                 .ok_or_else(|| io::Error::other("missing history directory"))?,
         )?;
         let earlier = "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"An earlier turn.\"}\n";
-        std::fs::write(&history, earlier.repeat(100_000))?;
+        if !matches!(case, History::Missing) {
+            std::fs::write(&history, earlier.repeat(100_000))?;
+        }
         let body = "Keep the first Message unconfirmed after it misses the original conversation.";
         let original = lead.sends_to(&format!("id={member}"), body).await?;
         let original_notice = await_notice(&receiver, &original).await?;
+        if matches!(case, History::Replaced) {
+            let replacement = history.with_extension("replacement");
+            std::fs::write(&replacement, earlier)?;
+            std::fs::rename(replacement, &history)?;
+            let consumed =
+                fixture::invoke_notice_hook(&world, &session, &original_notice, false).await?;
+            assert!(consumed["response"]["injectSteps"].is_array());
+        }
         crate::team::check_teams(async {
             // This idle callback precedes expiry and cannot release the original reference.
             receiver.provider_event("turn-idle").await?;
@@ -73,7 +90,10 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
             let completed = serde_json::json!({"type":"PLANNER_RESPONSE","content":"Turn ended."});
             use std::io::Write as _;
             writeln!(
-                std::fs::OpenOptions::new().append(true).open(&history)?,
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&history)?,
                 "{next_input}\n{completed}"
             )?;
             receiver.provider_event("turn-idle").await?;
@@ -115,7 +135,7 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
     finish_agy_hook_world(world, launcher.is_some(), outcome).await
 }
 
-async fn await_notice(receiver: &Member, message: &str) -> Result<String> {
+pub(super) async fn await_notice(receiver: &Member, message: &str) -> Result<String> {
     receiver
         .await_input(
             || receiver.has_delivery_notice(NoticeKind::Message, message),

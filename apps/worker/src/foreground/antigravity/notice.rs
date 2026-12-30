@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -31,7 +31,6 @@ struct PendingNotice {
     history_cursor: Option<HistoryCursor>,
     previous_status: u64,
     worker: azami_client::ConnectedWorker,
-    hook_consumed: AtomicBool,
     releasable_invocation: AtomicU64,
 }
 
@@ -137,21 +136,18 @@ pub(crate) fn reserve_notice(
         if invocation != 0 {
             return false;
         }
-        // A missing hook can leave either a completed turn or no notice at
-        // all. Absence needs a fresh idle callback and the complete suffix.
-        !expired
-            || !tail(&pending.history, pending.history_cursor).is_some_and(|history| {
-                let proof =
-                    inspect_history(&history.text, &pending.notice, &pending.reference, None);
-                proof.finished
-                    || (!pending.hook_consumed.load(Ordering::Acquire)
-                        && idle
-                            .observed_at
-                            .zip(pending.observed_deadline)
-                            .is_some_and(|(idle, deadline)| idle > deadline)
-                        && history.complete
-                        && !proof.invalid
-                        && !proof.started)
+        if !expired {
+            return true;
+        }
+        // Fresh idle after expiry releases the reservation even if history
+        // is unavailable. It grants no start Receipt.
+        let idle_after_expiry = idle
+            .observed_at
+            .zip(pending.observed_deadline)
+            .is_some_and(|(idle, deadline)| idle > deadline);
+        !idle_after_expiry
+            && !tail(&pending.history, pending.history_cursor).is_some_and(|history| {
+                inspect_history(&history, &pending.notice, &pending.reference, None).finished
             })
     });
     let Entry::Vacant(entry) = notices.entry(conversation) else {
@@ -179,7 +175,6 @@ pub(crate) fn reserve_notice(
         history_cursor,
         previous_status,
         worker: worker.clone(),
-        hook_consumed: AtomicBool::new(false),
         releasable_invocation: AtomicU64::new(0),
     });
     entry.insert(Arc::clone(&pending));
@@ -256,7 +251,6 @@ pub async fn take_response(
         response.take()?
     };
     let body = Arc::<str>::from(response["injectSteps"][1]["userMessage"].as_str()?);
-    pending.hook_consumed.store(true, Ordering::Release);
     drop(notices);
     tokio::spawn(confirm_history(pending, body, caller.generation.get()));
     Some(response)
@@ -298,12 +292,7 @@ fn open_history(path: &Path) -> Option<std::fs::File> {
     Some(file)
 }
 
-struct HistoryTail {
-    text: String,
-    complete: bool,
-}
-
-fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<HistoryTail> {
+fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<String> {
     const LIMIT: u64 = 256 * 1024;
     let mut file = open_history(path)?;
     let info = file.metadata().ok()?;
@@ -327,11 +316,6 @@ fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<HistoryTail> {
     let mut bytes = Vec::new();
     file.take(LIMIT).read_to_end(&mut bytes).ok()?;
     let at_line_boundary = previous[0] == b'\n';
-    let complete = cursor.is_some()
-        && offset == after
-        && at_line_boundary
-        && bytes.len() as u64 == info.len() - offset
-        && bytes.last().is_none_or(|byte| *byte == b'\n');
     let mut lines = bytes.as_slice();
     if !at_line_boundary {
         lines = &lines[lines.iter().position(|byte| *byte == b'\n')? + 1..];
@@ -339,10 +323,7 @@ fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<HistoryTail> {
     if !lines.is_empty() {
         lines = &lines[..lines.iter().rposition(|byte| *byte == b'\n')?];
     }
-    Some(HistoryTail {
-        text: String::from_utf8(lines.to_vec()).ok()?,
-        complete,
-    })
+    String::from_utf8(lines.to_vec()).ok()
 }
 
 pub(crate) enum ExistingNotice {
@@ -370,7 +351,7 @@ pub(crate) async fn reconcile_original_notice(
     let scan = tokio::task::spawn_blocking(move || {
         tail(&history, None).map(|read| {
             inspect_history_with(
-                &read.text,
+                &read,
                 &notice,
                 &reference_owned,
                 |body| {
@@ -423,7 +404,7 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
         let proof = tokio::task::spawn_blocking(move || {
             tail(&observation.history, observation.history_cursor).map(|history| {
                 inspect_history(
-                    &history.text,
+                    &history,
                     &observation.notice,
                     &observation.reference,
                     Some(&body),
@@ -485,7 +466,6 @@ fn hook_from_daemon(caller: shared::Process, daemon: shared::Process) -> bool {
 struct HistoryProof {
     started: bool,
     finished: bool,
-    invalid: bool,
     saw_notice: bool,
 }
 
@@ -518,20 +498,17 @@ fn inspect_history_with(
     let mut annotated = false;
     for line in history.lines() {
         let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
-            proof.invalid = true;
             selected = false;
             annotated = false;
             continue;
         };
         let Some(kind) = row["type"].as_str().filter(|kind| !kind.is_empty()) else {
-            proof.invalid = true;
             selected = false;
             annotated = false;
             continue;
         };
         let Some(content) = row["content"].as_str() else {
             if kind == "USER_INPUT" {
-                proof.invalid = true;
                 selected = false;
                 annotated = false;
             }
@@ -639,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn absence_requires_the_complete_suffix_after_the_original_position() {
+    fn history_reads_a_bounded_suffix_after_the_original_position() {
         let mut history = tempfile::NamedTempFile::new().unwrap();
         let old_line = "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"An earlier turn.\"}\n";
         let earlier = old_line.repeat(100_000);
@@ -652,25 +629,29 @@ mod tests {
         };
 
         let empty = tail(history.path(), Some(cursor)).unwrap();
-        assert!(empty.complete && empty.text.is_empty());
+        assert!(empty.is_empty());
         history.write_all(old_line.as_bytes()).unwrap();
         let suffix = tail(history.path(), Some(cursor)).unwrap();
-        assert!(suffix.complete);
-        assert_eq!(suffix.text, old_line.trim_end());
+        assert_eq!(suffix, old_line.trim_end());
         println!(
             "history before cursor: {} bytes; suffix read: {} bytes",
             cursor.offset,
             old_line.len()
         );
 
-        history.write_all(b"invalid json\n").unwrap();
-        let broken = tail(history.path(), Some(cursor)).unwrap();
-        assert!(inspect_history(&broken.text, "notice", "abcd1234", None).invalid);
+        let broken =
+            format!("{{\"type\":\"USER_INPUT\",\"content\":\"notice\"}}\ninvalid json\n{old_line}");
+        assert!(!inspect_history(&broken, "notice", "abcd1234", None).finished);
         history.write_all(b"{\"type\":\"USER_IN").unwrap();
-        assert!(!tail(history.path(), Some(cursor)).unwrap().complete);
+        assert_eq!(
+            tail(history.path(), Some(cursor)).unwrap(),
+            old_line.trim_end()
+        );
         history.write_all(b"PUT\"}\n").unwrap();
         history.write_all(earlier.as_bytes()).unwrap();
-        assert!(!tail(history.path(), Some(cursor)).unwrap().complete);
+        let bounded = tail(history.path(), Some(cursor)).unwrap();
+        assert!(bounded.len() <= 256 * 1024);
+        assert!(bounded.lines().all(|line| line == old_line.trim_end()));
     }
 
     #[test]

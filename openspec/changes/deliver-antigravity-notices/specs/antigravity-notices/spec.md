@@ -84,10 +84,10 @@ command ID, belongs in the matching hook response.
 - **WHEN** the outstanding notice is resolved and the same receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
 
-#### Scenario: The notice expires before its hook arrives
+#### Scenario: The notice expires without confirmed start
 
-- **WHEN** the same receiver reports idle after the deadline and the complete history since submission has no matching notice
-- **THEN** Azami leaves its start unconfirmed and invalidates its hook response before admitting another notice
+- **WHEN** after the deadline the same receiver reports that the same conversation is idle and start is still unconfirmed
+- **THEN** Azami leaves its start unconfirmed and invalidates its hook response before admitting another notice, including when the original history is missing or was replaced
 - **AND** a late hook cannot retrieve the expired body or establish start
 
 #### Scenario: The hook result is lost
