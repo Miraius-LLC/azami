@@ -199,12 +199,7 @@ async fn delivery_scans_on_other_nodes_finish(url: &str) {
             ),
             timeout_at(
                 deadline,
-                storage.scan_message_notice_candidates(
-                    node,
-                    GENERATION,
-                    false,
-                    &mut message_skipped
-                )
+                storage.scan_message_notice_candidates(node, GENERATION, &mut message_skipped)
             ),
         );
         let finished = [

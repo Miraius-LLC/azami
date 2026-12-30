@@ -88,13 +88,7 @@ pub(super) async fn send_message(
         .await
         .unwrap();
     let written = storage
-        .submit_direct_message(
-            scope,
-            &prepared.command_id,
-            body.as_bytes(),
-            || Ok(()),
-            &|_| false,
-        )
+        .submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(()))
         .await
         .unwrap();
     fixture.transport.push_direct_to(&prepared.recipient).await;

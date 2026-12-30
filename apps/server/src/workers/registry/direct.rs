@@ -148,15 +148,6 @@ impl WorkerConnections {
             })
     }
 
-    pub(in crate::workers) fn uses_legacy_message_notice(&self, node: &str) -> bool {
-        self.nodes()
-            .get(node)
-            .and_then(|node| node.connection.as_ref())
-            .is_some_and(|connection| {
-                connection.is_live(Instant::now()) && !connection.supports_direct()
-            })
-    }
-
     pub(in crate::workers) fn direct_windows(
         &self,
         node_id: &str,

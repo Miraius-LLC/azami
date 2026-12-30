@@ -1322,13 +1322,9 @@ async fn message_move_uses_only_committed_non_submission(url: &str) {
         )
         .await;
         let recorded = storage
-            .submit_direct_message(
-                sender.scope(),
-                &pending.command_id,
-                body.as_bytes(),
-                || Ok(()),
-                &|_| false,
-            )
+            .submit_direct_message(sender.scope(), &pending.command_id, body.as_bytes(), || {
+                Ok(())
+            })
             .await
             .unwrap();
         let delivery = format!("delivery:{}", recorded.receipt.id);
@@ -1499,7 +1495,6 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
             &prepared.command_id,
             body.as_bytes(),
             || Ok(()),
-            &|_| false,
         )
         .await
         .unwrap();
@@ -4942,7 +4937,6 @@ async fn continuation_contract(storage: Storage) {
             &prepared.command_id,
             body.as_bytes(),
             || Ok(()),
-            &|_| false,
         )
         .await
         .unwrap();
@@ -6240,7 +6234,6 @@ async fn message_sweep_history_blocked(
                     &prepared.command_id,
                     body.as_bytes(),
                     || Ok(()),
-                    &|_| false,
                 )
                 .await
                 .unwrap();
@@ -7411,7 +7404,6 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             &prepared.command_id,
             private_body.as_bytes(),
             || Ok(()),
-            &|_| false,
         )
         .await
         .unwrap()
@@ -7647,10 +7639,34 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         .unwrap()
         .notice_id;
     let legacy_delivery = azami_formation::DeliveryId(format!("delivery:message:{legacy}"));
-    storage
-        .resume_legacy_message_notices(node, (ORIGIN, &lead.digest))
-        .await
-        .unwrap();
+    // Preserve read-side coverage for a notice registered by an older Server.
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let member = MemberId("window-loss-next".into());
+    let (team, _) = load_team(&mut tx.0, &run).await.unwrap().unwrap();
+    let binding = team.seat_binding(&member).unwrap().clone();
+    let now = database_time_ms(&mut tx).await.unwrap();
+    message_notices::register(
+        &mut tx,
+        &legacy,
+        message_notices::NoticeKind::Message(&message_id(&legacy)),
+        &MessageEndpoint {
+            team: run.clone(),
+            member,
+        },
+        binding,
+        now,
+    )
+    .await
+    .unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_direct_deliveries SET offer_route = 'legacy' WHERE delivery_id = $1",
+        )
+        .bind(&legacy_delivery.0)
+        .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
     assert!(
         status()
             .await

@@ -531,13 +531,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
         .await
         .unwrap();
     let sent = storage
-        .submit_direct_message(
-            scope,
-            &prepared.command_id,
-            MESSAGE.as_bytes(),
-            || Ok(()),
-            &|_| false,
-        )
+        .submit_direct_message(scope, &prepared.command_id, MESSAGE.as_bytes(), || Ok(()))
         .await
         .unwrap();
     let message_delivery = format!("delivery:{}", sent.receipt.id);
@@ -738,13 +732,7 @@ async fn native_coordinator_receives_a_message_after_runtime_pin_cleanup() {
         .await
         .unwrap();
     let saved = storage
-        .submit_direct_message(
-            scope,
-            &pending.command_id,
-            MESSAGE.as_bytes(),
-            || Ok(()),
-            &|_| false,
-        )
+        .submit_direct_message(scope, &pending.command_id, MESSAGE.as_bytes(), || Ok(()))
         .await
         .unwrap();
     let runtime_pins = fixture

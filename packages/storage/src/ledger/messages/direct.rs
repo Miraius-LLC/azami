@@ -356,15 +356,6 @@ impl WaitingRow {
     }
 }
 
-const LEGACY_WAITING: &str = "SELECT m.command_id, d.team_id, d.member_id
-     FROM azami_delivery_seats s JOIN azami_direct_deliveries d USING (team_id, member_id)
-     JOIN azami_messages m ON m.sequence = d.message_sequence
-     WHERE s.node_id = $1 AND s.session_id <> '' AND d.kind = 'message'
-       AND d.state = 'waiting' AND m.expires_ms > $2
-       AND (d.offer_route IS NULL OR d.offer_route = 'legacy')
-       AND NOT EXISTS (SELECT 1 FROM azami_message_notices n WHERE n.command_id = m.command_id)
-     ORDER BY d.message_sequence";
-
 pub(super) async fn register(
     tx: &mut LedgerWriteTx,
     sequence: i64,
@@ -1665,76 +1656,6 @@ impl Storage {
                 .unwrap_or(Err(MessageError::CommitUnknown)),
             None => completion.await,
         }
-    }
-
-    /// Restore the legacy path for Messages recorded while this older Worker
-    /// was disconnected. The original Message stays in its existing row.
-    ///
-    /// # Errors
-    /// Returns a Storage error if an optional notice cannot be registered.
-    pub async fn resume_legacy_message_notices(
-        &self,
-        node: &str,
-        credential: (&str, &[u8; 32]),
-    ) -> Result<(), MessageError> {
-        let mut read = self.begin_ledger_read().await?;
-        let now = transaction_time_ms(&mut read.0).await?;
-        let pending = query!(&mut read, |conn| {
-            sqlx::query_as::<_, (String, String, String)>(LEGACY_WAITING)
-                .bind(node)
-                .bind(now)
-                .fetch_optional(conn)
-        })?
-        .is_some();
-        read.finish(Ok(())).await?;
-        if !pending {
-            return Ok(());
-        }
-
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            crate::workers::require_worker_on_connection(
-                tx.connection(),
-                node,
-                credential.0,
-                credential.1,
-            )
-            .await?;
-            let now = database_time_ms(&mut tx).await?;
-            let rows = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, String, String)>(LEGACY_WAITING)
-                    .bind(node)
-                    .bind(now)
-                    .fetch_all(conn)
-            })?;
-            for (command, team, member) in rows {
-                let endpoint = MessageEndpoint {
-                    team: RunId(team),
-                    member: MemberId(member),
-                };
-                let Some((team, _)) = load_team(&mut tx.0, &endpoint.team).await? else {
-                    continue;
-                };
-                let Some(binding) = team
-                    .seat_binding(&endpoint.member)
-                    .filter(|binding| binding.node_id == node)
-                else {
-                    continue;
-                };
-                message_notices::register(
-                    &mut tx,
-                    &command,
-                    message_notices::NoticeKind::Message(&message_id(&command)),
-                    &endpoint,
-                    binding.clone(),
-                    now,
-                )
-                .await?;
-            }
-            Ok(())
-        }
-        .await;
-        finish(tx, result, true).await
     }
 
     /// Read the Node and pane currently seating a delivery recipient.

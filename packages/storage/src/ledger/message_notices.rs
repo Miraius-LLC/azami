@@ -1010,7 +1010,7 @@ impl Storage {
         node: &str,
         generation: &str,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
-        self.scan_message_notice_candidates(node, generation, false, &mut HashSet::new())
+        self.scan_message_notice_candidates(node, generation, &mut HashSet::new())
             .await
     }
 
@@ -1019,7 +1019,6 @@ impl Storage {
         &self,
         node: &str,
         generation: &str,
-        direct_supported: bool,
         skipped: &mut HashSet<RunId>,
     ) -> Result<Vec<MessageNoticeOffer>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
@@ -1043,7 +1042,7 @@ impl Storage {
                        AND (m.command_id IS NULL OR m.command_id NOT LIKE 'team-close-notice:%')
                        AND (d.delivery_id IS NULL OR (d.state = 'waiting'
                            AND (d.offer_route = 'legacy'
-                               OR (d.offer_route IS NULL AND (NOT $2 OR s.window_id IS NULL)))))
+                               OR (d.offer_route IS NULL AND s.window_id IS NULL))))
                      UNION ALL
                      SELECT command_id, delivery_id, team_id, member_id, '', '', FALSE, 0, NULL, FALSE,
                             affected_member, moved, deadline_ms FROM azami_continuation_notices
@@ -1055,7 +1054,6 @@ impl Storage {
                     FROM pending ORDER BY deadline_ms, delivery_id"
                 )
                 .bind(node)
-                .bind(direct_supported)
                 .fetch_all(c),
                 LedgerError::Read
             )?;
