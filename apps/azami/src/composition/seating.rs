@@ -23,7 +23,7 @@ use azami_plugin_herdr::picker::{
     bundled::*,
     panes::{Binding, LocalWindow, Pane},
     reads::{self, READ_TIMEOUT, create_refusal},
-    terminal::MemberActivity,
+    terminal::{MemberActivity, PaneState},
 };
 use azami_worker::target_resolution::Target as Resolved;
 use tokio::{
@@ -669,11 +669,18 @@ fn status(value: &ReadRunStatusResponse) -> Status {
     }
 }
 fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
+    let enrolled_current_panes = view.enrolled_current_panes;
     view.panes
         .into_iter()
         .filter_map(|entry| {
             let pane = entry.pane.as_option()?;
             let current = entry.freshness == ObservationFreshness::Current;
+            // The enrolled view drops the revision for occupied windows.
+            // Current observations that were already ineligible carry a seating issue.
+            let seated = enrolled_current_panes
+                && current
+                && entry.binding_revision.is_none()
+                && !entry.seating_issue.is_set();
             let session = pane
                 .session
                 .as_option()
@@ -720,7 +727,11 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
                     .and_then(PickerAgent::from_runtime_id),
                 ..Pane::default()
             };
-            row.classify_observation(entry.freshness == ObservationFreshness::Stale);
+            if seated {
+                row.state = PaneState::Seated;
+            } else {
+                row.classify_observation(entry.freshness == ObservationFreshness::Stale);
+            }
             Some(row)
         })
         .collect()
@@ -935,4 +946,120 @@ pub(in crate::composition) async fn run(language: Language, json: bool) -> Resul
     )
     .await
     .map_err(Failure::OutputFailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azami_protocol::azami::v1::{
+        ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue, SeatingIssueReason,
+    };
+    use picker::{PickerWindow, panes::place_windows};
+
+    #[test]
+    fn node_picker_keeps_an_observed_occupied_window_distinct_from_missing_observations() {
+        let observed = PickerPaneObservation {
+            node_id: "local".into(),
+            pane: ObservedPane {
+                pane_id: "pane-1".into(),
+                window_id: Some("window-1".into()),
+                session: ObservedSession {
+                    session_id: "session-1".into(),
+                    agent_runtime_id: Some("codex".into()),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            freshness: ObservationFreshness::Current.into(),
+            // The node view strips the eligible window's revision if it is occupied.
+            binding_revision: None,
+            ..Default::default()
+        };
+        let window = PickerWindow {
+            adopted: Some(("pane-1".into(), Some("session-1".into()))),
+            id: "pane-1".into(),
+            name: "Reviewer".into(),
+            group: "Workspace".into(),
+            group_id: "workspace".into(),
+            nearby: true,
+            activity: Activity::Idle,
+            agent: Some(PickerAgent::Codex),
+            agent_reported: true,
+            window_id: Some("window-1".into()),
+            repo_unverified: false,
+        };
+        let displayed = |observation, window, enrolled_current_panes| {
+            place_windows(
+                vec![window],
+                observations(ReadPickerViewResponse {
+                    enrolled_current_panes,
+                    panes: vec![observation],
+                    ..Default::default()
+                }),
+                Some("local"),
+                None,
+            )
+            .remove(0)
+        };
+        let identity_pending = PickerPaneObservation {
+            seating_issue: SeatingIssue {
+                reason: SeatingIssueReason::IdentityPending.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..observed.clone()
+        };
+        let stale = PickerPaneObservation {
+            freshness: ObservationFreshness::Stale.into(),
+            ..observed.clone()
+        };
+        let unmatched = PickerWindow {
+            adopted: None,
+            ..window.clone()
+        };
+        let vacant = PickerPaneObservation {
+            binding_revision: Some("revision-1".into()),
+            ..observed.clone()
+        };
+
+        for (row, expected) in [
+            (
+                displayed(identity_pending, window.clone(), true),
+                PaneState::Unavailable,
+            ),
+            (displayed(stale, window.clone(), true), PaneState::Stale),
+            (
+                displayed(observed.clone(), unmatched, true),
+                PaneState::Unavailable,
+            ),
+            (
+                displayed(observed.clone(), window.clone(), false),
+                PaneState::Unavailable,
+            ),
+        ] {
+            assert!(row.state == expected);
+            assert!(row.vacancy().is_none());
+        }
+        assert!(displayed(vacant, window.clone(), true).vacancy().is_some());
+        let mut window_only = observed.clone();
+        window_only.pane.get_or_insert_default().session = Default::default();
+        let pending = displayed(
+            window_only,
+            PickerWindow {
+                adopted: Some(("pane-1".into(), None)),
+                ..window.clone()
+            },
+            true,
+        );
+        assert!(pending.state == PaneState::Seated);
+        assert!(pending.vacancy().is_none());
+        let occupied = displayed(observed, window, true);
+        assert!(occupied.vacancy().is_none());
+        assert!(
+            occupied.state == PaneState::Seated,
+            "a current occupied window should not be shown as an unavailable observation"
+        );
+    }
 }

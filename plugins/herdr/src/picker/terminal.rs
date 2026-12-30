@@ -45,6 +45,7 @@ impl Tab {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum PaneState {
     Ready,
+    Seated,
     NoAgent,
     Stale,
     #[default]
@@ -57,6 +58,7 @@ impl PaneState {
     pub(super) fn selection_help(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
+            Self::Seated => Some("herdr-picker-seated-window-help"),
             Self::NoAgent => Some("herdr-picker-no-agent-help"),
             Self::Stale => Some("herdr-picker-stale-help"),
             Self::Unavailable => Some("herdr-picker-unavailable-help"),
@@ -963,6 +965,8 @@ fn picker(
                 (
                     t(if popup.loading {
                         "herdr-picker-roles-loading"
+                    } else if pane.state == PaneState::Seated {
+                        "herdr-picker-seated-window"
                     } else if roster.is_none()
                         && (team.is_some()
                             || popup.pane_message == Some("herdr-picker-read-timeout"))
@@ -2013,6 +2017,35 @@ mod tests {
         let catalog = crate::picker::catalog_source("ja");
         assert!(catalog.contains("herdr-picker-coordinator = 司令塔"));
         assert!(!catalog.contains("コーディネーター"));
+    }
+
+    #[test]
+    fn occupied_window_shows_its_seated_status_and_coordinator_guidance() {
+        let mut popup = empty_view();
+        popup.panes.push(Pane {
+            state: PaneState::Seated,
+            ..pane("Reviewer", None)
+        });
+        for (language, status, guidance) in [
+            ("en", "Already seated", "Team coordinator’s window"),
+            ("ja", "着席済み", "司令塔の窓からピッカーを開いてください"),
+        ] {
+            let catalog = crate::picker::catalog_source(language);
+            let frame = panel_frame((120, 18), |canvas, panel| {
+                picker(canvas, panel, &popup, &|key| {
+                    catalog
+                        .lines()
+                        .filter_map(|line| line.split_once(" = "))
+                        .find_map(|(name, value)| (name == key).then_some(value))
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+            });
+            assert!(
+                frame.contains(status) && frame.contains(guidance),
+                "{frame}"
+            );
+        }
     }
 
     #[test]
