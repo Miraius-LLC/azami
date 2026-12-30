@@ -42,7 +42,7 @@ pub(crate) enum ConfigurationIssue {
     )]
     EnrollmentBootstrap,
     #[error(
-        "Set enrollment_admin.runtime_directory to a canonical absolute directory owned by the Server account with mode 0700. For the release image, mount a writable tmpfs there with uid=10001,gid=10001,mode=0700."
+        "Set enrollment_admin.runtime_directory to a canonical absolute directory owned by the Server account with mode 0700. Shorten it if the enrollment socket path exceeds the OS limit. For the release image, mount a writable tmpfs there with uid=10001,gid=10001,mode=0700."
     )]
     EnrollmentDirectory,
     #[error("Supply the enrollment deployment file with --config or AZAMI_CONFIG.")]

@@ -2188,7 +2188,8 @@ fn server_config_preflight_checks_staged_files_without_starting_the_server() {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     fixture.write("cert.pem", &cert.cert.pem());
     fixture.write("key.pem", &cert.signing_key.serialize_pem());
-    let runtime = fixture.0.canonicalize().unwrap().join("admin");
+    let runtime_base = tempfile::tempdir_in("/tmp").unwrap();
+    let runtime = runtime_base.path().canonicalize().unwrap().join("admin");
     let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let health = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let local = format!(
@@ -2250,12 +2251,110 @@ fn server_config_preflight_checks_staged_files_without_starting_the_server() {
         .unwrap();
     let output = verify(&remote);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(std::fs::read_dir(runtime).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&runtime).unwrap().count(), 0);
     assert_eq!(
         std::fs::read_to_string(fixture.0.join("deployment.toml")).unwrap(),
         deployment
     );
+
+    let long_runtime = runtime.with_file_name("a".repeat(120));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&long_runtime)
+        .unwrap();
+    let long_deployment =
+        deployment.replace(runtime.to_str().unwrap(), long_runtime.to_str().unwrap());
+    fixture.write("deployment.toml", &long_deployment);
+    let output = verify(&remote);
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(report["code"], "server_configuration_invalid");
+    assert!(report["message"].as_str().unwrap().contains("socket path"));
+    assert_eq!(std::fs::read_dir(long_runtime).unwrap().count(), 0);
     assert!(!fixture.0.join("ledger.sqlite").exists());
+}
+
+#[test]
+fn server_config_preflight_rejects_invalid_database_url() {
+    let fixture = ServerConfigFixture::new("check-invalid-database-url");
+    for url in [
+        "invalid://azami:private-value@127.0.0.1/ledger",
+        "sqlite://ledger.sqlite?mode=private-value",
+        "postgres://azami:private-value@127.0.0.1/ledger?port=invalid",
+    ] {
+        let output = fixture
+            .azami()
+            .args(["--json", "server", "show", "config"])
+            .env("AZAMI_DATABASE_URL", url)
+            .output()
+            .unwrap();
+        assert_ledger_diagnostic(
+            &output,
+            url,
+            "invalid_configuration",
+            false,
+            "azami server --help",
+        );
+    }
+    assert!(!fixture.0.join("ledger.sqlite").exists());
+}
+
+#[test]
+fn server_config_preflight_rejects_missing_postgres_ca() {
+    let fixture = ServerConfigFixture::new("check-missing-postgres-ca");
+    for url in [
+        "postgres://azami:private-value@127.0.0.1:1/ledger?sslmode=verify-full&sslrootcert=private-value.pem",
+        "postgres://azami:private-value@127.0.0.1:1/ledger?sslmode=verify-full&ssl-ca=private-value.pem",
+        "postgres://azami:private-value@127.0.0.1:1/ledger?sslmode=verify-ca",
+    ] {
+        let output = fixture
+            .azami()
+            .args(["--json", "server", "show", "config"])
+            .env("AZAMI_DATABASE_URL", url)
+            .env("AZAMI_REQUIRE_POSTGRES", "1")
+            .env("PGSSLROOTCERT", "missing-default-ca.pem")
+            .output()
+            .unwrap();
+        assert_ledger_diagnostic(&output, url, "tls_failed", false, "azami server --help");
+    }
+}
+
+#[test]
+fn server_config_preflight_accepts_database_settings_without_opening_the_ledger() {
+    let fixture = ServerConfigFixture::new("check-valid-database-settings");
+    let listen = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listen.set_nonblocking(true).unwrap();
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    fixture.write("ca.pem", &cert.cert.pem());
+    let postgres = format!(
+        "postgres://azami:private-value@{}/ledger?sslmode=verify-full&sslrootcert=unused-ca.pem&ssl-ca=ca.pem&unknown=private-value",
+        listen.local_addr().unwrap()
+    );
+    let postgres_without_verification = format!(
+        "postgres://azami@{}/ledger?sslmode=disable&sslrootcert=unused-ca.pem",
+        listen.local_addr().unwrap()
+    );
+    for url in [
+        "sqlite://ledger.sqlite?mode=rwc",
+        postgres.as_str(),
+        postgres_without_verification.as_str(),
+    ] {
+        let output = fixture
+            .azami()
+            .args(["--json", "server", "show", "config"])
+            .env("AZAMI_DATABASE_URL", url)
+            .env("PGSSLROOTCERT", "unused-default-ca.pem")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["result"]["configuration"], "valid");
+    }
+    assert!(!fixture.0.join("ledger.sqlite").exists());
+    assert_eq!(
+        listen.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]

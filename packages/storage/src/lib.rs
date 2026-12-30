@@ -122,6 +122,23 @@ enum Pool {
 }
 
 impl Storage {
+    /// Check connection settings and read an explicit PostgreSQL CA used for
+    /// verification without opening a database.
+    ///
+    /// # Errors
+    /// Returns a redacted error for invalid settings or an unreadable CA.
+    pub async fn check_connection_settings(url: &str) -> Result<(), StorageError> {
+        let backend = Backend::from_url(url).map_err(|_| StorageError::InvalidUrl)?;
+        let url = url.trim();
+        match backend {
+            Backend::Postgres => postgres::connect_options(url)
+                .await
+                .map(drop)
+                .map_err(|cause| StorageError::Connect(backend, cause)),
+            Backend::Sqlite => sqlite::connect_options(url).map(drop),
+        }
+    }
+
     /// Connect to the database selected by its URL.
     ///
     /// For a new SQLite file, use a URL such as `sqlite://azami.db?mode=rwc`.

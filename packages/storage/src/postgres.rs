@@ -574,7 +574,48 @@ pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/postgres")
 mod admission_tests;
 
 fn ledger_options(url: &url::Url) -> Result<PgConnectOptions, ConnectionFailure> {
-    PgConnectOptions::from_url(url).map_err(|_| ConnectionFailure::InvalidConfiguration)
+    // SQLx logs unrecognized URL parameters together with their values.
+    tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
+        PgConnectOptions::from_url(url)
+    })
+    .map_err(|_| ConnectionFailure::InvalidConfiguration)
+}
+
+pub(super) async fn connect_options(raw: &str) -> Result<PgConnectOptions, ConnectionFailure> {
+    let url = url::Url::parse(raw).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    let options = ledger_options(&url)?;
+    if !matches!(
+        options.get_ssl_mode(),
+        PgSslMode::VerifyCa | PgSslMode::VerifyFull
+    ) {
+        return Ok(options);
+    }
+
+    // SQLx does not expose the parsed CA path. Match its URL aliases,
+    // last-value precedence, and PGSSLROOTCERT fallback.
+    let ca_path = url
+        .query_pairs()
+        .filter(|(key, _)| matches!(key.as_ref(), "sslrootcert" | "ssl-root-cert" | "ssl-ca"))
+        .last()
+        .map(|(_, value)| std::path::PathBuf::from(value.into_owned()))
+        .or_else(env_root_cert_path);
+    let Some(ca_path) = ca_path else {
+        return Ok(options);
+    };
+    let pem = tokio::fs::read(ca_path)
+        .await
+        .map_err(|_| ConnectionFailure::TlsFailed)?;
+    Ok(options.ssl_root_cert_from_pem(pem))
+}
+
+fn env_root_cert_path() -> Option<std::path::PathBuf> {
+    let value = std::env::var("PGSSLROOTCERT").ok()?;
+    // SQLx also accepts inline PEM in the environment.
+    let trimmed = value.trim();
+    if trimmed.starts_with("-----BEGIN") && trimmed.ends_with("-----") {
+        return None;
+    }
+    Some(value.into())
 }
 
 fn ledger_database(options: &PgConnectOptions) -> &str {
@@ -645,8 +686,7 @@ fn effective_hostaddr(url: &url::Url, inherited: Option<&str>) -> Option<std::ne
     reason = "The PostgreSQL adapter owns its pool."
 )]
 pub(super) async fn connect(url: &str) -> Result<PgPool, ConnectionFailure> {
-    let url = url::Url::parse(url).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
-    let options = ledger_options(&url)?;
+    let options = connect_options(url).await?;
     let database = ledger_database(&options);
     // The pool retries connection refusals until its deadline and masks the
     // I/O cause. Use a single handshake to validate this deployment's settings.
