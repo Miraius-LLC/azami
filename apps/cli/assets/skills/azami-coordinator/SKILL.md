@@ -18,7 +18,7 @@ azami --json task create reviewer --summary 'Review the patch without edits.' \
 ```
 
 Use the recipient's Role or Member ID. Repeat `--touching` for each
-editable path. Leave stdin empty. Keep `result.task_id` and
+editable path and keep concurrent edits in separate paths. Leave stdin empty. Keep `result.task_id` and
 `result.command_id`. Use `azami team show` to check delivery before retrying.
 
 ## Read, reply, and close
@@ -43,5 +43,5 @@ with `azami team close TEAM`. Keep original IDs for retries.
 If your coordinator seat is lost, run `azami member move MEMBER --team TEAM`
 from the verified replacement window. Use your Member ID and immutable Team
 ID. For another Member's seat, find the replacement with `azami pane list`
-and run `azami member move MEMBER PANE` from your coordinator seat. Run
-moves and change services only with authorization. Match the requested language.
+and run `azami member move MEMBER PANE` from your coordinator seat. Change
+services only with authorization. Match the requested language.

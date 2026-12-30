@@ -4,6 +4,7 @@ Run `azami member show` in your conversation to confirm your seat, including
 after `/clear` or a conversation change. Use the delivered Team and Task IDs.
 Run `azami --json task list --team TEAM` for scope, editable paths, and
 acceptance. If work is missing, check your seat and ask your coordinator.
+Never create replacement work or change services without authorization.
 
 ## Report evidence
 
