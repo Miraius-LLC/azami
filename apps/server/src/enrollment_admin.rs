@@ -72,6 +72,8 @@ pub enum Error {
     MissingConfiguration,
     #[error("Use the Server service UID and its canonical owner-only enrollment directory")]
     UnsafeEndpoint,
+    #[error("Another Server holds the enrollment administration lock")]
+    LockHeld,
     #[error("The selected enrollment deployment or instance could not be verified")]
     WrongInstance,
     #[error("The preview endpoint changed. Start the approval again and review a fresh preview.")]
@@ -126,7 +128,10 @@ impl Endpoint {
         if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o600 {
             return Err(Error::UnsafeEndpoint);
         }
-        lock.try_lock().map_err(|_| Error::UnsafeEndpoint)?;
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => Error::LockHeld,
+            fs::TryLockError::Error(error) => Error::Connection(error),
+        })?;
         let socket = directory.join(SOCKET);
         let instance = directory.join(IDENTITY);
         // Only a process owning the deployment lock may replace its stale endpoints.
@@ -674,6 +679,32 @@ mod tests {
             }
         }
         drop(endpoint);
+    }
+
+    #[tokio::test]
+    async fn valid_admin_directory_with_active_lock_is_not_unsafe() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let directory = temp.path().canonicalize().unwrap();
+        let runtime = directory.join("run");
+        fs::create_dir(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = configuration(&directory, "server.toml", "https://server.example");
+        let endpoint = Endpoint::bind(&config).unwrap();
+        let incumbent = fs::metadata(runtime.join(SOCKET)).unwrap().ino();
+
+        let failure = match Endpoint::bind(&config) {
+            Ok(_) => panic!("a second server acquired the administration lock"),
+            Err(error) => error,
+        };
+
+        assert_eq!(fs::metadata(runtime.join(SOCKET)).unwrap().ino(), incumbent);
+        assert_eq!(
+            identity_file(&runtime.join(IDENTITY), endpoint.uid)
+                .unwrap()
+                .instance,
+            endpoint.identity.instance
+        );
+        assert!(matches!(failure, Error::LockHeld), "{failure}");
     }
 
     #[tokio::test]

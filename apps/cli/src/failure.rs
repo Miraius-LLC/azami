@@ -273,6 +273,7 @@ pub enum Failure {
         check_command: String,
     },
     ServerFailed,
+    ServerEnrollmentAdminBusy,
     LedgerUnavailable {
         cause: &'static str,
         retry_safe: bool,

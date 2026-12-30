@@ -4581,6 +4581,13 @@ fn log_server_failure(
             None => Failure::ServerFailed,
         }
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let failure = match cause
+        .and_then(|cause| cause.downcast_ref::<azami_server::enrollment_admin::Error>())
+    {
+        Some(azami_server::enrollment_admin::Error::LockHeld) => Failure::ServerEnrollmentAdminBusy,
+        _ => failure,
+    };
     let report = failure.report();
     let code = report.log_code();
     if let Some(cause) = report.cause {

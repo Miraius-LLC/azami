@@ -234,6 +234,7 @@ cli-error-managed-codex-profile = Codex App Server does not support named profil
 cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with an explicit --team, or read again from the beginning.
 cli-error-invalid-task-report-page-token = Cannot continue reading reports. The page token is invalid for this Task. Use the command below to read the first page.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
+cli-error-server-enrollment-admin-busy = Another Server holds the enrollment administration lock. Check the running Server before starting another instance.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
 -cli-server-check-ready-location = Have the Operator run azami server show where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.

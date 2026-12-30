@@ -280,6 +280,12 @@ impl Failure {
                 check_command.as_str(),
                 78,
             ),
+            Self::ServerEnrollmentAdminBusy => (
+                "server_enrollment_admin_busy",
+                false,
+                "azami server show",
+                1,
+            ),
             Self::ServerFailed | Self::ServerListener { .. } => {
                 ("server_failed", false, "azami server --help", 1)
             }

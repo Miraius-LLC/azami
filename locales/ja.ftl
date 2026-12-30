@@ -234,6 +234,7 @@ cli-error-managed-codex-profile = Codex App Server は名前付きプロファ�
 cli-error-invalid-task-list-cursor = この席の Task 一覧のカーソルを --team と一緒に指定するか、最初から読み直してください。
 cli-error-invalid-task-report-page-token = この Task の続きは読めません。ページトークンが無効です。下のコマンドで最初のページを読んでください。
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
+cli-error-server-enrollment-admin-busy = 別のサーバーが登録管理のロックを保持しています。別のインスタンスを起動する前に、稼働中のサーバーを確認してください。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
 -cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server show を実行してもらってください。
