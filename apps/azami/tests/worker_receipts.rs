@@ -3133,7 +3133,6 @@ async fn verify_managed_receipt_wait(postgres_url: Option<&str>) {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_receipt_socket() {
-    use child_recovery::owned_generation;
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
     use std::{
@@ -3298,7 +3297,6 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     };
     let receipt = runtime.join("azami-hooks/receipt.sock");
     let install = receipt.with_file_name("install.sock");
-    let owned = receipt.with_file_name("owned.sock");
     let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
     let store = azami_worker::hook_receipts::ReceiptStore::open(&data, &origin).unwrap();
     let (stop_host, stop) = oneshot::channel::<()>();
@@ -3368,16 +3366,9 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         );
         fs::remove_file(config_home.join("herdr/plugins.json")).unwrap();
     }
-    let previous_generation = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(generation) = owned_generation(&owned).await {
-                break generation;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("native relay before activation");
+    let previous = managed_worker::status(&receipt, pid).await.unwrap();
+    assert!(previous.delivery_ready);
+    let previous_pid = previous.delivery_pid.unwrap();
     armed.store(true, std::sync::atomic::Ordering::Release);
     let mut installer = send_install(&install, &request(&selected)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(45), async {
@@ -3449,18 +3440,8 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
             .and_then(|adapter| adapter.endpoint)
             .is_none()
     );
-    let current_generation = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(generation) = owned_generation(&owned).await {
-                break generation;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("native relay after activation without the adapter");
-    assert_ne!(previous_generation, current_generation);
     let running_pid = running.delivery_pid.unwrap();
+    assert_ne!(previous_pid, running_pid);
     let delivery_pid = Pid::from_raw(running_pid.try_into().unwrap()).unwrap();
     // Suspend only this test's delivery child so shutdown must outlive the
     // host's eight-second wait budget. The receipt listener stays reachable.

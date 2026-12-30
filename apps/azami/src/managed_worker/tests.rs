@@ -2471,7 +2471,6 @@ mod held_receipt_control {
         let mut host: Link<FromChild> = Link::new(host_stream);
         let (ready, readiness) = mpsc::channel(1);
         let (retirements, _retirement_receiver) = mpsc::channel(1);
-        let (active, _activation) = watch::channel(None);
         let child = tokio::task::spawn_local(async move {
             child_bridge(
                 Link::new(child_stream),
@@ -2486,10 +2485,7 @@ mod held_receipt_control {
                         observations: None,
                     },
                 ),
-                (
-                    Arc::new(azami_worker::claude::ClaudeHost::new(None)),
-                    &active,
-                ),
+                Arc::new(azami_worker::claude::ClaudeHost::new(None)),
             )
             .await
             .unwrap();
@@ -2805,7 +2801,6 @@ mod admission_race {
         let (mut host, stream) = fixture.child();
         let (ready, readiness) = mpsc::channel(1);
         let (retirements, requests) = mpsc::channel(1);
-        let (active, _activity) = watch::channel(None);
         let (stop, stopping) = oneshot::channel::<()>();
         let (delivered, mut deliveries) = mpsc::unbounded_channel();
         let provider = Arc::new(azami_worker::claude::ClaudeHost::new(None));
@@ -2851,7 +2846,7 @@ mod admission_race {
                     observations: None,
                 },
             ),
-            (provider, &active),
+            provider,
         );
         let drive_host = async {
             for attempt in 0..=LOSSES {
@@ -2948,7 +2943,6 @@ mod admission_race {
         let (mut host, stream) = fixture.child();
         let (ready, readiness) = mpsc::channel(1);
         let (retirements, _requests) = mpsc::channel(1);
-        let (active, activity) = watch::channel(None);
         let mut bridge = tokio::task::spawn_local(async move {
             child_bridge(
                 Link::new(stream),
@@ -2963,10 +2957,7 @@ mod admission_race {
                         observations: None,
                     },
                 ),
-                (
-                    Arc::new(azami_worker::claude::ClaudeHost::new(None)),
-                    &active,
-                ),
+                Arc::new(azami_worker::claude::ClaudeHost::new(None)),
             )
             .await
         });
@@ -2989,7 +2980,6 @@ mod admission_race {
                     .unwrap();
                 assert!(matches!(bridge.await.unwrap(), Err(Error::Protocol)));
                 assert!(opening.await.is_err());
-                assert!(activity.borrow().is_none());
                 server.abort();
                 return;
             }
@@ -3026,7 +3016,6 @@ mod admission_race {
             assert_eq!(result.unwrap(), OpenOutcome::Interrupted);
             assert!(!host.owns_generation(&generation));
             assert!(host.identity.is_none());
-            assert!(activity.borrow().is_none());
         }
 
         let (generation, opening, opened) = queued;
@@ -3037,7 +3026,6 @@ mod admission_race {
         });
         assert_eq!(result.unwrap(), OpenOutcome::Opened);
         assert!(host.owns_generation(&generation));
-        assert_eq!(activity.borrow().as_ref().unwrap().generation(), generation);
         host.link.send(&ToChild::Stop).await.unwrap();
         bridge.await.unwrap().unwrap();
         server.abort();

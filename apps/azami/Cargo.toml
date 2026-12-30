@@ -21,7 +21,6 @@ azami-config = { path = "../../packages/config" }
 azami-core.workspace = true
 azami-formation.workspace = true
 azami-i18n = { path = "../../packages/i18n" }
-azami-mcp = { path = "../mcp" }
 azami-message = { path = "../../packages/message" }
 azami-plugin.workspace = true
 azami-plugin-herdr = { workspace = true, optional = true }
@@ -58,12 +57,14 @@ unicode-width = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "termios"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+azami-mcp = { path = "../mcp" }
 azami-agent-runtime = { path = "../../packages/agent-runtime" }
 futures-util = { version = "0.3", features = ["sink"] }
 rustix = { version = "1", features = ["event", "pipe", "pty", "process"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
+azami-mcp = { path = "../mcp" }
 interprocess = { version = "2.4.4", features = ["tokio"] }
 widestring = "1"
 winsafe = { version = "0.0.29", features = ["advapi"] }

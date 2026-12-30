@@ -466,7 +466,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
         assert_eq!(pending.adapter_settings, Some(AdapterSettings::Pending));
         assert_eq!(pending.provider_availability, Some("available"));
         assert_eq!(pending.plan.unwrap(), plan);
-        let request = paths.state.join("recovery").join(OWNED_RESTART_REQUEST);
+        let request = paths.state.join("recovery").join("owned-restart-request");
         assert!(!request.exists());
 
         manager.actions.borrow_mut().clear();
@@ -475,15 +475,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
             reply_status(&socket, Some(&new)),
         );
         let applied = applied.unwrap();
-        let (_, marked_pid, start): (u64, u32, std::num::NonZeroU64) =
-            serde_json::from_slice(&fs::read(request).unwrap()).unwrap();
-        assert_eq!(marked_pid, std::process::id());
-        assert_eq!(
-            azami_plugin::unix_process::process_stamp(marked_pid, paths.uid)
-                .unwrap()
-                .0,
-            start
-        );
+        assert!(!request.exists());
         assert_eq!(applied.adapter_settings, Some(AdapterSettings::Applied));
         let mut expected = plan.clone();
         set_adapter(&mut expected, Some(new.clone()), "plugin").unwrap();

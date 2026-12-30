@@ -159,48 +159,48 @@ fn terminal_finish_drains_output_larger_than_the_pty_buffer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_codex_uses_the_path_wrapper_beside_a_capable_owned_relay() {
+async fn managed_codex_launch_and_selected_resume_do_not_contact_the_owned_relay() {
     use tokio::{
         io::{AsyncReadExt as _, AsyncWriteExt as _},
         net::UnixListener,
     };
 
-    let directory = FixtureDirectory::new();
-    let runtime = directory.path().join("azami-hooks");
-    fs::create_dir(&runtime).unwrap();
-    let listener = UnixListener::bind(runtime.join("owned.sock")).unwrap();
-    let (contacted, mut relay_contact) = tokio::sync::oneshot::channel();
-    let relay = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        contacted.send(()).unwrap();
-        let mut probe = vec![0; usize::from(stream.read_u16().await.unwrap())];
-        stream.read_exact(&mut probe).await.unwrap();
-        assert_eq!(probe, br#"{"kind":"probe"}"#);
-        stream.write_all(b"\x01\x00\x05epoch").await.unwrap();
-    });
+    for (mode, value) in [
+        ("FIXTURE_DEFAULT", "relay"),
+        ("FIXTURE_SELECTED_RESUME", "1"),
+    ] {
+        let directory = FixtureDirectory::new();
+        let runtime = directory.path().join("azami-hooks");
+        fs::create_dir(&runtime).unwrap();
+        let listener = UnixListener::bind(runtime.join("owned.sock")).unwrap();
+        let (contacted, mut relay_contact) = tokio::sync::oneshot::channel();
+        let relay = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            contacted.send(()).unwrap();
+            let mut probe = vec![0; usize::from(stream.read_u16().await.unwrap())];
+            stream.read_exact(&mut probe).await.unwrap();
+            if probe == br#"{"kind":"probe"}"# {
+                stream.write_all(b"\x01\x00\x05epoch").await.unwrap();
+            }
+        });
 
-    let mut terminal = pairing_terminal::Terminal::new();
-    let mut supervisor = start_fixture(
-        directory.path(),
-        &terminal,
-        "FIXTURE_DEFAULT",
-        "relay",
-        "en",
-    );
-    terminal.wait_output(&mut supervisor, "Fixture Codex TUI ready");
-    assert!(
-        matches!(
-            relay_contact.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-        ),
-        "the default launch contacted the owned relay"
-    );
-    relay.abort();
-    assert!(relay.await.unwrap_err().is_cancelled());
+        let mut terminal = pairing_terminal::Terminal::new();
+        let mut supervisor = start_fixture(directory.path(), &terminal, mode, value, "en");
+        terminal.wait_output(&mut supervisor, "Fixture Codex TUI ready");
+        terminal.send(b"x");
+        terminal.wait_output(&mut supervisor, "Fixture launcher exited");
+        assert!(terminal.finish(supervisor).status.success());
 
-    terminal.send(b"x");
-    terminal.wait_output(&mut supervisor, "Fixture launcher exited");
-    assert!(terminal.finish(supervisor).status.success());
+        assert!(
+            matches!(
+                relay_contact.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
+            "{mode} contacted the owned relay"
+        );
+        relay.abort();
+        assert!(relay.await.unwrap_err().is_cancelled());
+    }
 }
 
 const CODEX_INPUT: &[u8] = b"draft\x03\x1b[200~first line\nsecond line\x1b[201~\x04\r";
@@ -455,8 +455,10 @@ fn start_fixture(
     executable_fixture::write_executable(
         directory.join("codex"),
         r#"#!/bin/sh
-if [ -n "${FIXTURE_DEFAULT-}" ]; then
+if [ -n "${FIXTURE_DEFAULT-}${FIXTURE_SELECTED_RESUME-}" ]; then
   [ -z "${AZAMI_OWNED_MCP_REFERENCE+x}${AZAMI_OWNED_MCP_ENDPOINT+x}" ] || exit 2
+fi
+if [ -n "${FIXTURE_DEFAULT-}" ]; then
   case "$1" in
     app-server) [ "$#" -eq 3 ] && [ "$2" = --listen ] || exit 2 ;;
     --remote)
