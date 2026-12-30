@@ -227,10 +227,6 @@ cli-example-task-create =
         --acceptance "Report findings"
 cli-example-status = Example: azami team show
 
-picker-new-run = Start { $formation }
-picker-active-run = { $formation } · { $time }
-picker-unassigned = Unassigned
-picker-controls = ↑ ↓ Select pane   ← → Choose Role   Enter Apply   Esc Discard
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
@@ -807,7 +803,6 @@ cli-option-new-role = Create one new Role and seat its first Member. Omit the wi
 cli-error-member-add-role-exists = That Role already exists. Choose a new Role ID, or use member add without --new-role for an existing vacant Role.
 cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
-picker-role-added = (added Role)
 
 cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
 cli-option-replace = Explicitly replace an existing local Worker enrollment.

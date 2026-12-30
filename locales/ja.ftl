@@ -227,10 +227,6 @@ cli-example-task-create =
         --acceptance "指摘事項を報告する"
 cli-example-status = 例: azami team show
 
-picker-new-run = { $formation }を開始
-picker-active-run = { $formation } · { $time }
-picker-unassigned = 未割り当て
-picker-controls = ↑ ↓ ペインを選ぶ   ← → Role を選ぶ   Enter 確定   Esc 破棄
 
 cli-option-json = コマンドの結果と診断を JSON で出力します。
 cli-error-invalid-arguments = コマンドライン引数が無効です。
@@ -807,7 +803,6 @@ cli-option-new-role = Role を新設して最初の Member を着席させます
 cli-error-member-add-role-exists = その Role はすでにあります。新しい Role ID を選ぶか、既存の空き Role には --new-role なしで member add を使ってください。
 cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
-picker-role-added = （追加した Role）
 
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
