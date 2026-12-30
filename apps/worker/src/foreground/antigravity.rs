@@ -473,13 +473,13 @@ pub(crate) async fn qualify_adapter_panes(
                 )
             })
     }) {
-        let Ok(Ok((foreground, Some(_peer)))) =
+        let Ok(Ok((processes, Some(_peer)))) =
             timeout_at(deadline, terminal.stamped_foreground(&pane.target, uid)).await
         else {
             continue;
         };
         let mut matches = receivers.iter().filter(|receiver| {
-            foreground
+            processes
                 .iter()
                 .any(|process| process.pid == receiver.receiver.pid)
                 && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
