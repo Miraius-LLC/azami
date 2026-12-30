@@ -18,6 +18,7 @@
 ### Teams and windows
 
 - Recover a Member at a new window address without moving its seat away from a live conversation.
+- Skip already seated windows when choosing the only available window for a Member addition.
 - Show retained Member observations as stale while the window cannot be checked.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
