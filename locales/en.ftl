@@ -1398,7 +1398,7 @@ cli-window-loss-notice = Window loss notice: { $state ->
 cli-window-loss-pending-work = Member { $member }, open Tasks: { $count } ({ $tasks })
 
 cli-service-coordinator-recovery-recorded = Coordinator restored.
-cli-error-coordinator-recovery-ineligible = The old session has not been confirmed ended, or this window is ineligible.
+cli-error-coordinator-recovery-ineligible = The old session has not been confirmed ended, or this window is ineligible. To restore the same conversation, retry after the old window is gone and only this window reports it.
 cli-error-coordinator-recovery-changed = The placement or observation changed. Check the coordinator and window and try again.
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.
 

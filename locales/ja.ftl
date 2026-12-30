@@ -1398,7 +1398,7 @@ cli-window-loss-notice = 窓の消失の通知: { $state ->
 cli-window-loss-pending-work = Member { $member } の未完了 Task { $count } 件（{ $tasks }）
 
 cli-service-coordinator-recovery-recorded = 司令塔を復旧しました。
-cli-error-coordinator-recovery-ineligible = 元の会話の終了を確認できないか、この窓を移動先にできません。
+cli-error-coordinator-recovery-ineligible = 元の会話の終了を確認できないか、この窓を移動先にできません。同じ会話の席を戻す時は、前の窓が閉じ、この窓だけに会話が見える状態になってから再実行してください。
 cli-error-coordinator-recovery-changed = 席または観測が変わりました。司令塔と移動先の窓を確認してください。
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。
 
