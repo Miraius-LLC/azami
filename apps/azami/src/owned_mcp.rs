@@ -366,23 +366,7 @@ impl MemberTools {
                 let [page] = reply.contexts.as_mut_slice() else {
                     return Err(Rejection::Unavailable);
                 };
-                let tasks = std::mem::take(&mut page.entries)
-                    .into_iter()
-                    .filter(|entry| entry.assignee_member_id == self.seat.member_id)
-                    .map(|entry| Task {
-                        task_id: entry.assignment_id,
-                        summary: entry.summary,
-                        acceptance_criteria: entry.acceptance,
-                        editable_paths: entry.touching,
-                    })
-                    .collect();
-                Ok((
-                    Reply::Tasks {
-                        tasks,
-                        next_cursor: page.next_cursor.take(),
-                    },
-                    pending,
-                ))
+                Ok((task_reply(page, &self.seat.member_id)?, pending))
             }
             Request::TaskResult { task_id, body } => {
                 let mut nonce = [0_u8; 16];
@@ -633,6 +617,53 @@ pub(crate) use local::{ENDPOINT, REFERENCE, TOOL, acknowledged};
 pub(crate) use local::{Hello, Stream, connect, invocation};
 
 const MAX_LOCAL_FRAME: usize = 1024 * 1024;
+
+fn task_reply(
+    page: &mut azami_client::ReadInboxResponse,
+    member: &str,
+) -> Result<Reply, Rejection> {
+    let mut entries = std::mem::take(&mut page.entries)
+        .into_iter()
+        .filter(|entry| entry.assignee_member_id == member)
+        .peekable();
+    let mut next_cursor = page.next_cursor.take();
+    let mut last_cursor = None;
+    let mut tasks = Vec::new();
+    let mut task_bytes = 0;
+    while let Some(entry) = entries.next() {
+        let candidate_cursor = if entries.peek().is_some() {
+            &entry.cursor
+        } else {
+            &next_cursor
+        };
+        let envelope = Ok::<_, Rejection>(Reply::Tasks {
+            tasks: Vec::new(),
+            next_cursor: candidate_cursor.clone(),
+        });
+        let envelope_bytes = serde_json::to_vec(&envelope)
+            .map_err(|_| Rejection::Unavailable)?
+            .len();
+        let task = Task {
+            task_id: entry.assignment_id,
+            summary: entry.summary,
+            acceptance_criteria: entry.acceptance,
+            editable_paths: entry.touching,
+        };
+        // The empty envelope already includes the array brackets.
+        let added = usize::from(!tasks.is_empty())
+            + serde_json::to_vec(&task)
+                .map_err(|_| Rejection::Unavailable)?
+                .len();
+        if envelope_bytes + task_bytes + added > MAX_LOCAL_FRAME {
+            next_cursor = Some(last_cursor.ok_or(Rejection::Unavailable)?);
+            break;
+        }
+        task_bytes += added;
+        last_cursor = entry.cursor;
+        tasks.push(task);
+    }
+    Ok(Reply::Tasks { tasks, next_cursor })
+}
 
 async fn read_frame<T: serde::de::DeserializeOwned>(
     input: &mut (impl tokio::io::AsyncRead + Unpin),
@@ -1151,6 +1182,159 @@ mod tests {
         foreground.store(false, Ordering::SeqCst);
         assert!(!seat.allows_delivery("run:a", "member-a").await);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn large_owned_task_list_resumes_after_the_last_returned_task() {
+        use axum::{Router, body::Bytes, response::IntoResponse, routing::post};
+        use azami_client::{
+            Credential,
+            formation_entry::{
+                ExecuteFormationEntryRequest, ExecuteFormationEntryResponse,
+                PrepareFormationEntryResponse,
+            },
+        };
+        use azami_protocol::{
+            FORMATION_ENTRY_CAPABILITY, FORMATION_PREPARATION_HEADER,
+            azami::v1::{FormationEntryInboxes, InboxEntry},
+        };
+
+        let router = Router::new()
+            .route(
+                "/azami.v1.WorkerService/PrepareFormationEntry",
+                post(|| async {
+                    let reply = PrepareFormationEntryResponse {
+                        version: 1,
+                        actors: vec![FormationEntryActor {
+                            team_id: "run:example".into(),
+                            member_id: "member".into(),
+                            placement_event_id: "placement".into(),
+                            ..Default::default()
+                        }],
+                        capabilities: vec![FORMATION_ENTRY_CAPABILITY.into()],
+                        ..Default::default()
+                    };
+                    (
+                        [
+                            ("content-type", "application/proto"),
+                            (FORMATION_PREPARATION_HEADER, "fixture-proof"),
+                        ],
+                        connectrpc::codec::encode_proto(&reply).unwrap(),
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/azami.v1.WorkerService/ExecuteFormationEntry",
+                post(|body: Bytes| async move {
+                    let request: ExecuteFormationEntryRequest =
+                        connectrpc::codec::decode_proto(&body).unwrap();
+                    let Some(Command::ListTasks(request)) = request.command else {
+                        panic!("expected Task list");
+                    };
+                    let after = request.cursor.map_or(0, |cursor| cursor.parse().unwrap());
+                    let entries = (after + 1..=50)
+                        .map(|index| InboxEntry {
+                            assignee_member_id: "member".into(),
+                            assignment_id: format!("task:{index}"),
+                            summary: "x".repeat(21 * 1024),
+                            cursor: Some(index.to_string()),
+                            ..Default::default()
+                        })
+                        .collect();
+                    let reply = ExecuteFormationEntryResponse {
+                        result: Some(Entry::TaskList(Box::new(FormationEntryInboxes {
+                            contexts: vec![azami_client::ReadInboxResponse {
+                                entries,
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }))),
+                        ..Default::default()
+                    };
+                    (
+                        [("content-type", "application/proto")],
+                        connectrpc::codec::encode_proto(&reply).unwrap(),
+                    )
+                        .into_response()
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let worker = Client::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            2_000,
+            Credential::Worker("fixture-worker".into()),
+        )
+        .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (mut adapter, socket) = tokio::io::duplex(4096);
+        let (live, receiver) = watch::channel(true);
+        let relay = serve_checked(
+            socket,
+            worker,
+            "pane".into(),
+            "owned:codex:fedcba9876543210fedcba9876543210".into(),
+            "generation".into(),
+            Default::default(),
+            (receiver, || -> ForegroundCheckFuture {
+                Box::pin(async { true })
+            }),
+        );
+        let adapter = async {
+            let mut cursor = None;
+            let mut received = 0;
+            for _ in 0..2 {
+                write_frame(&mut adapter, &Request::TaskList { cursor })
+                    .await
+                    .unwrap();
+                let Reply::Tasks { tasks, next_cursor } =
+                    read_frame::<Result<Reply, Rejection>>(&mut adapter)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                else {
+                    panic!("expected Task page");
+                };
+                assert!(!tasks.is_empty());
+                for task in tasks {
+                    received += 1;
+                    assert_eq!(task.task_id, format!("task:{received}"));
+                    assert_eq!(task.summary.len(), 21 * 1024);
+                }
+                cursor = next_cursor;
+                if let Some(next) = &cursor {
+                    assert_eq!(next, &received.to_string());
+                } else {
+                    break;
+                }
+            }
+            assert_eq!(received, 50);
+            assert!(cursor.is_none());
+            live.send(false).unwrap();
+        };
+        let (relay, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(relay, adapter)
+        })
+        .await
+        .unwrap();
+        relay.unwrap();
+        server.abort();
+    }
+
+    #[test]
+    fn oversized_owned_task_is_rejected_before_writing_a_reply() {
+        let mut page = azami_client::ReadInboxResponse {
+            entries: vec![azami_protocol::azami::v1::InboxEntry {
+                assignee_member_id: "member".into(),
+                summary: "x".repeat(MAX_LOCAL_FRAME),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(matches!(
+            task_reply(&mut page, "member"),
+            Err(Rejection::Unavailable)
+        ));
     }
 
     #[tokio::test]
