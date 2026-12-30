@@ -345,7 +345,7 @@ async fn report_attempt(
         return Ok(AttemptOutcome::Complete);
     }
     #[cfg(unix)]
-    if let Some(deadline) = tracking.report_recheck_deadline
+    if let Some(deadline) = tracking.socket_recheck_deadline
         && match &outcome {
             Err(DirectFailure::Uncertain) if route == DirectDeliveryRoute::SessionSocket => {
                 tokio::time::Instant::now() < deadline
@@ -980,7 +980,7 @@ pub(super) struct DirectTracking {
     #[cfg(unix)]
     endpoint_wait_deadline: Option<tokio::time::Instant>,
     #[cfg(unix)]
-    report_recheck_deadline: Option<tokio::time::Instant>,
+    socket_recheck_deadline: Option<tokio::time::Instant>,
     started: Arc<DirectStart>,
     #[cfg(any(unix, test))]
     window: Arc<DirectWindow>,
@@ -1042,7 +1042,7 @@ struct Attempt {
     retry_delay: Option<Duration>,
     endpoint_wait_deadline: Option<tokio::time::Instant>,
     #[cfg(unix)]
-    report_recheck_deadline: Option<tokio::time::Instant>,
+    socket_recheck_deadline: Option<tokio::time::Instant>,
     started: Arc<DirectStart>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
@@ -1209,8 +1209,9 @@ impl DirectDeliveries {
             #[cfg(unix)]
             history_scans: Arc::default(),
             #[cfg(unix)]
-            report_recheck_deadline: (offer.retransmission
-                && offer.delivery_id.starts_with("delivery:report:"))
+            socket_recheck_deadline: (offer.retransmission
+                && (offer.delivery_id.starts_with("delivery:report:")
+                    || offer.delivery_id.starts_with("delivery:message:")))
             .then(|| tokio::time::Instant::now() + self.delivery_budget),
             offer,
             window,
@@ -1518,7 +1519,7 @@ impl DirectDeliveries {
                 #[cfg(unix)]
                 endpoint_wait_deadline: attempt.endpoint_wait_deadline,
                 #[cfg(unix)]
-                report_recheck_deadline: attempt.report_recheck_deadline,
+                socket_recheck_deadline: attempt.socket_recheck_deadline,
                 started: attempt.started.clone(),
                 #[cfg(any(unix, test))]
                 window: attempt.window.clone(),
@@ -3933,50 +3934,72 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn claude_report_recheck_reports_once_after_the_deadline_or_late_confirmation() {
+    async fn claude_recheck_waits_for_history_or_receipt_before_reporting_unknown() {
         use crate::delivery::tests::connect_fixture_worker;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Evidence {
+            Missing,
+            History,
+            Receipt,
+        }
 
         let (worker, server) = connect_fixture_worker(Vec::new()).await;
         assert!(server.await.unwrap().is_empty());
         tokio::time::pause();
-        for confirmed in [false, true] {
+        for (kind, evidence) in [
+            ("report", Evidence::Missing),
+            ("report", Evidence::History),
+            ("message", Evidence::Missing),
+            ("message", Evidence::History),
+            ("message", Evidence::Receipt),
+        ] {
             let (_heartbeat, ticks) = tokio::sync::watch::channel(false);
             let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks, None);
             let budget = REPLY_LOST_RETRY * 4;
             deliveries.delivery_budget = budget;
             let late_history = std::cell::Cell::new(false);
+            let saved_receipt = Arc::new(AtomicBool::new(false));
+            let receipt = ReceiptProbe::new({
+                let saved_receipt = Arc::clone(&saved_receipt);
+                move || std::future::ready(Some(saved_receipt.load(Ordering::Relaxed)))
+            });
             let submit = |offer, retrying, tracking: DirectTracking| {
                 let found = late_history.get();
                 let worker = worker.clone();
                 async move {
-                    let outcome = if found {
-                        let _ = tracking
-                            .socket_process
-                            .set("123:456:observed-launch".into());
-                        Ok(())
+                    let route = DirectDeliveryRoute::SessionSocket;
+                    let deadline = tokio::time::Instant::now().into_std() + budget;
+                    let (route, outcome) = if let Err(error) =
+                        check_saved_receipt(tracking.receipt.as_ref(), deadline).await
+                    {
+                        (
+                            DirectDeliveryRoute::Unspecified,
+                            Err(DirectFailure::Window(error)),
+                        )
+                    } else if found {
+                        if kind == "report" {
+                            let _ = tracking
+                                .socket_process
+                                .set("123:456:observed-launch".into());
+                        }
+                        (route, Ok(()))
                     } else {
-                        Err(DirectFailure::Uncertain)
+                        (route, Err(DirectFailure::Uncertain))
                     };
-                    report_attempt(
-                        &worker,
-                        offer,
-                        retrying,
-                        &tracking,
-                        (DirectDeliveryRoute::SessionSocket, outcome),
-                    )
-                    .await
+                    report_attempt(&worker, offer, retrying, &tracking, (route, outcome)).await
                 }
             };
-            deliveries.push(
-                Delivery {
-                    delivery_id: "delivery:report:fixture".into(),
-                    retransmission: true,
-                    direct_offer_reference: Some("report-offer".into()),
-                    ..Default::default()
-                },
-                &submit,
-            );
-            let end_report = deliveries.offers["delivery:report:fixture"]
+            let mut offer = Delivery {
+                delivery_id: format!("delivery:{kind}:fixture"),
+                retransmission: true,
+                direct_offer_reference: Some("original-offer".into()),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().message_id = format!("{kind}:fixture");
+            deliveries.push_with_receipt(offer.clone(), &submit, Some(receipt));
+            let end_report = deliveries.offers[&offer.delivery_id]
                 .end_report
                 .as_ref()
                 .unwrap()
@@ -3985,20 +4008,40 @@ mod tests {
             deliveries.advance(&submit).await.unwrap();
             assert!(
                 !deliveries.offers.is_empty(),
-                "no outcome before the grace period"
+                "{kind} ended before the grace period with {evidence:?} still pending"
             );
             assert_eq!(
                 end_report.lock().unwrap().route.as_known(),
                 Some(DirectDeliveryRoute::Unspecified)
             );
 
-            late_history.set(confirmed);
-            tokio::time::advance(if confirmed { REPLY_LOST_RETRY } else { budget }).await;
+            late_history.set(evidence == Evidence::History);
+            saved_receipt.store(evidence == Evidence::Receipt, Ordering::Relaxed);
+            tokio::time::advance(if evidence == Evidence::Missing {
+                budget
+            } else {
+                REPLY_LOST_RETRY
+            })
+            .await;
             deliveries.advance(&submit).await.unwrap();
             deliveries.advance(&submit).await.unwrap();
+            if evidence == Evidence::Receipt {
+                assert!(deliveries.offers.contains_key(&offer.delivery_id));
+                assert_eq!(
+                    end_report.lock().unwrap().route.as_known(),
+                    Some(DirectDeliveryRoute::Unspecified),
+                    "Receipt forwarding owns the outcome"
+                );
+                deliveries.withdraw(&offer);
+                deliveries.advance(&submit).await.unwrap();
+                assert!(deliveries.offers.is_empty());
+                assert!(!deliveries.has_work());
+                continue;
+            }
             assert!(deliveries.offers.is_empty());
             assert!(!deliveries.has_work());
             let report = end_report.lock().unwrap();
+            let confirmed = evidence == Evidence::History;
             assert_eq!(
                 report.route.as_known(),
                 Some(DirectDeliveryRoute::SessionSocket)
@@ -4014,7 +4057,7 @@ mod tests {
             assert_eq!(report.reconciliation_pending, Some(false));
             assert_eq!(
                 report.socket_process.as_deref(),
-                confirmed.then_some("123:456:observed-launch")
+                (confirmed && kind == "report").then_some("123:456:observed-launch")
             );
         }
     }
