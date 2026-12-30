@@ -161,12 +161,18 @@ fn receiver_directory(pid: u32) -> Option<PathBuf> {
 }
 
 fn role(pid: u32) -> Option<bool> {
-    let arguments = process_arguments(pid)?;
+    role_arguments(&process_arguments(pid)?)
+}
+
+fn role_arguments(arguments: &[std::ffi::OsString]) -> Option<bool> {
     let (command, rest) = arguments.split_first()?;
     if Path::new(command).file_name()? != shared_runtime()?.id.as_str() {
         return None;
     }
-    Some(matches!(rest, [server, run, ..] if server == "server" && run == "run"))
+    Some(
+        rest.windows(2)
+            .any(|pair| matches!(pair, [server, run] if server == "server" && run == "run")),
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -611,6 +617,24 @@ pub(crate) async fn qualify_adapter_panes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_role_accepts_server_run_after_launch_options() {
+        for (arguments, expected) in [
+            (&["agy", "--settings", "example"][..], Some(false)),
+            (&["agy", "server", "run"][..], Some(true)),
+            (
+                &["/bin/agy", "--log-file=example", "server", "run"][..],
+                Some(true),
+            ),
+            (&["agy", "--example", "server", "status"][..], Some(false)),
+            (&["agy", "server", "--example", "run"][..], Some(false)),
+            (&["other", "server", "run"][..], None),
+        ] {
+            let args: Vec<_> = arguments.iter().map(std::ffi::OsString::from).collect();
+            assert_eq!(role_arguments(&args), expected, "{arguments:?}");
+        }
+    }
 
     #[test]
     fn delivery_identity_requires_the_reopened_shared_conversation() {
