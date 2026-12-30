@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "latency"
 title = "Baseline installed CLI command latency"
 status = "On hold"
-reason = "The isolated representative forms passed. The everyday HTTPS recheck exceeded the p95 target on six of eleven forms."
+reason = "The isolated representative forms passed. One of three everyday HTTPS rechecks missed the warm p95 target."
 revisit_when = "After the next rollout, repeat the same eleven HTTPS forms under matching conditions. Keep unmeasured interactive and service-manager routes separate."
 +++
 
@@ -125,6 +125,129 @@ That timeout is an input, not a tail percentile for successful wait.
 #### Everyday HTTPS recheck
 
 The 35 representative isolated forms [passed on 2026-12-28](everyday-remote-latency.md). On 2026-12-29, 11 everyday HTTPS forms ran on macOS arm64 from 13:24 to 13:25 JST with Server `4cde0b3f6` and CLI and Worker `2a69f579c`. Each form ran sequentially, with 20 samples after a discarded first call and no failures. The client load average was 7.5–11.6 and the Server host load average was 25.2. The p50 range was 38–137 ms. Six p95 values exceeded 500 ms: `member show` 522, `team show` 511, `task list` 839, `task list --all` 679, `message read --history` 758, and `team list` 835. The other forms were `member list`, `message list`, `message read`, `node show`, and `pane list`. Repeat these 11 after the next rollout with matching conditions. The targets remain warm median and p95 below 500 ms, with a measured cause and decision for p95 at or above 100 ms.
+
+##### December 30 rollout recheck
+
+All three cohorts used development build `0928495f2` for the Server,
+Worker and CLI, the same 11 commands in order, and 20 warm samples
+after one discarded call per command. All 660 warm calls succeeded.
+
+| Run (JST) | Client load (start → end) | Client uptime (start → end) | Warm p50 range (ms) | Warm p95 range (ms) | Forms outside target |
+| --- | --- | --- | ---: | ---: | ---: |
+| 10:17:59–10:18:21 | 21.22 → 21.93 | 2d 20h 46m → 2d 20h 46m | 47–105 | 58–235 | 0 |
+| 11:06:32–11:07:07 | 18.68 → 13.23 | 2d 21h 34m → 2d 21h 35m | 45–207 | 51–572 | 1 |
+| 12:30:08–12:30:28 | 5.48 → 5.92 | 2d 22h 58m → 2d 22h 58m | 38–134 | 47–413 | 0 |
+
+No heavyweight check was running at the start or end of the second
+and third runs. The first run has no check-state record. A separate
+client at 10:21 had p95 26–70 ms, maximum 82.4 ms and zero failures.
+Server host load was about 4–5 on December 30, below the 25.2
+recorded on December 29. The build and load changed together.
+
+| Form | Run 1 p50 / p95 / max (ms) | Run 2 p50 / p95 / max (ms) | Run 3 p50 / p95 / max (ms) |
+| --- | ---: | ---: | ---: |
+| `member show` | 68 / 196 / 333 | 207 / 572 / 627 | 52 / 199 / 385 |
+| `member list` | 79 / 166 / 187 | 76 / 219 / 344 | 64 / 91 / 95 |
+| `team show` | 84 / 204 / 310 | 82 / 362 / 444 | 68 / 161 / 191 |
+| `team list` | 105 / 235 / 316 | 140 / 366 / 400 | 134 / 413 / 749 |
+| `task list` | 76 / 196 / 204 | 81 / 461 / 607 | 57 / 311 / 332 |
+| `task list --all` | 71 / 193 / 225 | 110 / 319 / 584 | 73 / 92 / 105 |
+| `message list` | 66 / 180 / 193 | 106 / 320 / 323 | 63 / 104 / 201 |
+| `message read` | 73 / 184 / 185 | 57 / 106 / 210 | 53 / 176 / 393 |
+| `message read --history` | 64 / 166 / 185 | 75 / 208 / 225 | 57 / 160 / 418 |
+| `node show` | 47 / 58 / 64 | 45 / 51 / 55 | 38 / 47 / 59 |
+| `pane list` | 62 / 170 / 187 | 63 / 182 / 314 | 61 / 219 / 313 |
+
+In the second run, `member show` took 572.3 and 627.1 ms on warm calls
+5 and 12. Calls 12–15 formed the longest slow group, spanning 353.8–627.1
+ms. The separately discarded first call took 5,585.7 ms. The other
+first calls in that run were 48.5–273.4 ms, and the first run's
+`member show` started at 62.6 ms. A separate Member-seat pair after a
+roughly five-minute pause took 100.2 and 84.4 ms.
+
+For the 5.586-second first call, the OS log shows both DNS queries
+finished within 10 ms. The connection to the Server began at
+11:06:32.761 JST, and certificate verification started at 11:06:32.766.
+The remaining delay occurred after connection start. The log does not
+distinguish a TLS handshake delay from an HTTPS response delay. The
+cause is unknown.
+
+Separate diagnostic runs sampled CLI socket timing without recording
+payloads. The 10:22 diagnostic used a Member seat at load 20.77.
+Each row is the invocation at the warm wall-clock p95 for that form
+in this diagnostic, with all times in ms. Startup spans process launch
+through observer initialization. Local IPC includes caller and seat
+checks. The TLS column estimates the initial encrypted exchange.
+HTTPS wait includes network, Server processing and client scheduling.
+The residual includes uninstrumented work and waiting. The Server
+processing time was unavailable separately.
+
+| Form | Wall | Startup | Local IPC | DNS + TCP + TLS | HTTPS wait | Residual |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `member show` | 126.1 | 15.7 | 64.3 | 22.6 | 11.6 | 12.0 |
+| `member list` | 124.3 | 14.8 | 63.8 | 10.1 | 15.5 | 20.0 |
+| `team show` | 104.1 | 8.9 | 43.2 | 17.0 | 19.0 | 16.1 |
+| `task list` | 122.6 | 17.0 | 61.3 | 20.7 | 9.2 | 14.3 |
+| `task list --all` | 210.3 | 8.1 | 148.5 | 22.3 | 7.2 | 24.2 |
+| `message list` | 91.3 | 6.8 | 41.5 | 10.3 | 21.6 | 11.1 |
+| `message read` | 91.9 | 8.3 | 40.8 | 22.7 | 14.1 | 6.1 |
+| `message read --history` | 103.8 | 11.3 | 37.6 | 11.4 | 11.4 | 32.1 |
+| `node show` | 58.8 | 6.5 | 11.2 | 0.0 | 0.0 | 41.1 |
+| `pane list` | 100.7 | 7.6 | 62.2 | 17.1 | 4.5 | 14.9 |
+
+The Member seat lacked authority for `team list`. Its 20 warm
+refusals were excluded and the command was measured from the
+coordinator seat. At client load 20.77 and then 5.47–5.28, `member show` local
+IPC medians were 43.7 and 42.5 ms, respectively, and local p95 values
+were 60.2 and 79.8 ms. The two local binding checks have a cost even
+in the quieter run. For the coordinator's `team list` at load 43.71,
+local IPC p50/p95 was 32.8/145.3 ms, and HTTPS reply wait was
+48.0/57.1 ms. `node show` made
+no Server connection and was 58 ms p95 in the first normal cohort.
+
+At 11:10 JST, four `member show` calls took 340–400 ms, with
+284–319 ms in local IPC. Simultaneous direct snapshots took 2.0–12.1 ms,
+lifecycle subscriptions 2.9–15.3 ms, foreground lookups 0.6–1.2 ms,
+and a `ps` PID listing 41–59 ms. Other rounds did see snapshot or
+subscription calls around 112–114 ms. In the sampled Worker thread,
+138 of the 152 stack samples under window reconciliation were in
+`foreground_conversation` enumerating all processes through
+`sysinfo`. A separate ID-only kernel enumeration of approximately 1,397
+processes had p95 0.037 ms. The stopped-job check still needs current
+evidence for processes on the same terminal.
+
+All 30 commands in that diagnostic made two Worker binding lookups,
+one before the Server's preparation response and one after it. On the
+generic Codex path, each lookup checks one pane and enumerates PIDs once.
+Qualified Claude and dedicated Codex paths can skip that enumeration.
+Periodic observation runs separately and shares one list within a
+multi-pane sweep. The socket and stack traces could not count periodic
+scans or event-driven retries during individual commands.
+
+A [separate trial](../../worker/macos-pid-enumeration.md) measured whole
+PID enumeration at 14.46 ms median and 16.07 ms p95, or 20.22–22.76 ms
+p95 with two fresh enumerations running concurrently. Applying those
+values to two lookups suggests 29–32 ms of enumeration, or about
+40–46 ms if both overlap another scan. This leaves roughly 240–290 ms
+unattributed. The timing estimate does not identify the cause of the
+second run's untraced outliers. Keep both binding checks and consider
+PID-only enumeration separately.
+
+**Decision: On hold.** The second run missed the warm p95 target
+for `member show`. The third run met both percentile targets, with
+`team list` reaching 413 ms p95 and 749 ms maximum. The phase samples
+establish local verification costs for `member show` and `team list`.
+They leave several slow samples and the precise causes of the other
+forms at or above 100 ms unresolved. Keep `node show` as the local
+control and retain the existing verification until a specific avoidable
+cost is measured. Repeat all 11 forms after the next rollout.
+
+The [timing samples](everyday-https-recheck-2026-12-30.tsv) include the
+discarded first calls (`i = 0`). Original timing TSV SHA-256, in run order:
+
+- `6643c5dc89b2302df60353c07bc6d5a0c59a2ce95c6f56053910c1350430cf06`
+- `febbdf5e7f06e8dd96d9284911ea4ac60e86cf8940afe0bbc2560476b6525f36`
+- `b0625afefd15b7f679db52a07866a5af43ee73fb463bb7915431e2dd1d97efcf`
 
 ### Selected isolated successful writes
 
