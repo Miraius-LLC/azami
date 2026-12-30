@@ -2,6 +2,11 @@
 
 ## Context
 
+Worker login management uses the enrolled Node commands listed below.
+The Server installer, uninstaller, and status examples in this design
+describe proposed service commands. The current Server procedure is in
+[Server operations](../../../docs/operations/server.md).
+
 Read `docs/operations/server.md` and `docs/getting-started.md` before designing this change. They currently use foreground commands, explicit deployment configuration, consistent backups and explicit migration when needed. They are not proof that the proposed commands exist. Use the noun forms from organize-cli-by-noun in the new guide.
 
 `apps/server/src/lib.rs:455–463,580–643` handles SIGTERM/Ctrl-C, marks draining, drains listeners, then retires the Ledger reader. Constants currently allow 2 seconds for request drain, 10 seconds for shutdown and 1 second for retirement. This proposal must preserve this path and test committed/rolled-back writes rather than promise every pending request succeeds. Worker signal handling is in `apps/azami/src/main.rs:964`.
@@ -62,7 +67,7 @@ Never display `sudo azami ...`. Before copying, the administrator reviews the ex
 | macOS default | `azami server install`; displayed OS copy/bootstrap commands; `azami server install`; `azami server status` | One initial installation authorization session normally covers the two sudo commands; may prompt twice if credential caching is disabled. Later privileged maintenance can require authorization again. | System LaunchDaemon starts as UserName, without login, once startup volumes are unlocked/available. |
 | Linux session fallback | `azami server install --at-login` | 0; never changes linger. | Login required if linger is disabled. Existing external linger may make it start earlier; status reports actual persistence. |
 | macOS session fallback | `azami server install --at-login` | 0 | User LaunchAgent starts only at login. |
-| Worker, both OSes | `azami worker install` | 0 | Session-scoped; waits for Herdr/provider availability, does not promise unattended boot. |
+| Worker, macOS and Linux | `azami node add SERVER`; `azami node show` | Same-user login service | Starts at login; an enabled Herdr adapter can wait for its saved endpoint. |
 
 Set explicit HOME from the selected account record plus resolved XDG/config/workdir paths; do not assume launchd inherits login environment. A daemon cannot rely on an unlocked login Keychain or data-protection keychain. Server boot credentials must be readable from protected file-based configuration without interactive unlock; never put DB credentials in the plist. A home directory or executable not mounted before login requires an explicit boot-accessible path, not a silent relocation of SQLite. FileVault can prevent startup-volume access until its initial unlock; this is not solved by LaunchDaemon. Current macOS can support remote unlock on some hardware/configurations, but this feature does not configure it or promise pre-unlock service.
 
@@ -114,31 +119,20 @@ Daily update procedure: inspect status and preserve current build identity; foll
 
 Status distinguishes configured entry, currently selected file version, and the running process. Reuse identify-prerelease-builds startup logs tied to PID/start instance for running version/commit/source state; a new file's `--version` does not prove the old process changed. If correlation is unavailable, say running build unknown and provide the log location; never substitute the selected file version. Do not add RPCs solely for build identity.
 
-### Worker provider socket selection and persistence (stages 1 and 2)
+### Worker provider socket selection and persistence
 
-The service-only examples below describe the initial CLI. Follow the [current setup and recovery guidance](../../../docs/getting-started.md#register-with-a-live-approval-code) for the enrolled Node lifecycle.
+The [macOS Worker guide](../../../docs/worker-service.md) and
+[Linux Worker guide](../../../docs/worker-service-linux.md) describe
+socket selection and recovery for login services. The optional Herdr
+adapter is independent of the Server connection. When the adapter is
+enabled, save the verified endpoint and wait for it to become available
+at login. Use `azami node show` to distinguish its availability from
+the Server connection.
 
-`azami worker install` needs no new socket flag. Reuse the existing resolver in this order: `AZAMI_WORKER_PROVIDER_SOCKET`, configuration file `worker.provider_socket`, `HERDR_SOCKET_PATH`, then the existing default location. Preserve config-relative path semantics and resolve to an absolute path before registration. The first applicable source selects the endpoint; lower-priority alternatives do not create ambiguity and an unavailable explicit selection must not silently fall back. Do not choose the first of multiple sessions when the resolver cannot identify one, or scan unrelated sessions to invent a default.
-
-Only when creating or recreating a service registration, verify the selected endpoint responds as a running Herdr using a read-only provider request, not merely that a socket file exists. Display the absolute socket path, its source and successful verification with the other installation decisions. Persist that non-secret path in the owned registration and ownership inputs; launch the Worker with this explicit provider setting, independent of future shell or manager environment. Do not capture other environment variables or credentials. This does not start Herdr or alter its session.
-
-If an identical owned registration already exists, leave it unchanged and report its current state without requiring live Herdr verification; stopped Herdr is waiting/unavailable, not an installation failure.
-
-For creation or recreation, if resolution is missing, ambiguous, stale or not a usable Herdr endpoint, stop before registration with a typed configuration failure. A timeout during this pre-registration verification also fails without writing a registration. Explain how to start the intended Herdr session and select it using the existing environment/configuration settings, then retry `azami worker install`. Installation validates a live endpoint once; later session startup must not depend on Herdr already running. The Worker waits and retries the saved endpoint with backoff until available or deliberately stopped, without a busy loop or a manager crash loop. If the post-registration connection wait times out, retain the owned registration and report registered/waiting rather than connected; this is distinct from a pre-registration verification failure.
-
-Herdr restarting at the same path reconnects without reinstall or re-enrollment. Never automatically switch to a different session/path. `azami worker status` shows the saved `provider_socket` and provider availability separately from server connection. If that endpoint is unavailable, report waiting/unavailable (or unknown when not observable), explain that Herdr may be stopped or its path changed, and show recovery: restart Herdr at the saved path, or select and verify the intended new endpoint, run `azami worker uninstall`, then `azami worker install`. Do not claim a path change is proven by a connection failure. Preserve enrollment and receipts through this reinstallation.
-
-Example Worker preview and result (illustrative path only; preview precedes registration):
-
-```text
-Herdr socket: /ABSOLUTE/RUNTIME/herdr.sock (HERDR_SOCKET_PATH)
-Herdr endpoint: verified running
-This socket path will be saved for future logins; no environment exports are needed.
-Worker service installed and connected.
-Next: azami worker status
-```
-
-JSON includes the same resolved path and source in the install plan; Worker status adds `provider_socket` and `provider_availability` (available/unavailable/unknown). Neither output includes credentials. Worker acceptance uses a named Herdr session, installs from its selected endpoint, then logs out/in with both socket environment variables absent and verifies the Worker connects to that same session. Also verify late provider startup, same-path restart, changed-path guidance, missing/ambiguous selection and a non-Herdr socket without modifying unrelated sessions.
+Verify that a named Herdr session selected during registration works
+after a fresh login without shell socket overrides. Cover late provider
+startup, same-path restart, explicit path changes, ambiguous selection,
+and non-Herdr endpoints in the disposable acceptance environment.
 
 ### Output, logs and error examples
 
@@ -176,7 +170,12 @@ Server の起動に失敗しました。ポートが使用されています。
 ログを確認し、設定を直してから azami server restart を実行してください。
 ```
 
-Other fixed messages: “Explicit migration is required. Back up the Ledger, run server migrate with the installed configuration and working directory, then restart.” / “Managed service file was edited. Inspect it before retrying; no files or processes were changed.” / “Service did not stop before the deadline. No replacement was started.” Localized equivalents must preserve these facts.
+Other proposed messages cover migration refusal, edited service definitions
+and a stop timeout. For Ledger failures, use the recovery instructions
+in [Server operations](../../../docs/operations/server.md); preserve the
+installed configuration and working directory in that guidance. Explain
+whether the operation left files and processes untouched or withheld a
+replacement.
 
 Proposed typed service failures use `thiserror`: service_manager_unavailable, service_configuration_invalid, service_definition_conflict, service_start_failed, service_stop_timeout, service_operation_failed, service_recovery_required (with the retained file path); exit 5 and retry_safe false for these operation failures, with specific read-only status/log guidance. Parser failures retain exit 2. Preserve the owning server cause when safely available; never infer a migration/port cause by parsing raw log text. Generic failed-start guidance is the fallback. JSON example:
 

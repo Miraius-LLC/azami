@@ -16,7 +16,7 @@ be reported as proof of a different Herdr session.
 #### Scenario: Member observation is missing
 
 - **WHEN** Member verification reports a missing observation
-- **THEN** the localized diagnostic directs the user to compare the socket shown by `azami worker status` with the intended Herdr session
+- **THEN** the localized diagnostic directs the user to compare the socket shown by `azami node show` with the intended Herdr session
 - **AND** the getting-started guide explains how to proceed if the sockets differ or match
 
 ### Requirement: Use the lookup budget for one selected window

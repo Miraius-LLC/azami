@@ -163,8 +163,8 @@ replay SHALL require the original placement Event ID.
 
 - **WHEN** the original coordinator has lost the seat or the original Team has closed
 - **THEN** the Member cannot replay the receipt or write a rename using that prior authority
-- **AND** guidance asks the owning Operator to inspect `azami team show --operator ORIGINAL_ID` in their own terminal
-- **AND** the CLI does not switch credentials or replay under another seat or the Operator
+- **AND** guidance asks the caller to inspect the Team from the current coordinator window
+- **AND** the CLI does not switch credentials or replay under another seat
 
 #### Scenario: Refuse a replay after moving away and back
 
@@ -176,7 +176,7 @@ replay SHALL require the original placement Event ID.
 #### Scenario: Inspect an uncertain outcome using the original authority
 
 - **WHEN** a rename returns an uncertain outcome
-- **THEN** the diagnostic includes the pinned Team ID and original Command ID, and suggests `azami team show ORIGINAL_ID` with `--operator` if originally used
+- **THEN** the diagnostic includes the pinned Team ID and original Command ID, and suggests inspecting the original Team
 - **AND** the diagnostic explains that the current name alone does not establish whether that Command ID committed
 
 ### Requirement: Keep naming failure guidance scoped

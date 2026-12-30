@@ -2,7 +2,9 @@
 
 ## Purpose
 
-Preserve the stage and cause of macOS Keychain write failures while saving enrolled Operator credentials.
+Record the Keychain write-failure contract for legacy enrolled Operator
+credentials. The current CLI retires that credential path under the
+[Operator credential contract](../operator-credential/spec.md).
 
 ## Requirements
 

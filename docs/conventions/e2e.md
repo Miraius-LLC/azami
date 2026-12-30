@@ -228,8 +228,9 @@ real agents or PostgreSQL work.
 - Real agents use a local stand-in for the model, so a run spends no quota.
 - When a real agent behaves differently from its substitute, correct the
   substitute and add the difference to the suite.
-- Cover new and reopened conversations. The same scenes run on macOS, Linux
-  and Windows; only the harness differs.
+- Cover new and reopened conversations on the platforms that support the
+  workflow. Follow the runner's platform skips and keep Windows manual
+  pickup evidence separate from Unix automatic delivery.
 
 Scenes and their helpers never open a visible window. On Windows, start
 every process through the shared launcher, which uses a pseudoterminal
@@ -243,7 +244,9 @@ to an installed Worker, a configured Server or an existing Ledger. Verify
 that before the first process starts. Stop the processes a run started, and
 keep its logs when it fails.
 
-After an interrupted run, list `aze-*` directories in `/tmp` on macOS or `$HOME` on Linux, and check process arguments and working directories for each exact path before cleanup.
+After an interrupted run, use the run output to identify its temporary
+directory. Check process arguments and working directories for that exact
+path before cleanup.
 
 ## Treat a failure as evidence
 
@@ -341,7 +344,7 @@ The runner reports the reason and counts it as unexecuted.
 
 ```sh
 cargo xtask e2e --list            # names every scene
-cargo xtask e2e                   # runs all of them once
+cargo xtask e2e                   # runs the default platform and agent matrix
 cargo xtask e2e --stage confidence
 cargo xtask e2e --stage release
 cargo xtask e2e team/create --runs 20

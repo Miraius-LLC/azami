@@ -100,7 +100,8 @@ The terms under **Avoid** can have other meanings in their own contexts.
 
 ## Delivery and state
 
-- **Delivery** is the server-managed handoff of a Message to its target.
+- **Delivery** is the server-managed handoff of an item such as a Task or
+  Message to its target.
   The direct Delivery stages distinguish `waiting`, `awaiting_confirmation`,
   `handed_off`, `started`, `not_delivered`, and `unknown`.
   The legacy Receipt vocabulary uses `sent` for dispatch

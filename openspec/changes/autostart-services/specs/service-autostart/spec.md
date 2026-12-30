@@ -6,7 +6,12 @@ Provide an explicit owned boot/session service lifecycle for Azami server and Wo
 
 ### Requirement: Expose independently shippable service actions
 
-The CLI SHALL expose install, status, restart and uninstall under Advanced in this order: macOS Worker, Linux Worker, Linux server, macOS server. Existing foreground start and server show SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
+The CLI SHALL expose macOS and Linux Worker login registration, inspection,
+restart and removal through `node add SERVER`, `node show`, `worker restart`
+and `node delete`. Proposed Linux and macOS Server service actions have
+separate platform qualification. Existing foreground start and Server
+inspection SHALL retain their contracts. Help SHALL NOT advertise
+unsupported service actions.
 
 #### Scenario: Install only the first Worker stage
 
@@ -109,18 +114,24 @@ Worker installation SHALL reuse existing enrollment, protected credential storag
 
 ### Requirement: Persist the verified Worker provider endpoint
 
-When creating or recreating registration without a socket flag, install SHALL resolve in order: `AZAMI_WORKER_PROVIDER_SOCKET`, config `worker.provider_socket`, `HERDR_SOCKET_PATH`, then the existing default. It SHALL preserve relative path meaning, verify running Herdr with a read-only request, preview the absolute path and source, and save that non-secret path in the owned registration. Later launches SHALL use it without environment exports or secret capture.
+When creating or recreating a login registration with the Herdr adapter
+enabled, Azami SHALL select the endpoint from approved adapter settings,
+the deployment file's `worker.provider_socket`, or a discoverable default,
+in that order. It SHALL preserve relative path meaning, verify running
+Herdr with a read-only request, preview the absolute path, and save that
+non-secret path in the owned registration. Later launches SHALL use it
+without shell socket exports or secret capture.
 
 #### Scenario: Named session survives a new login environment
 
 - **WHEN** installation selects and verifies the socket of a named Herdr session
 - **THEN** the preview identifies that endpoint and the registration saves its path
-- **AND** after logout and login with neither socket environment variable exported, the Worker connects to that same session using the saved path
+- **AND** after logout and login without socket environment overrides, the Worker connects to that same session using the saved path
 
 #### Scenario: No usable unambiguous endpoint
 
 - **WHEN** creating or recreating registration and no endpoint is found, the selected endpoint is stale or not Herdr, verification times out, or multiple candidates cannot be disambiguated by existing precedence
-- **THEN** install fails before registration and explains selection through the existing environment/configuration settings and retrying install
+- **THEN** install fails before registration and explains selection through the supported settings and retrying `azami node add SERVER`
 - **AND** it does not choose an arbitrary session or fall back from an unavailable higher-priority selection
 
 #### Scenario: Repeat installation while Herdr is stopped
@@ -153,7 +164,7 @@ After installation the Worker SHALL wait and retry with backoff until Herdr beco
 
 - **WHEN** Herdr now listens at another path and the saved endpoint is unavailable
 - **THEN** status shows the saved path and unavailable provider, without claiming a connection failure proves a path change
-- **AND** it explains restoring the saved path or selecting the new endpoint and running `azami worker uninstall` followed by `azami worker install`, preserving enrollment and receipts
+- **AND** it explains restoring the saved path or selecting the new endpoint in the approved settings and running `azami worker restart`, preserving enrollment and receipts
 - **AND** it does not select the new endpoint automatically
 
 ### Requirement: Establish and report boot persistence

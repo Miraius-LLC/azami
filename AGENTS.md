@@ -150,7 +150,7 @@ for a fresh checkout.
   [checkout verification procedure](docs/development.md#set-up-and-check-a-checkout)
   describes when record-only changes skip the full check, how to run
   `cargo xtask check` directly, and the optional shared test runner.
-- Run `mise exec -- .config/openspec-ci validate --all --strict` when
+- Run `mise exec -- sh .config/openspec-ci validate --all --strict` when
   editing OpenSpec artifacts.
 - Regenerate protocol bindings with
   `cargo run --locked -p azami-protocol --example regenerate`. The

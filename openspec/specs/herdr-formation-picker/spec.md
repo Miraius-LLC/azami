@@ -340,9 +340,8 @@ SHALL leave seating committed.
 
 #### Scenario: Add seats through the CLI
 
-- **WHEN** an Operator adds seats through `azami member add --operator`
-- **THEN** the coordinator receives one Message with the committed additions
-- **AND** when the seated coordinator issues `azami member add` directly, the CLI reports the additions and the Server queues no duplicate Message
+- **WHEN** the seated coordinator issues `azami member add` directly
+- **THEN** the CLI reports the committed additions and the Server queues no duplicate Message
 
 ### Requirement: Present a compact, readable Picker
 

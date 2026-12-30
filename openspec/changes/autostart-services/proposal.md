@@ -2,16 +2,24 @@
 
 ## Why
 
-Worker login startup currently requires keeping a foreground terminal or writing a service definition by hand. Daily develop builds and Worker login startup need an explicit, inspectable lifecycle that preserves deployment state and does not take over existing services.
+Worker login startup needs an explicit, inspectable lifecycle that
+preserves deployment state and leaves existing services alone. macOS and
+Linux Workers now use the enrolled Node lifecycle. Server service
+installation remains a separate proposal.
 
 ## What Changes
 
-- Add macOS `worker install/status/restart/uninstall` first, followed by Linux Worker, Linux server, and macOS server actions under Advanced. Keep foreground start and server show unchanged.
+- Manage the macOS and Linux login Worker with `azami node add SERVER`,
+  `azami node show`, `azami worker restart`, and `azami node delete`.
+  Keep foreground start and Server inspection available.
 - Default server installation to boot without login: Linux user unit plus self-linger, or macOS LaunchDaemon with non-root UserName. Provide --at-login as explicit fallback; Worker remains login-scoped. Show limited administrative OS commands where needed instead of running Azami as root.
 - Resolve and preview configuration, working-directory and invocation executable defaults; require overrides only when ambiguous, preserve edits and data, and explain partial failures.
 - Expose registration, process and readiness/connection states separately, with running-build evidence and log commands.
-- Resolve, verify and preview the active Herdr socket during Worker install using existing precedence, then persist its non-secret path for login startup without environment exports. Refuse missing or ambiguous endpoints; wait for late Herdr startup, reconnect at the saved path and guide reinstallation when it changes.
-- Ship macOS Worker first, Linux Worker second, Linux server third, and macOS server fourth. Build only the shared pieces needed by the first stage. Each stage has separate platform acceptance.
+- For an enabled Herdr adapter, verify and save the selected endpoint in
+  the owned Worker registration. Wait for late Herdr startup and reconnect
+  at the saved path. Guide an explicit restart when the path changes.
+- Keep platform acceptance separate for each Worker and proposed Server
+  service workflow.
 
 ## Capabilities
 
