@@ -80,6 +80,27 @@ pub fn quote_shell_word(value: &str) -> String {
 
 pub use azami_message::formation::quote_powershell_word;
 
+/// Quote one argument for the native Windows command-line parser.
+pub fn quote_windows_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut slashes = 0;
+    for ch in value.chars() {
+        if ch == '\\' {
+            slashes += 1;
+        } else {
+            quoted.extend(std::iter::repeat_n(
+                '\\',
+                if ch == '"' { 2 * slashes + 1 } else { slashes },
+            ));
+            quoted.push(ch);
+            slashes = 0;
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', 2 * slashes));
+    quoted.push('"');
+    quoted
+}
+
 /// Quote an argument in guidance meant to run in the current platform's shell.
 pub fn quote_command_word(value: &str) -> String {
     if cfg!(windows) {

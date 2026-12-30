@@ -860,7 +860,7 @@ fn windows_saved_report_retry(
     }
     let args = args
         .into_iter()
-        .map(windows_argument)
+        .map(azami_cli::quote_windows_argument)
         .collect::<Vec<_>>()
         .join(" ");
     let mut args = quote_powershell_word(&args);
@@ -874,28 +874,6 @@ fn windows_saved_report_retry(
     format!(
         "if ((Start-Process -FilePath azami.exe -ArgumentList {args} -RedirectStandardInput {path} -NoNewWindow -Wait -PassThru -ErrorAction Stop).ExitCode -eq 0) {{ Remove-Item -LiteralPath {path} }}"
     )
-}
-
-#[cfg(windows)]
-fn windows_argument(value: &str) -> String {
-    // Start-Process passes one command line to the Windows native parser.
-    let mut quoted = String::from("\"");
-    let mut slashes = 0;
-    for ch in value.chars() {
-        if ch == '\\' {
-            slashes += 1;
-        } else {
-            quoted.extend(std::iter::repeat_n(
-                '\\',
-                if ch == '"' { 2 * slashes + 1 } else { slashes },
-            ));
-            quoted.push(ch);
-            slashes = 0;
-        }
-    }
-    quoted.extend(std::iter::repeat_n('\\', 2 * slashes));
-    quoted.push('"');
-    quoted
 }
 
 #[cfg(all(test, windows))]

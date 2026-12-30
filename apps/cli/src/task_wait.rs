@@ -54,7 +54,8 @@ impl TaskWaitArgs {
             command.push_str(" --progress");
         }
         if let Some(cursor) = cursor {
-            command.push_str(&format!(" --after={}", quote_command_word(cursor)));
+            command.push(' ');
+            command.push_str(&after_argument(cursor, cfg!(windows)));
         }
         command
     }
@@ -225,6 +226,22 @@ struct OpenCursor {
     member: String,
     progress: bool,
     sequence: i64,
+}
+
+fn after_argument(cursor: &str, windows: bool) -> String {
+    if windows && cursor != "0" {
+        // PowerShell 5.1 and Legacy mode remove embedded quotes before invoking a native command.
+        // Keep JSON string values away from environment expansion and the pipeline boundary.
+        let cursor = cursor
+            .replace(['\r', '\n'], " ")
+            .replace('%', r"\u0025")
+            .replace('|', r"\u007c")
+            .replace('\u{2028}', r"\u2028")
+            .replace('\u{2029}', r"\u2029");
+        format!("--% --after={}", crate::quote_windows_argument(&cursor))
+    } else {
+        format!("--after={}", quote_command_word(cursor))
+    }
 }
 
 fn wait_body<'a>(
@@ -554,14 +571,14 @@ impl TaskWaitState {
         }
         writeln!(
             output,
-            "{}: {:?}\n--after={}",
+            "{}: {:?}\n{}",
             if language == Language::Japanese {
                 "未確認"
             } else {
                 "Unconfirmed"
             },
             unconfirmed,
-            quote_command_word(&self.cursor())
+            after_argument(&self.cursor(), cfg!(windows))
         )
         .map_err(Failure::OutputFailed)
     }
@@ -619,6 +636,14 @@ mod tests {
     use azami_client::AssignmentReport;
 
     #[test]
+    fn windows_wait_command_passes_json_as_one_native_argument_in_both_powershell_modes() {
+        let cursor =
+            r#"{"version":2,"team":"run:work","member":"A %TEMP%","progress":false,"sequence":10}"#;
+        let expected = r#"--% --after="{\"version\":2,\"team\":\"run:work\",\"member\":\"A \u0025TEMP\u0025\",\"progress\":false,\"sequence\":10}""#;
+        assert_eq!(after_argument(cursor, true), expected);
+    }
+
+    #[test]
     fn open_wait_outputs_results_and_timeouts_in_both_languages() {
         let mut args = state(false, None).args;
         args.tasks.clear();
@@ -665,7 +690,7 @@ mod tests {
             let report = timeout.terminal_report(language);
             assert!(report.retry_safe);
             assert_eq!(report.next_cursor, Some(cursor));
-            assert!(report.next_commands[0].contains(cursor));
+            assert!(report.next_commands[0].ends_with(&after_argument(cursor, cfg!(windows))));
             assert_eq!(
                 report.next_commands[1],
                 "azami --json task list --team='run:test'"
