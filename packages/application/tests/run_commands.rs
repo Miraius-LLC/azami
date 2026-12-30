@@ -2257,6 +2257,258 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
 }
 
 #[tokio::test]
+async fn sqlite_team_status_shows_rebound_start_receipts() {
+    let current = rebound_start_receipt_count(seated_run().await, false).await;
+    let late = rebound_start_receipt_count(seated_run().await, true).await;
+    assert_eq!(
+        [current, late],
+        [1, 1],
+        "rebound start Receipts in Team status"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL cluster"]
+async fn postgres_team_status_shows_rebound_start_receipts() {
+    let current = postgres_rebound_start_receipt_count(false).await;
+    let late = postgres_rebound_start_receipt_count(true).await;
+    assert_eq!(
+        [current, late],
+        [1, 1],
+        "rebound start Receipts in Team status"
+    );
+}
+
+async fn postgres_rebound_start_receipt_count(late: bool) -> usize {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    rebound_start_receipt_count(seated_run_in(database.url()).await, late).await
+}
+
+async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
+    use azami_formation::{DeliveryHookEvidence, DeliveryReceiptStage};
+    use azami_storage::{LedgerActor, MemberRebind, NewLedgerEvent, RebindAuthority};
+
+    let RunPrincipal::Member {
+        member,
+        role,
+        binding,
+        ..
+    } = &f.leader
+    else {
+        unreachable!("the fixture leader is a seated Member");
+    };
+    let command = |command_id, occurred_at| RunCommand {
+        run: &f.run,
+        command_id,
+        occurred_at,
+    };
+    let task = TaskId("rebound-task".into());
+    f.lifecycle
+        .create_task_with_fenced_delivery(
+            &command("issue-rebound-task", 2),
+            &f.leader,
+            Task {
+                id: task.clone(),
+                member: member.clone(),
+                summary: "Review the fixture".into(),
+                touching: vec![],
+                acceptance: vec![],
+            },
+            |_, _| Ok(("old-generation".into(), true)),
+        )
+        .await
+        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &f.storage,
+        &binding.node_id,
+        "http://127.0.0.1:7413",
+        &[32; 32],
+    )
+    .await
+    .unwrap();
+    let authority = RebindAuthority::Owner("operator");
+    let (_, previous) = f
+        .storage
+        .read_rebind_placement(&f.run, &authority, member)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: "replacement-session".into(),
+        ..binding.clone()
+    };
+    let rebound = f
+        .storage
+        .rebind_member(
+            MemberRebind {
+                run: &f.run,
+                member,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: "verified-revision",
+                command_id: "rebind-task-seat",
+                occurred_at: 3,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    let [(continued_task, delivery)] = rebound.continued.as_slice() else {
+        panic!("rebind must register one continued Task Delivery");
+    };
+    assert_eq!(continued_task, &task);
+
+    for (id, transition) in [
+        (
+            "rebound-ready",
+            RunTransition::RecordDeliveryRecovery {
+                delivery: delivery.clone(),
+                outcome: azami_formation::DeliveryRecoveryOutcome::Ready,
+            },
+        ),
+        (
+            "rebound-offer",
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery: delivery.clone(),
+                generation: "new-generation".into(),
+                previous_generation: None,
+            },
+        ),
+    ] {
+        f.storage
+            .append_run_command(&[NewLedgerEvent {
+                event_id: id.into(),
+                occurred_at: 4,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(destination.node_id.clone()),
+                command_id: Some(id.into()),
+                causation_id: None,
+                event: azami_formation::RunEvent {
+                    run: f.run.clone(),
+                    transition,
+                },
+            }])
+            .await
+            .unwrap();
+    }
+    let receipt_command = |command_id, occurred_at| DeliveryCommand {
+        command_id,
+        delivery,
+        occurred_at,
+    };
+    let hook = DeliveryHookEvidence {
+        session_id: destination.session_id.clone(),
+        token_digest: [7; 32],
+    };
+    let bound = f
+        .lifecycle
+        .bind_delivery_session_for_offer(
+            &destination.node_id,
+            &receipt_command("rebound-bind", 5),
+            hook.clone(),
+            Some(hook.session_id.clone()),
+            Some("new-generation"),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    f.storage
+        .append_delivery_input_admission(
+            delivery,
+            &destination.node_id,
+            DeliveryInputBinding {
+                generation: "new-generation",
+                expected_session_id: &destination.session_id,
+                bind_event_id: &bound,
+            },
+            (60_000, 60_000),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .expect("the rebound offer admits input");
+
+    let coordinator = RunPrincipal::Member {
+        run: f.run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: destination.clone(),
+        placement_event: None,
+    };
+    if late {
+        f.lifecycle
+            .record_delivery_receipt(
+                &destination.node_id,
+                &receipt_command("rebound-received", 6),
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        f.lifecycle
+            .report_with_body(
+                &command("result", 7),
+                &coordinator,
+                &task,
+                ReportId("result".into()),
+                ReportKind::Result,
+                "Fixture report",
+            )
+            .await
+            .unwrap();
+        f.lifecycle
+            .close_task(
+                &command("close-task", 8),
+                &coordinator,
+                &task,
+                |_, _, _, _| Ok(()),
+            )
+            .await
+            .unwrap();
+        f.lifecycle
+            .end(&command("end-team", 9), &coordinator)
+            .await
+            .unwrap();
+    }
+    let receipt_id = f
+        .lifecycle
+        .record_delivery_receipt(
+            &destination.node_id,
+            &receipt_command("rebound-turn-start", 10),
+            None,
+            DeliveryReceiptEvidence::AgentHook(hook),
+        )
+        .await
+        .unwrap();
+    let status = f.lifecycle.read_status(&coordinator, &f.run).await.unwrap();
+    assert_eq!(status.ended, late);
+    let count = status
+        .delivery_receipts
+        .iter()
+        .filter(|entry| {
+            entry.delivery == *delivery
+                && entry.receipt.stage == DeliveryReceiptStage::TurnStarted
+                && entry.receipt.event_id == receipt_id
+                && entry.receipt.after_run_end == late
+        })
+        .count();
+    if late {
+        assert!(
+            status
+                .delivery_receipts
+                .iter()
+                .all(|entry| entry.receipt.after_run_end)
+        );
+    }
+    azami_storage::test_fixtures::close_pool(&f.storage).await;
+    if let Some(sqlite) = f.sqlite_fixture {
+        sqlite.close().unwrap();
+    }
+    count
+}
+
+#[tokio::test]
 async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
     let (f, task, delivery, bind) = reserved_delivery_with_result(None).await;
     let command = |command_id| RunCommand {

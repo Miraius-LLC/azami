@@ -38,6 +38,7 @@
 
 ### Tasks and Messages
 
+- Team status JSON includes Task start Receipts after a seat move, including Receipts recorded after the Team ends.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
 - After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
