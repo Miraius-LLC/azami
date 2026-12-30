@@ -3123,6 +3123,14 @@ impl MemberConfiguration {
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         #[cfg(all(unix, feature = "bundled-herdr"))]
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
+            // The terminal adapter supplies a label for this receiver's native seat.
+            // Its live shared connection and conversation still belong to the receiver.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(receiver) = local_antigravity_caller().await
+                && receiver.attached()
+            {
+                return Self::new(receiver.target, MemberCaller::Native, None);
+            }
             return Self::new(
                 TargetId(pane),
                 MemberCaller::Adapter { adopted: false },
