@@ -44,6 +44,7 @@
 
 ### Tasks and Messages
 
+- When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
 - Team status JSON includes Task start Receipts after a seat move, including Receipts recorded after the Team ends.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - Retry a saved Result with its original Command ID after supplying the Task ID when seat verification failed.

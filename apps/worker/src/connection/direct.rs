@@ -344,6 +344,18 @@ async fn report_attempt(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
+    #[cfg(unix)]
+    if let Some(deadline) = tracking.report_recheck_deadline
+        && match &outcome {
+            Err(DirectFailure::Uncertain) if route == DirectDeliveryRoute::SessionSocket => {
+                tokio::time::Instant::now() < deadline
+            }
+            Err(DirectFailure::Window(DirectWindowError::SavedStartReceipt)) => true,
+            _ => false,
+        }
+    {
+        return Ok(AttemptOutcome::RetryUnconfirmed);
+    }
     let message = offer
         .message
         .as_option()
@@ -967,6 +979,8 @@ pub(super) struct DirectTracking {
     history_scans: Arc<crate::delivery::native_input::CodexDeliveryProbe>,
     #[cfg(unix)]
     endpoint_wait_deadline: Option<tokio::time::Instant>,
+    #[cfg(unix)]
+    report_recheck_deadline: Option<tokio::time::Instant>,
     started: Arc<DirectStart>,
     #[cfg(any(unix, test))]
     window: Arc<DirectWindow>,
@@ -1027,6 +1041,8 @@ struct Attempt {
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
     endpoint_wait_deadline: Option<tokio::time::Instant>,
+    #[cfg(unix)]
+    report_recheck_deadline: Option<tokio::time::Instant>,
     started: Arc<DirectStart>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
@@ -1192,6 +1208,10 @@ impl DirectDeliveries {
             queue_reported: Arc::default(),
             #[cfg(unix)]
             history_scans: Arc::default(),
+            #[cfg(unix)]
+            report_recheck_deadline: (offer.retransmission
+                && offer.delivery_id.starts_with("delivery:report:"))
+            .then(|| tokio::time::Instant::now() + self.delivery_budget),
             offer,
             window,
             retry_delay: None,
@@ -1497,6 +1517,8 @@ impl DirectDeliveries {
                 history_scans: attempt.history_scans.clone(),
                 #[cfg(unix)]
                 endpoint_wait_deadline: attempt.endpoint_wait_deadline,
+                #[cfg(unix)]
+                report_recheck_deadline: attempt.report_recheck_deadline,
                 started: attempt.started.clone(),
                 #[cfg(any(unix, test))]
                 window: attempt.window.clone(),
@@ -3907,6 +3929,94 @@ mod tests {
         assert_eq!(offer, expected);
         assert!(deliveries.waiting_for_codex.is_empty());
         assert!(attempts.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_report_recheck_reports_once_after_the_deadline_or_late_confirmation() {
+        use crate::delivery::tests::connect_fixture_worker;
+
+        let (worker, server) = connect_fixture_worker(Vec::new()).await;
+        assert!(server.await.unwrap().is_empty());
+        tokio::time::pause();
+        for confirmed in [false, true] {
+            let (_heartbeat, ticks) = tokio::sync::watch::channel(false);
+            let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks, None);
+            let budget = REPLY_LOST_RETRY * 4;
+            deliveries.delivery_budget = budget;
+            let late_history = std::cell::Cell::new(false);
+            let submit = |offer, retrying, tracking: DirectTracking| {
+                let found = late_history.get();
+                let worker = worker.clone();
+                async move {
+                    let outcome = if found {
+                        let _ = tracking
+                            .socket_process
+                            .set("123:456:observed-launch".into());
+                        Ok(())
+                    } else {
+                        Err(DirectFailure::Uncertain)
+                    };
+                    report_attempt(
+                        &worker,
+                        offer,
+                        retrying,
+                        &tracking,
+                        (DirectDeliveryRoute::SessionSocket, outcome),
+                    )
+                    .await
+                }
+            };
+            deliveries.push(
+                Delivery {
+                    delivery_id: "delivery:report:fixture".into(),
+                    retransmission: true,
+                    direct_offer_reference: Some("report-offer".into()),
+                    ..Default::default()
+                },
+                &submit,
+            );
+            let end_report = deliveries.offers["delivery:report:fixture"]
+                .end_report
+                .as_ref()
+                .unwrap()
+                .clone();
+            deliveries.advance(&submit).await.unwrap();
+            deliveries.advance(&submit).await.unwrap();
+            assert!(
+                !deliveries.offers.is_empty(),
+                "no outcome before the grace period"
+            );
+            assert_eq!(
+                end_report.lock().unwrap().route.as_known(),
+                Some(DirectDeliveryRoute::Unspecified)
+            );
+
+            late_history.set(confirmed);
+            tokio::time::advance(if confirmed { REPLY_LOST_RETRY } else { budget }).await;
+            deliveries.advance(&submit).await.unwrap();
+            deliveries.advance(&submit).await.unwrap();
+            assert!(deliveries.offers.is_empty());
+            assert!(!deliveries.has_work());
+            let report = end_report.lock().unwrap();
+            assert_eq!(
+                report.route.as_known(),
+                Some(DirectDeliveryRoute::SessionSocket)
+            );
+            assert_eq!(
+                report.outcome.as_known(),
+                Some(if confirmed {
+                    DirectDeliveryOutcome::HandedOff
+                } else {
+                    DirectDeliveryOutcome::InputUnknown
+                })
+            );
+            assert_eq!(report.reconciliation_pending, Some(false));
+            assert_eq!(
+                report.socket_process.as_deref(),
+                confirmed.then_some("123:456:observed-launch")
+            );
+        }
     }
 
     #[cfg(unix)]

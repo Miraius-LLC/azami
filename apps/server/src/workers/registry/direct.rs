@@ -237,6 +237,16 @@ impl WorkerConnections {
         Some((connection.generation.clone(), Arc::clone(&direct.dispatch)))
     }
 
+    // The caller holds its subscription's dispatch gate. Never wait for an
+    // older subscription while holding the replacement's dispatch gate.
+    pub(in crate::workers) fn try_direct_claim(
+        &self,
+        node: &str,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let gate = Arc::clone(&self.nodes().get(node)?.direct_claim);
+        gate.try_lock_owned().ok()
+    }
+
     pub(in crate::workers) fn supports_first_input(&self, node: &str, generation: &str) -> bool {
         current(&mut self.nodes(), node, generation).is_ok_and(|connection| {
             connection.direct.is_some()

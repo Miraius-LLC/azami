@@ -240,7 +240,8 @@ impl WorkerTransport {
                 (withdraw_original && id == delivery)
                     || id.strip_prefix(azami_storage::messages::SOCKET_START_NOTICE_PREFIX)
                         == Some(delivery)
-                    || (delivery.starts_with("delivery:message:")
+                    || ((delivery.starts_with("delivery:message:")
+                        || delivery.starts_with("delivery:report:"))
                         && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
                             == Some(delivery))
             });
@@ -651,6 +652,8 @@ pub(super) struct DirectDispatchState {
     pub(super) before_waiting_direct_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) after_first_input_claim: Mutex<Option<WaitingDirectRead>>,
+    #[cfg(test)]
+    pub(super) after_direct_claim: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
     pub(super) before_recipient_seat_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
@@ -1403,6 +1406,17 @@ impl DirectDispatcher {
                     continue;
                 }
                 let reference = preferred_reference(&message);
+                let can_record_unsent = message.delivery_id.starts_with("delivery:message:")
+                    || message.delivery_id.starts_with("delivery:report:");
+                let claim_guard = if can_record_unsent {
+                    let Some(guard) = self.connections.try_direct_claim(node) else {
+                        failed = true;
+                        continue;
+                    };
+                    Some(guard)
+                } else {
+                    None
+                };
                 let claim = async {
                     #[cfg(test)]
                     if self
@@ -1429,6 +1443,7 @@ impl DirectDispatcher {
                 let (reference, retransmission, task_body, placement) = match claim {
                     Ok(Some(claim)) if !held => claim,
                     Ok(_) => {
+                        drop(claim_guard);
                         let (condition, reason) = if held {
                             (
                                 (true, None),
@@ -1527,13 +1542,43 @@ impl DirectDispatcher {
                 }
                 // For a Claude offer, Report, or notice, the claim matched
                 // this session against the committed placement.
+                let unsent_claim = (!retransmission && can_record_unsent).then(|| {
+                    (
+                        message.delivery_id.clone(),
+                        reference.clone(),
+                        placement.clone(),
+                        window.to_owned(),
+                    )
+                });
                 let mut offer = wire_offer(message, session, reference, retransmission, action);
                 if let Some(revision) = owned {
                     offer.owned_binding_revision = Some(revision.clone());
                     offer.owned_message_placement = Some(placement.clone());
                 }
-                self.connections
-                    .send_direct(node, generation, placement, offer, expiry);
+                #[cfg(test)]
+                {
+                    let pause = self.state.after_direct_claim.lock().unwrap().take();
+                    if let Some(pause) = pause {
+                        let (resume, waiting) = tokio::sync::oneshot::channel();
+                        pause.send(resume).unwrap();
+                        waiting.await.unwrap();
+                    }
+                }
+                if !self
+                    .connections
+                    .send_direct(node, generation, placement, offer, expiry)
+                    && let Some((delivery, reference, placement, window)) = unsent_claim
+                    && let Err(error) = self
+                        .storage
+                        .record_unsent_direct_claim(
+                            (&delivery, &reference),
+                            (node, &window, session, &placement),
+                        )
+                        .await
+                {
+                    tracing::debug!(%error, "Could not record an unsent direct claim");
+                    failed = true;
+                }
             } else if !blocked {
                 let notice = async {
                     #[cfg(test)]

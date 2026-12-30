@@ -1399,7 +1399,8 @@ pub mod native_input {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if route == Some(&NativeRoute::SessionSocket)
             && reconciliation == CodexReconciliation::Check
-            && offer.delivery_id.starts_with("delivery:message:")
+            && (offer.delivery_id.starts_with("delivery:message:")
+                || offer.delivery_id.starts_with("delivery:report:"))
         {
             check_receipt().await?;
             if identity.binding.0 == offer.expected_session_id
@@ -1421,7 +1422,11 @@ pub mod native_input {
                 if matches!(until(deadline, history).await, Some(Ok(true))) {
                     return Ok(DirectInput::Native(
                         Route::SessionSocket,
-                        confirmed_handoff(),
+                        if offer.delivery_id.starts_with("delivery:report:") {
+                            with_socket_process(confirmed_handoff(), &socket)
+                        } else {
+                            confirmed_handoff()
+                        },
                     ));
                 }
             }
@@ -6805,6 +6810,174 @@ done
                     _ => panic!("the socket route did not reconcile the Claude offer"),
                 }
             }
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn direct_claude_report_rechecks_after_losing_the_handoff_and_start() {
+            let directory = tempfile::tempdir_in("/tmp").unwrap();
+            let path = directory.path().join("claude.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let target = TargetId("pane".into());
+            let host = Host {
+                agent: "claude-code",
+                socket: Some(NativeSocket {
+                    path,
+                    process_id: std::process::id(),
+                    process_generation: std::num::NonZeroU64::MIN,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: target.clone(),
+                        agent_label: "claude-code".into(),
+                        binding: SessionId(BINDING.into()),
+                        id: SESSION.into(),
+                    },
+                }),
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let agents = AgentCatalog::bundled().unwrap();
+            let mut offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                delivery_id: "delivery:report:fixture".into(),
+                purpose: DeliveryPurpose::TeamMessage.into(),
+                window_id: Some(WINDOW.into()),
+                expected_session_id: BINDING.into(),
+                short_reference: "1234abcd".into(),
+                ..Default::default()
+            };
+            let input = async |offer: &Delivery, body: &str, reconciliation| {
+                let rendered = DeliveryFrame::append_reference(body, &offer.short_reference);
+                try_direct_input(
+                    &host,
+                    &agents,
+                    offer,
+                    &target,
+                    &rendered,
+                    (
+                        Instant::now() + Duration::from_secs(2),
+                        reconciliation,
+                        false,
+                        &CodexDeliveryProbe::default(),
+                        None,
+                    ),
+                    (|_, _| true, || std::future::ready(Ok(()))),
+                )
+                .await
+            };
+            assert!(matches!(
+                input(&offer, "First report", CodexReconciliation::None).await,
+                DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_))
+            ));
+            // The first input reached Claude. Neither its handoff response nor its
+            // start Receipt survived, so the next Worker sees the same reference.
+            offer.retransmission = true;
+            let recheck = input(&offer, "First report", CodexReconciliation::Check).await;
+
+            // A different Report was definitely refused before input and has a
+            // fresh offer. It must still reach the same conversation.
+            offer.delivery_id = "delivery:report:definitely-unsent".into();
+            offer.short_reference = "1234abce".into();
+            offer.retransmission = false;
+            assert!(matches!(
+                input(
+                    &offer,
+                    "Definitely unsent report",
+                    CodexReconciliation::None
+                )
+                .await,
+                DirectInput::Native(_, SubmissionOutcome::ConfirmedHandoff(_))
+            ));
+            let listener = listener.into_std().unwrap();
+            let mut inputs = Vec::new();
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(true).unwrap();
+                        let bytes = buffered_input(stream);
+                        let input: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(input["session_id"], SESSION);
+                        inputs.push(input["message"]["content"].as_str().unwrap().to_owned());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input.contains("First report"))
+                    .count(),
+                1,
+                "{inputs:?}"
+            );
+            assert_eq!(
+                inputs
+                    .iter()
+                    .filter(|input| input.contains("Definitely unsent report"))
+                    .count(),
+                1,
+                "{inputs:?}"
+            );
+            assert!(matches!(recheck, DirectInput::SocketInputUnconfirmed));
+            let project = directory.path().join("projects/fixture-project");
+            std::fs::create_dir_all(&project).unwrap();
+            let transcript = project.join(format!("{SESSION}.jsonl"));
+            std::fs::write(
+                &transcript,
+                format!(
+                    "{}\n",
+                    serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content": inputs[0]})
+                ),
+            )
+            .unwrap();
+            let mut provider = crate::test_terminal::TerminalPeer::spawn_with_config(
+                "idle",
+                None,
+                Some(directory.path()),
+            );
+            let pid = provider.ready()[0];
+            use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
+            let generation = process_stamp(pid, worker_effective_uid().unwrap())
+                .unwrap()
+                .0;
+            let host = Host {
+                socket: Some(NativeSocket {
+                    process_id: pid,
+                    process_generation: generation,
+                    ..host.socket.unwrap()
+                }),
+                ..host
+            };
+            offer.delivery_id = "delivery:report:fixture".into();
+            offer.short_reference = "1234abcd".into();
+            offer.retransmission = true;
+            let confirmed = try_direct_input(
+                &host,
+                &agents,
+                &offer,
+                &target,
+                "",
+                (
+                    Instant::now() + Duration::from_secs(2),
+                    CodexReconciliation::Check,
+                    false,
+                    &CodexDeliveryProbe::default(),
+                    None,
+                ),
+                (
+                    |_, _| panic!("confirmation must not attempt input"),
+                    || std::future::ready(Ok(())),
+                ),
+            )
+            .await;
+            assert!(matches!(confirmed, DirectInput::Native(
+                azami_client::DirectDeliveryRoute::SessionSocket,
+                SubmissionOutcome::ConfirmedHandoff(evidence),
+            ) if evidence.socket_process.is_some()));
+            assert!(provider.child.try_wait().unwrap().is_none());
         }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
