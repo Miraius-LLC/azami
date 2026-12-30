@@ -1429,12 +1429,11 @@ pub mod native_input {
         let _ = cancellation;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if agent.is_some_and(|agent| agent.shared_server_conversations) {
-            if reconciliation != CodexReconciliation::None || notice_recheck || codex_unconfirmed {
-                return Ok(DirectInput::SocketInputUnconfirmed);
-            }
-            if startup_notice::notice_text(offer, &offer.short_reference).is_none() {
+            use crate::antigravity::ExistingNotice;
+
+            let Some(copy) = startup_notice::notice_text(offer, &offer.short_reference) else {
                 return Ok(DirectInput::Unobserved);
-            }
+            };
             if target.0 != expected_window || offer.expected_session_id != identity.binding.0 {
                 return Err(DirectWindowError::Changed);
             }
@@ -1452,6 +1451,28 @@ pub mod native_input {
                     SubmissionOutcome::Unavailable,
                 ));
             };
+            match crate::antigravity::reconcile_original_notice(
+                &receiver,
+                copy.notice,
+                &offer.short_reference,
+                deadline,
+                worker,
+                &cancelled,
+            )
+            .await
+            {
+                ExistingNotice::Started => {
+                    return Ok(DirectInput::Native(
+                        Route::SessionSocket,
+                        confirmed_handoff(),
+                    ));
+                }
+                ExistingNotice::Unconfirmed => return Ok(DirectInput::SocketInputUnconfirmed),
+                ExistingNotice::NotObserved => {}
+            }
+            if reconciliation != CodexReconciliation::None || notice_recheck || codex_unconfirmed {
+                return Ok(DirectInput::SocketInputUnconfirmed);
+            }
             let outcome = submit_shared_notice(
                 receiver,
                 offer,

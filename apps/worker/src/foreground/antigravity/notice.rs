@@ -325,6 +325,65 @@ fn tail(path: &Path, cursor: Option<HistoryCursor>) -> Option<HistoryTail> {
     })
 }
 
+pub(crate) enum ExistingNotice {
+    Started,
+    Unconfirmed,
+    NotObserved,
+}
+
+/// Recover the original Receipt from the verified conversation without input.
+pub(crate) async fn reconcile_original_notice(
+    receiver: &SharedReceiver,
+    notice: String,
+    reference: &str,
+    deadline: Instant,
+    worker: &azami_client::ConnectedWorker,
+    cancelled: &watch::Receiver<bool>,
+) -> ExistingNotice {
+    let Some(conversation) = receiver.conversation.as_deref() else {
+        return ExistingNotice::NotObserved;
+    };
+    let Some(history) = history_path(conversation) else {
+        return ExistingNotice::NotObserved;
+    };
+    let reference_owned = reference.to_owned();
+    let scan = tokio::task::spawn_blocking(move || {
+        tail(&history, None).map(|read| {
+            inspect_history_with(
+                &read.text,
+                &notice,
+                &reference_owned,
+                |body| {
+                    azami_message::DeliveryFrame::reference(body) == Some(reference_owned.as_str())
+                },
+                false,
+            )
+        })
+    });
+    let deadline = deadline.into();
+    let Ok(Ok(Some(proof))) = tokio::time::timeout_at(deadline, scan).await else {
+        return ExistingNotice::NotObserved;
+    };
+    if !proof.saw_notice {
+        return ExistingNotice::NotObserved;
+    }
+    if proof.started
+        && let Some(request) = crate::hook_receipts::antigravity_start(conversation, reference)
+        && matches!(
+            tokio::time::timeout_at(deadline, for_window(&receiver.target)).await,
+            Ok(Some(current)) if &current == receiver
+        )
+        && !*cancelled.borrow()
+        && matches!(
+            tokio::time::timeout_at(deadline, worker.record_delivery_receipt(request)).await,
+            Ok(Ok(_))
+        )
+    {
+        return ExistingNotice::Started;
+    }
+    ExistingNotice::Unconfirmed
+}
+
 async fn confirm_history(pending: Arc<PendingNotice>, body: Option<Arc<str>>, invocation: u64) {
     let Some(conversation) = pending.receiver.conversation.as_deref() else {
         return;
@@ -407,6 +466,7 @@ struct HistoryProof {
     started: bool,
     finished: bool,
     invalid: bool,
+    saw_notice: bool,
 }
 
 /// Inspect only the exact notice in the independently verified conversation.
@@ -415,6 +475,22 @@ fn inspect_history(
     notice: &str,
     reference: &str,
     body: Option<&str>,
+) -> HistoryProof {
+    inspect_history_with(
+        history,
+        notice,
+        reference,
+        |observed| body.is_some_and(|expected| matches_body(observed, expected)),
+        body.is_none(),
+    )
+}
+
+fn inspect_history_with(
+    history: &str,
+    notice: &str,
+    reference: &str,
+    matches_body: impl Fn(&str) -> bool,
+    reference_only: bool,
 ) -> HistoryProof {
     let marker = azami_message::DeliveryFrame::append_reference("", reference);
     let mut proof = HistoryProof::default();
@@ -447,11 +523,12 @@ fn inspect_history(
                     .strip_prefix("<USER_REQUEST>\n")
                     .and_then(|wrapped| wrapped.strip_suffix("\n</USER_REQUEST>"))
                     .unwrap_or(content);
-                if annotated && body.is_some_and(|body| matches_body(input, body)) {
+                if annotated && matches_body(input) {
                     proof.started = true;
                 } else {
                     selected = input == notice;
-                    proof.started |= selected && body.is_none();
+                    proof.saw_notice |= selected;
+                    proof.started |= selected && reference_only;
                 }
                 annotated = false;
             }
@@ -492,7 +569,7 @@ fn matches_body(observed: &str, expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HistoryCursor, inspect_history, tail};
+    use super::{HistoryCursor, inspect_history, inspect_history_with, tail};
     use serde_json::json;
     use std::{io::Write as _, os::unix::fs::MetadataExt as _};
 
@@ -574,5 +651,36 @@ mod tests {
         history.write_all(b"PUT\"}\n").unwrap();
         history.write_all(earlier.as_bytes()).unwrap();
         assert!(!tail(history.path(), Some(cursor)).unwrap().complete);
+    }
+
+    #[test]
+    fn restart_proof_uses_the_original_notice_and_reference_in_one_turn() {
+        let notice = "Azami Report for Task task:assign-a (delivery abcd1234).";
+        let reference = "abcd1234";
+        let frame =
+            |body, reference| azami_message::DeliveryFrame::append_reference(body, reference);
+        let notice_row = json!({"type":"USER_INPUT","content":notice});
+        let marker = json!({"type":"SYSTEM_MESSAGE","content":frame("", reference).trim_start()});
+        let body = json!({"type":"USER_INPUT","content":frame("Old Report", reference)});
+        let unrelated = json!({"type":"USER_INPUT","content":frame("Another Report", "1234abcd")});
+        let ended = json!({"type":"PLANNER_RESPONSE","content":"Done."});
+        let proof = |text: &str| {
+            inspect_history_with(
+                text,
+                notice,
+                reference,
+                |body| azami_message::DeliveryFrame::reference(body) == Some(reference),
+                false,
+            )
+        };
+        assert!(proof(&format!("{notice_row}\n{marker}\n{body}")).started);
+        for input in [
+            format!("{marker}\n{body}"),
+            format!("{notice_row}\n{body}"),
+            format!("{notice_row}\n{marker}\n{unrelated}"),
+            format!("{notice_row}\n{marker}\n{ended}\n{body}"),
+        ] {
+            assert!(!proof(&input).started);
+        }
     }
 }

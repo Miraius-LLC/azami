@@ -2,7 +2,7 @@
 
 mod notice;
 
-pub(crate) use notice::reserve_notice;
+pub(crate) use notice::{ExistingNotice, reconcile_original_notice, reserve_notice};
 pub use notice::{reply_to_invocation, take_response, write_response};
 
 use std::{
