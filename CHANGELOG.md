@@ -17,7 +17,7 @@
 
 ### Teams and windows
 
-- The next Worker heartbeat can recover a native window-closure notice after a temporary Ledger read failure.
+- The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
@@ -34,7 +34,8 @@
 
 ### Tasks and Messages
 
-- A Report accepted into a running Codex turn stays pending while Azami checks that turn.
+- Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
+- A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
