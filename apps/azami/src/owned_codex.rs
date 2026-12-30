@@ -1753,7 +1753,9 @@ mod tests {
                         DeliveryOutcome::TurnStarted("retry-turn".into())
                     );
                     wait_for_idle().await;
-                    next_result = offer_message().await;
+                    let (later_offer, later_result) = message_offer();
+                    offers.send(later_offer).await.unwrap();
+                    next_result = later_result;
                 }
                 tokio::select! {
                     result = next_result => assert_eq!(result.unwrap(), DeliveryOutcome::Ignored),
