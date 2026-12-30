@@ -68,6 +68,7 @@ struct Conversation {
     input_gate: Option<InputGate>,
     approval: Option<Approval>,
     pending: VecDeque<String>,
+    waiting_for_modal: bool,
 }
 
 struct Approval {
@@ -81,7 +82,7 @@ impl Conversation {
         json!({
             "conversation_id": id,
             "confirmation_pending": self.approval.as_ref().is_some_and(|approval| !approval.answered),
-            "queued_inputs": self.approval.as_ref().map_or(0, |approval| approval.queue.len()),
+            "queued_inputs": self.approval.as_ref().map_or(self.pending.len(), |approval| approval.queue.len()),
             "approval_allowed": self.approval.as_ref().is_some_and(|approval| approval.answered)
         })
     }
@@ -170,13 +171,35 @@ impl Sessions {
                     .push_back(body);
                 Ok(json!({"accepted":true}))
             }
+            "hold-before-approval" => {
+                // The lab observed a queued notice before the modal appeared.
+                // Script that ordering without inventing a timing window.
+                let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
+                state.waiting_for_modal = true;
+                Ok(state.status(conversation()?))
+            }
             "approval-pending" => {
                 let window = window_path()?;
                 let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
                 let signal = window.join("approval-answer.sock");
-                state.approval = Some(Approval { answered: false, signal: signal.clone(), queue: Vec::new() });
+                state.waiting_for_modal = false;
+                state.approval = Some(Approval {
+                    answered: false,
+                    signal: signal.clone(),
+                    queue: state.pending.drain(..).collect(),
+                });
                 let mut status = state.status(conversation()?);
                 status["approval_signal"] = json!(signal);
+                Ok(status)
+            }
+            "receiver-allow" | "receiver-deny" => {
+                let state = self.conversations.get_mut(conversation()?).ok_or_else(invalid)?;
+                let approval = state.approval.as_mut().filter(|approval| !approval.answered).ok_or_else(invalid)?;
+                state.pending.extend(approval.queue.drain(..));
+                state.approval = None;
+                let mut status = state.status(conversation()?);
+                status["approval_allowed"] = json!(request["action"] == "receiver-allow");
+                status["queued_inputs"] = json!(0);
                 Ok(status)
             }
             "status" => Ok(self.conversations.get(conversation()?).ok_or_else(invalid)?.status(conversation()?)),
@@ -197,7 +220,8 @@ impl Sessions {
                 }
                 let body = text(request, "body")?;
                 if let Some(gate) = session.input_gate.as_mut()
-                    && body.lines().any(|line| line.starts_with(&gate.prefix))
+                    && (body.lines().any(|line| line.starts_with(&gate.prefix))
+                        || super::notice::is_assignment_notice(body))
                 {
                     gate.bodies.push(body.to_owned());
                     let signal = UnixStream::connect(&gate.signal).await?;
@@ -205,6 +229,11 @@ impl Sessions {
                 } else {
                     session.pending.push_back(body.to_owned());
                 }
+                if session.waiting_for_modal {
+                    let mut status = session.status(conversation()?);
+                    status["accepted"] = json!(true);
+                    return Ok(status);
+            }
                 Ok(json!({"accepted":true}))
             }
             "release" => {
@@ -219,7 +248,7 @@ impl Sessions {
 
     async fn start_pending(&mut self, root: &Path) -> io::Result<()> {
         for (id, session) in &mut self.conversations {
-            if session.approval.as_ref().is_some_and(|approval| !approval.answered) {
+            if session.waiting_for_modal || session.approval.as_ref().is_some_and(|approval| !approval.answered) {
                 continue;
             }
             while let Some(body) = session.pending.pop_front() {
@@ -436,6 +465,60 @@ mod tests {
                 assert!(!root.path().join("brain").exists());
             }
             Ok::<_, io::Error>(())
+        }).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_notice_waits_for_the_receivers_answer_in_both_orderings() -> crate::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _server = Server::start(root.path())?;
+        let socket = root.path().join(SOCKET);
+        let notice = "Azami Message 1234abcd. Read it with `azami message read 1234abcd`.";
+        tokio::time::timeout(Duration::from_secs(4), async {
+            for (notice_first, answer) in [
+                (false, "receiver-allow"),
+                (false, "receiver-deny"),
+                (true, "receiver-allow"),
+                (true, "receiver-deny"),
+            ] {
+                let id = uuid::Uuid::new_v4().to_string();
+                let window = root.path().join(&id);
+                fs::create_dir(&window)?;
+                let record = window.join("conversation.jsonl");
+                let ask = async |action| {
+                    request(&socket, json!({
+                        "action":action,"conversation":id,"window":window,"body":notice
+                    })).await
+                };
+                ask("open").await?;
+                let checkpoint = if notice_first { "hold-before-approval" } else { "approval-pending" };
+                let initial = ask(checkpoint).await?;
+                assert_eq!(initial["queued_inputs"], 0);
+                let accepted = ask("input").await?;
+                assert_eq!(accepted["queued_inputs"], 1);
+                assert_eq!(accepted["confirmation_pending"], !notice_first);
+                if notice_first {
+                    assert_eq!(ask("approval-pending").await?["queued_inputs"], 1);
+                }
+                let pending = ask("status").await?;
+                assert_eq!(pending["confirmation_pending"], true);
+                assert_eq!(pending["approval_allowed"], false);
+                assert!(!record.exists());
+
+                let resolved = ask(answer).await?;
+                assert_eq!(resolved["approval_allowed"], answer == "receiver-allow");
+                let after = ask("status").await?;
+                assert_eq!(after["confirmation_pending"], false);
+                assert_eq!(after["queued_inputs"], 0);
+                let transcript = fs::read_to_string(record)?;
+                assert_eq!(transcript, format!("{}\n", json!(notice)));
+                let reads = crate::providers::agy::notice::observed(&window)?;
+                assert!(!crate::providers::agy::notice::has_body(
+                    &reads, Some(crate::team::NoticeKind::Message), None, "Private body marker"
+                )?);
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         }).await??;
         Ok(())
     }

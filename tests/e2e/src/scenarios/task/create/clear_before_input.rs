@@ -65,7 +65,8 @@ pub async fn run(world: &mut World, sender: &Provider, provider: &Provider) -> R
     }
     team.check(&mut lead, &mut recipient).await?;
     assert!(
-        !providers::has_task_input(&recipient, &task, summary)?,
+        !providers::has_task_input(&recipient, &task, summary)?
+            && !recipient.has_delivery_notice(crate::team::NoticeKind::Task, &task)?,
         "the guarded Task entered a conversation"
     );
     println!("Old and new conversation: 0 inputs for {delivery}");

@@ -13,10 +13,26 @@ use crate::{Result, trace::Signal};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const DEFAULT_INPUT_TIMEOUT: Duration = Duration::from_secs(8);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub enum NoticeKind {
+    Message,
+    Task,
+    Report,
+}
+
 /// The operations a scene needs from an agent's live conversation.
 pub trait Conversation {
     fn invoke(&mut self, args: &[&str], stdin: Option<&str>)
     -> impl Future<Output = Result<Value>>;
+
+    fn read_delivered(
+        &mut self,
+        args: &[&str],
+        _kind: NoticeKind,
+        _id: &str,
+    ) -> impl Future<Output = Result<Value>> {
+        async { self.invoke(args, None).await }
+    }
 
     fn wait_for_cli_turn(&self) -> impl Future<Output = Result<()>> {
         async { Ok(()) }
@@ -47,6 +63,13 @@ pub trait Conversation {
 impl Conversation for Member {
     async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         self.invoke(args, stdin).await
+    }
+
+    async fn read_delivered(&mut self, args: &[&str], kind: NoticeKind, id: &str) -> Result<Value> {
+        if let Some(read) = self.observed_notice_read(kind, id)? {
+            return Ok(read);
+        }
+        self.invoke(args, None).await
     }
 
     async fn wait_for_cli_turn(&self) -> Result<()> {
@@ -289,7 +312,11 @@ async fn send(
     to.conversation.await_input_line(marker).await?;
     let read = to
         .conversation
-        .invoke(&["message", "read", id, "--team", team], None)
+        .read_delivered(
+            &["message", "read", id, "--team", team],
+            NoticeKind::Message,
+            id,
+        )
         .await?;
     let received = one(rows(&read["result"]["messages"])?, "message_id", id)?;
     check(
@@ -357,7 +384,7 @@ async fn task(
     rows(&read["result"]["reports"])?;
     let assigned = assignee
         .conversation
-        .invoke(&["task", "list", "--team", team], None)
+        .read_delivered(&["task", "list", "--team", team], NoticeKind::Task, id)
         .await?;
     let row = one(rows(&scoped(&assigned, team)?["entries"])?, "task_id", id)?;
     check(
@@ -379,7 +406,11 @@ async fn task(
         let input = coordinator.conversation.await_input_line(body).await;
         let history = coordinator
             .conversation
-            .invoke(&["task", "read", id, "--history", "--team", team], None)
+            .read_delivered(
+                &["task", "read", id, "--history", "--team", team],
+                NoticeKind::Report,
+                report,
+            )
             .await?;
         let received = one(rows(&history["result"]["reports"])?, "report_id", report)?;
         check(

@@ -84,6 +84,7 @@ pub struct Provider {
     substitute: &'static str,
     fixture_only: bool,
     tool_approval: bool,
+    reads_notices: bool,
     hosted_substitute_resumes: bool,
     launch: Launch,
     real: Option<Launch>,
@@ -528,16 +529,26 @@ pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
     }
 }
 
+pub(crate) fn reads_notices(member: &Member) -> bool {
+    PROVIDERS
+        .iter()
+        .any(|provider| Some(provider.id) == member.provider() && provider.reads_notices)
+}
+
 pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Result<bool> {
     crate::team::one_input(task_input_count(member, task, summary)?)
 }
 
 pub(crate) fn task_input_count(member: &Member, task: &str, summary: &str) -> Result<usize> {
-    Ok(member
+    let read = member
+        .has_notice_body(Some(crate::team::NoticeKind::Task), Some(task), summary)?
+        .unwrap_or(false);
+    let inline = member
         .inputs()?
         .iter()
         .filter(|input| task_input_matches(member, input, task, summary))
-        .count())
+        .count();
+    Ok(inline + usize::from(read))
 }
 
 pub(crate) fn task_input_matches(member: &Member, input: &str, task: &str, summary: &str) -> bool {

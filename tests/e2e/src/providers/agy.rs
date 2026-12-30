@@ -66,6 +66,7 @@ fn emit(output: &mut impl Write, event: Value) -> io::Result<()> {
     output.flush()
 }
 
+pub(crate) mod notice;
 mod shared;
 pub(crate) use shared::Server;
 
@@ -83,6 +84,7 @@ pub(super) const PROVIDER: super::Provider = super::Provider {
     substitute: "agy",
     fixture_only: true,
     tool_approval: true,
+    reads_notices: true,
     hosted_substitute_resumes: false,
     launch: |world, name, environment, terminal, requested| {
         Box::pin(start(world, name, environment, terminal, requested))
@@ -162,7 +164,7 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
                 json!({"action":"input","conversation":session,"body":body}),
             )
             .await?;
-            if status["confirmation_pending"] == true {
+            if status["queued_inputs"].as_u64().unwrap_or_default() > 0 {
                 println!("{status}");
             }
             Ok(())
@@ -252,18 +254,22 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
         .transpose()?;
     observe(session).await?;
     crate::peer::record_provider_socket(socket)?;
+    let mut current = session.to_owned();
     let control = crate::peer::cli_control_with(
         |_| {},
         async |event| {
             match event {
-                "clear-session" => observe(&uuid::Uuid::new_v4().to_string()).await,
-                "approval-pending" => shared::request(
-                    socket,
-                    json!({"action":"approval-pending","conversation":session,"window":window}),
-                ).await,
+                "clear-session" => {
+                    let next = uuid::Uuid::new_v4().to_string();
+                    let status = observe(&next).await?;
+                    current = next;
+                    Ok(status)
+                }
+                "approval-pending" | "hold-before-approval" | "receiver-allow" | "receiver-deny" => {
+                    shared::request(socket, json!({"action":event,"conversation":current,"window":window})).await
+                }
                 "approval-status" => shared::request(
-                    socket,
-                    json!({"action":"status","conversation":session}),
+                    socket, json!({"action":"status","conversation":current}),
                 ).await,
                 _ => Err(crate::peer::invalid()),
             }
@@ -272,7 +278,7 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
     let result = if let Some(ui) = ui {
         tokio::select! {
             result = control => result,
-            result = display(ui) => result,
+            result = display(ui, window) => result,
             result = async { release(gate.ok_or_else(crate::peer::invalid)?, socket, session).await }, if hold.is_some() => result,
         }
     } else {
@@ -282,7 +288,7 @@ async fn receive(socket: &std::path::Path, session: &str, attached: bool) -> io:
     result.and(close.map(drop))
 }
 
-async fn display(ui: tokio::net::UnixListener) -> io::Result<()> {
+async fn display(ui: tokio::net::UnixListener, window: &std::path::Path) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt as _, BufReader};
 
     loop {
@@ -291,6 +297,7 @@ async fn display(ui: tokio::net::UnixListener) -> io::Result<()> {
         if BufReader::new(stream).read_line(&mut line).await? != 0 {
             let body: String = serde_json::from_str(&line)?;
             println!("{body}");
+            notice::read(window, &body).await?;
         }
     }
 }

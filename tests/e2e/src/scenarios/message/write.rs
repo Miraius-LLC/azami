@@ -263,6 +263,14 @@ pub async fn received_once(
         .chain([&*sender])
         .collect();
     check_delivery(recipient, body, &other_windows).await?;
+    for window in other_windows {
+        if window.has_delivery_notice(crate::team::NoticeKind::Message, &message.id)? {
+            return Err(
+                std::io::Error::other("Message notice entered an unrelated conversation").into(),
+            );
+        }
+    }
+    recipient.observed_notice_read(crate::team::NoticeKind::Message, &message.id)?;
     Ok(message.id)
 }
 

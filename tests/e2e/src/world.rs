@@ -1964,13 +1964,26 @@ impl Member {
     }
 
     pub async fn conversation_shows_once(&self, body: &str) -> Result<()> {
-        self.await_input(|| self.check_input_count(body), body)
-            .await
+        self.await_input(
+            || {
+                self.has_notice_body(None, None, body)?
+                    .map_or_else(|| self.check_input_count(body), Ok)
+            },
+            body,
+        )
+        .await
     }
 
     /// Wait for a whole one-line payload, including within a formatted input.
     pub async fn await_input_line(&self, body: &str) -> Result<()> {
-        self.await_input(|| self.has_input_line(body), body).await
+        self.await_input(
+            || {
+                self.has_notice_body(None, None, body)?
+                    .map_or_else(|| self.has_input_line(body), Ok)
+            },
+            body,
+        )
+        .await
     }
 
     pub(crate) async fn hold_model_response(
@@ -2019,7 +2032,10 @@ impl Member {
 
     pub async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
         self.await_input(
-            || crate::providers::has_task_input(self, task, summary),
+            || {
+                self.has_notice_body(Some(crate::team::NoticeKind::Task), Some(task), summary)?
+                    .map_or_else(|| crate::providers::has_task_input(self, task, summary), Ok)
+            },
             summary,
         )
         .await
@@ -2088,6 +2104,53 @@ impl Member {
         self.check_input(|input| usize::from(matches(input)))
     }
 
+    pub(crate) fn has_delivery_notice(
+        &self,
+        kind: crate::team::NoticeKind,
+        id: &str,
+    ) -> Result<bool> {
+        if !crate::providers::reads_notices(self) {
+            return Ok(false);
+        }
+        self.has_matching_input(|input| crate::providers::agy::notice::names_item(input, kind, id))
+    }
+
+    pub(crate) fn observed_notice_read(
+        &self,
+        kind: crate::team::NoticeKind,
+        id: &str,
+    ) -> Result<Option<Value>> {
+        if !crate::providers::reads_notices(self) {
+            return Ok(None);
+        }
+        let reads = crate::providers::agy::notice::observed(&self.substitute()?.directory)?;
+        let mut matching = reads
+            .into_iter()
+            .filter(|read| read.kind == kind && read.id == id);
+        let first = matching
+            .next()
+            .ok_or_else(|| io::Error::other(format!("the recipient did not read notice {id}")))?;
+        if matching.next().is_some() {
+            return Err(
+                io::Error::other(format!("the recipient read notice {id} more than once")).into(),
+            );
+        }
+        Ok(Some(first.response))
+    }
+
+    pub(crate) fn has_notice_body(
+        &self,
+        kind: Option<crate::team::NoticeKind>,
+        id: Option<&str>,
+        body: &str,
+    ) -> Result<Option<bool>> {
+        if !crate::providers::reads_notices(self) {
+            return Ok(None);
+        }
+        let reads = crate::providers::agy::notice::observed(&self.substitute()?.directory)?;
+        crate::providers::agy::notice::has_body(&reads, kind, id, body).map(Some)
+    }
+
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
         self.check_input(|input| usize::from(input.contains(body)))
     }
@@ -2106,7 +2169,10 @@ impl Member {
 
     /// Check a one-line payload without counting excerpts in delivery notices.
     pub fn has_input_line(&self, body: &str) -> Result<bool> {
-        self.check_input(|input| input.lines().filter(|line| *line == body).count())
+        let inline =
+            self.check_input(|input| input.lines().filter(|line| *line == body).count())?;
+        let read = self.has_notice_body(None, None, body)?.unwrap_or(false);
+        crate::team::one_input(usize::from(inline) + usize::from(read))
     }
 
     pub(crate) fn input_containing_line(&self, marker: &str) -> Result<String> {

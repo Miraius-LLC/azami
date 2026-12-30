@@ -67,17 +67,28 @@ fn message_payload(input: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn has_message_input(member: &Member, body: &str) -> Result<bool> {
-    member
+    let inline = member
         .has_matching_input(|input| {
             message_payload(providers::input_body(member, input))
                 .is_some_and(|(actual, _reference)| actual == body)
         })
-        .map_err(|error| io::Error::other(format!("Message input {body:?}: {error}")).into())
+        .map_err(|error| io::Error::other(format!("Message input {body:?}: {error}")))?;
+    let read = member
+        .has_notice_body(Some(crate::team::NoticeKind::Message), None, body)?
+        .unwrap_or(false);
+    crate::team::one_input(usize::from(inline) + usize::from(read))
 }
 
 pub(crate) async fn await_message_input(member: &Member, body: &str) -> Result<()> {
     member
-        .await_input(|| has_message_input(member, body), body)
+        .await_input(
+            || {
+                member
+                    .has_notice_body(Some(crate::team::NoticeKind::Message), None, body)?
+                    .map_or_else(|| has_message_input(member, body), Ok)
+            },
+            body,
+        )
         .await
 }
 
