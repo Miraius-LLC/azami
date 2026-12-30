@@ -245,6 +245,18 @@ impl ClaudeLaunches {
             .is_some_and(|binding| self.binding.matches(binding, session))
     }
 
+    pub(super) async fn refresh_session_start<F: std::future::Future<Output = bool>>(
+        &self,
+        target: &TargetId,
+        session: &str,
+        wait_for_session: impl FnOnce() -> F,
+    ) {
+        // Seeing the successor conversation does not establish its predecessor.
+        if self.observes(target, session) || wait_for_session().await {
+            self.refresh();
+        }
+    }
+
     pub fn refresh(&self) {
         self.changed.notify_one();
     }
@@ -628,8 +640,8 @@ impl PaneQualifier for Qualification {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn only_the_current_qualified_session_can_skip_a_startup_probe() {
+    #[tokio::test]
+    async fn a_qualified_session_start_wakes_recovery_without_another_probe() {
         let launches = ClaudeLaunches::new(super::super::TEST_BINDING);
         let target = TargetId("fixture-pane".into());
         let name = target.0.clone();
@@ -659,6 +671,24 @@ mod tests {
         );
         assert!(launches.observes(&target, "first"));
         assert!(!launches.observes(&TargetId("other".into()), "first"));
+        // The new conversation is visible, but the prior launch was not yet
+        // proven ended. Its hook must still wake a new observation.
+        launches
+            .refresh_session_start(&target, "first", || async {
+                panic!("the observed conversation does not need another provider probe")
+            })
+            .await;
+        let mut refreshed = std::pin::pin!(launches.changed.notified());
+        assert!(
+            futures_util::poll!(&mut refreshed).is_ready(),
+            "the SessionStart hook must wake a fresh observation of the predecessor"
+        );
+        let other = TargetId("other".into());
+        launches
+            .refresh_session_start(&other, "first", || async { false })
+            .await;
+        let mut refreshed = std::pin::pin!(launches.changed.notified());
+        assert!(futures_util::poll!(&mut refreshed).is_pending());
         launches.record(
             &Panes::from([(name.clone(), pane("next"))]),
             &BTreeMap::from([(name.clone(), proof)]),

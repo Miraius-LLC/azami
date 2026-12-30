@@ -645,6 +645,19 @@ pub(super) async fn current_team_seats(
     .map_err(|_| LedgerError::Read)
 }
 
+pub(super) async fn current_team_seats_with_placement(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+) -> Result<Vec<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats_with_placement!("seat.team_id = $1");
+    let rows: Vec<SeatWithPlacement> = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(&team.0).fetch_all(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_as(SQL).bind(&team.0).fetch_all(conn).await,
+    }
+    .map_err(|_| LedgerError::Read)?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
 pub(super) async fn record_window(
     connection: LedgerConnection<'_>,
     team: &RunId,

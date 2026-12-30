@@ -257,15 +257,7 @@ impl Storage {
         entry: &'static str,
         mut acquire_error: impl FnMut(&sqlx::Error, WriterAcquisitionFailure) -> LedgerError + Send,
     ) -> Result<LedgerWriteTx, LedgerError> {
-        let postgres_writer = match &self.pool {
-            Pool::Postgres(_) => {
-                // Keep waiting writers out of the pool. The database lock still
-                // coordinates with writers using another Storage instance.
-                Some(Arc::clone(&self.postgres_writer_gate).lock_owned().await)
-            }
-            Pool::Sqlite(_) => None,
-        };
-        let (database, writer) = match &self.pool {
+        let (database, writer, postgres_writer) = match &self.pool {
             Pool::Sqlite(pool) => {
                 // As with Pool::begin_with, the transaction owns the checked-out connection.
                 // Check it out before timing BEGIN IMMEDIATE so pool wait is excluded.
@@ -284,29 +276,41 @@ impl Storage {
                     )
                     .await
                     .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?;
-                (DatabaseTransaction::Sqlite(transaction), writer)
+                (DatabaseTransaction::Sqlite(transaction), writer, None)
             }
             Pool::Postgres(pool) => {
-                let mut transaction = pool
-                    .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-                    .await
-                    .map_err(|error| acquire_error(&error, WriterAcquisitionFailure::Finished))?;
-                let writer = match self
-                    .writer_diagnostics
-                    .acquire(entry, crate::postgres::lock_ledger_writer(&mut transaction))
-                    .await
-                {
-                    Ok(((), writer)) => writer,
-                    Err(error) => {
-                        acquire_error(&error, WriterAcquisitionFailure::RollingBack);
-                        transaction
-                            .rollback()
-                            .await
-                            .map_err(|_| LedgerError::Write)?;
+                let acquire = self.writer_diagnostics.acquire(entry, async {
+                    // Queue before checkout and include that wait in diagnostics.
+                    // The database lock also coordinates separate Storage instances.
+                    let postgres_writer = Arc::clone(&self.postgres_writer_gate).lock_owned().await;
+                    let mut transaction = pool
+                        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+                        .await
+                        .map_err(|error| (error, None))?;
+                    match crate::postgres::lock_ledger_writer(&mut transaction).await {
+                        Ok(()) => Ok((transaction, postgres_writer)),
+                        Err(error) => Err((error, Some((transaction, postgres_writer)))),
+                    }
+                });
+                // Keep PostgreSQL acquisition state off callers' stacks for both backends.
+                let ((transaction, postgres_writer), writer) = match Box::pin(acquire).await {
+                    Ok(acquired) => acquired,
+                    Err((error, failed)) => {
+                        if let Some((transaction, _postgres_writer)) = failed {
+                            acquire_error(&error, WriterAcquisitionFailure::RollingBack);
+                            transaction
+                                .rollback()
+                                .await
+                                .map_err(|_| LedgerError::Write)?;
+                        }
                         return Err(acquire_error(&error, WriterAcquisitionFailure::Finished));
                     }
                 };
-                (DatabaseTransaction::Postgres(transaction), writer)
+                (
+                    DatabaseTransaction::Postgres(transaction),
+                    writer,
+                    Some(postgres_writer),
+                )
             }
         };
         Ok(LedgerWriteTx(LedgerTransaction {
@@ -6248,6 +6252,39 @@ async fn postgres_queued_writers_leave_a_connection_for_reads() {
     }
     pool.close().await;
     assert_eq!(timed_out, 0, "queued writers starved an independent read");
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL cluster"]
+async fn postgres_cancelled_queued_writer_does_not_block_its_successor() {
+    use std::{
+        future::{Future, poll_fn},
+        task::Poll,
+        time::Duration,
+    };
+
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let storage = Storage::open_ledger(database.url(), crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let owner = storage.begin_ledger_write().await.unwrap();
+    let mut cancelled = Box::pin(storage.begin_ledger_write());
+    let mut successor = Box::pin(storage.begin_ledger_write());
+    poll_fn(|context| {
+        assert!(cancelled.as_mut().poll(context).is_pending());
+        assert!(successor.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(cancelled);
+    owner.finish(Ok(())).await.unwrap();
+    let successor = tokio::time::timeout(Duration::from_secs(3), successor)
+        .await
+        .expect("cancelling the first waiter must leave its successor runnable")
+        .unwrap();
+    successor.finish(Ok(())).await.unwrap();
+    crate::test_fixtures::close_pool(&storage).await;
 }
 
 #[cfg(test)]

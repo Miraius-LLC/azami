@@ -81,6 +81,16 @@ impl WorkerConnections {
             .copied()
     }
 
+    #[cfg(test)]
+    pub(crate) fn backdate_scheduled_recovery(&self, delivery: &str, retry_ms: i64) {
+        *self
+            .recovery_schedule
+            .lock()
+            .unwrap()
+            .get_mut(&DeliveryId(delivery.into()))
+            .expect("scheduled recovery") = retry_ms;
+    }
+
     pub(super) fn recovery_check(
         &self,
         node: &str,
@@ -444,11 +454,15 @@ impl DeliveryRecovery {
                     .unwrap()
                     .remove(&candidate.delivery);
             } else {
-                self.connections.recovery_schedule.lock().unwrap().insert(
+                let as_of = now_ms()?;
+                let mut schedule = self.connections.recovery_schedule.lock().unwrap();
+                schedule.retain(|_, retry| *retry >= as_of.saturating_sub(120_000));
+                schedule.insert(
                     candidate.delivery.clone(),
-                    now_ms()?
-                        + i64::try_from(due.0.saturating_duration_since(now).as_millis())
+                    as_of.saturating_add(
+                        i64::try_from(due.0.saturating_duration_since(now).as_millis())
                             .unwrap_or(i64::MAX),
+                    ),
                 );
             }
             let early = !capacity_triggered && now < due.0;

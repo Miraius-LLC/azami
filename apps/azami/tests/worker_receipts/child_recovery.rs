@@ -9,7 +9,7 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use std::{
     fs,
     os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 use tokio::{
@@ -171,38 +171,6 @@ async fn wait_reaped(pid: Pid) {
     assert_eq!(test_kill_process(pid), Err(rustix::io::Errno::SRCH));
 }
 
-pub(super) async fn owned_generation(socket: &Path) -> std::io::Result<Vec<u8>> {
-    let mut stream = UnixStream::connect(socket).await?;
-    let request = br#"{"kind":"probe"}"#;
-    stream.write_u16(request.len().try_into().unwrap()).await?;
-    stream.write_all(request).await?;
-    if stream.read_u8().await? != 1 {
-        return Err(std::io::ErrorKind::NotConnected.into());
-    }
-    let length = stream.read_u16().await?;
-    assert!((1..=256).contains(&length));
-    let mut generation = vec![0; usize::from(length)];
-    stream.read_exact(&mut generation).await?;
-    assert!(!std::str::from_utf8(&generation).unwrap().is_empty());
-    let mut capabilities = [0; 3];
-    stream.read_exact(&mut capabilities).await?;
-    assert_eq!(capabilities[1], 1, "native Message capability");
-    Ok(generation)
-}
-
-async fn admitted_generation(socket: &Path) -> Vec<u8> {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(generation) = owned_generation(socket).await {
-                return generation;
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("the Worker did not make the admitted generation available to the delivery relay")
-}
-
 // The control listener handles one connection at a time. Its status reply on
 // the next connection confirms the Install was queued while recovery paused.
 async fn request_install_at_checkpoint(
@@ -256,8 +224,6 @@ async fn verify_recovery_with_install_at(point: RecoveryCheckpoint) {
             status.delivery_ready
         })
         .await;
-    let owned = host.receipt.with_file_name("owned.sock");
-    let generation = admitted_generation(&owned).await;
     let inode = host.inode();
     let initial = process(&before);
     kill_process(initial, Signal::KILL).unwrap();
@@ -274,7 +240,6 @@ async fn verify_recovery_with_install_at(point: RecoveryCheckpoint) {
         )
         .await;
     assert_eq!(after.running_fingerprint, before.running_fingerprint);
-    assert_ne!(admitted_generation(&owned).await, generation);
     assert_eq!(
         host.inode(),
         inode,

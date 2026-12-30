@@ -169,11 +169,12 @@ too.
    missing window or a stalled delivery, see
    [Check a stalled Worker or missing delivery](worker-service.md#check-a-stalled-worker-or-missing-delivery).
 
-Run the same command to resume an interrupted request. If the Server
-rejects the saved credential, `yes` in the requesting terminal starts a
-new request. Use `azami node add SERVER --replace` to request replacement
-of the credential for the same Node. Both requests need administrator
-approval. To switch Servers, use
+Run the same command to resume an interrupted request. If Azami reports
+that the saved registration was rejected and directs you to `azami node delete`,
+remove that local registration before running `azami node add SERVER` again.
+Use `azami node add SERVER --replace` to request replacement of a credential
+for the same Node. New requests and replacements need administrator approval.
+To switch Servers, use
 `azami node delete`, update or clear any conflicting Server URL setting,
 and run `azami node add SERVER` for the new origin. Setup shows the
 registration command when needed.

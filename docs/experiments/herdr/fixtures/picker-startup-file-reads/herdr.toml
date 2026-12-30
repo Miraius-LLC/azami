@@ -1,0 +1,4 @@
+[[keys.command]]
+key = "prefix+f"
+type = "plugin_action"
+command = "azami.open"

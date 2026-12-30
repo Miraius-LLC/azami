@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Weak,
     time::{Duration, Instant},
 };
@@ -9,7 +9,10 @@ use azami_protocol::azami::v1::{
     ManagedClaudePhase, ManagedRestartStatus, ReportManagedClaudeRequest,
     RequestManagedRestartRequest,
 };
-use azami_storage::managed_restart::{ExitedLaunch, RestartIntent, RestartReservation};
+use azami_storage::{
+    ObservedWindowRebind,
+    managed_restart::{ExitedLaunch, RestartIntent, RestartReservation},
+};
 use uuid::Uuid;
 
 use super::*;
@@ -180,6 +183,34 @@ impl WorkerTransport {
             && discovery_revision(&self.connections, coordinator).is_some())
         .then_some(guard)
         .ok_or(LedgerError::TargetSessionIneligible)
+    }
+
+    async fn queue_managed_replacement_dispatch(&self, restart: &RestartReservation) {
+        // Both placements are in the same terminal. Its dispatch queue
+        // withdraws the old offers before it dispatches to the successor.
+        if let Some((generation, _)) = self.connections.direct_gate(&restart.node_id) {
+            self.queue_observed_direct_dispatch(
+                &restart.node_id,
+                &generation,
+                false,
+                &HashSet::from([restart.pane_id.clone()]),
+                ObservedWindowRebind {
+                    retired_placements: HashSet::from([restart.placement.clone()]),
+                    ..Default::default()
+                },
+            );
+        }
+        let team = RunId(restart.run_id.clone());
+        match self.storage.pending_moved_message_senders(&team).await {
+            Ok(recipients) => {
+                for recipient in recipients {
+                    self.wake_direct(recipient);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not read committed delivery notices for changed seats");
+            }
+        }
     }
 
     pub(super) async fn watch_managed_claude(
@@ -441,10 +472,9 @@ impl WorkerTransport {
                     )
                     .await
                     .map_err(ledger_error)?;
-                self.withdraw_moved_direct_offers(&RunId(result.run_id.clone()))
-                    .await;
-                self.push_direct_node(&binding.node_id, Some(&binding.pane_id))
-                    .await;
+                if result.phase == "seated" {
+                    self.queue_managed_replacement_dispatch(&result).await;
+                }
                 Ok(status(result))
             }
             Some(ManagedClaudePhase::NoStart | ManagedClaudePhase::Unseated) => {
@@ -581,6 +611,15 @@ mod tests {
 
     #[tokio::test]
     async fn managed_restart_rolls_back_when_the_replacement_observation_becomes_continuity_only() {
+        exercise_managed_restart(false).await;
+    }
+
+    #[tokio::test]
+    async fn managed_restart_reply_does_not_wait_for_an_unrelated_node() {
+        exercise_managed_restart(true).await;
+    }
+
+    async fn exercise_managed_restart(block_other_node: bool) {
         let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
             .await
             .unwrap();
@@ -591,7 +630,8 @@ mod tests {
             .unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let origin = "http://127.0.0.1:8000";
-        let token = [2; 32];
+        let secret = "fixture-managed-restart";
+        let token = digest(secret);
         azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &token)
             .await
             .unwrap();
@@ -608,7 +648,10 @@ mod tests {
             "node",
             "generation",
             Default::default(),
-            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
         );
         let team = RunId("run:restart-observation".into());
         let coordinator = MemberId("leader".into());
@@ -631,7 +674,7 @@ mod tests {
             ..old.clone()
         };
         let launch = ExitedLaunch {
-            parent: "parent".into(),
+            parent: "10000000-0000-4000-8000-000000000001".into(),
             session: old.session_id.clone(),
         };
         transport.lifecycle.start_with_seating(
@@ -665,7 +708,7 @@ mod tests {
         let native_uuid = "20000000-0000-4000-8000-000000000001";
         let worker = (origin, &token);
         let actor = (&team, &coordinator, &leader, worker);
-        storage
+        let reservation = storage
             .managed_restart_request(
                 (command, &member),
                 actor,
@@ -782,12 +825,120 @@ mod tests {
             "claimed"
         );
         publish(3, false);
-        let result = complete(false).await.unwrap();
-        assert_eq!(result.phase, "seated");
+        if !block_other_node {
+            let result = complete(false).await.unwrap();
+            assert_eq!(result.phase, "seated");
+            let current = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+            assert_eq!(
+                current.seat_binding(&MemberId(result.successor_id)),
+                Some(&replacement)
+            );
+            return;
+        }
+
+        transport.connections.connect(
+            "unrelated",
+            "other-generation",
+            Default::default(),
+            vec![azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+        );
+        let _subscription = transport
+            .connections
+            .subscribe("unrelated", "other-generation")
+            .unwrap();
+        let unrelated = transport.connections.direct_gate("unrelated").unwrap().1;
+        let blocked = unrelated.lock().await;
+        let mut target = transport
+            .connections
+            .subscribe("node", "generation")
+            .unwrap();
+        let gate = transport.connections.direct_gate("node").unwrap().1;
+        let held_target = gate.lock().await;
+        assert!(transport.connections.send_direct(
+            "node",
+            "generation",
+            reservation.placement,
+            Delivery {
+                delivery_id: "old-offer".into(),
+                run_id: team.0.clone(),
+                member_id: member.0.clone(),
+                pane_id: replacement.pane_id.clone(),
+                expected_session_id: launch.session.clone(),
+                action: azami_protocol::azami::v1::DeliveryAction::DirectHandOff.into(),
+                ..Default::default()
+            },
+            None,
+        ));
+        use futures_util::{FutureExt as _, StreamExt as _};
+        assert_eq!(
+            target
+                .next()
+                .now_or_never()
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .delivery_id,
+            "old-offer"
+        );
+
+        let live = Arc::new(());
+        transport.managed_launches.lock().unwrap().by_pane.insert(
+            (replacement.node_id.clone(), replacement.pane_id.clone()),
+            ParentConnection {
+                parent: launch.parent.clone(),
+                id: "watch".into(),
+                worker_generation: Some("generation".into()),
+                live: Arc::downgrade(&live),
+                launch: None,
+            },
+        );
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {secret}").parse().unwrap(),
+        );
+        let mut extensions = axum::http::Extensions::new();
+        extensions.insert(RequestOrigin(origin.into()));
+        let started = transport.report_managed_claude(
+            RequestContext::new(headers).with_extensions(extensions),
+            ReportManagedClaudeRequest {
+                pane_id: replacement.pane_id.clone(),
+                parent_id: launch.parent.clone(),
+                parent_connection: "watch".into(),
+                phase: ManagedClaudePhase::Started.into(),
+                session_id: native_uuid.into(),
+                binding_session_id: replacement.session_id.clone(),
+                command_id: command.into(),
+                exited_session_id: launch.session,
+                ..Default::default()
+            },
+        );
+        tokio::pin!(started);
+        let reply = tokio::time::timeout(Duration::from_secs(6), &mut started).await;
         let current = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
         assert_eq!(
-            current.seat_binding(&MemberId(result.successor_id)),
+            current.seat_binding(&MemberId("successor".into())),
             Some(&replacement)
         );
+        assert!(current.seat_binding(&member).is_none());
+        let result = reply
+            .expect("the committed restart must reply even while dispatch is blocked")
+            .unwrap();
+        assert_eq!(result.phase, "seated");
+        assert_eq!(result.successor_member_id, "successor");
+        assert!(target.next().now_or_never().is_none());
+        drop(held_target);
+        let withdrawal = tokio::time::timeout(Duration::from_secs(2), target.next())
+            .await
+            .expect("the committed restart must withdraw the old offer on its Node")
+            .unwrap()
+            .unwrap();
+        assert_eq!(withdrawal.delivery_id, "old-offer");
+        assert_eq!(
+            withdrawal.action.as_known(),
+            Some(azami_protocol::azami::v1::DeliveryAction::WithdrawDirect)
+        );
+        assert!(target.next().now_or_never().is_none());
+        drop(blocked);
     }
 }

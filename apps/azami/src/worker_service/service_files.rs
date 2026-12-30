@@ -1,35 +1,8 @@
-//! Protected Worker service files and the planned restart boundary.
+//! Protected Worker service files.
 
 use std::{fs, io::Write as _, os::unix::fs::MetadataExt as _, path::Path};
 
 use azami_cli::ServiceFailure as Error;
-
-pub(super) const OWNED_RESTART_REQUEST: &str = "owned-restart-request";
-
-pub(super) async fn stop(
-    state: &Path,
-    uid: u32,
-    pid: Option<u32>,
-    stop: impl AsyncFnOnce() -> Result<(), Error>,
-) -> Result<(), Error> {
-    if let Some(pid) = pid {
-        let _ = write_request(state, uid, pid);
-    }
-    stop().await
-}
-
-fn write_request(state: &Path, uid: u32, pid: u32) -> Result<(), Error> {
-    let (birth, _) =
-        azami_plugin::unix_process::process_stamp(pid, uid).ok_or(Error::OperationFailed)?;
-    let recovery = state.join("recovery");
-    directory(state, uid, true)?;
-    directory(&recovery, uid, true)?;
-    let issued = azami_client::suspend_aware_now().ok_or(Error::OperationFailed)?;
-    atomic_write(
-        &recovery.join(OWNED_RESTART_REQUEST),
-        &serde_json::to_vec(&(issued.as_secs(), pid, birth)).map_err(|_| Error::OperationFailed)?,
-    )
-}
 
 pub(super) fn safe_path(
     path: &Path,

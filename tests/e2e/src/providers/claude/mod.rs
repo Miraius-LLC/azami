@@ -23,6 +23,7 @@ pub(super) const PROVIDER: Provider = Provider {
     name: "Claude Code",
     first_task_route: None,
     substitute: "claude",
+    fixture_only: false,
     hosted_substitute_resumes: false,
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
@@ -54,7 +55,7 @@ pub(super) const PROVIDER: Provider = Provider {
         environment: defer_receipts,
         release: |member, marker| Box::pin(release_receipt(member, marker)),
     }),
-    held_message_stage: "handed_off",
+    held_message_stage: Some("handed_off"),
     input_body,
 };
 

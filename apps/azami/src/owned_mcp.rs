@@ -91,18 +91,6 @@ impl OwnedSeat {
         .await
     }
 
-    #[cfg(unix)]
-    pub(super) async fn allows_delivery(&self, team: &str, member: &str) -> bool {
-        let Ok(pinned) = self.select().await else {
-            return false;
-        };
-        pinned.seat.team_id == team
-            && pinned.seat.member_id == member
-            && self
-                .allows_placement(team, member, &pinned.seat.placement_event_id)
-                .await
-    }
-
     pub(super) async fn allows_placement(&self, team: &str, member: &str, placement: &str) -> bool {
         self.resolve(&FormationEntryActor {
             team_id: team.to_owned(),
@@ -419,8 +407,6 @@ mod local {
         time::timeout,
     };
 
-    #[cfg(unix)]
-    pub(crate) type Stream = tokio::net::UnixStream;
     #[cfg(windows)]
     pub(crate) type Stream = crate::owned_worker::windows::OwnedPipe;
 
@@ -460,15 +446,6 @@ mod local {
     }
 
     pub(crate) async fn connect(path: &Path, hello: Hello<'_>) -> io::Result<Stream> {
-        #[cfg(unix)]
-        let mut stream = {
-            let stream = Stream::connect(path).await?;
-            if Some(stream.peer_cred()?.uid()) != azami_plugin::unix_process::worker_effective_uid()
-            {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            stream
-        };
         #[cfg(windows)]
         let mut stream = crate::owned_worker::windows::connect(
             path,
@@ -512,10 +489,6 @@ mod local {
     }
 
     async fn run_adapter() -> io::Result<()> {
-        #[cfg(target_os = "macos")]
-        let _executable_pin = std::env::current_exe()
-            .ok()
-            .and_then(|path| std::fs::File::open(path).ok());
         let endpoint = std::env::var_os(ENDPOINT).ok_or(io::ErrorKind::PermissionDenied)?;
         let reference = zeroize::Zeroizing::new(
             std::env::var(REFERENCE).map_err(|_| io::ErrorKind::PermissionDenied)?,
@@ -533,27 +506,7 @@ mod local {
         let (requests, mut pending) = mpsc::channel::<Call>(1);
         let relay = async {
             acknowledged(&mut stream).await?;
-            #[cfg(windows)]
-            return relay_calls(stream, &mut pending).await;
-            #[cfg(unix)]
-            loop {
-                let _ = relay_calls(stream, &mut pending).await;
-                let reconnect = super::wait_for_reconnect(|| async {
-                    timeout(Duration::from_secs(2), async {
-                        let mut stream =
-                            connect(Path::new(&endpoint), Hello::Tool { key: &key }).await?;
-                        acknowledged(&mut stream).await?;
-                        stream.write_u8(1).await?;
-                        Ok(stream)
-                    })
-                    .await?
-                });
-                stream = tokio::select! {
-                    biased;
-                    () = reject_calls(&mut pending) => return Ok(()),
-                    stream = reconnect => stream,
-                };
-            }
+            relay_calls(stream, &mut pending).await
         };
         let stdio = azami_mcp::serve(
             tokio::io::stdin(),
@@ -601,13 +554,6 @@ mod local {
                     response = Some(respond);
                 }
             }
-        }
-    }
-
-    #[cfg(unix)]
-    async fn reject_calls(pending: &mut mpsc::Receiver<Call>) {
-        while let Some((_, reply)) = pending.recv().await {
-            let _ = reply.send(Err(Rejection::Unavailable));
         }
     }
 }
@@ -901,24 +847,8 @@ impl Launch {
     }
 }
 
-#[cfg(unix)]
-async fn wait_for_reconnect<T>(mut connect: impl AsyncFnMut() -> std::io::Result<T>) -> T {
-    use std::time::Duration;
-
-    let mut delay = Duration::from_millis(100);
-    loop {
-        if let Ok(result) = connect().await {
-            return result;
-        }
-        tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(Duration::from_secs(1));
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) struct OwnedMemberCaller(pub String);
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl azami_plugin::WorkerHost for OwnedMemberCaller {
     fn observe(
         &self,
@@ -955,13 +885,9 @@ impl azami_plugin::WorkerHost for OwnedMemberCaller {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) async fn native_caller() -> Option<(String, String, String)> {
     use tokio::io::AsyncReadExt as _;
 
-    #[cfg(unix)]
-    let endpoint =
-        crate::owned_worker::socket_path(&azami_worker::hook_receipts::socket_path().ok()?);
     #[cfg(windows)]
     let endpoint = crate::owned_worker::windows::rendezvous().ok()?;
     tokio::time::timeout(std::time::Duration::from_millis(500), async {
@@ -1016,28 +942,6 @@ pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io:
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(unix)]
-    #[tokio::test(start_paused = true)]
-    async fn owned_reconnect_waits_for_a_generation_after_a_long_outage() {
-        use std::{io::ErrorKind, time::Duration};
-        use tokio::time::Instant;
-
-        let started = Instant::now();
-        let outage = Duration::from_secs(65);
-        let generation = tokio::time::timeout(
-            outage + Duration::from_secs(2),
-            wait_for_reconnect(|| async {
-                if started.elapsed() < outage {
-                    return Err(ErrorKind::NotConnected.into());
-                }
-                Ok("fresh-generation")
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(generation, "fresh-generation");
-    }
 
     #[cfg(windows)]
     #[test]
@@ -1109,79 +1013,6 @@ mod tests {
                 .ends_with(" --history")
         );
         assert!(rejection.to_string().contains("authorized coordinator"));
-    }
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn automatic_delivery_uses_the_mcp_placement_even_when_the_pane_has_other_seats() {
-        use axum::{Router, body::Body, response::Response, routing::post};
-        use azami_client::{Credential, formation_entry::PrepareFormationEntryResponse};
-        use azami_protocol::formation_entry::OWNED_PLACEMENT_READ_VERSION;
-        let changed = Arc::new(AtomicBool::new(false));
-        let router = Router::new().route(
-            "/azami.v1.WorkerService/PrepareFormationEntry",
-            post({
-                let changed = Arc::clone(&changed);
-                move || async move {
-                    let actor = FormationEntryActor {
-                        team_id: "run:a".into(),
-                        member_id: "member-a".into(),
-                        placement_event_id: if changed.load(Ordering::SeqCst) {
-                            "new-placement".into()
-                        } else {
-                            "original-placement".into()
-                        },
-                        ..Default::default()
-                    };
-                    let reply = PrepareFormationEntryResponse {
-                        version: OWNED_PLACEMENT_READ_VERSION,
-                        actors: vec![actor],
-                        ..Default::default()
-                    };
-                    Response::builder()
-                        .header("content-type", "application/proto")
-                        .body(Body::from(connectrpc::codec::encode_proto(&reply).unwrap()))
-                        .unwrap()
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let worker = Client::new(
-            &format!("http://{}", listener.local_addr().unwrap()),
-            2_000,
-            Credential::Worker("fixture-worker".into()),
-        )
-        .unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let (_live, active) = watch::channel(true);
-        let foreground = Arc::new(AtomicBool::new(true));
-        let seat = OwnedSeat::checked(
-            worker,
-            "pane".into(),
-            "owned:codex:0123456789abcdef0123456789abcdef".into(),
-            "generation".into(),
-            FormationEntryActor::default(),
-            (active, true),
-            {
-                let foreground = Arc::clone(&foreground);
-                move || Box::pin(std::future::ready(foreground.load(Ordering::SeqCst)))
-            },
-        );
-        let mcp = seat.select().await.unwrap();
-        assert_eq!(mcp.seat.team_id, "run:a");
-        assert!(!seat.allows_delivery("run:b", "member-b").await);
-        assert!(!seat.allows_delivery("run:a", "another").await);
-        assert!(seat.allows_delivery("run:a", "member-a").await);
-        changed.store(true, Ordering::SeqCst);
-        assert!(!seat.allows_delivery("run:a", "member-a").await);
-        assert_eq!(
-            seat.select().await.unwrap().seat.placement_event_id,
-            "original-placement"
-        );
-        changed.store(false, Ordering::SeqCst);
-        foreground.store(false, Ordering::SeqCst);
-        assert!(!seat.allows_delivery("run:a", "member-a").await);
-        server.abort();
     }
 
     #[tokio::test]
