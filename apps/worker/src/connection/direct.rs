@@ -356,6 +356,10 @@ async fn report_attempt(
     {
         return Ok(AttemptOutcome::RetryUnconfirmed);
     }
+    #[cfg(unix)]
+    if tracking.socket_recheck_deadline.is_some() && outcome.is_ok() {
+        tracking.window.clear_socket_deadline(&offer);
+    }
     let message = offer
         .message
         .as_option()
@@ -949,9 +953,33 @@ struct DirectWindow {
     id: Option<String>,
     closed: tokio::sync::watch::Sender<bool>,
     uncertain: Mutex<HashMap<String, HashSet<String>>>,
+    #[cfg(unix)]
+    socket_deadlines: Mutex<HashMap<(String, String), tokio::time::Instant>>,
 }
 
 impl DirectWindow {
+    #[cfg(unix)]
+    fn socket_deadline(
+        &self,
+        offer: &Delivery,
+        first: tokio::time::Instant,
+    ) -> tokio::time::Instant {
+        *self
+            .socket_deadlines
+            .lock()
+            .unwrap()
+            .entry((offer.delivery_id.clone(), offer.short_reference.clone()))
+            .or_insert(first)
+    }
+
+    #[cfg(unix)]
+    fn clear_socket_deadline(&self, offer: &Delivery) {
+        self.socket_deadlines
+            .lock()
+            .unwrap()
+            .remove(&(offer.delivery_id.clone(), offer.short_reference.clone()));
+    }
+
     #[cfg(any(unix, test))]
     fn remember_uncertain(&self, offer: &Delivery) {
         self.uncertain
@@ -960,6 +988,8 @@ impl DirectWindow {
             .entry(offer.delivery_id.clone())
             .or_default()
             .insert(offer.short_reference.clone());
+        #[cfg(unix)]
+        self.clear_socket_deadline(offer);
     }
 
     fn was_uncertain(&self, offer: &Delivery) -> bool {
@@ -1219,7 +1249,9 @@ impl DirectDeliveries {
             socket_recheck_deadline: (offer.retransmission
                 && (offer.delivery_id.starts_with("delivery:report:")
                     || offer.delivery_id.starts_with("delivery:message:")))
-            .then(|| tokio::time::Instant::now() + self.delivery_budget),
+            .then(|| {
+                window.socket_deadline(&offer, tokio::time::Instant::now() + self.delivery_budget)
+            }),
             offer,
             window,
             retry_delay: None,
@@ -4053,6 +4085,131 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_rechecks_keep_the_first_socket_deadline_across_reconnects() {
+        assert_socket_deadline_across_reconnects(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_rechecks_start_the_socket_deadline_before_the_first_read() {
+        assert_socket_deadline_across_reconnects(true).await;
+    }
+
+    #[cfg(unix)]
+    async fn assert_socket_deadline_across_reconnects(first_read_is_interrupted: bool) {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_reply_gate,
+        };
+        use buffa::Message as _;
+
+        let rpc = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let (worker, server) = connect_fixture_worker_with_reply_gate(
+            vec![(rpc, "200 OK", "application/proto", Vec::new())],
+            &[
+                FIXTURE_DELIVERY_CAPABILITIES,
+                &[azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY],
+            ]
+            .concat(),
+            |_| Duration::ZERO,
+            "generation",
+            |_| async {},
+            // The loopback RPC also uses a real-time deadline.
+            90_000,
+        )
+        .await;
+        tokio::time::pause();
+        let windows = Arc::new(DirectWindows::default());
+        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            let worker = worker.clone();
+            async move {
+                assert!(offer.retransmission);
+                if first_read_is_interrupted
+                    && offer.direct_offer_reference.as_deref() == Some("offer-0")
+                {
+                    return std::future::pending().await;
+                }
+                report_attempt(
+                    &worker,
+                    offer,
+                    retrying,
+                    &tracking,
+                    (
+                        DirectDeliveryRoute::SessionSocket,
+                        Err(DirectFailure::Uncertain),
+                    ),
+                )
+                .await
+            }
+        };
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:lost".into(),
+            pane_id: "pane".into(),
+            window_id: Some("window".into()),
+            short_reference: "1234abcd".into(),
+            retransmission: true,
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "message:lost".into();
+        let began = tokio::time::Instant::now();
+        let mut first_final_report = None;
+        for generation in 0..4 {
+            offer.direct_offer_reference = Some(format!("offer-{generation}"));
+            let mut connection = DirectDeliveries {
+                windows: Arc::clone(&windows),
+                worker: first_final_report.is_none().then(|| worker.clone()),
+                ..DirectDeliveries::default()
+            };
+            connection.delivery_budget = Duration::from_secs(30);
+            let disconnect = began + Duration::from_secs(20) * (generation + 1);
+            connection.push(offer.clone(), &submit);
+            if let Some(active) = connection.offers.get(&offer.delivery_id) {
+                let report = active.end_report.clone().unwrap();
+                while connection.offers.contains_key(&offer.delivery_id) {
+                    match tokio::time::timeout_at(disconnect, connection.advance(&submit)).await {
+                        Ok(result) => result.unwrap(),
+                        Err(_) => break,
+                    }
+                }
+                let report = report.lock().unwrap().clone();
+                if report.route.as_known() == Some(DirectDeliveryRoute::SessionSocket) {
+                    assert!(first_final_report.is_none());
+                    assert_eq!(
+                        report.outcome.as_known(),
+                        Some(DirectDeliveryOutcome::InputUnknown)
+                    );
+                    assert_eq!(report.reconciliation_pending, Some(false));
+                    first_final_report = Some(began.elapsed());
+                    // The mock RPC uses a real socket. Do not advance its I/O deadline.
+                    tokio::time::resume();
+                    connection.advance(&submit).await.unwrap();
+                    tokio::time::pause();
+                }
+            }
+            drop(connection);
+            tokio::time::advance(disconnect.saturating_duration_since(tokio::time::Instant::now()))
+                .await;
+        }
+        assert!(
+            first_final_report.is_some_and(|elapsed| (Duration::from_secs(30)
+                ..Duration::from_secs(40))
+                .contains(&elapsed)),
+            "the unavailable notice must use the first deadline across three reconnects, got {first_final_report:?}"
+        );
+        let bodies = server.await.unwrap();
+        assert_eq!(bodies.len(), 1);
+        let report = ReportDirectDeliveryOutcomeRequest::decode(&mut bodies[0].as_slice()).unwrap();
+        assert_eq!(report.delivery_id, offer.delivery_id);
+        assert_eq!(report.direct_offer_reference.as_deref(), Some("offer-1"));
+        assert_eq!(
+            report.outcome.as_known(),
+            Some(DirectDeliveryOutcome::InputUnknown)
+        );
+        assert_eq!(report.reconciliation_pending, Some(false));
+        tokio::time::resume();
     }
 
     #[cfg(unix)]
