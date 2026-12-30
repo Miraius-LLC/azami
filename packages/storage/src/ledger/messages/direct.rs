@@ -9,6 +9,7 @@ use message_notices::{
 use std::collections::{HashMap, HashSet};
 
 pub(in crate::ledger) mod first_input;
+pub(in crate::ledger) mod reason;
 #[cfg(test)]
 mod waiting_tests;
 mod window_notices;
@@ -271,7 +272,7 @@ impl WaitingRow {
             && !self.legacy_expiry_waiting
             && matches!(reason, LEGACY_EXPIRED_UNCONFIRMED | DELIVERY_BODY_EXPIRED);
         let reason = if self.original_body_expired
-            && matches!(reason, CODEX_THREAD_MISSING | CODEX_HOLD_EXPIRED)
+            && matches!(reason, reason::CODEX_THREAD_MISSING | CODEX_HOLD_EXPIRED)
         {
             CODEX_HOLD_EXPIRED
         } else if self.original_body_expired && reason != CODEX_PICKUP_UNCONFIRMED {
@@ -314,7 +315,7 @@ impl WaitingRow {
                 .chars()
                 .take(81)
                 .collect(),
-            reason: reason.to_owned(),
+            reason: reason::display(reason).to_owned(),
             issue,
             input_unknown: issue != Some(DeliveryIssue::CodexAwaitingPickup)
                 && (self.original_unknown.unwrap_or(true) || legacy_unconfirmed),
@@ -504,7 +505,7 @@ pub(in crate::ledger) async fn record_expired_message_input(
         .bind(&delivery.0)
         .execute(conn)
     })?;
-    let reason = super::super::input_expiry::REASON;
+    let reason = reason::INPUT_UNCONFIRMED;
     let now = database_time_ms(tx).await?;
     let changed = execute!(tx, |conn| {
         sqlx::query(
@@ -579,6 +580,8 @@ pub(in crate::ledger) async fn moved_message_senders(
     tx: &mut LedgerTransaction,
     team: &RunId,
 ) -> Result<Vec<MessageEndpoint>, MessageError> {
+    // Older moved-seat notices carry the original marker as a suffix. The
+    // stored notice retains that marker while its structured display can change.
     let rows = query!(tx, |conn| {
         sqlx::query_as::<_, (String, String)>(
             "SELECT DISTINCT n.team_id, n.member_id
@@ -591,8 +594,8 @@ pub(in crate::ledger) async fn moved_message_senders(
         )
         .bind(&team.0)
         .bind(NON_DELIVERY_PREFIX)
-        .bind(MOVED_SEAT_REASON)
-        .bind(CODEX_THREAD_MISSING)
+        .bind(reason::SEAT_MOVED)
+        .bind(reason::CODEX_THREAD_MISSING)
         .fetch_all(conn)
     })?;
     Ok(rows
@@ -638,7 +641,7 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
         .fetch_all(conn)
     }).map_err(|_| LedgerError::Write)?;
     for delivery in withheld {
-        register_non_delivery(tx, &delivery, MOVED_SEAT_REASON)
+        register_non_delivery(tx, &delivery, reason::SEAT_MOVED)
             .await
             .map_err(|_| LedgerError::Write)?;
     }
@@ -733,7 +736,6 @@ pub(in crate::ledger) async fn has_waiting_message(
 pub const DIRECT_WINDOW_MISSING: &str = "The recipient's seated window is no longer available.";
 pub const CODEX_QUEUED: &str = "codex_queued";
 pub(super) const CODEX_RECONCILING: &str = "codex_reconciling";
-const CODEX_WORKER_DISCONNECTED: &str = "The Worker disconnected before confirming input.";
 // input_unknown is 0 without evidence, 1 for uncertain input, and 2 when
 // a Worker has finished trying and confirmed it never submitted.
 // Earlier builds read any nonzero value as uncertain.
@@ -1414,12 +1416,12 @@ impl Storage {
                 )
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).bind(is_task_notice || first_input_notice).bind(CODEX_THREAD_MISSING)
+                .bind(session).bind(is_task_notice || first_input_notice).bind(reason::CODEX_THREAD_MISSING)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
                 .bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
                 .bind(window_kind == DirectWindowKind::NativeTerminal)
                 .bind(closing_placement.as_deref())
-                .bind(super::super::input_expiry::REASON)
+                .bind(reason::INPUT_UNCONFIRMED)
                 .bind(first_input_notice)
                 .fetch_optional(conn)
             })?;
@@ -1619,6 +1621,7 @@ impl Storage {
             pane,
             session,
             window,
+            false,
             None::<std::future::Ready<Option<()>>>,
         )
         .await
@@ -1634,23 +1637,26 @@ impl Storage {
         pane: &str,
         session: &str,
         window: &str,
+        checked_snapshot: bool,
         confirm: Option<impl Future<Output = Option<G>> + Send>,
     ) -> Result<(), MessageError> {
         const UNMARKED: &str =
             "node_id = $1 AND pane_id = $2 AND session_id = $3 AND window_id IS NULL";
-        let mut read = self.begin_ledger_read().await?;
-        let unmarked: bool = query!(&mut read, |conn| {
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS(SELECT 1 FROM azami_delivery_seats WHERE {UNMARKED})"
-            )))
-            .bind(node)
-            .bind(pane)
-            .bind(session)
-            .fetch_one(conn)
-        })?;
-        read.finish(Ok(())).await?;
-        if !unmarked {
-            return Ok(());
+        if !checked_snapshot {
+            let mut read = self.begin_ledger_read().await?;
+            let unmarked: bool = query!(&mut read, |conn| {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT EXISTS(SELECT 1 FROM azami_delivery_seats WHERE {UNMARKED})"
+                )))
+                .bind(node)
+                .bind(pane)
+                .bind(session)
+                .fetch_one(conn)
+            })?;
+            read.finish(Ok(())).await?;
+            if !unmarked {
+                return Ok(());
+            }
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let guard = if let Some(confirm) = confirm {
@@ -1743,9 +1749,9 @@ impl Storage {
                 .bind(window)
                 .bind(report_cutoff)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
-                .bind(CODEX_THREAD_MISSING)
-                .bind(super::super::input_expiry::REASON)
-                .bind(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
+                .bind(reason::CODEX_THREAD_MISSING)
+                .bind(reason::INPUT_UNCONFIRMED)
+                .bind(reason::AGENT_UNAVAILABLE)
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -1780,6 +1786,11 @@ impl Storage {
         ),
         reason: &str,
     ) -> Result<Option<MessageEndpoint>, MessageError> {
+        let reason = if reason == DIRECT_WINDOW_MISSING {
+            reason::WINDOW_MISSING
+        } else {
+            reason
+        };
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -1807,7 +1818,7 @@ impl Storage {
                                  OR ($10 AND s.session_id = s.window_id)))",
                 )
                 .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
-                .bind(unknown_only).bind(CODEX_THREAD_MISSING)
+                .bind(unknown_only).bind(reason::CODEX_THREAD_MISSING)
                 .bind(observed_session.map(|(session, _)| session.as_str()))
                 .bind(observed_session.is_some_and(|(_, kind)| *kind == DirectWindowKind::NativeTerminal))
                 .bind(CODEX_QUEUED)
@@ -1892,7 +1903,7 @@ impl Storage {
         let checks = query!(&mut tx, |conn| {
             sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(node)
-                .bind(CODEX_THREAD_MISSING)
+                .bind(reason::CODEX_THREAD_MISSING)
                 .bind(now)
                 .bind(NON_DELIVERY_PREFIX)
                 .bind(format!("{CLOSING_NOTICE_COMMAND_PREFIX}%"))
@@ -1921,7 +1932,7 @@ impl Storage {
         let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let (failure, detail, input_unknown) = match outcome {
             DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::CodexStillNotLoaded => {
-                (Some(CODEX_THREAD_MISSING), None, false)
+                (Some(reason::CODEX_THREAD_MISSING), None, false)
             }
             DirectMessageOutcome::HandedOff
             | DirectMessageOutcome::HandedOffWithOfferReference
@@ -1930,11 +1941,9 @@ impl Storage {
             DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
                 (None, Some(CODEX_QUEUED), false)
             }
-            DirectMessageOutcome::BeforeClaudeRebind => (
-                Some(azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT),
-                None,
-                false,
-            ),
+            DirectMessageOutcome::BeforeClaudeRebind => {
+                (Some(reason::CLAUDE_ADVANCED), None, false)
+            }
             DirectMessageOutcome::BeforeInput(Some(reason))
             | DirectMessageOutcome::NotHandedOff(reason)
             | DirectMessageOutcome::ReportNotSubmitted(reason) => (Some(reason), None, false),
@@ -1944,6 +1953,7 @@ impl Storage {
         if let Some(reason) = failure {
             validate_message_body(reason.as_bytes())?;
         }
+        let failure = failure.map(reason::from_worker);
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker_on_connection(
@@ -2043,7 +2053,7 @@ impl Storage {
                 .bind(window)
                 .bind(input_unknown)
                 .bind(matches!(outcome, DirectMessageOutcome::CodexStillNotLoaded))
-                .bind(CODEX_THREAD_MISSING)
+                .bind(reason::CODEX_THREAD_MISSING)
                 .bind(queued)
                 .bind(delivery.starts_with(TASK_FAILURE_PREFIX))
                 .bind(placement)
@@ -2065,11 +2075,11 @@ impl Storage {
                 .bind(
                     matches!(outcome, DirectMessageOutcome::ReconcilingCodex)
                         || failure
-                            == Some(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
+                            == Some(reason::CODEX_ENDPOINT_EXPIRED),
                 )
                 .bind(CODEX_QUEUED)
                 .bind(matches!(outcome, DirectMessageOutcome::BeforeInput(_)))
-                .bind(DIRECT_WINDOW_MISSING)
+                .bind(reason::WINDOW_MISSING)
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice, accepted_queue, retired)) = row else {
@@ -2080,7 +2090,7 @@ impl Storage {
                 DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::BeforeClaudeRebind
             )) && !accepted_queue
                 && let Some(reason) = failure
-                && (retired || reason != azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
+                && (retired || reason != reason::AGENT_UNAVAILABLE)
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((
@@ -2272,7 +2282,7 @@ impl Storage {
         let mut read = self.begin_ledger_read().await?;
         let candidates =
             unsettled_deliveries(matches!(read.connection(), LedgerConnection::Postgres(_)));
-        let rebind_reason = azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT;
+        let rebind_reason = reason::CLAUDE_ADVANCED;
         let sql = format!("SELECT EXISTS ({candidates})");
         let protected = encode(&protected)?;
         let now = read.database_time_ms().await?;
@@ -2314,8 +2324,8 @@ impl Storage {
                     .bind(rebind_reason)
                     .bind(now.saturating_sub(rebind_budget_ms))
                     .bind(CLEANUP_BATCH)
-                    .bind(CODEX_WORKER_DISCONNECTED)
-                    .bind(crate::ledger::input_expiry::REASON)
+                    .bind(reason::WORKER_DISCONNECTED)
+                    .bind(reason::INPUT_UNCONFIRMED)
                     .fetch_all(conn)
             })?;
             let mut senders = Vec::new();
@@ -2370,7 +2380,7 @@ pub(super) async fn notice_expired_messages(
         ))
         .bind(now)
         .bind(limit)
-        .bind(CODEX_THREAD_MISSING)
+        .bind(reason::CODEX_THREAD_MISSING)
         .fetch_all(conn)
     })?;
     for (delivery, team, member, held_codex, offered, first_input) in expired {
@@ -2449,8 +2459,6 @@ pub const CODEX_HOLD_EXPIRED: &str =
 /// The retained body expired while delivery was pending.
 pub const DELIVERY_BODY_EXPIRED: &str = "The body expired while delivery was pending.";
 
-const CODEX_THREAD_MISSING: &str = "The recipient's Codex conversation could not be verified.";
-
 pub(in crate::ledger) fn legacy_deferral_explanation(
     reason: DeliveryDeferralReason,
 ) -> Option<&'static str> {
@@ -2473,15 +2481,13 @@ pub(in crate::ledger) fn legacy_deferral_explanation(
         DeliveryDeferralReason::NativeSocketMissing => {
             "The recipient's native delivery socket is unavailable."
         }
-        DeliveryDeferralReason::CodexThreadMissing => CODEX_THREAD_MISSING,
+        DeliveryDeferralReason::CodexThreadMissing => reason::CODEX_THREAD_MISSING,
         DeliveryDeferralReason::NoEligibleNativeRoute => {
             "The previous delivery route could not submit input."
         }
         _ => return None,
     })
 }
-
-const MOVED_SEAT_REASON: &str = "The recipient's seat changed before delivery was confirmed.";
 
 pub(in crate::ledger) async fn record_moved_message_notices(
     tx: &mut LedgerWriteTx,
@@ -2570,11 +2576,11 @@ pub(in crate::ledger) async fn record_moved_message_outcomes(
         )
         .bind(&team.0)
         .bind(now)
-        .bind(MOVED_SEAT_REASON)
+        .bind(reason::SEAT_MOVED)
         .bind(NON_DELIVERY_PREFIX)
         .bind(member.map(|member| member.0.as_str()))
         .bind(window)
-        .bind(CODEX_THREAD_MISSING)
+        .bind(reason::CODEX_THREAD_MISSING)
         .bind(only_uncertain)
         .bind(format!("{CLOSING_NOTICE_COMMAND_PREFIX}%"))
         .bind(reopened)
@@ -2582,7 +2588,7 @@ pub(in crate::ledger) async fn record_moved_message_outcomes(
     }).map_err(|_| LedgerError::Write)?;
     let mut senders = Vec::new();
     for delivery in moved.into_iter().flatten() {
-        if let Some(sender) = register_non_delivery(tx, &delivery, MOVED_SEAT_REASON)
+        if let Some(sender) = register_non_delivery(tx, &delivery, reason::SEAT_MOVED)
             .await
             .map_err(|_| LedgerError::Write)?
         {

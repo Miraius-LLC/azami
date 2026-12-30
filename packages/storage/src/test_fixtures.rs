@@ -1,5 +1,13 @@
 //! Fault injection for disposable storage fixtures.
 
+/// Count read transactions begun by this isolated Storage instance.
+#[cfg(feature = "test-fixtures")]
+pub fn ledger_read_count(storage: &Storage) -> u64 {
+    storage
+        .ledger_reads
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
 use std::cell::RefCell;
 
 use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition, SeatBinding};
@@ -1354,6 +1362,44 @@ pub async fn fixture_direct_message_notice_count(
         }
     };
     tx.finish(count.map_err(|_| LedgerError::Read)).await
+}
+
+/// Keep a disposable direct refusal inside its hold despite slow fixtures.
+///
+/// # Errors
+/// Returns a Ledger error if the fixture cannot be updated.
+pub async fn hold_fixture_direct_outcome(
+    storage: &Storage,
+    delivery: &str,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let at = crate::ledger::database_time_ms(&mut tx)
+        .await?
+        .saturating_add(60_000);
+    let sql = "UPDATE azami_direct_deliveries SET outcome_ms = $2 WHERE delivery_id = $1";
+    macro_rules! update {
+        ($conn:expr) => {
+            sqlx::query(sql)
+                .bind(delivery)
+                .bind(at)
+                .execute($conn)
+                .await
+                .map(|result| result.rows_affected())
+        };
+    }
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => update!(conn),
+        LedgerConnection::Postgres(conn) => update!(conn),
+    }
+    .and_then(|rows| {
+        if rows == 1 {
+            Ok(())
+        } else {
+            Err(sqlx::Error::RowNotFound)
+        }
+    })
+    .map_err(|_| LedgerError::Write);
+    tx.finish(result).await
 }
 
 /// Move a fixture outcome before the delivery deadline without changing body retention.

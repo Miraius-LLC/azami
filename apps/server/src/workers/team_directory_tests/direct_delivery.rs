@@ -8,7 +8,8 @@ use azami_protocol::{
         ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, LookupTeamMessage,
         PrepareFormationEntryRequest, PrepareFormationEntryResponse, PrepareTeamMessage,
         ReportDeliveryDeferralRequest, ReportDirectDeliveryOutcomeRequest, SubmitTeamMessage,
-        execute_formation_entry_request::Command, prepare_team_message::Destination,
+        execute_formation_entry_request::Command, execute_formation_entry_response,
+        prepare_team_message::Destination,
     },
     formation_entry::Intent,
 };
@@ -816,6 +817,7 @@ fn direct_dispatch_uses_the_window_after_session_attachment() -> impl AsyncFnOnc
                     RECIPIENT,
                     &windows[RECIPIENT],
                     scope.credential,
+                    None,
                 )
                 .await;
             let waiting = storage
@@ -8157,6 +8159,27 @@ async fn a_new_message_does_not_overtake_the_second_agent_refusal() {
 }
 
 #[tokio::test]
+async fn a_new_task_does_not_overtake_the_second_agent_refusal() {
+    assert_task_waits_behind_message(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_a_new_task_does_not_overtake_the_second_agent_refusal() {
+    assert_task_waits_behind_message(true).await;
+}
+
+async fn assert_task_waits_behind_message(postgres: bool) {
+    assert_eq!(
+        recover_message_backlog_on(BacklogRetry::SecondRefusalThenTask, postgres)
+            .await
+            .0,
+        Vec::<String>::new(),
+        "a Task must wait behind the Message that holds its window",
+    );
+}
+
+#[tokio::test]
 async fn direct_stream_rechecks_a_held_message_at_the_remaining_deadline() {
     assert_eq!(
         recover_message_backlog(BacklogRetry::Deadline).await,
@@ -8172,16 +8195,24 @@ enum BacklogRetry {
     Heartbeat,
     Initial,
     SecondRefusal,
+    SecondRefusalThenTask,
     Deadline,
 }
 
 async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String>) {
+    recover_message_backlog_on(mode, false).await
+}
+
+async fn recover_message_backlog_on(
+    mode: BacklogRetry,
+    postgres: bool,
+) -> (Vec<String>, Vec<String>) {
     use azami_formation::message::MessageRoute;
     use azami_storage::messages::MessageScope;
     use futures_util::FutureExt as _;
 
     let mut observed = (Vec::new(), Vec::new());
-    Fixture::sqlite(async |fixture| {
+    let check = async |fixture: &mut Fixture| {
         let sender = RunId("run:backlog-sender".into());
         let receiver = RunId("run:backlog-receiver".into());
         for team in [&sender, &receiver] {
@@ -8191,16 +8222,23 @@ async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String
         let transport = &fixture.transport;
         let storage = &transport.storage;
         let generation = "backlog-generation";
-        transport.connections.connect(
-            "node",
-            generation,
-            WorkerResources::default(),
-            vec![
-                WORKER_OBSERVATIONS_CAPABILITY.into(),
-                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
-            ],
-        );
+        let mut capabilities = vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
+        ];
+        if mode == BacklogRetry::SecondRefusalThenTask {
+            capabilities.extend([
+                azami_protocol::WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+                azami_protocol::WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                azami_protocol::WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.into(),
+                azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            ]);
+        }
+        transport
+            .connections
+            .connect("node", generation, WorkerResources::default(), capabilities);
         let mut stream = transport.connections.subscribe("node", generation).unwrap();
         observe_closure_window(fixture, &receiver.0, generation).await;
 
@@ -8354,10 +8392,104 @@ async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String
             transport.maintain_direct_offers("node", generation).await;
         } else {
             refuse(&older_first).await;
-            if mode == BacklogRetry::SecondRefusal {
+            if matches!(
+                mode,
+                BacklogRetry::SecondRefusal | BacklogRetry::SecondRefusalThenTask
+            ) {
                 freeze_retry_clock(&older, 250).await;
                 transport.push_direct_node("node", None).await;
                 refuse(&next_for(&mut stream, &older).await).await;
+            }
+            if mode == BacklogRetry::SecondRefusalThenTask {
+                use azami_protocol::azami::v1::CreateAssignmentRequest;
+
+                // Hold for the test independently of HTTP or database scheduling.
+                azami_storage::test_fixtures::hold_fixture_direct_outcome(storage, &older)
+                    .await
+                    .unwrap();
+                let assignment = CreateAssignmentRequest {
+                    command_id: "task-after-message-refusal".into(),
+                    run_id: receiver.0.clone(),
+                    member_id: "leader".into(),
+                    summary: "New Task".into(),
+                    acceptance_criteria: vec!["Wait for the older Message".into()],
+                    ..Default::default()
+                };
+                let response = super::window_seating::write_for_window(
+                    fixture,
+                    &receiver,
+                    (&receiver.0, &receiver.0),
+                    Intent::TaskCreate {
+                        recipient: &assignment.member_id,
+                        summary: &assignment.summary,
+                        editable_paths: &assignment.editable_paths,
+                        acceptance: &assignment.acceptance_criteria,
+                    },
+                    Some(&assignment.member_id),
+                    &assignment.command_id,
+                    assignment.clone().into(),
+                )
+                .await
+                .error_for_status()
+                .unwrap();
+                let response: ExecuteFormationEntryResponse =
+                    decode_proto(&response.bytes().await.unwrap()).unwrap();
+                let Some(execute_formation_entry_response::Result::CreatedTask(task)) =
+                    response.result
+                else {
+                    panic!("expected recorded Task");
+                };
+                assert_eq!(
+                    task.delivery_deferral_reason.as_known(),
+                    Some(DeliveryDeferralReason::WorkerAtCapacity)
+                );
+                observed.0 = drain(&mut stream);
+                let mut recovery = transport.connections.step_deferred_recovery(
+                    Arc::clone(&transport.storage),
+                    Arc::clone(&transport.lifecycle),
+                    generation,
+                );
+                assert!(
+                    recovery().await.unwrap().is_none(),
+                    "a recovery check must also wait"
+                );
+                azami_storage::test_fixtures::age_fixture_direct_outcome(storage, &older)
+                    .await
+                    .unwrap();
+                freeze_retry_clock(&older, 250).await;
+                transport.maintain_direct_offers("node", generation).await;
+                transport.push_direct_node("node", None).await;
+                let retried = next_for(&mut stream, &older).await;
+                assert_eq!(retried.message.body, "Older Message");
+
+                // Recovery resumes its bounded scan at the last inspected cursor.
+                let check = match recovery().await.unwrap() {
+                    Some(check) => check,
+                    None => recovery()
+                        .await
+                        .unwrap()
+                        .expect("Task wakes after the hold"),
+                };
+                assert_eq!(check.delivery_id, "delivery:task-after-message-refusal");
+                assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+                transport
+                    .connections
+                    .complete_recovery_check(
+                        storage,
+                        "node",
+                        (generation, &check.recovery_check_id, &check.delivery_id),
+                        azami_formation::DeliveryRecoveryOutcome::Ready,
+                        (&fixture.origin, &credential),
+                    )
+                    .await
+                    .unwrap();
+                let task = recovery()
+                    .await
+                    .unwrap()
+                    .expect("Task is offered after readiness");
+                assert_eq!(task.action.as_known(), Some(DeliveryAction::HandOff));
+                assert_eq!(task.message.body, "New Task");
+                return;
             }
             freeze_retry_clock(&older, 0).await;
             send("Newer Message", true).await;
@@ -8369,8 +8501,16 @@ async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String
         }
         transport.push_direct_node("node", None).await;
         observed.1 = drain(&mut stream);
-    })
-    .await;
+    };
+    if postgres {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(check)
+            .await;
+    } else {
+        Fixture::sqlite(check).await;
+    }
     observed
 }
 

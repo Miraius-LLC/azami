@@ -6918,6 +6918,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                         "reader",
                         &captured,
                         (&fixture.origin, &digest("directory-worker")),
+                        None,
                     )
                     .await;
                 assert!(
@@ -8498,4 +8499,91 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
             .unwrap(),
         rows
     );
+}
+
+#[tokio::test]
+async fn sqlite_initial_snapshot_reads_unchanged_seats_in_one_batch() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    initial_snapshot_reads_unchanged_seats_in_one_batch(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_initial_snapshot_reads_unchanged_seats_in_one_batch() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    initial_snapshot_reads_unchanged_seats_in_one_batch(database.url()).await;
+}
+
+async fn initial_snapshot_reads_unchanged_seats_in_one_batch(url: &str) {
+    Fixture::with_database(url)
+        .await
+        .run(async |fixture| {
+            let storage = &fixture.transport.storage;
+            let mut counts = Vec::new();
+            for width in [1, 50] {
+                let generation = format!("snapshot-{width}");
+                fixture.transport.connections.connect(
+                    "node",
+                    &generation,
+                    WorkerResources::default(),
+                    vec![
+                        WORKER_OBSERVATIONS_CAPABILITY.into(),
+                        WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                    ],
+                );
+                let panes = (0..width)
+                    .map(|index| ObservedPane {
+                        pane_id: format!("pane-{index}"),
+                        window_id: Some(format!("window-{index}")),
+                        window_seatable: true,
+                        session: ObservedSession {
+                            session_id: format!("session-{index}"),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                let before = azami_storage::test_fixtures::ledger_read_count(storage);
+                let started = std::time::Instant::now();
+                fixture
+                    .rpc("WorkerService/ReportObservations", "directory-worker")
+                    .body(
+                        encode_proto(&ReportObservationsRequest {
+                            connection_generation: generation,
+                            sequence: 1,
+                            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                                ObservationSnapshot {
+                                    panes,
+                                    ..Default::default()
+                                },
+                            ))),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+                let reads = azami_storage::test_fixtures::ledger_read_count(storage) - before;
+                eprintln!(
+                    "snapshot-width={width}\treads={reads}\telapsed-us={}",
+                    started.elapsed().as_micros()
+                );
+                counts.push(reads);
+            }
+            if std::env::var_os("AZAMI_J23_TRIAL").is_none() {
+                assert_eq!(
+                    counts,
+                    [1, 1],
+                    "discovery must read the Node once per initial snapshot"
+                );
+            }
+        })
+        .await;
 }

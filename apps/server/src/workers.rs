@@ -1008,7 +1008,18 @@ impl WorkerService for WorkerTransport {
         if has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY) {
             if let Some(windows) = self.connections.direct_windows(&node) {
                 let dispatcher = self.direct_dispatcher();
+                let seats = if windows.is_empty() {
+                    None
+                } else {
+                    dispatcher.observation_seats(&node).await
+                };
                 for (pane, window) in &windows {
+                    let work = seats.as_ref().map(|seats| {
+                        direct_delivery::ObservedWindowWork::for_window(
+                            seats.get(pane).map_or(&[], Vec::as_slice),
+                            window,
+                        )
+                    });
                     dispatcher
                         .complete_observed_window(
                             &node,
@@ -1016,6 +1027,7 @@ impl WorkerService for WorkerTransport {
                             pane,
                             window,
                             (origin, &digest),
+                            work,
                         )
                         .await;
                 }
@@ -1486,6 +1498,11 @@ impl WorkerService for WorkerTransport {
             });
         if let Some(after) = &after {
             let dispatcher = self.direct_dispatcher();
+            let seats = if before.is_none() && !after.is_empty() {
+                dispatcher.observation_seats(&node).await
+            } else {
+                None
+            };
             let mut lost_windows = HashSet::new();
             let mut changed_panes = HashSet::new();
             let mut rebinds = ObservedWindowRebind::default();
@@ -1506,6 +1523,12 @@ impl WorkerService for WorkerTransport {
                     lost_windows.insert(window_id);
                 }
                 if let Some(window) = current {
+                    let work = seats.as_ref().map(|seats| {
+                        direct_delivery::ObservedWindowWork::for_window(
+                            seats.get(pane).map_or(&[], Vec::as_slice),
+                            window,
+                        )
+                    });
                     dispatcher
                         .complete_observed_window(
                             &node,
@@ -1513,9 +1536,11 @@ impl WorkerService for WorkerTransport {
                             pane,
                             window,
                             (origin, &digest),
+                            work,
                         )
                         .await;
                     if let Some(session) = &window.session
+                        && work.is_none_or(|work| work.rebind)
                         && previous.is_none_or(|prior| {
                             prior.session != window.session
                                 || prior.window_id != window.window_id
@@ -1529,6 +1554,7 @@ impl WorkerService for WorkerTransport {
                                 pane,
                                 session,
                                 (origin, &digest),
+                                work.is_some(),
                             )
                             .await,
                         );
@@ -1575,6 +1601,7 @@ impl WorkerService for WorkerTransport {
                             pane,
                             session,
                             (origin, &digest),
+                            false,
                         )
                         .await,
                     );

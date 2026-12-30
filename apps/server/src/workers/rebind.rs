@@ -27,6 +27,7 @@ impl WorkerTransport {
         pane: &str,
         session: &str,
         credential: (&str, &[u8; 32]),
+        checked_snapshot: bool,
     ) -> ObservedWindowRebind {
         let destination = SeatBinding {
             node_id: node.into(),
@@ -70,6 +71,7 @@ impl WorkerTransport {
                         azami_storage::ObservedRebindSource::Native {
                             continues: verified.then_some(same_window_continuation),
                             current_windows: current_windows.as_ref(),
+                            checked_snapshot,
                         },
                         azami_storage::ObservedRebindSource::Ended,
                     ),

@@ -171,8 +171,8 @@ async fn delivery_registration_sequence(
     .map_err(|_| LedgerError::Read)
 }
 
-// Only read the histories of other Teams with a current seat in this window.
-pub(super) async fn other_team_has_earlier_window_task(
+// Check the Message hold and only read histories of other Teams seated in this window.
+pub(super) async fn window_has_earlier_delivery(
     transaction: &mut LedgerTransaction,
     run: &RunId,
     destination: &SeatBinding,
@@ -181,7 +181,23 @@ pub(super) async fn other_team_has_earlier_window_task(
     order: WindowTaskOrder<'_>,
     histories: &mut HashMap<RunId, Option<Arc<Run>>>,
 ) -> Result<bool, LedgerError> {
-    const SQL: &str = "SELECT gate.active, peers.team_id
+    let clock = match transaction.connection() {
+        LedgerConnection::Sqlite(_) => SQLITE_DATABASE_TIME,
+        LedgerConnection::Postgres(_) => POSTGRES_DATABASE_TIME,
+    };
+    let hold = i64::from(messages::AGENT_UNAVAILABLE_RETRY_MS);
+    let sql = format!("SELECT gate.active, EXISTS (
+          SELECT 1 FROM azami_delivery_seats AS seat
+          JOIN azami_direct_deliveries AS d USING (team_id, member_id)
+          JOIN azami_messages AS m ON m.sequence = d.message_sequence
+          WHERE seat.node_id = $1
+            AND ((seat.window_id IS NOT NULL AND seat.window_id = $3)
+              OR ((seat.window_id IS NULL OR $3 IS NULL) AND seat.pane_id = $4 AND seat.session_id = $5))
+            AND d.kind = 'message' AND d.state = 'waiting' AND d.offer_route = 'direct'
+            AND d.input_unknown = 2 AND d.started_ms IS NULL AND d.reason = $11
+            AND m.body_swept = 0 AND m.expires_ms > ({clock})
+            AND d.outcome_ms + {hold} > ({clock})
+        ) AS held_message, peers.team_id
         FROM (SELECT NOT $6 OR EXISTS (
             SELECT 1 FROM azami_ledger_active_events WHERE event_type = $7 AND schema_version = $8
         ) AS active) AS gate
@@ -200,10 +216,10 @@ pub(super) async fn other_team_has_earlier_window_task(
                 (window_id IS NOT NULL AND window_id = $3)
                 OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5)
             )
-        ) AS peers ON TRUE";
-    let rows: Vec<(bool, Option<String>)> = match transaction.connection() {
+        ) AS peers ON TRUE");
+    let rows: Vec<(bool, bool, Option<String>)> = match transaction.connection() {
         LedgerConnection::Sqlite(c) => {
-            sqlx::query_as(SQL)
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&destination.node_id)
                 .bind(&run.0)
                 .bind(&destination.window_id)
@@ -214,11 +230,12 @@ pub(super) async fn other_team_has_earlier_window_task(
                 .bind(SCHEMA_VERSION)
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
+                .bind(messages::direct::reason::AGENT_UNAVAILABLE)
                 .fetch_all(c)
                 .await
         }
         LedgerConnection::Postgres(c) => {
-            sqlx::query_as(SQL)
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(&destination.node_id)
                 .bind(&run.0)
                 .bind(&destination.window_id)
@@ -229,15 +246,22 @@ pub(super) async fn other_team_has_earlier_window_task(
                 .bind(SCHEMA_VERSION)
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
+                .bind(messages::direct::reason::AGENT_UNAVAILABLE)
                 .fetch_all(c)
                 .await
         }
     }
     .map_err(|_| LedgerError::Read)?;
-    if !rows.first().is_some_and(|(active, _)| *active) {
+    if !rows.first().is_some_and(|(active, _, _)| *active) {
         return Err(LedgerError::EventKindUnavailable);
     }
-    let teams = rows.into_iter().filter_map(|(_, team)| team);
+    if rows
+        .first()
+        .is_some_and(|(_, held_message, _)| *held_message)
+    {
+        return Ok(true);
+    }
+    let teams = rows.into_iter().filter_map(|(_, _, team)| team);
     let mut skipped = HashSet::new();
     let mut before_sequence = None;
     for team in teams {
@@ -332,7 +356,7 @@ impl Storage {
                         destination: destination.clone(), delivery,
                     };
                     if !candidate.waiting_for_earlier_work {
-                        candidate.waiting_for_earlier_work = other_team_has_earlier_window_task(
+                        candidate.waiting_for_earlier_work = window_has_earlier_delivery(
                             &mut tx.0, &candidate.run, &candidate.destination,
                             Some(&candidate.root), false, WindowTaskOrder::Recovery(generation, order_probe), &mut teams,
                         ).await?;
@@ -395,7 +419,7 @@ impl Storage {
                     Some(&candidate.delivery),
                     WindowTaskOrder::Recovery(generation, order_probe),
                 )
-                || other_team_has_earlier_window_task(
+                || window_has_earlier_delivery(
                     &mut tx.0,
                     &candidate.run,
                     &candidate.destination,

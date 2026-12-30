@@ -42,8 +42,8 @@ pub(super) async fn prepare_task_delivery(
         generation: None,
         reason,
     };
-    // Check registration and the current window's other seats in one read.
-    let other_team_waiting = recovery::other_team_has_earlier_window_task(
+    // Check registration and earlier work on this window in one read.
+    let window_waiting = recovery::window_has_earlier_delivery(
         &mut transaction.0,
         projection.id(),
         destination,
@@ -53,7 +53,7 @@ pub(super) async fn prepare_task_delivery(
         &mut HashMap::new(),
     )
     .await?;
-    let reservation = if other_team_waiting
+    let reservation = if window_waiting
         || projection.has_earlier_window_task(destination, None, WindowTaskOrder::Capacity)
     {
         Err(DeliveryDeferralReason::WorkerQueueFull)

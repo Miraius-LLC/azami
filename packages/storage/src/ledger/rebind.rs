@@ -191,6 +191,7 @@ pub enum ObservedRebindSource<'a> {
     Native {
         continues: Option<fn(&str, &str) -> bool>,
         current_windows: Option<&'a HashSet<String>>,
+        checked_snapshot: bool,
     },
     Owned {
         ended_session: &'a str,
@@ -228,7 +229,14 @@ impl Storage {
                 })
             })
         };
-        if !matches!(source, ObservedRebindSource::Ended(_)) {
+        if !matches!(
+            source,
+            ObservedRebindSource::Ended(_)
+                | ObservedRebindSource::Native {
+                    checked_snapshot: true,
+                    ..
+                }
+        ) {
             let mut read = self.begin_ledger_read().await?;
             let seats = enrolled_seats::seats_before_window_change(
                 &mut read.0,

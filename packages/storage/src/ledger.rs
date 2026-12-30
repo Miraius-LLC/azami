@@ -46,6 +46,7 @@ mod event_encoding;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
 mod enrolled_seats;
+pub use enrolled_seats::ObservedSeat;
 pub(super) mod rebind;
 pub mod reconnect;
 use enrolled_seats::occupied_panes;
@@ -215,6 +216,9 @@ impl Storage {
         &self,
         replay_slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<LedgerReadTx, LedgerError> {
+        #[cfg(feature = "test-fixtures")]
+        self.ledger_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let database = match &self.pool {
             Pool::Sqlite(pool) => {
                 DatabaseTransaction::Sqlite(pool.begin().await.map_err(|_| LedgerError::Read)?)
@@ -2819,7 +2823,7 @@ impl Storage {
             }
             let order = azami_formation::WindowTaskOrder::Recovery(generation, order_probe);
             if projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
-                || recovery::other_team_has_earlier_window_task(
+                || recovery::window_has_earlier_delivery(
                     &mut transaction.0,
                     &candidate.run,
                     destination,
@@ -5103,7 +5107,7 @@ async fn reoffer_unadmitted_delivery(
     }
     let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.checks.order_probe);
     if projection.has_earlier_window_task(destination, Some(&delivery), order)
-        || recovery::other_team_has_earlier_window_task(
+        || recovery::window_has_earlier_delivery(
             &mut transaction.0,
             projection.id(),
             destination,
