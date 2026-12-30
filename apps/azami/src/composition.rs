@@ -22,11 +22,20 @@ pub(super) fn approved_terminal<'a>(
     local: &'a azami_cli::LocalConfig,
     home: Option<&std::path::Path>,
     config: Option<&std::path::Path>,
-) -> Option<&'a azami_config::WorkerAdapterConfig> {
-    let adapter = super::worker_service_adapter()?;
-    local
+) -> Result<Option<&'a azami_config::WorkerAdapterConfig>, azami_cli::ServiceFailure> {
+    let Some(adapter) = super::worker_service_adapter() else {
+        return Ok(None);
+    };
+    let approval = local
         .worker_adapter(adapter.id())
-        .filter(|registration| registration.enabled && adapter.registered(home, config))
+        .filter(|registration| registration.enabled);
+    match approval {
+        Some(_) => adapter
+            .registered(home, config)
+            .map(|registered| approval.filter(|_| registered))
+            .map_err(|_| azami_cli::ServiceFailure::AdapterRegistrationUnverified),
+        None => Ok(None),
+    }
 }
 
 #[cfg(all(
@@ -142,7 +151,9 @@ pub(super) fn active_terminal_endpoint() -> Option<std::path::PathBuf> {
     super::capture_config_environment(|config, home| {
         let local = azami_cli::LocalConfig::load(config.as_deref(), home.as_deref())
             .map_err(super::worker_config_failure)?;
-        Ok(approved_terminal(&local, home.as_deref(), config.as_deref()).is_some())
+        approved_terminal(&local, home.as_deref(), config.as_deref())
+            .map(|approval| approval.is_some())
+            .map_err(azami_cli::Failure::Service)
     })
     .ok()
     .filter(|(approved, _)| *approved)?;

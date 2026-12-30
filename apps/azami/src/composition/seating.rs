@@ -863,7 +863,10 @@ pub(in crate::composition) async fn run(language: Language, json: bool) -> Resul
     crate::capture_config_environment(|xdg, home| {
         let local = azami_cli::LocalConfig::load(xdg.as_deref(), home.as_deref())
             .map_err(|_| Failure::InvalidArguments)?;
-        if super::approved_terminal(&local, home.as_deref(), xdg.as_deref()).is_none() {
+        if super::approved_terminal(&local, home.as_deref(), xdg.as_deref())
+            .map_err(Failure::Service)?
+            .is_none()
+        {
             return Err(Failure::PluginUnavailable { id: "herdr".into() });
         }
         Ok(())

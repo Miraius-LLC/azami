@@ -50,7 +50,9 @@ impl WorkerTransport {
             )
             .await
             .map_err(|error| match error {
-                LedgerError::SeatBindingChanged => unknown_command_outcome(),
+                LedgerError::SeatBindingChanged | LedgerError::FormationPreparationRejected => {
+                    unknown_command_outcome()
+                }
                 error => entry_storage_error(error),
             })??;
         (admission.record_outcome)(azami_storage::MemberWriteOutcome::Replayed);

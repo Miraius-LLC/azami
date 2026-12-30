@@ -1115,7 +1115,7 @@ fn configured_endpoint(
 fn adapter_enabled(paths: &Paths, plan: &Plan) -> Result<bool, Error> {
     let xdg = plan.environment.get("XDG_CONFIG_HOME").map(Path::new);
     let local = service_config(paths, xdg)?;
-    Ok(crate::composition::approved_terminal(&local, Some(&paths.home), xdg).is_some())
+    Ok(crate::composition::approved_terminal(&local, Some(&paths.home), xdg)?.is_some())
 }
 
 fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
@@ -1125,7 +1125,7 @@ fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
 fn approved_plan(paths: &Paths, saved: &Plan) -> Result<(Plan, bool), Error> {
     let xdg = saved.environment.get("XDG_CONFIG_HOME").map(Path::new);
     let local = service_config(paths, xdg)?;
-    let Some(approval) = crate::composition::approved_terminal(&local, Some(&paths.home), xdg)
+    let Some(approval) = crate::composition::approved_terminal(&local, Some(&paths.home), xdg)?
     else {
         if saved.provider_socket.is_none() {
             return Ok((saved.clone(), false));
@@ -1412,7 +1412,9 @@ pub(crate) fn resolve_adapter(
     config: Option<&Path>,
     managed: bool,
 ) -> Result<Option<WorkerEndpoint>, Failure> {
-    let Some(approved) = crate::composition::approved_terminal(local, home, config) else {
+    let Some(approved) =
+        crate::composition::approved_terminal(local, home, config).map_err(Failure::Service)?
+    else {
         return Ok(None);
     };
     let Some(adapter) = crate::worker_service_adapter() else {
@@ -1581,7 +1583,8 @@ async fn plan(
     let cwd = std::env::current_dir().map_err(|_| Failure::Service(Error::ConfigurationInvalid))?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let local = service_config(paths, xdg.as_deref()).map_err(Failure::Service)?;
-    let approval = crate::composition::approved_terminal(&local, Some(&paths.home), xdg.as_deref());
+    let approval = crate::composition::approved_terminal(&local, Some(&paths.home), xdg.as_deref())
+        .map_err(Failure::Service)?;
     let config = config
         .map(|path| absolute(path, &cwd))
         .transpose()

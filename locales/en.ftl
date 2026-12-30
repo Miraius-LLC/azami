@@ -234,6 +234,7 @@ cli-error-managed-codex-profile = Codex App Server does not support named profil
 cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with an explicit --team, or read again from the beginning.
 cli-error-invalid-task-report-page-token = Cannot continue reading reports. The page token is invalid for this Task. Use the command below to read the first page.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
+cli-error-server-enrollment-admin-busy = Another Server holds the enrollment administration lock. Check the running Server before starting another instance.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
 -cli-server-check-ready-location = Have the Operator run azami server show where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.
@@ -391,6 +392,7 @@ cli-error-service-activation-replacement-unsupported = The server does not suppo
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
+cli-error-service-adapter-registration-unverified = Could not verify the terminal adapter registration. The saved settings were left unchanged. Check the registration and retry.
 cli-error-service-provider-unavailable = The configured terminal adapter did not respond at its socket. Check its settings and start it before retrying, or disable the optional integration.
 cli-error-service-provider-pane-unverified = The service could not verify this terminal at the selected adapter socket. Check the socket in the approved adapter settings, then run azami node add SERVER again. For an existing service, set the new socket in those settings and run azami worker restart.
 

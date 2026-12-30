@@ -273,6 +273,7 @@ pub enum Failure {
         check_command: String,
     },
     ServerFailed,
+    ServerEnrollmentAdminBusy,
     LedgerUnavailable {
         cause: &'static str,
         retry_safe: bool,
@@ -1745,6 +1746,8 @@ pub enum ServiceFailure {
     StartFailed,
     #[error("service adapter settings require a restart")]
     AdapterRestartRequired,
+    #[error("the terminal adapter registration could not be verified")]
+    AdapterRegistrationUnverified,
     #[error("service did not start with the updated adapter settings")]
     AdapterStartFailed,
     #[error("the adapter approval configuration is unsafe at {path}")]
@@ -1791,6 +1794,7 @@ impl ServiceFailure {
             Self::ExecutableUnavailable { .. } => "service_executable_unavailable",
             Self::StartFailed => "service_start_failed",
             Self::AdapterRestartRequired => "service_adapter_restart_required",
+            Self::AdapterRegistrationUnverified => "service_adapter_registration_unverified",
             Self::AdapterStartFailed => "service_adapter_start_failed",
             Self::AdapterApprovalUnsafe { .. } => "service_adapter_approval_unsafe",
             Self::StopTimeout => "service_stop_timeout",

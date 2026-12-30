@@ -112,7 +112,9 @@ pub enum MessageError {
 impl From<LedgerError> for MessageError {
     fn from(error: LedgerError) -> Self {
         match error {
-            LedgerError::WorkerCredentialRejected | LedgerError::SeatBindingChanged => Self::Source,
+            LedgerError::WorkerCredentialRejected
+            | LedgerError::SeatBindingChanged
+            | LedgerError::FormationPreparationRejected => Self::Source,
             LedgerError::MemberObservationUnavailable => Self::ObservationUnavailable,
             LedgerError::ContainsSecret => Self::Secret,
             LedgerError::CommandConflict => Self::Conflict,

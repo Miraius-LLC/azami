@@ -2250,7 +2250,9 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
                 },
             ))
         }
-        LedgerError::RunActorRequired => ConnectError::permission_denied(error.code()),
+        LedgerError::RunActorRequired | LedgerError::FormationPreparationRejected => {
+            ConnectError::permission_denied(error.code())
+        }
         LedgerError::MemberObservationUnavailable => {
             ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         }

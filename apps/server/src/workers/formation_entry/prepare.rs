@@ -44,19 +44,24 @@ impl WorkerTransport {
             .with_active_projection(&binding.node_id, |generation, projection| match projection
                 .pane(&binding.pane_id)
             {
-                PaneView::Current(pane) if owned => pane
-                    .observation
-                    .owned_codex()
-                    .filter(|launch| launch.session() == binding.session_id)
-                    .map(|_| Some(project(generation, pane)))
-                    .ok_or_else(member_binding_rejected),
+                PaneView::Current(pane) if owned => match pane.observation.owned_codex() {
+                    Some(launch) if launch.session() == binding.session_id => {
+                        Ok(Some(project(generation, pane)))
+                    }
+                    Some(_) => Err(member_binding_rejected()),
+                    None if pane.observation.can_seat_or_deliver() && proof(pane).is_err() => {
+                        Err(member_binding_rejected())
+                    }
+                    None => Err(unavailable()),
+                },
+                _ if owned => Err(unavailable()),
                 PaneView::Current(pane) => match proof(pane)? {
                     Some(seatable) if seatable || !seating => Ok(Some(project(generation, pane))),
                     None if !seating => Ok(None),
                     _ => Err(unavailable()),
                 },
                 PaneView::Stale(pane) if proof(pane).is_err() => Err(member_binding_rejected()),
-                PaneView::Unavailable if projection.is_current() && !owned && route.is_some() => {
+                PaneView::Unavailable if projection.is_current() && route.is_some() => {
                     Err(unavailable())
                 }
                 PaneView::Unavailable if projection.is_current() => Err(member_binding_rejected()),
@@ -65,7 +70,7 @@ impl WorkerTransport {
             .transpose()?
             .flatten();
         if owned && observation.is_none() {
-            return Err(member_binding_rejected());
+            return Err(unavailable());
         }
         Ok(observation)
     }
@@ -177,12 +182,9 @@ impl WorkerTransport {
         let observe = |route| {
             if let Some(expected) = expected_generation {
                 return self
-                    .caller_observation(&binding)
-                    .ok()
-                    .flatten()
-                    .filter(|current| current.generation == expected)
+                    .required_caller_observation(&binding, expected)
                     .map(Some)
-                    .ok_or_else(|| EntryError::Rejected.rpc_error());
+                    .map_err(prepared_observation_error);
             }
             self.entry_observation(route, &binding)
         };
@@ -814,12 +816,8 @@ impl WorkerTransport {
                     if !selecting && placement.event_id != actor.placement_event_id {
                         return Err(LedgerError::SeatBindingChanged);
                     }
-                    let observation = self
-                        .caller_observation(&binding)
-                        .ok()
-                        .flatten()
-                        .filter(|current| current.generation == request.owned_generation)
-                        .ok_or(LedgerError::SeatBindingChanged)?;
+                    let observation =
+                        self.required_caller_observation(&binding, &request.owned_generation)?;
                     if placement_only {
                         return Ok(Ok(placement_read(std::slice::from_ref(placement))));
                     }
