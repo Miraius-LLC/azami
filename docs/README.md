@@ -88,6 +88,7 @@
     - [CLI latency](research/latency-survey-a.md) and [runtime latency](research/latency-survey-b.md)
     - [CI and test speed overview](research/ci-and-test-speed-a.md) and [additional test workloads](research/ci-and-test-speed-b.md)
 - [reviews/](reviews/) records implementation and fixture verification.
+  - [v0.0.3 pre-release audit](reviews/v0-0-3-pre-release-audit.md)
   - [Seated Team commands: validation](reviews/stage-b-seated-team-acceptance.md)
   - [Seats after restarting the host — research only](reviews/seat-restoration-fixture.md)
   - [Clearing an agent conversation while keeping its Azami seat](reviews/seat-continuity-after-clear.md)
