@@ -19,7 +19,7 @@ use azami_client::{
 use azami_formation::{FormationDefinition, TeamName};
 use azami_i18n::MessageValue;
 use azami_plugin_herdr::picker::{
-    self, Activity,
+    self,
     bundled::*,
     panes::{self, Binding, ObservedPane, Pane},
     reads::{self, PaneReadFailure, READ_TIMEOUT, create_refusal},
@@ -340,28 +340,14 @@ impl Backend for PopupBackend {
             }
             TeamStatusRead::Enrolled(summary) => summary,
         };
-        let mut members = Vec::new();
-        let mut vacant_role_ids = Vec::new();
-        for role in detail.roles {
-            if let Some(member_id) = role.member_id {
-                members.push(Member {
-                    member_id,
-                    role_id: role.role_id,
-                    is_coordinator: role.coordinator,
-                    ..Member::default()
-                });
-            } else {
-                vacant_role_ids.push(role.role_id);
-            }
-        }
-        Ok(Status {
-            run_id: detail.team_id,
-            team_name: Some(detail.team_name),
-            seated_roles: members.len() as u64,
-            members: Some(members),
-            vacant_role_ids,
-            ..Status::default()
-        })
+        Ok(Status::from_enrolled_team(
+            detail.team_id,
+            detail.team_name,
+            detail
+                .roles
+                .into_iter()
+                .map(|role| (role.role_id, role.member_id, role.coordinator)),
+        ))
     }
 
     fn addition(
@@ -653,15 +639,16 @@ fn status(value: &ReadRunStatusResponse) -> Status {
                         node_display_name: seat.node_display_name.clone(),
                         evidence: None,
                     }),
-                    activity: match member.observation.as_option() {
-                        Some(observation) if observation.continuity == "stale" => {
-                            MemberActivity::Stale
-                        }
-                        Some(observation) if observation.available => MemberActivity::Available(
-                            Activity::observed(observation.activity.as_deref()),
-                        ),
-                        _ => MemberActivity::Unavailable,
-                    },
+                    activity: member.observation.as_option().map_or(
+                        MemberActivity::Unavailable,
+                        |observation| {
+                            MemberActivity::observed(
+                                &observation.continuity,
+                                observation.available,
+                                observation.activity.as_deref(),
+                            )
+                        },
+                    ),
                     open_tasks: member
                         .open_tasks
                         .iter()
@@ -925,7 +912,7 @@ mod tests {
     use azami_protocol::azami::v1::{
         ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue, SeatingIssueReason,
     };
-    use picker::{PickerAgent, PickerWindow, panes::place_windows, terminal::PaneState};
+    use picker::{Activity, PickerAgent, PickerWindow, panes::place_windows, terminal::PaneState};
 
     #[test]
     fn node_picker_keeps_an_observed_occupied_window_distinct_from_missing_observations() {

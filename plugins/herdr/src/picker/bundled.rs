@@ -161,6 +161,38 @@ pub struct Status {
     pub close_input_member: Option<String>,
 }
 
+impl Status {
+    /// Present the Team summary available through enrollment without Member activity.
+    pub fn from_enrolled_team(
+        run_id: String,
+        team_name: String,
+        roles: impl IntoIterator<Item = (String, Option<String>, bool)>,
+    ) -> Self {
+        let mut members = Vec::new();
+        let mut vacant_role_ids = Vec::new();
+        for (role_id, member_id, is_coordinator) in roles {
+            if let Some(member_id) = member_id {
+                members.push(Member {
+                    member_id,
+                    role_id,
+                    is_coordinator,
+                    ..Member::default()
+                });
+            } else {
+                vacant_role_ids.push(role_id);
+            }
+        }
+        Self {
+            run_id,
+            team_name: Some(team_name),
+            seated_roles: members.len() as u64,
+            members: Some(members),
+            vacant_role_ids,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Member {
     pub member_id: String,
@@ -429,7 +461,7 @@ pub struct Copy<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{IntegrationState, WorkerState};
+    use super::{IntegrationState, Status, WorkerState};
 
     #[test]
     fn settings_actions_follow_reported_hook_and_skill_states() {
@@ -465,6 +497,25 @@ mod tests {
             IntegrationState::from_skills([("current", false), ("absent", false)].into_iter()),
             IntegrationState::NeedsUpdate
         ));
+    }
+
+    #[test]
+    fn enrolled_team_shows_roles_without_unobserved_member_activity() {
+        let status = Status::from_enrolled_team(
+            "team".into(),
+            "Examples".into(),
+            [
+                ("lead".into(), Some("coordinator".into()), true),
+                ("reviewer".into(), None, false),
+            ],
+        );
+        assert_eq!(status.seated_roles, 1);
+        assert_eq!(status.vacant_role_ids, ["reviewer"]);
+        assert!(!status.activity_visible);
+        let members = status.members.unwrap();
+        assert_eq!(members[0].member_id, "coordinator");
+        assert!(members[0].is_coordinator);
+        assert!(members[0].seat.is_none());
     }
 
     #[test]

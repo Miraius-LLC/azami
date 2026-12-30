@@ -122,6 +122,19 @@ pub enum MemberActivity {
     Unavailable,
 }
 
+impl MemberActivity {
+    /// Prefer stale continuity over any reported activity on the old observation.
+    pub fn observed(continuity: &str, available: bool, activity: Option<&str>) -> Self {
+        if continuity == "stale" {
+            Self::Stale
+        } else if available {
+            Self::Available(Activity::observed(activity))
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
 pub struct Member<'a> {
     pub role_id: &'a str,
     pub member_id: &'a str,
@@ -1623,6 +1636,23 @@ fn activity_badge(activity: Activity) -> (&'static str, &'static str, Ink) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stale_member_activity_takes_precedence_over_an_available_marker() {
+        assert!(matches!(
+            MemberActivity::observed("stale", true, Some("working")),
+            MemberActivity::Stale
+        ));
+        assert!(matches!(
+            MemberActivity::observed("current", false, Some("working")),
+            MemberActivity::Unavailable
+        ));
+        assert!(matches!(
+            MemberActivity::observed("current", true, Some("working")),
+            MemberActivity::Available(Activity::Working)
+        ));
+    }
+
     use super::*;
 
     fn pane<'a>(name: &'a str, group: Option<(&'a str, &'a str)>) -> Pane<'a> {
