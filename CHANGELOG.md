@@ -17,8 +17,6 @@
 
 ### Teams and windows
 
-- Apply explicit Codex configuration overrides to the App Server started by the managed launcher.
-- Explain how to open Codex when a named profile is required.
 - `team show` accepts an eight-digit Team reference in any letter case before you take a seat.
 - Team closure notices still reach the original conversation if its pane number changes.
 - The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
@@ -40,6 +38,7 @@
 - Looking up a saved Member move also recovers the result when the move deferred a pending Task offer.
 - **Open Codex for seating on macOS and Linux.** Use
   `azami agent create codex` to open or resume a managed conversation.
+  Explicit configuration overrides reach both the App Server and TUI.
   An eligible Herdr window can receive its first Task or Message. Open
   Codex directly to use a named profile. See [seating](docs/getting-started.md#open-codex-for-seating).
 - Teams still receive window-closure notices when another Team's history is
@@ -49,6 +48,8 @@
 ### Tasks and Messages
 
 - A delayed window check keeps the Worker connected so a waiting Task can continue when its window is verified again.
+- Tasks waiting for Worker capacity are checked again when delivery slots free up, including after a reconnect.
+- A Task waits while the recipient's temporarily unavailable conversation has a Message scheduled for retry.
 - Avoid sending an unavailable-window notice when the recipient's original conversation has already returned.
 - Reconnecting a Worker no longer reissues a Report failure notice after the Report's start or handoff is confirmed.
 - Delivery expiry checks for Teams with very long histories keep their progress after a timeout instead of starting over.
@@ -85,8 +86,7 @@
 - **Send a private Message to one recipient.** Address a Member or, as
   coordinator, another Team's coordinator. Use `message list` to check
   delivery and `message write -c` to look up an uncertain send.
-- Message lookup shows when delivery is waiting for the recipient's Worker to reconnect.
-- The sent Message list now explains a wait when the recipient's conversation cannot be observed.
+- Sent Message status explains whether delivery is waiting for the recipient's Worker to reconnect or for the conversation to be verified.
 - **Recover delivery without duplicating input.** Codex delivery supports
   helper agents and `/side`. Queue acceptance can remain pending during
   an active turn. A pending Message can follow a verified move when there
@@ -129,7 +129,6 @@
   Suggested commands use PowerShell syntax. Windows x64 builds ship as a
   [release ZIP](docs/release.md#release-assets).
 - Update the D-Bus dependencies used by the Linux credential store.
-- Node revocation succeeds even when its Team recovery guidance cannot be read.
 - Recover with `azami node delete` when registration was interrupted and then revoked, so this machine can register with the same Server again.
 
 ## 2026-12

@@ -92,10 +92,11 @@ implicit claim is part of this change.
 Use a foreground Azami-owned Codex launch in the supported Windows native
 terminal path as the first coordinator. Extend the existing protected
 owned-launch pipe and its Worker-side process and terminal checks to
-resolve the invoking CLI to the vacant launch. The current Windows
-Worker already checks peer image and process identity; the CLI Caller
-exchange in `owned_mcp.rs` and `owned_worker.rs` is Unix-only. A matching
-image, environment variable, pane number, or label alone is insufficient.
+resolve the invoking CLI to the vacant launch. The Windows Worker checks
+peer image, process identity, and logon through the local caller exchange.
+The installed acceptance checks verify this path from an unseated
+conversation. A matching image, environment variable, pane number, or
+label alone is insufficient.
 Bind the local caller and launch to the current Worker generation and send
 the same opaque source target and session that the Worker publishes.
 
