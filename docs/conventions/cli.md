@@ -38,7 +38,7 @@ enrolled Node. Azami seats that window as `lead`. Use `--formation FILE`
 to supply a custom definition. If its coordinator has no explicit
 `--seat`, use the invoking window. Reserve `--seat ROLE=MEMBER@LABEL` for
 creation with a Formation file. Add Roles and seats later using
-`azami member add --new-role`. If the outcome of a creation with explicit
+`azami member add --new-role ROLE@LABEL`. If the outcome of a creation with explicit
 windows is unknown, use the suggested `azami team show` or
 `azami team list` command to check the recorded Team. If the change is
 absent, verify the selected windows before submitting a new operation.
@@ -64,7 +64,8 @@ the next page at the server's default size.
 Place `--lang` immediately after `azami`, as in
 `azami --lang ja server --help`. The `--lang=ja` form also works.
 A missing value, repeated flag, or a flag elsewhere before the argument
-terminator is a usage error.
+terminator is a usage error. For these language-option errors, the
+CLI points to `azami --help`.
 
 Help and terminal diagnostics use the first nonblank preference from `--lang`, `AZAMI_LANG`,
 and the user configuration's `lang`. With no explicit preference, it
@@ -162,7 +163,7 @@ Ask these three questions in every review of a failure or refusal path:
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
-| `ledger_migration_required` | 1 | No | Back up the Ledger and run the suggested explicit migration with the original server settings. |
+| `ledger_migration_required` | 1 | No | Back up the Ledger, then follow the suggested Server startup command with the original settings. See the [startup migration procedure](../operations/server.md#startup-migrations). |
 | `ledger_migration_timeout` | 1 | When the original command is supplied | For `startup_deadline_exceeded`, check availability and wait for competing Ledger operations. For `startup_budget_insufficient`, the plan's upper time bound exceeded the remaining startup time. Repeat the original command with the same server settings. |
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
@@ -171,7 +172,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
 | `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Team directory with `azami team list`. |
 | `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
-| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server start --help`. |
+| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and Server startup help are available through `azami --help` and `azami server start --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
 | `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
@@ -287,8 +288,9 @@ entry. A cursor is valid only for its original Member and seat generation.
 Read from the beginning after changing seats or when you only have a ledger
 sequence.
 `azami team show` highlights undelivered cancellation notices. Its JSON
-includes the latest visible cancellation and the visible count. Use `azami team close` once all Tasks are
-terminal and all admitted Delivery inputs are resolved.
+includes the latest visible cancellation and the visible count. Use
+`azami team close TEAM` once all Tasks are terminal and all admitted
+Delivery inputs are resolved.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
@@ -350,8 +352,8 @@ the Team also has exactly one vacant Role. If several windows qualify,
 the CLI lists Node, pane, and label. If windows share a label, use the Node
 and pane to identify the intended window, give it a unique label, then use
 `ROLE@LABEL`. Window IDs select only windows on the caller's Node. For a
-window on another Node, use its unique label. The same applies to
-`team create --seat`.
+window on another Node, use its unique label. The same rule applies to
+`--seat ROLE=MEMBER@LABEL` on Team creation.
 The Team's existing Tasks and Deliveries keep their identities.
 
 If an addition with an explicit window has an unknown outcome, use the
@@ -431,7 +433,7 @@ The [shared configuration requirements](../../openspec/changes/add-shared-config
 define setting sources, precedence, and diagnostics.
 `azami config show` reports each effective public value and its source
 for the local invocation. Use `--json` for stable keys and source
-identifiers under `result`. The default display language source identifies
+identifiers under `result.settings`. The default display language source identifies
 `os_locale` or `english_fallback`. If a configuration source is invalid
 or unreadable, the command reports `invalid_configuration` on standard
 error and exits with status 78. Correct the source in the diagnostic and
@@ -505,14 +507,16 @@ Worker build identities. See
 
 ## Shell integration
 
-Setup leaves shell startup files untouched. See the
-[shell integration design](../architecture/agent-and-shell-integration.md#shell-startup-and-completion).
+`azami setup` leaves shell startup files untouched. v0.0.3 does not
+provide a shell completion command or install completion scripts. Use
+`azami --help` or the relevant command's `--help`, for example
+`azami task list --help`.
 
 ## Proposed xtask checks
 
 - Model representative workflows and assert that each intent completes in one invocation.
 - Reject clap inputs for observable revision, session, and pane values and any generic `-c key=value` override.
-- Compare generated help and static completion with the clap definitions, then exercise the parser for listed commands and flags.
+- Compare localized help with the clap definitions and exercise the parser for listed commands and flags.
 - Check that help groups `team`, `member`, `task`, and `pane` as resources,
   puts Task reports under write/read and incoming work under task list,
   and links human preparation through `azami help setup`. Check planned commands only when implemented.
@@ -529,22 +533,14 @@ Setup leaves shell startup files untouched. See the
 - Exercise bundled reconciliation, incompatible external versions, permission increases, and version-check caching, opt-out, and silence.
 - Run setup with isolated shell files to check the default No, the explicit non-interactive opt-in, repeat setup, and block removal.
 - Simulate a detected Tailscale network (tailnet) address and verify listen-address ordering, TLS requirements, and revoked pairing links.
-- Once dynamic completion is available, exercise the cache and confirm silent empty results when the server is unreachable.
 
 ## Command surface
 
-Use `azami COMMAND --help` for the argument matrix of your installed build.
-Compare the commit shown by `azami --version` when matching development builds.
-
-| Object | Operations |
-| --- | --- |
-| `team` | create, show, rename, close, list |
-| `member` | show, list, add, delete, move |
-| `task` | list, create, write, read, wait, close, cancel |
-| `pane` | list |
-| `skills` | show; install, status, uninstall for human maintenance |
-
-`azami help OBJECT` and `azami OBJECT --help` show the same local help.
+Start with `azami --help` for everyday commands on your platform. Run
+an object's or verb's `--help` for its arguments and defaults. For example, `azami help team` and
+`azami team --help` both show Team help, and `azami task create --help`
+shows Task creation syntax. Compare the commit shown by `azami --version`
+when matching development builds.
 
 When input remains unconfirmed after the delivery lease and grace period,
 the Server records an unknown outcome. Check expired Task input with
@@ -572,8 +568,11 @@ exactly one other Member is seated. Member show also accepts a visible Role.
 An exact Member ID takes precedence in both commands. Task write/read may infer exactly
 one open Task held by the actor; write requires `--kind progress` or `result`.
 Task wait without IDs watches all readable open Tasks from the current coordinator seat.
-Task close and cancel require explicit Task IDs. Team close requires an explicit
-Team. Member delete requires explicit Member IDs. Targets never choose the actor.
+Task cancel requires an explicit Task ID. Task close can infer the only
+open Task with a current Result. With a Command ID and no Task ID, Task
+close only looks up the recorded operation. Team close requires an
+explicit Team. Member delete requires explicit Member IDs. Targets never
+choose the actor.
 If Team close returns an unknown outcome, use the suggested Team show command.
 For a manual repeat, keep the original Team, authority and Command ID from
 `retry_same_command`. The same authorized request replays a recorded close.
@@ -601,10 +600,11 @@ machine. For future communication, a Team ID is an unambiguous destination,
 including for Teams named `coordinator` or `member`. A private Message to
 that Team resolves its current coordinator.
 
-Membership batches are add (`ROLE[@LABEL]`), delete (Member IDs), or move
-(`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan
-file is not supported. Open Task holders and unresolved Delivery inputs retain
-existing protections. See [membership operations](../seated-run-commands.md).
+Add takes `ROLE[@LABEL]` entries and delete takes Member IDs. For Role
+changes, move takes Member IDs and one `--role ROLE` per Member, paired in
+the same order. Each batch applies atomically within one verb. Open Tasks
+and unresolved Delivery inputs can block membership changes. See
+[membership operations](../seated-run-commands.md).
 
 Task create accepts repeated `--acceptance` criteria. Omit it to leave
 the criteria empty. Task cancel accepts an optional `--reason`.
@@ -672,9 +672,8 @@ based on your source seat and appears regardless of the target's existence
 or state. Unavailable destinations otherwise use
 `message_destination_unavailable`.
 
-Use `azami message read` for the latest
-received Message, `azami message read --history` for the paged inbox,
-or `azami message read MESSAGE_ID` for an exact read. Repeating a history
+Use `azami message read` for the latest received Message, `azami message read --history`
+for received Messages by page, or `azami message read MESSAGE_ID` for an exact read. Repeating a history
 page can show the same Messages again. Use the returned page token to reach
 older Messages. Expired Messages show their metadata. Reading can place the
 body in your terminal or agent transcript.
@@ -696,8 +695,8 @@ longer has a seat on the Team.
 Use `azami message list` to see the latest 20 recipients of Messages
 sent from your current Member seat. A historical announcement has one row per
 recipient. Use `message read` with a Message ID to inspect an individual Message.
-The retired announcement Command ID returns `message_not_found` from
-`message write -c`.
+Pass a retired announcement Command ID to `azami message write -c COMMAND_ID`
+to see `message_not_found`.
 Each row shows when the delivery last changed and whether it is waiting,
 awaiting confirmation, handed off to the window, started, not delivered, or unknown.
 If a seat is removed before a Message is offered, the sent list shows
