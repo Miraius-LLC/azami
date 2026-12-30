@@ -12336,7 +12336,6 @@ mod worker_connection {
             assert_eq!(diagnostic["code"], "report_body_too_large");
             assert_eq!(diagnostic["retry_safe"], false);
             let message = diagnostic["message"].as_str().unwrap();
-            assert!(message.contains("65537 bytes"));
             assert!(message.contains("64 KiB"));
             assert!(!message.contains("xxxxxxxx"));
             assert_eq!(

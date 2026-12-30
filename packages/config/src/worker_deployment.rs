@@ -205,7 +205,9 @@ pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Resu
     let origin = canonical_worker_origin(origin)
         .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "Invalid Worker origin"))?;
     #[cfg(not(windows))]
-    return super::write_config_atomically(path, format!("{origin}\n").as_bytes(), None, None);
+    return super::publish_atomically(path, format!("{origin}\n").as_bytes(), None, |staged| {
+        std::fs::rename(staged, path)
+    });
     #[cfg(windows)]
     {
         let (directory, name) = origin_slot(path).map_err(Error::other)?;
@@ -260,6 +262,24 @@ pub fn lock_worker_origin(path: &std::path::Path) -> Result<std::fs::File, crate
 mod tests {
     use super::*;
     use crate::load_worker_deployment;
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_origin_can_be_replaced_or_saved_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("azami/worker-origin");
+        for origin in [
+            "https://first.example",
+            "https://second.example",
+            "https://second.example",
+        ] {
+            save_worker_origin(&path, origin).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                format!("{origin}\n")
+            );
+        }
+    }
 
     #[test]
     fn display_name_errors_are_separate_from_deployment_validation() {

@@ -669,6 +669,17 @@ fn write_config_atomically(
     permissions: Option<fs::Permissions>,
     original: Option<&str>,
 ) -> io::Result<()> {
+    publish_atomically(path, bytes, permissions, |staged| {
+        publish_user_config_if_current(path, original, || fs::rename(staged, path))
+    })
+}
+
+fn publish_atomically(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+    publish: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     use io::Write as _;
 
     let parent = path
@@ -686,7 +697,7 @@ fn write_config_atomically(
         }
         file.write_all(bytes)?;
         file.sync_all()?;
-        publish_user_config_if_current(path, original, || fs::rename(&staged, path))
+        publish(&staged)
     })();
     if write.is_err() {
         let _ = fs::remove_file(staged);
