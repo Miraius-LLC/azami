@@ -2080,6 +2080,18 @@ pub mod native_input {
         else {
             return SubmissionOutcome::Unavailable;
         };
+        let Some(expected_server) = receiver.sender_server() else {
+            return SubmissionOutcome::Unavailable;
+        };
+        if until(
+            request.deadline,
+            startup_notice::verify_server(&executable, &directory, expected_server),
+        )
+        .await
+            != Some(true)
+        {
+            return SubmissionOutcome::Unavailable;
+        }
         if until(
             request.deadline,
             crate::antigravity::for_window(request.target),

@@ -124,6 +124,13 @@ impl SharedReceiver {
         .await
         .ok()?
     }
+
+    pub(crate) fn sender_server(&self) -> Option<(u32, SocketAddrV4)> {
+        let attachment = self.connection.as_ref()?;
+        let uid = worker_effective_uid()?;
+        (shared::Process::read(attachment.daemon.pid, uid) == Some(attachment.daemon))
+            .then_some((attachment.daemon.pid, attachment.peer))
+    }
 }
 
 #[cfg(target_os = "linux")]

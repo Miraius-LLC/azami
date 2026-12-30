@@ -98,7 +98,7 @@ pub(super) async fn run_daemon(socket: &Path) -> io::Result<()> {
         .transpose()?;
     fs::write(
         socket.with_extension("tcp"),
-        listener.local_addr()?.to_string(),
+        format!("{} {}", std::process::id(), listener.local_addr()?),
     )?;
     {
         let mut output = io::stdout().lock();
@@ -128,7 +128,7 @@ pub(super) async fn start_owned_daemon(socket: &Path) -> io::Result<Child> {
     ready_daemon(child).await
 }
 
-async fn ready_daemon(mut child: Child) -> io::Result<Child> {
+pub(super) async fn ready_daemon(mut child: Child) -> io::Result<Child> {
     let mut output = BufReader::new(child.stdout.take().ok_or_else(invalid)?);
     let mut ready = String::new();
     tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut ready)).await??;
@@ -194,15 +194,22 @@ async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
 }
 
 pub(super) async fn attach(socket: &Path) -> io::Result<TcpStream> {
-    let address: SocketAddrV4 = fs::read_to_string(socket.with_extension("tcp"))?
-        .parse()
-        .map_err(io::Error::other)?;
+    let (_, address) = discovered_daemon(socket)?;
     if *address.ip() != Ipv4Addr::LOCALHOST {
         return Err(io::Error::other(
             "Antigravity fixture daemon did not publish its listener",
         ));
     }
     TcpStream::connect(address).await
+}
+
+pub(super) fn discovered_daemon(socket: &Path) -> io::Result<(u32, SocketAddrV4)> {
+    let discovery = fs::read_to_string(socket.with_extension("tcp"))?;
+    let (pid, address) = discovery.split_once(' ').ok_or_else(invalid)?;
+    Ok((
+        pid.parse().map_err(io::Error::other)?,
+        address.parse().map_err(io::Error::other)?,
+    ))
 }
 
 pub(super) async fn request(socket: &Path, value: Value) -> io::Result<Value> {

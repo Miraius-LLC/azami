@@ -104,6 +104,13 @@ submission, crash and reconciliation.
 - **THEN** Azami leaves the work recorded and starts no sender
 - **AND** after possible submission it reconciles the original attempt without sending the notice again or redirecting it
 
+#### Scenario: Shared server discovery changes
+
+- **WHEN** the provider's public server status is unavailable or identifies a different daemon before the sender launches
+- **THEN** Azami leaves the work recorded and starts no sender
+- **WHEN** discovery changes after that check and a different daemon receives the reference
+- **THEN** the hook returns no body and Azami keeps the original delivery unconfirmed
+
 #### Scenario: The user reopens after loss of the shared server
 
 - **WHEN** a seated Antigravity window stays open after losing its shared server

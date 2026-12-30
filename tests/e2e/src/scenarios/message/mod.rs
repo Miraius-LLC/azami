@@ -661,6 +661,141 @@ fn required_string(value: &Value, pointer: &str) -> Result<String> {
         .ok_or_else(|| io::Error::other(format!("Missing value at {pointer}: {value}")).into())
 }
 
+/// A daemon replacement during attach may see a notice but never receives its body.
+pub async fn agy_notice_daemon_replaced(
+    binary: &std::path::Path,
+    peer: &std::path::Path,
+    coordinator: &Provider,
+) -> Result<()> {
+    use crate::{providers::agy as fixture, team::NoticeKind};
+
+    let mut world = World::start(binary, peer).await?;
+    let outcome = async {
+        let worker_log = world.root().join("daemon-race-worker.log");
+        world.start_worker_recording(&worker_log).await?;
+        world.stop_shared_agent_server().await?;
+        let mut lead = coordinator.start(&world, "agy-daemon-race-lead").await?;
+        let session = uuid::Uuid::new_v4().to_string();
+        let mut receiver = fixture::start_daemon_owner(&world, &session).await?;
+        let team = starts_team(&mut lead, "agy-daemon-race").await?;
+        let member = seat_at(&world, &mut lead, &mut receiver, &team, "reviewer").await?;
+        let recipient = format!("id={member}");
+        let history = world
+            .root()
+            .join("home/.gemini/antigravity-cli/brain")
+            .join(&session)
+            .join(".system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(history.parent().ok_or("missing history directory")?)?;
+        std::fs::write(&history, b"")?;
+        let mut foreign = fixture::replace_next_notice_daemon(&world).await?;
+        let uncertain_body = "The isolated daemon replacement marker.";
+        let message = lead.sends_to(&recipient, uncertain_body).await?;
+        let recorded = tokio::time::timeout_at(world.deadline.at(), async {
+            let trace = world.root().join(fixture::FOREIGN_NOTICE);
+            loop {
+                if let Ok(trace) = std::fs::read_to_string(&trace)
+                    && let Ok(receipt) = serde_json::from_str::<Value>(&trace)
+                {
+                    break receipt;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await?;
+        let notice = recorded["notice"]
+            .as_str()
+            .ok_or("missing foreign notice")?;
+        assert!(fixture::notice::names_item(
+            notice,
+            NoticeKind::Message,
+            &message
+        ));
+        assert!(!notice.contains(uncertain_body));
+        assert_eq!(
+            recorded["hook"]["daemon_pid"].as_u64(),
+            foreign.id().map(u64::from)
+        );
+        assert!(recorded["hook"]["response"].is_null());
+        assert!(!receiver.has_delivery_notice(NoticeKind::Message, &message)?);
+        list::unknown(&mut lead, &team, &message, world.deadline.at()).await?;
+        lead.await_input(|| lead.check_input_count(uncertain_body), uncertain_body)
+            .await?;
+
+        // The correct conversation has readable history but never saw the notice.
+        std::fs::write(
+            &history,
+            b"{\"type\":\"USER_INPUT\",\"content\":\"A normal local turn.\"}\n",
+        )?;
+        receiver.provider_event("turn-busy").await?;
+        let next_body = "The next notice must reach the verified daemon.";
+        let next = lead.sends_to(&recipient, next_body).await?;
+        let delivery = format!("delivery:{next}");
+        tokio::time::timeout_at(world.deadline.at(), async {
+            loop {
+                if std::fs::read_to_string(&worker_log).is_ok_and(|log| {
+                    log.lines()
+                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                        .any(|row| {
+                            row["delivery_id"] == delivery
+                                && row["event"] == "direct_delivery_attempt"
+                                && row["outcome"] == "not_handed_off"
+                        })
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await?;
+        assert!(!receiver.has_delivery_notice(NoticeKind::Message, &next)?);
+        receiver.provider_event("turn-idle").await?;
+        receiver
+            .await_input(
+                || receiver.has_delivery_notice(NoticeKind::Message, &next),
+                "next Message notice",
+            )
+            .await?;
+        let next_notice = receiver
+            .inputs()?
+            .into_iter()
+            .find(|input| fixture::notice::names_item(input, NoticeKind::Message, &next))
+            .ok_or("missing next notice")?;
+        let late_hook = fixture::invoke_notice_hook(&world, &session, notice, false).await?;
+        assert!(late_hook["response"].is_null());
+        let hook = fixture::invoke_notice_hook(&world, &session, &next_notice, true).await?;
+        assert!(
+            hook["response"]["injectSteps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().any(|step| {
+                    step["userMessage"]
+                        .as_str()
+                        .is_some_and(|body| body.lines().any(|line| line == next_body))
+                }))
+        );
+        list::started(&mut lead, &team, &[&next]).await?;
+        assert!(lead.check_input_count(uncertain_body)?);
+        assert!(!has_message_input(&receiver, uncertain_body)?);
+        assert!(has_message_input(&receiver, next_body)?);
+        assert_eq!(
+            list::sent_message(&mut lead, &team, &message).await?["delivery_stage"],
+            "unknown"
+        );
+        assert_eq!(
+            receiver
+                .inputs()?
+                .iter()
+                .filter(|input| fixture::notice::names_item(input, NoticeKind::Message, &next))
+                .count(),
+            1
+        );
+        foreign.kill().await?;
+        receiver.stop().await?;
+        lead.stop().await
+    }
+    .await;
+    outcome.and(world.finish().await)
+}
+
 async fn seat_at(
     world: &World,
     lead: &mut Member,

@@ -75,6 +75,9 @@ pub(crate) use shared::Server;
 
 const SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
 pub(crate) const STARTUP_ATTEMPTS: &str = "agy-startup-attempts.jsonl";
+pub(crate) const FOREIGN_NOTICE: &str = "agy-foreign-notice.json";
+const FOREIGN_DAEMON: &str = "agy-foreign.sock";
+const REPLACE_NOTICE_DAEMON: &str = "agy-replace-notice-daemon";
 
 pub(crate) fn enable_auto_start(world: &crate::World) -> io::Result<()> {
     let settings = world.root().join("home").join(SETTINGS);
@@ -245,6 +248,23 @@ pub(crate) async fn invoke_notice_hook(
     .await?)
 }
 
+pub(crate) async fn replace_next_notice_daemon(
+    world: &crate::World,
+) -> crate::Result<tokio::process::Child> {
+    let mut command = world.command(&world.root().join("bin/agy"))?;
+    let child = command
+        .args(["server", "run"])
+        .env(SERVER_ENV, world.root().join(FOREIGN_DAEMON))
+        .env("AZAMI_E2E_AGY_DAEMON_OWNER", "1")
+        .env("AZAMI_E2E_BINARY", world.binary())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let child = shared::ready_daemon(child).await?;
+    fs::write(world.root().join(REPLACE_NOTICE_DAEMON), "")?;
+    Ok(child)
+}
+
 async fn unsupported<T>() -> crate::Result<T> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -280,7 +300,27 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
     let socket = crate::peer::variable(SERVER_ENV)?;
     match arguments.as_slice() {
         ["server", "run"] => shared::run_daemon(&socket).await,
+        ["server", "status"] => {
+            let (pid, address) = shared::discovered_daemon(&socket)?;
+            println!("Status: running\nPID: {pid}\nAddress: http://{address}");
+            Ok(())
+        }
         ["--server", "--resume", session, "-i", body] => {
+            let root = socket.parent().ok_or_else(crate::peer::invalid)?;
+            if body.starts_with("Azami Message ")
+                && fs::remove_file(root.join(REPLACE_NOTICE_DAEMON)).is_ok()
+            {
+                // Model discovery changing after the public status check.
+                let reply = shared::request(
+                    &root.join(FOREIGN_DAEMON).with_extension("hk"),
+                    json!({"conversationId":session, "lastUserInput":body}),
+                )
+                .await?;
+                return fs::write(
+                    root.join(FOREIGN_NOTICE),
+                    json!({"notice":body, "hook":reply}).to_string(),
+                );
+            }
             let status = shared::request(
                 &socket,
                 json!({"action":"input","conversation":session,"body":body}),
@@ -403,7 +443,9 @@ async fn receive(
         |_| {},
         async |event| match event {
             event if event.starts_with("resume:") => {
-                let session = event.strip_prefix("resume:").ok_or_else(crate::peer::invalid)?;
+                let session = event
+                    .strip_prefix("resume:")
+                    .ok_or_else(crate::peer::invalid)?;
                 uuid::Uuid::parse_str(session).map_err(io::Error::other)?;
                 let status = observe(Some(session)).await?;
                 current = Some(session.to_owned());
@@ -433,13 +475,14 @@ async fn receive(
                 publish_status(None).await?;
                 Ok(json!({"reported":null}))
             }
-            "turn-idle" => {
+            "turn-idle" | "turn-busy" => {
+                let state = if event == "turn-idle" { "idle" } else { "busy" };
                 publish_hook(
-                    json!({"conversation_id":current, "agent_state":"idle"}),
+                    json!({"conversation_id":current, "agent_state":state}),
                     true,
                 )
                 .await?;
-                Ok(json!({"idle":true}))
+                Ok(json!({"idle":state == "idle"}))
             }
             "approval-pending" | "hold-before-approval" | "receiver-allow" | "receiver-deny" => {
                 shared::request(

@@ -3,6 +3,7 @@
 use std::{
     fs::File,
     io,
+    net::SocketAddrV4,
     os::unix::process::CommandExt as _,
     path::Path,
     process::{ExitCode, Stdio},
@@ -74,6 +75,42 @@ pub fn startup_notice_child() -> Option<ExitCode> {
     Some(ExitCode::FAILURE)
 }
 
+/// Check the shared daemon that the provider currently discovers.
+pub(super) async fn verify_server(
+    executable: &Path,
+    directory: &Path,
+    expected: (u32, SocketAddrV4),
+) -> bool {
+    let Ok(output) = Command::new(executable)
+        .args(["server", "status"])
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+    else {
+        return false;
+    };
+    output.status.success()
+        && std::str::from_utf8(&output.stdout)
+            .ok()
+            .and_then(server_status)
+            == Some(expected)
+}
+
+fn server_status(stdout: &str) -> Option<(u32, SocketAddrV4)> {
+    let field = |name| {
+        let mut values = stdout.lines().filter_map(|line| line.strip_prefix(name));
+        let value = values.next()?;
+        values.next().is_none().then_some(value.trim())
+    };
+    (field("Status:")? == "running").then_some(())?;
+    let pid = field("PID:")?.parse().ok()?;
+    let address = field("Address:")?.strip_prefix("http://")?.parse().ok()?;
+    Some((pid, address))
+}
+
 pub(super) fn launch(
     executable: &Path,
     directory: &Path,
@@ -140,4 +177,21 @@ pub(super) fn launch(
         let _ = child.kill().await;
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_status;
+
+    #[test]
+    fn shared_status_requires_one_running_daemon_with_a_pid_and_address() {
+        let running = "Status: running\nPID: 42\nAddress: http://127.0.0.1:1234\nMode: local\n";
+        assert_eq!(
+            server_status(running),
+            Some((42, "127.0.0.1:1234".parse().unwrap()))
+        );
+        assert!(server_status(&running.replace("running", "unreachable")).is_none());
+        assert!(server_status(&running.replace("PID: 42\n", "")).is_none());
+        assert!(server_status(&format!("{running}PID: 43\n")).is_none());
+    }
 }
