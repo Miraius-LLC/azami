@@ -1448,10 +1448,21 @@ async fn waiting_message_wakes_when_the_seated_owned_conversation_returns(url: &
             )
             .await
             .unwrap();
+        let notice_id = format!("start-unconfirmed:{reverse}");
+        let waiting = storage
+            .waiting_direct_messages("node", Some(target))
+            .await
+            .unwrap();
+        let deadline = waiting
+            .iter()
+            .find(|row| row.delivery_id == notice_id)
+            .and_then(|row| row.expires_ms)
+            .expect("start notice retention deadline");
         transport.push_direct_to(&prepared.recipient).await;
-        let notice = next_for(&mut deliveries, &format!("start-unconfirmed:{reverse}")).await;
+        let notice = next_for(&mut deliveries, &notice_id).await;
         assert!(notice.owned_binding_revision.is_some());
         assert!(notice.message.body.contains(&reverse));
+        assert_eq!(notice.body_expires_at_unix_ms, Some(deadline));
         acknowledge(notice).await;
         assert!(
             storage

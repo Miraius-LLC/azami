@@ -478,6 +478,13 @@ impl WorkerConnections {
             let session = offer.expected_session_id.clone();
             let window_id = offer.window_id.clone();
             let owned_message = offer.owned_message_placement.is_some();
+            if owned_message
+                && offer
+                    .delivery_id
+                    .starts_with(azami_storage::messages::SOCKET_START_NOTICE_PREFIX)
+            {
+                offer.body_expires_at_unix_ms = expiry.map(|expiry| expiry.deadline_ms);
+            }
             let retransmission = offer.retransmission;
             let codex_retry = !offer.recovery_check_id.is_empty();
             let reference = uuid::Uuid::new_v4().to_string();

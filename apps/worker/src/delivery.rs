@@ -10063,6 +10063,8 @@ pub(super) mod tests {
         message.extend(value);
     }
 
+    pub(crate) const FIXTURE_OWNED_MESSAGE_CAPABILITY: &str = "worker.owned-message-delivery";
+
     pub(crate) const FIXTURE_DELIVERY_CAPABILITIES: &[&str] = &[
         "worker.connection-generation",
         "worker.delivery-receipts",
@@ -10223,7 +10225,10 @@ pub(super) mod tests {
         } else {
             client
         };
+        let owned_messages = capabilities.contains(&FIXTURE_OWNED_MESSAGE_CAPABILITY);
         let worker = client
+            .with_owned_observations(owned_messages)
+            .with_owned_message_delivery(owned_messages)
             .connect_input_worker(Default::default(), direct)
             .await
             .unwrap();

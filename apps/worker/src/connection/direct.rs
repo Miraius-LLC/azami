@@ -272,6 +272,16 @@ pub(super) async fn submit(
             && !offer.short_reference.is_empty()
         {
             let read_only = tracking.retransmission || offer.retransmission;
+            let expires = if read_only {
+                offer.body_expires_at_unix_ms
+            } else {
+                None
+            };
+            let Some(deadline) =
+                bounded_body_deadline(expires, (SystemTime::now(), Instant::now()), budget)
+            else {
+                return Ok(AttemptOutcome::Complete);
+            };
             let target = TargetId(offer.pane_id.clone());
             let body = if read_only {
                 String::new()
@@ -296,7 +306,7 @@ pub(super) async fn submit(
                         reference: &offer.short_reference,
                         body: &body,
                         read_only,
-                        deadline: Instant::now() + budget,
+                        deadline,
                     }) => match result {
                         SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
                         _ if read_only => Err(DirectFailure::OwnedUnconfirmed),
@@ -598,7 +608,7 @@ async fn report_first_input(
     } else if let Some((((host, window), message), deadline)) = host
         .zip(offer.window_id.as_deref())
         .zip(offer.message.as_option())
-        .zip(first_input_deadline(
+        .zip(bounded_body_deadline(
             offer.body_expires_at_unix_ms,
             (SystemTime::now(), Instant::now()),
             budget,
@@ -653,7 +663,7 @@ async fn report_first_input(
     Ok(AttemptOutcome::Complete)
 }
 
-fn first_input_deadline(
+fn bounded_body_deadline(
     expires_ms: Option<i64>,
     (wall, monotonic): (SystemTime, Instant),
     budget: Duration,
@@ -1721,20 +1731,114 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn owned_start_notice_stops_read_only_retries_at_expiry() {
+        use azami_plugin::{
+            HostFuture, HostUnavailable, ObservationSubscription, Submission,
+            worker::OwnedMessageSubmission,
+        };
+
+        #[derive(Default)]
+        struct Host(Mutex<Vec<(bool, bool)>>);
+
+        impl WorkerHost for Host {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                panic!("the owned relay must not observe a terminal")
+            }
+
+            fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("the owned relay must not use terminal input")
+            }
+
+            fn submit_owned_message<'a>(
+                &'a self,
+                message: OwnedMessageSubmission<'a>,
+            ) -> HostFuture<'a, SubmissionOutcome> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((message.read_only, message.body.is_empty()));
+                Box::pin(std::future::ready(SubmissionOutcome::Uncertain))
+            }
+        }
+
+        let capabilities = [
+            crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+            &[
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                crate::delivery::tests::FIXTURE_OWNED_MESSAGE_CAPABILITY,
+            ],
+        ]
+        .concat();
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![(
+                "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            &capabilities,
+        )
+        .await;
+        assert!(worker.supports_owned_message_delivery());
+        let host = Host::default();
+        let agents = AgentCatalog::bundled().unwrap();
+        let future_expiry = (SystemTime::now() + Duration::from_secs(60))
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+            .try_into()
+            .unwrap();
+        let mut offer = Delivery {
+            delivery_id: "start-unconfirmed:delivery:message:fixture".into(),
+            expected_session_id: "owned:codex:fedcba9876543210fedcba9876543210".into(),
+            window_id: Some("window".into()),
+            owned_binding_revision: Some("revision".into()),
+            owned_message_placement: Some("placement".into()),
+            short_reference: "1234abcd".into(),
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().body = "Start unconfirmed".into();
+        for (retrying, expires, expected) in [
+            (false, future_expiry, AttemptOutcome::RetryUnconfirmed),
+            (true, future_expiry, AttemptOutcome::RetryUnconfirmed),
+            (true, 1, AttemptOutcome::Complete),
+        ] {
+            offer.body_expires_at_unix_ms = Some(expires);
+            assert_eq!(
+                submit(
+                    &worker,
+                    Some((&host, &agents)),
+                    offer.clone(),
+                    retrying,
+                    DirectTracking {
+                        retransmission: retrying,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap(),
+                expected
+            );
+        }
+        assert_eq!(*host.0.lock().unwrap(), [(false, false), (true, true)]);
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+
     #[test]
     fn first_input_uses_the_original_body_deadline_after_waiting() {
         let wall = UNIX_EPOCH + Duration::from_millis(1_000);
         let monotonic = Instant::now();
         let clock = (wall, monotonic);
         let budget = Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get());
-        assert_eq!(first_input_deadline(Some(950), clock, budget), None);
-        assert_eq!(first_input_deadline(Some(1_000), clock, budget), None);
+        assert_eq!(bounded_body_deadline(Some(950), clock, budget), None);
+        assert_eq!(bounded_body_deadline(Some(1_000), clock, budget), None);
         assert_eq!(
-            first_input_deadline(Some(1_050), clock, budget),
+            bounded_body_deadline(Some(1_050), clock, budget),
             Some(monotonic + Duration::from_millis(50))
         );
         assert_eq!(
-            first_input_deadline(None, clock, budget),
+            bounded_body_deadline(None, clock, budget),
             Some(monotonic + budget)
         );
     }
@@ -1745,7 +1849,7 @@ mod tests {
         let clock = (UNIX_EPOCH, monotonic);
         let budget = Duration::from_secs(2);
         assert_eq!(
-            first_input_deadline(Some(120_000), clock, budget),
+            bounded_body_deadline(Some(120_000), clock, budget),
             Some(monotonic + budget)
         );
     }
@@ -1756,11 +1860,11 @@ mod tests {
         let clock = (UNIX_EPOCH, monotonic);
         let budget = Duration::from_secs(60);
         assert_eq!(
-            first_input_deadline(None, clock, budget),
+            bounded_body_deadline(None, clock, budget),
             Some(monotonic + budget)
         );
         assert_eq!(
-            first_input_deadline(Some(45_000), clock, budget),
+            bounded_body_deadline(Some(45_000), clock, budget),
             Some(monotonic + Duration::from_secs(45))
         );
     }
