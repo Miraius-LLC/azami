@@ -1258,7 +1258,8 @@ impl DirectDeliveries {
             #[cfg(unix)]
             socket_recheck_deadline: (offer.retransmission
                 && (offer.delivery_id.starts_with("delivery:report:")
-                    || offer.delivery_id.starts_with("delivery:message:")))
+                    || offer.delivery_id.starts_with("delivery:message:")
+                    || crate::delivery::is_message_failure_recheck(&offer)))
             .then(|| {
                 window.socket_deadline(&offer, tokio::time::Instant::now() + self.delivery_budget)
             }),

@@ -806,6 +806,7 @@ async fn sqlite_lost_first_message_rejection_queues_one_notice() {
     for settlement in [
         LostFirstMessageSettlement::Notify,
         LostFirstMessageSettlement::LateReceipt,
+        LostFirstMessageSettlement::ReconnectDuringNotice,
     ] {
         let database = azami_storage::test_fixtures::SqliteFixture::new()
             .await
@@ -825,6 +826,7 @@ async fn postgres_lost_first_message_rejection_queues_one_notice() {
     for settlement in [
         LostFirstMessageSettlement::Notify,
         LostFirstMessageSettlement::LateReceipt,
+        LostFirstMessageSettlement::ReconnectDuringNotice,
     ] {
         let database = azami_storage::PostgresDatabase::create().await.unwrap();
         exercise(
@@ -5240,6 +5242,7 @@ impl FirstInputSettlement {
 enum LostFirstMessageSettlement {
     Notify,
     LateReceipt,
+    ReconnectDuringNotice,
     ExpiresBeforeAttachment,
 }
 
@@ -5293,6 +5296,13 @@ async fn exercise(url: &str, arrival: Arrival) {
                 }
                 if matches!(arrival, Arrival::FirstInputRecovery(_)) {
                     capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
+                }
+                if arrival
+                    == Arrival::LostFirstMessageRejection(
+                        LostFirstMessageSettlement::ReconnectDuringNotice,
+                    )
+                {
+                    capabilities.push(azami_protocol::WORKER_DIRECT_RECONCILIATION_CAPABILITY);
                 }
                 connections.connect_generation(
                     "node",
@@ -5685,7 +5695,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 }
                 let mut panes = fresh();
                 panes[1] = pane("reader", "w-reader", Some("first-conversation"));
-                report_observation("replacement", 2, snapshot(panes)).await;
+                report_observation("replacement", 2, snapshot(panes.clone())).await;
                 let following = tokio::time::timeout(Duration::from_secs(2), replacement.next())
                     .await
                     .expect("the next Message must be offered after attachment")
@@ -5752,10 +5762,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                     "the next sweep must not queue another notice"
                 );
 
-                if settlement == LostFirstMessageSettlement::LateReceipt {
+                let record_receipt = async |generation: &str| {
                     let receipt = RecordDeliveryReceiptRequest {
                         command_id: "late-first-message-receipt".into(),
-                        connection_generation: Some("replacement".into()),
+                        connection_generation: Some(generation.into()),
                         receipt: DeliveryReceipt {
                             delivery_id: first.short_reference.clone(),
                             stage: ReceiptStage::TurnStarted.into(),
@@ -5786,8 +5796,97 @@ async fn exercise(url: &str, arrival: Arrival) {
                         )
                         .await
                         .unwrap(),
-                        1
+                        1,
                     );
+                };
+
+                if settlement == LostFirstMessageSettlement::ReconnectDuringNotice {
+                    let transport = &fixture.transport;
+                    fixture
+                        .rpc(
+                            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                            "directory-worker",
+                        )
+                        .body(
+                            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                                delivery_id: following.delivery_id,
+                                connection_generation: "replacement".into(),
+                                window_id: following.window_id,
+                                direct_offer_reference: following.direct_offer_reference,
+                                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                                route: DirectDeliveryRoute::SessionSocket.into(),
+                                ..Default::default()
+                            })
+                            .unwrap(),
+                        )
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    let (pause, claimed) = tokio::sync::oneshot::channel();
+                    *transport.direct_dispatch.after_direct_claim.lock().unwrap() = Some(pause);
+                    let reconnect = async {
+                        let resume = claimed.await.unwrap();
+                        drop(replacement);
+                        connect("notice-reconnected");
+                        let stream = connections.subscribe("node", "notice-reconnected").unwrap();
+                        report_observation("notice-reconnected", 1, snapshot(panes.clone())).await;
+                        resume.send(()).unwrap();
+                        stream
+                    };
+                    let (_, mut stream) = tokio::time::timeout(Duration::from_secs(3), async {
+                        tokio::join!(transport.push_direct_to(&sender), reconnect)
+                    })
+                    .await
+                    .unwrap();
+                    transport.push_direct_to(&sender).await;
+                    let notice = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(notice.delivery_id, notice_id);
+                    let first = (notice.action.as_known(), notice.retransmission);
+                    drop(stream);
+                    connect("notice-handed-to-worker");
+                    let mut stream = connections
+                        .subscribe("node", "notice-handed-to-worker")
+                        .unwrap();
+                    report_observation("notice-handed-to-worker", 1, snapshot(panes)).await;
+                    transport.push_direct_to(&sender).await;
+                    let check = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(check.delivery_id, notice_id);
+                    assert_eq!(
+                        (first, (check.action.as_known(), check.retransmission)),
+                        (
+                            (Some(DeliveryAction::DirectHandOff), false),
+                            (Some(DeliveryAction::Reconcile), true),
+                        ),
+                        "only a notice that never reached a stream may be offered for input"
+                    );
+                    record_receipt("notice-handed-to-worker").await;
+                    let withdrawn = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(withdrawn.delivery_id, notice_id);
+                    assert_eq!(
+                        withdrawn.action.as_known(),
+                        Some(DeliveryAction::WithdrawDirect)
+                    );
+                    transport.push_direct_to(&sender).await;
+                    assert!(stream.next().now_or_never().is_none());
+                    return;
+                }
+
+                if settlement == LostFirstMessageSettlement::LateReceipt {
+                    record_receipt("replacement").await;
                     assert_eq!(
                         evidence(store, &notice_id).await.unwrap().2.as_deref(),
                         Some("suppressed")

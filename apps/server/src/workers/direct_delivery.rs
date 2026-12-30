@@ -1406,7 +1406,8 @@ impl DirectDispatcher {
                 let reference = preferred_reference(&message);
                 let can_record_unsent = message.delivery_id.starts_with("delivery:message:")
                     || message.delivery_id.starts_with("delivery:report:")
-                    || message.socket_start_notice.is_some();
+                    || message.socket_start_notice.is_some()
+                    || message.first_input_notice;
                 let claim_guard = if can_record_unsent {
                     let Some(guard) = self.connections.try_direct_claim(node) else {
                         failed = true;
@@ -1499,7 +1500,9 @@ impl DirectDispatcher {
                         .is_some_and(|report| report.unscoped_session.as_deref() == Some(session));
                 message.pane_id.clone_from(pane);
                 let action = if retransmission
-                    && (task_body.is_some() || message.socket_start_notice.is_some())
+                    && (task_body.is_some()
+                        || message.socket_start_notice.is_some()
+                        || message.first_input_notice)
                 {
                     DeliveryAction::Reconcile
                 } else {
