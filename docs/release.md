@@ -117,11 +117,12 @@ such as `## 0.0.3-rc.1 (YYYY-MM-DD)` in the disposable checkout. Commit that
 section locally, then use its commit SHA when
 [rendering release notes](#release-notes).
 
-Use local planning and version checks for this rehearsal. The resolver's
-`release check` command dispatches GitHub Actions. The resolver's
-`release <version>` command creates a commit and an annotated tag
-and advances local `main`. The `release push` command is part of
-publication.
+Use local planning and version checks for this rehearsal. For a Windows ZIP,
+use the [candidate workflow dispatch](release-candidates.md#prepare-before-tagging)
+with the exact commit and package version. The resolver's `release check`
+dispatch does not supply those candidate inputs. The resolver's
+`release <version>` command creates a commit and an annotated tag and
+advances local `main`. The `release push` command is part of publication.
 
 ## Prepare and publish later releases
 
