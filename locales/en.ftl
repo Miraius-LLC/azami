@@ -811,7 +811,7 @@ cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-node-deleted = Removed the local Node credential and Worker login service. To register again, choose a Server and use azami node add.
     If you are uninstalling a mise installation, run azami hooks uninstall and azami skills uninstall first, then run mise unuse --global github:Miraius-LLC/azami to remove the global request and prune unused versions.
 cli-service-server-node-revoked = Revoked the Node credential.
-cli-service-server-node-recovery-guidance-unavailable = Could not read Team recovery guidance. Check again with azami server node list.
+cli-service-server-node-recovery-guidance-unavailable = Could not read Team recovery guidance. Using the same configuration, check again with azami server node list.
 cli-service-server-node-coordinator = Coordinator
 cli-service-server-node-recovery-pending = Revoked, recovery pending
 cli-service-server-node-recover-coordinators = To recover a coordinator seat, run its command from a new window on a Node registered with this same Server. Skip Teams that have already closed.
