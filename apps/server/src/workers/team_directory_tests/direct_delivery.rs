@@ -5462,6 +5462,66 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             (false, false, false),
             "started Report notice reappeared after reconnect (offer, waiting, claim)",
         );
+        // The author has a separate subscription so the recipient can still
+        // confirm the Report from history while the author's Worker is away.
+        let id = "delivery:report:report-confirmed-by-history";
+        submit("report-confirmed-by-history", body).await.unwrap().error_for_status().unwrap();
+        let offer = next_for(&mut replacement, id).await;
+        let author_node = "report-author-node";
+        let author_worker = "report-author-worker";
+        let author_seat = SeatBinding {
+            node_id: author_node.into(),
+            window_id: Some("window-author".into()),
+            ..author.clone()
+        };
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            storage, author_node, &fixture.origin, &digest(author_worker),
+        ).await.unwrap();
+        azami_storage::test_fixtures::place_direct_notice_sender(
+            storage, &team.0, "author", &author_seat,
+        ).await.unwrap();
+        let connect_author = |generation| {
+            transport.connections.connect(author_node, generation, WorkerResources::default(), vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ]);
+            transport.connections.subscribe(author_node, generation).unwrap()
+        };
+        let author_stream = connect_author("author-before-history");
+        let notice_id = format!("non-delivery:{id}");
+        let evidence = async || azami_storage::test_fixtures::direct_input_evidence(storage, &notice_id).await.unwrap();
+        // Record the uncertain outcome without dispatching its notification.
+        let (recorded, pending, _) = storage.record_direct_message_outcome(
+            id, "node", (offer.window_id.as_deref().unwrap(), None),
+            (&fixture.origin, &digest("directory-worker")),
+            azami_storage::messages::DirectMessageOutcome::InputUnknown("Report pickup has not been confirmed."),
+        ).await.unwrap();
+        assert!(recorded);
+        assert_eq!(pending.unwrap().member.0, "author");
+        assert_eq!(evidence().await.2, None, "the author has not been offered the notice");
+        drop(author_stream);
+        outcome("author-reconnected", &offer, DirectDeliveryOutcome::HandedOff).await;
+
+        let mut author_stream = connect_author("author-after-history");
+        fixture.rpc("WorkerService/ReportObservations", author_worker)
+            .body(encode_proto(&ReportObservationsRequest {
+                connection_generation: "author-after-history".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                    panes: vec![snapshot.panes.iter().find(|pane| pane.pane_id == "author").unwrap().clone()],
+                    ..Default::default()
+                }))),
+                ..Default::default()
+            }).unwrap()).send().await.unwrap().error_for_status().unwrap();
+        transport.push_direct_node(author_node, Some("author")).await;
+        assert!(author_stream.next().now_or_never().is_none());
+        assert!(storage.waiting_direct_messages(author_node, Some("author")).await.unwrap()
+            .iter().all(|row| row.delivery_id != notice_id));
+        assert_eq!(
+            evidence().await.2.as_deref(), Some("suppressed"),
+            "history-confirmed Report must suppress the unoffered notice in the Ledger",
+        );
         return;
     }
     if matches!(case, DirectReportCase::ClaudeSocketStart) {

@@ -2055,7 +2055,7 @@ impl Storage {
                                    WHERE r.delivery_id = d.delivery_id AND r.direct_node = s.node_id
                                      AND r.direct_window = $6 AND r.direct_session = s.session_id
                                      AND r.direct_reference IS NOT NULL)))))
-                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN (
+                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind IN ('message', 'report') THEN (
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
                            AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END,
