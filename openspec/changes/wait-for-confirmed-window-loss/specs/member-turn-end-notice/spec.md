@@ -9,6 +9,7 @@ A terminal inventory timeout SHALL withhold input and seating evidence for unver
 - **WHEN** the terminal adapter times out while reading the layout
 - **THEN** unverified windows remain unavailable for input and new seating
 - **AND** the partial view does not produce window-loss notices
+- **AND** Member status reports the missing conversation evidence as `not_observed`; `session_mismatch` means two known conversations differ
 
 #### Scenario: The next successful inventory confirms or restores the window
 

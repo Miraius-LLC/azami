@@ -1710,7 +1710,7 @@ impl WorkerConnections {
         if ended {
             return unavailable("run_ended");
         }
-        let Some(binding) = binding else {
+        let Some(binding) = binding.filter(|binding| !binding.session_id.is_empty()) else {
             return unavailable("not_observed");
         };
         let nodes = self.nodes();
@@ -1727,14 +1727,12 @@ impl WorkerConnections {
             }
             (None, false)
         } else {
-            let Some(session) = pane
-                .observation
-                .session
-                .as_ref()
-                .filter(|session| session.session_id == binding.session_id)
-            else {
-                return unavailable("session_mismatch");
+            let Some(session) = pane.observation.session.as_ref() else {
+                return unavailable("not_observed");
             };
+            if session.session_id != binding.session_id {
+                return unavailable("session_mismatch");
+            }
             let activity = if session.continuity_only {
                 None
             } else {
@@ -3500,7 +3498,7 @@ mod tests {
 
         assert_eq!(observe(3, None), ReportOutcome::Accepted);
         let missing = connections.member_observation(Some(&binding), false);
-        assert_eq!(missing.reason.as_deref(), Some("session_mismatch"));
+        assert_eq!(missing.reason.as_deref(), Some("not_observed"));
         assert!(
             connections
                 .confirm_input_binding(&binding, "generation")
@@ -4572,6 +4570,17 @@ mod member_status_tests {
         assert_eq!(observed.continuity, "current");
         assert!(observed.activity.is_none());
         assert!(observed.received_at_unix_ms.is_some() && observed.age_ms.is_some());
+        let window_only = SeatBinding {
+            session_id: String::new(),
+            ..binding.clone()
+        };
+        assert_eq!(
+            connections
+                .member_observation(Some(&window_only), false)
+                .reason
+                .as_deref(),
+            Some("not_observed")
+        );
         let changed = SeatBinding {
             window_id: None,
             session_id: "replacement".into(),
