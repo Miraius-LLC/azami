@@ -153,9 +153,15 @@ pub(crate) fn reserve_notice(
     let Entry::Vacant(entry) = notices.entry(conversation) else {
         return None;
     };
-    let previous_status = super::read_status(&status_directory, receiver.receiver, uid)?
-        .callback_started
-        .get();
+    let status = super::read_status(&status_directory, receiver.receiver, uid)?;
+    if !status.idle
+        || status.conversation_id.as_deref() != Some(entry.key().as_str())
+        || Instant::now() >= deadline
+        || *cancelled.borrow()
+    {
+        return None;
+    }
+    let previous_status = status.callback_started.get();
     let history_cursor = open_history(&history)
         .and_then(|file| file.metadata().ok())
         .map(|info| HistoryCursor {

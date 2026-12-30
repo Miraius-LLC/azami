@@ -512,7 +512,7 @@ async fn receive(
 }
 
 async fn publish_status(conversation: Option<&str>) -> io::Result<()> {
-    publish_hook(json!({"conversation_id":conversation}), true).await
+    publish_hook(json!({"conversation_id":conversation,"agent_state":"idle"}), true).await
 }
 
 async fn publish_hook(payload: Value, status_callback: bool) -> io::Result<()> {
