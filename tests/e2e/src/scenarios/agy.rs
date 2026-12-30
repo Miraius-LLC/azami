@@ -9,7 +9,7 @@ use crate::{
     Member, Result, World,
     providers::{Provider, agy as fixture},
     scenarios::message::{has_message_input, input_once, list},
-    team::{NoticeKind, wait_for_message_receipts},
+    team::{NoticeKind, check_teams, wait_for_message_receipts},
     world::{TerminalLauncher, formation::starts_team},
 };
 
@@ -435,4 +435,113 @@ pub async fn seat_via_cli(
         SeatCase::Fresh | SeatCase::Resumed => Ok(()),
     };
     no_send.and(outcome).and(world.finish().await)
+}
+
+pub async fn preserve_seats_across_daemon_hook(
+    binary: &Path,
+    peer: &Path,
+    coordinator: &Provider,
+) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    let outcome = async {
+        world.start_worker().await?;
+        world.stop_shared_agent_server().await?;
+        let mut lead = coordinator.start(&world, "agy-hook-coordinator").await?;
+        let first_session = uuid::Uuid::new_v4().to_string();
+        let second_session = uuid::Uuid::new_v4().to_string();
+        let mut first = fixture::start_daemon_owner(&world, &first_session).await?;
+        enable_auto_start(&world)?;
+        let mut second = fixture::start_ordinary(
+            &world,
+            "agy-hook-second",
+            None,
+            Some(&second_session),
+            false,
+        )
+        .await?;
+        let first_pid = first.provider_pid()?;
+        let second_pid = second.provider_pid()?;
+        assert_ne!(first_pid, second_pid);
+        let first_row = published_window(&world, &mut lead, |row| {
+            row["label"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with(&format!(" ({first_pid})"))
+        })
+        .await?;
+        let second_row = published_window(&world, &mut lead, |row| {
+            row["label"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with(&format!(" ({second_pid})"))
+        })
+        .await?;
+        let first_target = first_row["target_id"]
+            .as_str()
+            .ok_or("missing first target")?;
+        let second_target = second_row["target_id"]
+            .as_str()
+            .ok_or("missing second target")?;
+        assert_ne!(first_target, second_target);
+        let team = starts_team(&mut lead, "agy-hook-ancestry").await?;
+        for (role, target) in [("reviewer", first_target), ("observer", second_target)] {
+            lead.await_seating_target(target).await?;
+            let entry = format!("{role}@{target}");
+            lead.invoke(
+                &["member", "add", "--team", &team, "--new-role", &entry],
+                None,
+            )
+            .await?;
+        }
+        let first_member = seated_member(&mut first, &team, first_target, "reviewer").await?;
+        let second_member = seated_member(&mut second, &team, second_target, "observer").await?;
+        second.provider_event("lose-conversation-status").await?;
+        let observation =
+            crate::trace::Signal::begin("shared daemon emits the second window's hook");
+        let hook = fixture::emit_daemon_hook(&world, &second_session).await?;
+        assert_eq!(hook["owner_pid"], first_pid);
+        assert_ne!(hook["daemon_pid"], first_pid);
+        assert_ne!(hook["daemon_pid"], second_pid);
+        assert_eq!(hook["conversation_id"], second_session);
+        observation.seen("hook ran under a daemon owned by the first window");
+        check_teams(async {
+            assert_eq!(
+                seated_member(&mut first, &team, first_target, "reviewer").await?,
+                first_member
+            );
+            let shown = lead.invoke(&["team", "show", &team], None).await?;
+            let team_state = &shown["result"]["contexts"][0]["result"];
+            assert_eq!(team_state["ended"], false, "{shown}");
+            assert_eq!(team_state["seated_roles"], 3, "{shown}");
+            lead.await_team_targets(&team, |targets| {
+                targets.iter().any(|row| {
+                    row["target_id"] == second_target
+                        && row["seating"]["status"] == "identity_pending"
+                        && row["eligible"] == false
+                        && row["seating"]["guidance"]
+                            .as_str()
+                            .is_some_and(|text| !text.is_empty())
+                })
+            })
+            .await?;
+            let message = lead
+                .sends_to(
+                    &format!("id={second_member}"),
+                    "Wait for the window's own conversation evidence.",
+                )
+                .await?;
+            let row = super::message::list::sent_message(&mut lead, &team, &message).await?;
+            assert_eq!(row["delivery_stage"], "waiting");
+            assert_no_send(&world)?;
+            crate::trace::Signal::begin("unverified shared receiver remains waiting")
+                .seen("first seat intact, second Message stored with zero startup senders");
+            Ok(())
+        })
+        .await?;
+        second.stop().await?;
+        first.stop().await?;
+        lead.stop().await
+    }
+    .await;
+    outcome.and(world.finish().await)
 }
