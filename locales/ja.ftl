@@ -72,7 +72,7 @@ cli-option-acceptance = 必要に応じて Result を受け入れる条件を指
 cli-option-task = Task を ID で指定します。
 cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
-cli-option-task-wait-after = 通常の待機と --progress のどちらでも next_cursor から続けます。Task を省いた待機では、受け取り済みの Result も飛ばします。先頭から読むには --after=0 を指定します。
+cli-option-task-wait-after = next_cursor から続けるときは、--progress の指定を変えないでください。Task ID を省いた待機では、すでに受け取った Result を飛ばします。先頭から待つには --after=0 を指定してください。
 cli-option-task-wait-timeout = 待機全体の期限を秒で指定します。取り消された Task に Report がなければ、期限切れになることがあります。
 cli-option-task-wait-progress = 未確認の Progress があれば、その時点で返ります。Task の完了は別に確認してください。
 cli-option-task-read-history = Report の履歴を台帳の記録順に読みます。
@@ -299,7 +299,7 @@ cli-error-resource-exhausted = リソース不足のため、作業が中断さ�
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。
-cli-member-no-pane = この端末から Member の窓を確認できませんでした。Codex の会話内で実行した場合は、シェル環境に窓を識別する情報が渡っているか確認してください。着席済みの会話の外で実行した場合は、その会話から実行してください。新しく着席する Codex は azami agent create codex で開いてください。{ -cli-codex-seating-terminal }既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
+cli-member-no-pane = このコマンドを実行したエージェントの窓を特定できませんでした。使うエージェントの窓から実行し直してください。Codex 内なら、シェルに窓を識別する情報が渡っているか確認してください。新しく着席する Codex は azami agent create codex で開いてください。{ -cli-codex-seating-terminal }既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
 cli-read-unseated-window = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓から実行してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
 cli-member-observation-missing = Worker の観測では、目的の実行先を確認できませんでした。azami node show で稼働中の Worker を確認し、席の会話からやり直してください。この Codex の窓の会話が席の会話と違う場合は、Codex を終了し、azami agent create codex -- resume SESSION-ID で席の会話を開き直してください。
@@ -643,7 +643,7 @@ cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数�
 cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task を Task ID を位置引数で指定してください。候補には { $candidates } があります。
 cli-error-task-full-id-required = 短い Task 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
-cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
+cli-self-default = 対象を省略すると自分の席を使います。席が複数ある場合は --team で選びます。team list と pane list は例外です。
 
 cli-command-team = Team を管理します。
 
@@ -795,7 +795,7 @@ cli-details-task =
       azami task read TASK
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
 cli-details-pane = 対象と権限: 確認済みの席や登録済みの Node から見える窓を表示します。--node で不変の Node ID を指定して絞り込めます。
-cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
+cli-details-skills = 対象と権限: 役割の案内は azami skills read ROLE でオフラインでも読めます。手元のスキルは azami skills show で確認できます。導入と削除は azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。
 
@@ -1038,7 +1038,7 @@ cli-error-coordinator-recovery-needs-move = 新しい登録済みの窓で司令
 cli-command-agent = この端末で対話型エージェントを起動します。
 -cli-codex-seating-terminal = macOS・Linux では通常の端末、Windows では Herdr の窓を使います。
 cli-command-agent-create = Azami の管理下に Claude Code または Codex を起動します。着席する Codex は azami agent create codex で開きます。{ -cli-codex-seating-terminal }
-cli-option-agent-create-arguments = -- より後の引数を Codex に渡します。
+cli-option-agent-create-arguments = macOS・Linux の Azami 管理下の Codex に追加の引数を渡すには、-- の後に指定してください。
 cli-command-plugin = 同梱の連携機能とエージェント用の skill を管理します。
 cli-command-plugin-install = 指定した連携機能を有効にするか、設定を修復します。
 cli-command-plugin-uninstall = 指定した連携機能の管理対象の登録を削除します。
@@ -1098,7 +1098,7 @@ cli-message-notice-short-deferred-codex-thread-missing = Codex セッション�
 -node-registration-command = azami node add
 cli-command-setup = ローカルのエージェント連携と Worker サービスを準備します。
 cli-details-setup =
-    ローカルの連携を準備し、{ -node-registration-command } SERVER で機械を登録します。
+    この機械が登録済みなら、azami node show で Worker の状態を確認してください。未登録なら、{ -node-registration-command } SERVER で登録してください。
     管理者が azami server node add でコードを承認します。
     アドレスの例は https://server.example.com:7420 です。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
 cli-option-setup-yes = 確認せずにローカルの設定を適用します。
@@ -1403,7 +1403,7 @@ cli-error-coordinator-recovery-changed = 席または観測が変わりました
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。
 
 cli-error-task-close-target-id-required = この Command ID で完了した Task を確認できませんでした。元の Team を確認し、元の Task ID を指定して打ち直してください。
-cli-error-no-task-ready-to-close = 選択した Team に、現在の担当の Result が記録された未完了の Task はありません。
+cli-error-no-task-ready-to-close = 選択した Team に、現在の担当者が Result を記録した未完了の Task はありません。
 cli-error-task-close-candidates =
     現在の担当の Result が記録された未完了の Task が複数あります。Task ID を指定してください。
     { $candidates }

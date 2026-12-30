@@ -72,7 +72,7 @@ cli-option-acceptance = Optionally state what must be true before accepting the 
 cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
-cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. With Task IDs omitted, already returned Results are skipped. Use --after=0 to start from the beginning.
+cli-option-task-wait-after = Resume with next_cursor and keep the same --progress setting. Without Task IDs, the wait skips Results it already returned. Use --after=0 to start from the beginning.
 cli-option-task-wait-timeout = Set the overall deadline in seconds. Canceled Tasks without Reports can time out.
 cli-option-task-wait-progress = Also return on unseen Progress. Task completion is separate.
 cli-option-task-read-history = Read Report history in Ledger order.
@@ -299,7 +299,7 @@ cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
 cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the current agent session and Worker connection, then run azami member show.
-cli-member-no-pane = Azami could not identify a Member window from this terminal. If the command ran inside Codex, check that its shell environment preserves the window context. If you ran it outside the seated conversation, retry from that conversation. For a new Codex seat, run azami agent create codex. { -cli-codex-seating-terminal } To join an existing Team, ask its coordinator to seat your agent.
+cli-member-no-pane = Azami could not identify the agent window for this command. Run it again from the intended agent window. In Codex, check that its shell preserves the window context. For a new Codex seat, run azami agent create codex. { -cli-codex-seating-terminal } To join an existing Team, ask its coordinator to seat your agent.
 cli-read-unseated-window = This terminal has no verified Member seat for this read. Use a seated agent pane.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami node show. For a manually started Worker, check its output. When observations return, retry the same command.
 cli-member-observation-missing = The Worker observation could not verify the intended execution target. Check the active Worker with azami node show, then retry from the seated conversation. If this Codex window is showing a different conversation from the seat, exit Codex and reopen the seated conversation with azami agent create codex -- resume SESSION-ID.
@@ -795,7 +795,7 @@ cli-details-task =
       azami task read TASK
 cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
 cli-details-pane = Targets and authority: List agent windows visible to your verified seats or registered Node. --node filters by immutable Node ID.
-cli-details-skills = Targets and authority: read accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
+cli-details-skills = Targets and authority: Use azami skills read ROLE for offline guidance and azami skills show to inspect local skills. See azami help setup for installation and removal.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
 cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami node add SERVER. The registration and process were left as found.
 
@@ -1038,7 +1038,7 @@ cli-error-coordinator-recovery-needs-move = To restore the coordinator from a ne
 cli-command-agent = Launch an interactive agent in this terminal.
 -cli-codex-seating-terminal = Use a regular terminal on macOS or Linux, or a Herdr pane on Windows.
 cli-command-agent-create = Launch Claude Code or Codex under Azami. To open Codex for seating, run azami agent create codex. { -cli-codex-seating-terminal }
-cli-option-agent-create-arguments = Pass arguments following -- to Codex.
+cli-option-agent-create-arguments = For managed Codex on macOS or Linux, pass additional Codex arguments after --.
 cli-command-plugin = Manage a bundled integration and its agent skill.
 cli-command-plugin-install = Enable or repair the named integration.
 cli-command-plugin-uninstall = Remove the named integration's managed registration.
@@ -1098,7 +1098,7 @@ cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing
 -node-registration-command = azami node add
 cli-command-setup = Prepare local agent integrations and the Worker service.
 cli-details-setup =
-    Set up local integrations, then run { -node-registration-command } SERVER to register the machine.
+    If this machine is enrolled, run azami node show to check the Worker. Otherwise run { -node-registration-command } SERVER to register it.
     The administrator approves the code with azami server node add.
     Example origin: https://server.example.com:7420. Omit the path.
 cli-option-setup-yes = Apply the local plan without prompting.
@@ -1403,7 +1403,7 @@ cli-error-coordinator-recovery-changed = The placement or observation changed. C
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.
 
 cli-error-task-close-target-id-required = No closure was confirmed for this Command ID. Check the original Team and specify the original Task ID before repeating the command.
-cli-error-no-task-ready-to-close = No open Task in the selected Team has a Result from its current assignment.
+cli-error-no-task-ready-to-close = No open Task in the selected Team has a Result from its current assignee.
 cli-error-task-close-candidates =
     More than one open Task has a current Result. Specify its Task ID.
     { $candidates }

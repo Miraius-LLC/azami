@@ -1229,7 +1229,7 @@ pub(super) async fn exercise(
             "{review}"
         );
         assert!(
-            review.contains("The coordinator will receive a notice."),
+            review.contains("Confirmation queues a notice for the coordinator."),
             "{review}"
         );
         change_addition_window(true, false).await;
@@ -2227,10 +2227,14 @@ pub(super) async fn exercise_pending_conversation(
     let frame = tokio::task::block_in_place(|| popup.frame("space role"));
     assert!(frame.contains("verify desk"), "{frame}");
     popup.press(b"\x1b[B");
-    let shell = tokio::task::block_in_place(|| popup.frame("No agent is running in this window."));
+    let shell = tokio::task::block_in_place(|| {
+        popup.frame("If the agent is already running, press R to refresh.")
+    });
     assert!(shell.contains("docs desk"), "{shell}");
     popup.press(b" ");
-    tokio::task::block_in_place(|| popup.frame("No agent is running in this window."));
+    tokio::task::block_in_place(|| {
+        popup.frame("If the agent is already running, press R to refresh.")
+    });
     popup.press(b"\x1b[A");
     tokio::task::block_in_place(|| popup.frame("space role"));
     popup.press(b"ndemo\r \t\r");

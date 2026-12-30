@@ -345,10 +345,17 @@ impl Status {
         }
         if let Some(runtime) = self.runtime {
             if japanese {
+                let connection = match runtime.connection {
+                    control::Connection::Starting => "接続待ち",
+                    control::Connection::Connected => "接続済み",
+                    control::Connection::Disconnected => "切断",
+                    control::Connection::Stopping => "停止中",
+                    control::Connection::Failed => "失敗",
+                };
                 writeln!(
                     output,
-                    "Worker PID {} / 接続 {:?}",
-                    runtime.pid, runtime.connection
+                    "Worker PID {} / Server 接続: {connection}",
+                    runtime.pid
                 )?;
             } else {
                 writeln!(
@@ -497,6 +504,51 @@ fn managed_start() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_connection_status_is_localized_and_json_values_stay_stable() {
+        for (value, english, japanese) in [
+            ("starting", "Starting", "接続待ち"),
+            ("connected", "Connected", "接続済み"),
+            ("disconnected", "Disconnected", "切断"),
+            ("stopping", "Stopping", "停止中"),
+            ("failed", "Failed", "失敗"),
+        ] {
+            for (language, expected) in [
+                (
+                    Language::English,
+                    format!("Worker PID 42 / connection {english}"),
+                ),
+                (
+                    Language::Japanese,
+                    format!("Worker PID 42 / Server 接続: {japanese}"),
+                ),
+            ] {
+                let status = Status {
+                    scheduler: serde_json::from_value(serde_json::json!({
+                        "registered": true, "active": true, "task_state": "running"
+                    }))
+                    .unwrap(),
+                    runtime: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "pid": 42, "birth": 100, "version": "v", "commit": "c",
+                            "connection": value, "adapter": null
+                        }))
+                        .unwrap(),
+                    ),
+                    log: None,
+                };
+                assert_eq!(
+                    serde_json::to_value(&status).unwrap()["runtime"]["connection"],
+                    value
+                );
+                let mut output = Vec::new();
+                status.write(&mut output, language).unwrap();
+                let output = String::from_utf8(output).unwrap();
+                assert!(output.lines().any(|line| line == expected), "{output}");
+            }
+        }
+    }
 
     #[test]
     fn running_login_task_reports_unverified_worker_from_another_logon() {

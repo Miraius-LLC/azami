@@ -375,8 +375,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami member show --help",
-            "retry from that conversation",
-            "その会話から実行",
+            "Run it again from the intended agent window",
+            "使うエージェントの窓から実行し直してください",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing)),
@@ -485,6 +485,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
                 ),
             ] {
                 assert!(report.message.contains("azami agent create codex"));
+                assert!(!report.message.contains("azami node add"));
+                assert!(!report.message.contains("azami node delete"));
                 assert!(report.message.contains(guidance), "{report}");
             }
         } else if matches!(
