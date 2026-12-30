@@ -483,6 +483,7 @@ async fn capacity_burst(
     };
     let mut last_handoff = DeliveryId(String::new());
     let mut recheck_after_reconnect = None;
+    let mut logged_first_recheck = false;
     let event_only = matches!(
         fault,
         BurstFault::CapacityRefusal
@@ -522,7 +523,20 @@ async fn capacity_burst(
                 if offer.action.as_known() != Some(DeliveryAction::CheckRecovery) {
                     return offer;
                 }
-                if let Some(delivery) = recheck_after_reconnect.take() {
+                if batched && let Some(delivery) = &recheck_after_reconnect {
+                    if !logged_first_recheck {
+                        println!("first_recheck\t{}\t{}", offer.delivery_id, delivery);
+                        logged_first_recheck = true;
+                    }
+                    if offer.delivery_id == *delivery {
+                        println!(
+                            "original_recheck\t{}\t{}",
+                            delivery,
+                            start.elapsed().as_micros()
+                        );
+                        recheck_after_reconnect = None;
+                    }
+                } else if let Some(delivery) = recheck_after_reconnect.take() {
                     assert_eq!(offer.delivery_id, delivery);
                 }
                 let fault = std::mem::replace(&mut next_fault, BurstFault::None);
@@ -641,6 +655,7 @@ async fn capacity_burst(
             .collect()
     };
     assert_eq!(delivered, expected);
+    assert!(recheck_after_reconnect.is_none());
     if mixed {
         assert_eq!(
             shared_window,
