@@ -70,7 +70,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     ServerPhase,
-    observations::ObservationProjection,
+    observations::{ObservationProjection, WindowLossSeatRead},
     worker_access::{
         MemberBinding, MemberCredentials, PendingMemberCredential, PreparationRejection,
     },
@@ -451,7 +451,7 @@ impl WorkerTransport {
         origin: &str,
         node: &str,
         authority: &[u8; 32],
-    ) -> Result<Option<Vec<azami_storage::CoordinatorTeam>>, azami_storage::LedgerError> {
+    ) -> Result<Option<azami_storage::NodeRevocation>, azami_storage::LedgerError> {
         let _admission = self.admission.lock().await;
         let changed = self
             .storage
@@ -1047,20 +1047,21 @@ impl WorkerService for WorkerTransport {
             .get::<Arc<WorkerTransport>>()
             .filter(|transport| transport.window_task_notice_renderer.is_some())
             .and_then(|transport| {
-                let sequence = self
+                let (sequence, revision) = self
                     .connections
                     .with_active_projection(&node, |current, projection| {
                         if current == generation {
-                            projection.native_loss_retry_sequence()
+                            let sequence = projection.native_loss_retry_sequence()?;
+                            Some((sequence, projection.window_loss_revision()))
                         } else {
                             None
                         }
                     })
                     .flatten()?;
-                Some((transport, sequence))
+                Some((transport, sequence, revision))
             });
         drop(admission);
-        if let Some((transport, sequence)) = notice_transport {
+        if let Some((transport, sequence, revision)) = notice_transport {
             let (transport, node, generation) =
                 (Arc::clone(transport), node.clone(), generation.clone());
             tokio::spawn(async move {
@@ -1090,9 +1091,16 @@ impl WorkerService for WorkerTransport {
                                 None
                             }
                         };
-                        if let Some((sequence, windows)) = transport
-                            .connections
-                            .retry_native_window_losses(&node, &generation, sequence, &seated)
+                        if let Some((sequence, windows)) =
+                            transport.connections.retry_native_window_losses(
+                                &node,
+                                &generation,
+                                sequence,
+                                WindowLossSeatRead::Read {
+                                    revision,
+                                    windows: &seated,
+                                },
+                            )
                         {
                             transport
                                 .notice_lost_windows(&node, &generation, sequence, windows)
@@ -1408,34 +1416,33 @@ impl WorkerService for WorkerTransport {
             .then(|| ctx.extensions().get::<Arc<WorkerTransport>>())
             .flatten()
             .filter(|transport| transport.window_task_notice_renderer.is_some());
-        let read_seats = notice_transport.is_some()
-            && (request.native_window_closed
-                || snapshot.is_some_and(|snapshot| {
-                    self.connections
-                        .with_active_projection(&node, |current, projection| {
-                            current == generation
-                                && projection.snapshot_may_lose_window(
+        let seat_revision = notice_transport.and_then(|_| {
+            self.connections
+                .with_active_projection(&node, |current, projection| {
+                    (current == generation
+                        && (request.native_window_closed
+                            || snapshot.is_some_and(|snapshot| {
+                                projection.snapshot_may_lose_window(
                                     snapshot
                                         .panes
                                         .iter()
                                         .filter_map(|pane| pane.window_id.as_deref()),
                                 )
-                        })
-                        == Some(true)
-                }));
-        let seated = if read_seats {
+                            })))
+                    .then(|| projection.window_loss_revision())
+                })
+                .flatten()
+        });
+        let seated = if let Some(revision) = seat_revision {
             match self.storage.seated_window_ids(&node).await {
-                Ok(seated) => Some(seated),
+                Ok(seated) => Some((revision, seated)),
                 Err(error) => {
                     tracing::warn!(%error, "Could not read seated windows for a loss notice");
                     None
                 }
             }
         } else {
-            // A complete unchanged layout establishes or refreshes the baseline.
-            snapshot
-                .filter(|_| notice_transport.is_some())
-                .map(|_| Default::default())
+            None
         };
         let _observations = self.connections.create_observations.write().await;
         let gate = self.connections.authorization_gate(&node);
@@ -1452,7 +1459,14 @@ impl WorkerService for WorkerTransport {
                 &node,
                 &generation,
                 sequence,
-                seated.as_ref(),
+                match &seated {
+                    Some((revision, windows)) => WindowLossSeatRead::Read {
+                        revision: *revision,
+                        windows,
+                    },
+                    None if seat_revision.is_some() => WindowLossSeatRead::Unavailable,
+                    None => WindowLossSeatRead::Skipped,
+                },
             ),
             _ => None,
         });

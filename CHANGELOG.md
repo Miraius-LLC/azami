@@ -17,6 +17,7 @@
 
 ### Teams and windows
 
+- The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
 - Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
 - Recover a Member at a new window address without moving its seat away from a live conversation.
 - Skip already seated windows when choosing the only available window for a Member addition.
@@ -38,6 +39,9 @@
   `azami agent create codex` to open or resume a managed conversation.
   An eligible Herdr window can receive its first Task or Message. Open
   Codex directly to use a named profile. See [seating](docs/getting-started.md#open-codex-for-seating).
+- Teams still receive window-closure notices when another Team's history is
+  unreadable or its mailbox is full. A later complete observation retries
+  notices that could not fit.
 
 ### Tasks and Messages
 
@@ -52,6 +56,10 @@
 - Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
 - A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
+- Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
+- A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
+- A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
+- Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads
@@ -79,6 +87,8 @@
 - Closing input at the Worker name prompt cancels setup before saving or installing anything.
 - Linux setup can install agent integrations without a systemd user manager when no managed Worker is configured.
 - Setup preserves concurrent Worker configuration changes when saving the display name.
+- Keep Node revocation confirmed when Team recovery guidance cannot be read, and show where to check again.
+
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` now checks the Ledger URL, PostgreSQL CA file,
   and enrollment socket path without opening the Ledger.
@@ -97,6 +107,7 @@
   Suggested commands use PowerShell syntax. Windows x64 builds ship as a
   [release ZIP](docs/release.md#release-assets).
 - Update the D-Bus dependencies used by the Linux credential store.
+- Node revocation succeeds even when its Team recovery guidance cannot be read.
 
 ## 2026-12
 
