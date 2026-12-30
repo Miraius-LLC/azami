@@ -113,6 +113,7 @@
   [release ZIP](docs/release.md#release-assets).
 - Update the D-Bus dependencies used by the Linux credential store.
 - Node revocation succeeds even when its Team recovery guidance cannot be read.
+- Recover with `azami node delete` when registration was interrupted and then revoked, so this machine can register with the same Server again.
 
 ## 2026-12
 

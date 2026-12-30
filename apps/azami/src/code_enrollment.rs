@@ -51,8 +51,8 @@ enum Error {
     CredentialSave(CredentialError),
     #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
-    #[error("the Server rejected the previous Worker credential")]
-    ReplacementCredentialRejected,
+    #[error("the Server rejected the saved Worker credential")]
+    SavedCredentialRejected,
 }
 
 impl From<ClientError> for Error {
@@ -94,7 +94,7 @@ impl Error {
                 next,
                 approving: false,
             },
-            Self::ReplacementCredentialRejected => Failure::CodeEnrollment {
+            Self::SavedCredentialRejected => Failure::CodeEnrollment {
                 error: ClientError::RemoteAuthenticationRejected.into(),
                 next: "azami node delete".into(),
                 approving: false,
@@ -591,11 +591,11 @@ async fn activate(
     if !matches!(state, State::Approved | State::Active) {
         match state {
             State::Expired => {
-                slot.clear()?;
+                local.release(slot)?;
                 return Err(LocalError::CodeExpired.into());
             }
             State::Denied | State::Cancelled | State::Revoked => {
-                slot.clear()?;
+                local.release(slot)?;
                 return Err(LocalError::Inactive.into());
             }
             _ => return Err(ClientError::ProtocolIncompatible.into()),
@@ -634,7 +634,7 @@ async fn activate(
         match pending.record(&attempt, local.origin)? {
             State::Active => attempt,
             State::Expired => {
-                slot.clear()?;
+                local.release(slot)?;
                 return Err(LocalError::CodeExpired.into());
             }
             _ => return Err(LocalError::Inactive.into()),
@@ -652,7 +652,19 @@ async fn activate(
         .verify_credential(local.paths.budget, secret.clone(), expected_node)
         .await
     {
-        if !pending.active && reconcile_unknown {
+        let unconfirmed = !pending.active && reconcile_unknown;
+        // An unconfirmed replacement may leave the previous credential usable.
+        if !(unconfirmed && pending.replace)
+            && matches!(
+                error,
+                Error::Registry(CodeEnrollmentError::Connection(
+                    ClientError::RemoteAuthenticationRejected
+                ))
+            )
+        {
+            return Err(Error::SavedCredentialRejected);
+        }
+        if unconfirmed {
             return Err(ClientError::OutcomeUnknown.into());
         }
         return Err(error);

@@ -50,7 +50,7 @@ pub(crate) async fn delete(
         .map_err(Failure::OutputFailed)
 }
 
-fn forget_registration(
+pub(crate) fn forget_registration(
     store: &CredentialStore<impl azami_config::CredentialKeyring>,
     path: &Path,
     origin: &str,

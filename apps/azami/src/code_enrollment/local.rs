@@ -9,7 +9,8 @@ use azami_cli::Failure;
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
-    Origin, ResolveInputs, load_worker_origin, resolve, save_worker_origin, user_config_path,
+    Origin, PendingEnrollmentSlot, ResolveInputs, load_worker_origin, remove_worker_origin,
+    resolve, save_worker_origin, user_config_path,
 };
 use secrecy::ExposeSecret as _;
 
@@ -167,9 +168,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         )?;
         match worker.inspect_worker_enrollment().await {
             Ok(enrollment) => Ok(Some(enrollment.node_id)),
-            Err(ClientError::RemoteAuthenticationRejected) => {
-                Err(Error::ReplacementCredentialRejected)
-            }
+            Err(ClientError::RemoteAuthenticationRejected) => Err(Error::SavedCredentialRejected),
             Err(error) => Err(error.into()),
         }
     }
@@ -215,7 +214,20 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         if self.check_origin()? != configured {
             return Err(LocalError::Origin.into());
         }
+        // Node deletion finds an interrupted registration through this origin.
+        save_worker_origin(worker, self.origin).map_err(|_| LocalError::Store)?;
         Ok(())
+    }
+
+    /// End an attempt that granted no credential, so another Server can be selected.
+    pub(super) fn release(&self, slot: &PendingEnrollmentSlot) -> Result<()> {
+        let worker = self.paths.worker()?;
+        if matches!(self.active(), Ok(None))
+            && load_worker_origin(worker).is_ok_and(|saved| saved == self.origin)
+        {
+            remove_worker_origin(worker).map_err(|_| LocalError::Store)?;
+        }
+        Ok(slot.clear()?)
     }
 
     fn check_promotion(
