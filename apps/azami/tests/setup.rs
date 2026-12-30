@@ -3172,10 +3172,11 @@ fn antigravity_setup_reopens_only_after_both_settings_are_applied() {
         let profile = root
             .path()
             .join("home/.gemini/antigravity-cli/settings.json");
-        let settings: Value = serde_json::from_slice(&fs::read(profile).unwrap()).unwrap();
+        let settings: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
         let ready = !skip_title && !fail_install;
         assert_eq!(settings["sharedServer"], "auto-start");
         assert_eq!(settings.get("title").is_some(), ready);
+        assert_eq!(stdout.contains(": ready"), ready, "{stdout}");
         assert_eq!(
             stdout.matches("Reopen Antigravity").count(),
             usize::from(ready),
@@ -3186,5 +3187,26 @@ fn antigravity_setup_reopens_only_after_both_settings_are_applied() {
             usize::from(ready),
             "{stdout}"
         );
+        if skip_title {
+            let (mut terminal, mut child) = spawn_setup(
+                env(root.path(), &["agy"]).args(["--lang", "en", "setup", "--agent", "agy"]),
+            );
+            terminal.wait_output(&mut child, "Esc Cancel");
+            review(&mut terminal, &mut child, "en");
+            terminal.send(b"\r");
+            let output = terminal.finish(child);
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let settings: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+            assert_eq!(settings["sharedServer"], "auto-start");
+            assert_eq!(settings["title"]["type"], "command");
+            assert!(hooks.is_file());
+            assert_eq!(
+                stdout.matches("Reopen Antigravity").count(),
+                1,
+                "second setup must guide the completed profile: {stdout}"
+            );
+            assert_eq!(stdout.matches("Next command: agy").count(), 1, "{stdout}");
+        }
     }
 }

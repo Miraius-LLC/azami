@@ -821,9 +821,7 @@ fn write_step(step: &Step, mut output: impl Write, language: Language) -> Result
         }
     }
     let guidance = match (step.component, step.outcome) {
-        (Component::Antigravity(AntigravitySetting::Title), Outcome::Ready)
-            if step.next_command.is_some() =>
-        {
+        (Component::Antigravity(_), Outcome::Ready) if step.next_command.is_some() => {
             Some("agy-reopen")
         }
         (Component::Antigravity(AntigravitySetting::SharedServer), Outcome::Preserved) => {
@@ -1427,27 +1425,18 @@ pub(super) async fn run(
             next_commands.push(command.clone());
         }
     }
+    let mut agy_ready = false;
     if next_commands.is_empty()
-        && report.steps.iter().any(|step| {
+        && let Some(applied) = report.steps.iter_mut().rev().find(|step| {
             matches!(
                 (step.component, step.outcome),
-                (
-                    Component::Antigravity(AntigravitySetting::SharedServer),
-                    Outcome::Ready
-                )
+                (Component::Antigravity(_), Outcome::Ready)
             )
         })
-        && let Some(title) = report.steps.iter_mut().find(|step| {
-            matches!(
-                (step.component, step.outcome),
-                (
-                    Component::Antigravity(AntigravitySetting::Title),
-                    Outcome::Ready
-                )
-            )
-        })
+        && azami_cli::antigravity_launch_ready()
     {
-        title.next_command = Some("agy".into());
+        applied.next_command = Some("agy".into());
+        agy_ready = true;
     }
     let failure = if next_commands.is_empty() {
         None
@@ -1472,6 +1461,14 @@ pub(super) async fn run(
             .map_err(Failure::OutputFailed)?;
     }
     for step in &report.steps {
+        if !agy_ready
+            && matches!(
+                (step.component, step.outcome),
+                (Component::Antigravity(_), Outcome::Ready)
+            )
+        {
+            continue;
+        }
         write_step(step, &mut output, language)?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
