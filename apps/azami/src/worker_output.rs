@@ -14,6 +14,8 @@ use azami_worker::diagnostics::Priority;
 use tracing_subscriber::{Layer as _, layer::SubscriberExt as _};
 
 pub(crate) const EXIT_BUDGET: Duration = Duration::from_millis(500);
+pub(super) const OWNED_RESULT_DIAGNOSTIC: &str = "azami::owned_result";
+
 const MAX_RECORDS: usize = 128;
 const MAX_BYTES: usize = 128 * 1024;
 const FINAL_BYTES: usize = 16 * 1024;
@@ -156,8 +158,10 @@ impl WorkerOutput {
             .with_ansi(false)
             .with_writer(move || WarningWriter(Arc::clone(&warnings)))
             .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
-                meta.target() == "azami_plugin_herdr::observation"
-                    && *meta.level() <= tracing::Level::WARN
+                matches!(
+                    meta.target(),
+                    "azami_plugin_herdr::observation" | OWNED_RESULT_DIAGNOSTIC
+                ) && *meta.level() <= tracing::Level::WARN
             }));
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer));
         let emit = move |priority, line| sink(priority, line);
