@@ -151,3 +151,13 @@ The Server SHALL preserve the original native socket handoff and notify the Mess
 
 - **WHEN** a non-socket delivery or an owned launch records its outcome
 - **THEN** this requirement does not change its outcome or trigger a notice
+
+### Requirement: Stop reconciling expired owned start-unconfirmed notices
+
+The Worker SHALL stop read-only delivery checks for an owned start-unconfirmed notice at its stored retention deadline.
+
+#### Scenario: The outcome of an owned notice submission is uncertain
+
+- **WHEN** an owned conversation may have accepted a start-unconfirmed notice and the result is uncertain
+- **THEN** the Worker SHALL check delivery without entering the notice again
+- **AND** the Worker SHALL finish the local attempt when the notice deadline passes
