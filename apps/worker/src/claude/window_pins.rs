@@ -98,6 +98,9 @@ impl WindowPins {
                     legacy: None,
                 };
                 for pin in old.read_pins(uid, false)? {
+                    if self.path(&pin.terminal).try_exists()? {
+                        continue;
+                    }
                     if let Err(error) = self.write_pin(&pin, false)
                         && error.kind() != io::ErrorKind::AlreadyExists
                     {
@@ -131,11 +134,16 @@ impl WindowPins {
                 continue;
             }
             #[cfg(target_os = "linux")]
-            let old_boot = pin
+            let old_boot = match pin
                 .terminal
                 .strip_prefix("tty:")
                 .and_then(|terminal| terminal.split_once(':'))
-                .is_some_and(|(boot, _)| super::terminal::linux_boot_id() != Some(boot));
+            {
+                Some((boot, _)) => {
+                    super::terminal::linux_boot_id().ok_or(io::ErrorKind::InvalidData)? != boot
+                }
+                None => false,
+            };
             #[cfg(not(target_os = "linux"))]
             let old_boot = false;
             if !old_boot && !pin.leader.ended() {
@@ -295,7 +303,12 @@ mod tests {
         old.prepare().unwrap();
         old.save("tty:reused", previous, (previous.0, previous.1), None)
             .unwrap();
+        ensure_private_directory(&upgraded.directory, WindowPins::uid().unwrap()).unwrap();
+        upgraded
+            .save("tty:reused", previous, (previous.0, previous.1), None)
+            .unwrap();
         assert!(upgraded.prepare().unwrap().is_empty());
+        assert!(!upgraded.path("tty:reused").exists());
         assert!(old.path("tty:reused").is_file());
     }
 

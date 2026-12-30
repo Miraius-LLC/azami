@@ -195,6 +195,10 @@ The old Team keeps its seat, Tasks, and Messages.
 
 ## Restore a Member's seat
 
+The Member and coordinator recovery commands below also apply when a Worker
+publishes the same live Claude conversation at a new window address and its
+old address is absent from the current observations on the same enrolled Node.
+
 After the old session ends, start the replacement on the same enrolled
 Node. From the current coordinator's seat, use its pane ID from
 `azami pane list` and move the Member in one invocation.
