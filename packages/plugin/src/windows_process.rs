@@ -114,35 +114,105 @@ impl Process {
         Ok(process)
     }
 
+    /// Check ancestry against live process generations from a parent snapshot.
+    pub fn descends_from(&self, ancestor: &Self, parent_of: impl Fn(u32) -> Option<u32>) -> bool {
+        let mut pid = self.pid;
+        let mut birth = self.birth;
+        for _ in 0..16 {
+            let Some(parent) = parent_of(pid).filter(|&parent| parent != pid) else {
+                return false;
+            };
+            let Ok(process) = Self::open(parent) else {
+                return false;
+            };
+            if process.birth > birth {
+                return false;
+            }
+            if process.pid == ancestor.pid {
+                return process.birth == ancestor.birth && ancestor.running() && self.running();
+            }
+            pid = parent;
+            birth = process.birth;
+        }
+        false
+    }
+
     pub fn running(&self) -> bool {
-        self.handle
-            .lock()
-            .expect("process handle")
-            .WaitForSingleObject(Some(0))
-            == Ok(co::WAIT::TIMEOUT)
+        matches!(self.wait_for_exit(0), Ok(false))
     }
 
     /// Wait on the pinned process handle for a bounded time.
     pub fn wait_for_exit(&self, milliseconds: u32) -> io::Result<bool> {
-        self.handle
-            .lock()
-            .expect("process handle")
-            .WaitForSingleObject(Some(milliseconds))
-            .map(|result| result == co::WAIT::OBJECT_0)
-            .map_err(|_| denied())
-    }
-
-    pub fn image(&self) -> io::Result<(u64, u64)> {
-        if !self.running() {
-            return Err(denied());
-        }
-        let executable = self
+        match self
             .handle
             .lock()
             .expect("process handle")
-            .QueryFullProcessImageName(co::PROCESS_NAME::WIN32)
-            .map_err(|_| denied())?;
-        image(Path::new(&executable))
+            .WaitForSingleObject(Some(milliseconds))
+        {
+            Ok(co::WAIT::OBJECT_0) => Ok(true),
+            Ok(co::WAIT::TIMEOUT) => Ok(false),
+            _ => Err(denied()),
+        }
+    }
+
+    pub fn image(&self) -> io::Result<(u64, u64)> {
+        read_live_image(
+            || self.running(),
+            || {
+                let executable = self
+                    .handle
+                    .lock()
+                    .expect("process handle")
+                    .QueryFullProcessImageName(co::PROCESS_NAME::WIN32)
+                    .map_err(|_| denied())?;
+                image(Path::new(&executable))
+            },
+        )
+    }
+}
+
+fn read_live_image(
+    running: impl Fn() -> bool,
+    read: impl FnOnce() -> io::Result<(u64, u64)>,
+) -> io::Result<(u64, u64)> {
+    if !running() {
+        return Err(denied());
+    }
+    let actual = read()?;
+    if !running() {
+        return Err(denied());
+    }
+    Ok(actual)
+}
+
+/// A registered launch process and the executable it must continue to report.
+pub struct RegisteredProcess {
+    process: Process,
+    expected_image: (u64, u64),
+}
+
+impl RegisteredProcess {
+    /// Register a pinned, same-logon process only after checking its image.
+    pub fn new(process: Process, expected_image: (u64, u64)) -> io::Result<Self> {
+        let registered = Self {
+            process,
+            expected_image,
+        };
+        registered.verify()?;
+        Ok(registered)
+    }
+
+    /// Access the pinned process for ancestry and exit checks.
+    pub fn process(&self) -> &Process {
+        &self.process
+    }
+
+    /// Confirm the pinned process is still running the registered image.
+    pub fn verify(&self) -> io::Result<()> {
+        if self.process.image()? != self.expected_image {
+            return Err(denied());
+        }
+        Ok(())
     }
 }
 
@@ -187,4 +257,22 @@ pub fn connect_peer(path: &Path, expected_image: (u64, u64)) -> io::Result<(Loca
         return Err(denied());
     }
     Ok((pipe, peer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_read_rejects_a_process_that_exits_during_the_query() {
+        let running = std::cell::Cell::new(true);
+        let result = read_live_image(
+            || running.get(),
+            || {
+                running.set(false);
+                Ok((1, 2))
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
 }

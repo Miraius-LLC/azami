@@ -52,7 +52,7 @@ use std::{
 
 use azami_plugin::{
     HostUnavailable, TargetId,
-    windows_process::{connect_peer, current_logon, local_pipe},
+    windows_process::{RegisteredProcess, connect_peer, current_logon, local_pipe},
     worker::{
         ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
         ObservationSubscription, ObservationUpdates, OwnedLaunch, OwnedMessageSubmission,
@@ -135,7 +135,10 @@ impl WindowsOwnedHost {
             let panes = self.panes.borrow();
             let mut matching = callers.iter().filter_map(|(pane, verifier)| {
                 let launch = panes.get(pane)?;
-                descends(&parents, peer, &verifier.0.provider).then_some((pane, verifier, launch))
+                peer.descends_from(verifier.0.provider.process(), |pid| {
+                    parents.get(&pid).copied()
+                })
+                .then_some((pane, verifier, launch))
             });
             let (pane, verifier, launch) = matching.next()?;
             if matching.next().is_some() {
@@ -180,15 +183,13 @@ impl WindowsOwnedHost {
             terminal: Arc::clone(&self.terminal),
             terminal_generation: OnceLock::new(),
             window_id: OnceLock::new(),
-            azami_image: self.azami_image,
-            provider_image: provider.1,
-            owner: self.verify_azami(&owner)?,
-            provider: Process::open(provider.0)?,
-            tool: self.verify_azami(&tool)?,
+            owner: RegisteredProcess::new(Process::peer(&owner)?, self.azami_image)?,
+            provider: RegisteredProcess::new(Process::open(provider.0)?, provider.1)?,
+            codex_tool: RegisteredProcess::new(Process::peer(&tool)?, self.azami_image)?,
         }));
         verify_initial(deadline, self.foreground_retry, || verifier.0.verify()).await?;
         let window_id = verifier.window_id().ok_or_else(denied)?;
-        let owner_process = &verifier.0.owner;
+        let owner_process = verifier.0.owner.process();
         {
             let mut used = self.used.lock().expect("owned launch registrations");
             used.retain(|&pid, birth| {
@@ -277,11 +278,9 @@ struct Ownership {
     terminal: TerminalEndpoint,
     terminal_generation: OnceLock<(u32, u64)>,
     window_id: OnceLock<String>,
-    azami_image: (u64, u64),
-    provider_image: (u64, u64),
-    owner: Process,
-    provider: Process,
-    tool: Process,
+    owner: RegisteredProcess,
+    provider: RegisteredProcess,
+    codex_tool: RegisteredProcess,
 }
 
 impl OwnedLaunchVerifier {
@@ -360,23 +359,25 @@ impl Ownership {
             return Err(denied());
         }
         let info = terminal.foreground.await?;
-        if self.owner.image()? != self.azami_image
-            || self.tool.image()? != self.azami_image
-            || self.provider.image()? != self.provider_image
-        {
-            return Err(denied());
-        }
+        self.owner.verify()?;
+        self.provider.verify()?;
+        self.codex_tool.verify()?;
         let shell = Process::open(info.shell_pid)?;
-        let ids = [&shell, &self.owner, &self.provider, &self.tool];
+        let provider = self.provider.process();
+        let chain = [
+            &shell,
+            self.owner.process(),
+            provider,
+            self.codex_tool.process(),
+        ];
         let parents = parent_processes()?;
-        if !ids
+        let parent = |pid| parents.get(&pid).copied();
+        if !chain
             .windows(2)
-            .all(|pair| descends(&parents, pair[1], pair[0]))
-            || !ids.iter().all(|process| process.running())
+            .all(|pair| pair[1].descends_from(pair[0], parent))
+            || !chain.iter().all(|process| process.running())
             || !(terminal.running)()
-            || caller.is_some_and(|caller| {
-                !caller.running() || !descends(&parents, caller, &self.provider)
-            })
+            || caller.is_some_and(|caller| !caller.descends_from(provider, parent))
         {
             return Err(denied());
         }
@@ -387,7 +388,7 @@ impl Ownership {
         if self.window_id.get_or_init(|| window_id.clone()) != &window_id {
             return Err(denied());
         }
-        Ok(foreground_evidence(&info, self.provider.pid))
+        Ok(foreground_evidence(&info, provider.pid))
     }
 }
 
@@ -399,31 +400,6 @@ fn parent_processes() -> io::Result<BTreeMap<u32, u32>> {
         .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
         .collect::<Result<_, _>>()
         .map_err(|_| denied())
-}
-
-fn descends(parents: &BTreeMap<u32, u32>, child: &Process, ancestor: &Process) -> bool {
-    let mut pid = child.pid;
-    let mut birth = child.birth;
-    for _ in 0..16 {
-        let Some(parent) = parents.get(&pid).copied() else {
-            return false;
-        };
-        if parent == pid {
-            return false;
-        }
-        let Ok(process) = Process::open(parent) else {
-            return false;
-        };
-        if process.birth > birth {
-            return false;
-        }
-        if process.pid == ancestor.pid {
-            return process.birth == ancestor.birth;
-        }
-        pid = parent;
-        birth = process.birth;
-    }
-    false
 }
 
 struct Changes {
@@ -752,11 +728,9 @@ mod tests {
             }),
             terminal_generation: OnceLock::from((pid, process().birth - 1)),
             window_id: OnceLock::new(),
-            azami_image: image,
-            provider_image: image,
-            owner: process(),
-            provider: process(),
-            tool: process(),
+            owner: RegisteredProcess::new(process(), image).unwrap(),
+            provider: RegisteredProcess::new(process(), image).unwrap(),
+            codex_tool: RegisteredProcess::new(process(), image).unwrap(),
         };
         let (result, accepted) = timeout(Duration::from_secs(5), async {
             tokio::join!(ownership.verify(), listener.accept())
@@ -768,6 +742,85 @@ mod tests {
             io::ErrorKind::PermissionDenied
         );
         drop(accepted.unwrap());
+    }
+
+    #[tokio::test]
+    async fn registered_processes_require_the_same_launch_and_live_job() {
+        use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+        use std::process::Stdio;
+
+        let exe = std::env::current_exe().unwrap();
+        let pid = std::process::id();
+        let local =
+            RegisteredProcess::new(Process::open(pid).unwrap(), image(&exe).unwrap()).unwrap();
+        let mut wrong_generation = Process::open(pid).unwrap();
+        wrong_generation.birth -= 1;
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let executable = system.join("System32").join("cmd.exe");
+        let mut command = tokio::process::Command::new(&executable);
+        command
+            .args(["/D", "/Q", "/C", "set /p fixture="])
+            .stdin(Stdio::piped());
+        let mut child = CommandWrap::from(command)
+            .wrap(KillOnDrop)
+            .wrap(JobObject)
+            .spawn()
+            .unwrap();
+        let child_pid = child.id().unwrap();
+        let registered = RegisteredProcess::new(
+            Process::open(child_pid).unwrap(),
+            image(&executable).unwrap(),
+        )
+        .unwrap();
+        let parents = parent_processes().unwrap();
+        let parent = |pid| parents.get(&pid).copied();
+
+        assert!(registered.process().descends_from(local.process(), parent));
+        assert!(
+            !registered
+                .process()
+                .descends_from(&wrong_generation, parent)
+        );
+        assert!(!local.process().descends_from(registered.process(), parent));
+        assert!(
+            RegisteredProcess::new(Process::open(child_pid).unwrap(), image(&exe).unwrap())
+                .is_err()
+        );
+        assert!(Process::open(u32::MAX).is_err());
+
+        child.start_kill().unwrap();
+        timeout(Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(registered.process().wait_for_exit(0).unwrap());
+        assert_eq!(
+            registered.verify().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a live process in the selected Windows logon"]
+    fn registered_process_logon_boundary() {
+        let pid = std::env::var("AZAMI_TEST_WINDOWS_PROCESS_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let exe = std::env::var_os("AZAMI_TEST_WINDOWS_PROCESS_IMAGE").unwrap();
+        let result = Process::open(pid)
+            .and_then(|process| RegisteredProcess::new(process, image(Path::new(&exe))?));
+        match std::env::var("AZAMI_TEST_WINDOWS_PROCESS_ACCESS")
+            .unwrap()
+            .as_str()
+        {
+            "allow" => assert!(result.is_ok()),
+            "deny" => assert_eq!(
+                result.err().unwrap().kind(),
+                io::ErrorKind::PermissionDenied
+            ),
+            _ => panic!("expected allow or deny"),
+        }
     }
 
     #[test]
