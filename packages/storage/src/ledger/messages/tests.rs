@@ -516,6 +516,86 @@ async fn postgres_exact_member_id_takes_precedence_and_role_selection_pins_the_p
     check_role_selector(url).await;
 }
 
+#[tokio::test]
+async fn role_fanout_resolution_avoids_placement_point_reads() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    check_role_fanout(fixture.url(), "sqlite").await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_role_fanout_resolution_avoids_placement_point_reads() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    check_role_fanout(database.url(), "postgres").await;
+}
+
+async fn check_role_fanout(url: &str, backend: &str) {
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "role-node", 7).await;
+    let mut point_reads = 0;
+    for count in [3, 25] {
+        let team = RunId(format!("run:role-fanout-{count}"));
+        let seats = (0..count)
+            .map(|index| {
+                let member = format!("member-{count}-{index}");
+                Seat {
+                    placement: MemberPlacement {
+                        seat: ActiveMemberSeat {
+                            run: team.clone(),
+                            member: MemberId(member.clone()),
+                            role: RoleId(format!("role-{index}")),
+                            team_name: None,
+                        },
+                        event_id: format!("role-fanout-{member}"),
+                        ended: false,
+                        inferred_task: None,
+                    },
+                    binding: SeatBinding {
+                        node_id: "role-node".into(),
+                        pane_id: member.clone(),
+                        session_id: member,
+                        window_id: None,
+                    },
+                    digest: [71; 32],
+                }
+            })
+            .collect::<Vec<_>>();
+        seed_team_seats(&storage, &team, "owner", None, &seats).await;
+        let selector = MemberId(format!("role-{}", count - 1));
+        for sample in 1..=7 {
+            let mut read = storage.begin_ledger_read().await.unwrap();
+            REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
+            let start = std::time::Instant::now();
+            let seat = member_selector(&mut read.0, &team, &selector)
+                .await
+                .unwrap();
+            let elapsed = start.elapsed();
+            let measured = REPLAY_SAMPLE.take().unwrap();
+            assert_eq!(
+                seat.member_id,
+                seats.last().unwrap().placement.seat.member.0
+            );
+            point_reads += measured.point_events;
+            println!(
+                "backend={backend} seats={count} sample={sample} elapsed_us={} point_reads={}",
+                elapsed.as_micros(),
+                measured.point_events
+            );
+            read.finish(Ok(())).await.unwrap();
+        }
+    }
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+    assert_eq!(
+        point_reads, 0,
+        "ordinary placements must arrive with the seat list"
+    );
+}
+
 async fn check_role_selector(url: &str) {
     let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
