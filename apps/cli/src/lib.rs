@@ -45,6 +45,8 @@ pub use failure::{
     WorkerRetirementReason,
 };
 pub use formation::escape_terminal_text;
+#[cfg(windows)]
+pub use formation::windows_report_retry_arguments;
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddRecovery, MemberAddition,
     MemberArgs, RecordedWrite, ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id,

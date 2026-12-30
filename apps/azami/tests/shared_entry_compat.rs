@@ -10562,9 +10562,13 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(!inferred.status.success(), "{inferred:?}");
     let refusal: serde_json::Value = serde_json::from_slice(&inferred.stderr).unwrap();
     let retry = refusal["next_commands"][0].as_str().unwrap();
-    let command = format!(
-        r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; printf '%s\n' task:matrix-task | {{ {retry}; }}"#
+    assert!(
+        retry.starts_with("azami task write 'TASK_ID' "),
+        "{refusal}"
     );
+    let edited_retry = retry.replacen("'TASK_ID'", "'task:matrix-task'", 1);
+    let command =
+        format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {edited_retry}"#);
     let retried = shell(SUCCESSOR_PANE, other_tmp.path())
         .args(["-c", &command])
         .output()
