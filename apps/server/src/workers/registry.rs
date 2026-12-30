@@ -1566,11 +1566,11 @@ impl WorkerConnections {
             PaneView::Current(pane) | PaneView::Stale(pane) => pane,
             PaneView::Unavailable => return unavailable("not_observed"),
         };
-        let activity = if let Some(launch) = pane.observation.owned_codex() {
+        let (activity, retained) = if let Some(launch) = pane.observation.owned_codex() {
             if launch.session() != binding.session_id {
                 return unavailable("session_mismatch");
             }
-            None
+            (None, false)
         } else {
             let Some(session) = pane
                 .observation
@@ -1580,7 +1580,12 @@ impl WorkerConnections {
             else {
                 return unavailable("session_mismatch");
             };
-            session.activity.clone()
+            let activity = if session.continuity_only {
+                None
+            } else {
+                session.activity.clone()
+            };
+            (activity, session.continuity_only)
         };
         let now = Instant::now();
         let received = pane
@@ -1593,7 +1598,10 @@ impl WorkerConnections {
             .and_then(|age| u64::try_from(age.as_millis()).ok());
         MemberStatusObservation {
             available: true,
-            continuity: if node.projection.is_current() && node.has_live_connection(now) {
+            continuity: if !retained
+                && node.projection.is_current()
+                && node.has_live_connection(now)
+            {
                 "current"
             } else {
                 "stale"

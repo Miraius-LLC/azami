@@ -1087,6 +1087,73 @@ async fn exercise_explicit_rebind_source(url: &str) {
 }
 
 #[tokio::test]
+async fn member_status_does_not_treat_retained_activity_as_current() {
+    let connections = WorkerConnections::new(Duration::from_secs(30));
+    connections.connect(
+        "node",
+        "retained",
+        WorkerResources::default(),
+        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+    );
+    let binding = SeatBinding {
+        node_id: "node".into(),
+        pane_id: "pane".into(),
+        session_id: "claude-thread".into(),
+        window_id: Some("window".into()),
+    };
+    let pane = |continuity_only, activity: &str| ObservedPane {
+        pane_id: binding.pane_id.clone(),
+        window_id: binding.window_id.clone(),
+        session: ObservedSession {
+            session_id: binding.session_id.clone(),
+            activity: Some(activity.into()),
+            continuity_only,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let observe = |sequence, report| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "retained".into(),
+                    sequence,
+                    report: Some(report),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        connections.member_observation(Some(&binding), false)
+    };
+    let fresh = observe(
+        1,
+        Observation::Snapshot(Box::new(ObservationSnapshot {
+            panes: vec![pane(false, "idle")],
+            ..Default::default()
+        })),
+    );
+    assert_eq!(fresh.continuity, "current");
+    assert_eq!(fresh.activity.as_deref(), Some("idle"));
+
+    let retained = observe(2, Observation::PaneUpdated(Box::new(pane(true, "idle"))));
+    assert_eq!(
+        retained.continuity, "stale",
+        "retained activity: {:?}, received age: {:?}",
+        retained.activity, retained.age_ms,
+    );
+    assert!(retained.activity.is_none());
+
+    let recovered = observe(
+        3,
+        Observation::PaneUpdated(Box::new(pane(false, "working"))),
+    );
+    assert_eq!(recovered.continuity, "current");
+    assert_eq!(recovered.activity.as_deref(), Some("working"));
+}
+
+#[tokio::test]
 async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
