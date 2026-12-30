@@ -899,6 +899,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns authority, validation, quota or commit failures.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn submit_entry_message(
         &self,
         scope: MessageScope<'_>,
@@ -906,23 +907,22 @@ impl Storage {
         body: impl AsRef<[u8]> + Send,
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<MessageWriteReceipt, MessageError> {
-        self.submit_message_with_route(scope, command, body, consume, None)
+        self.submit_message_with_route(scope, command, body, consume, false)
             .await
     }
 
     /// Record a Message with its durable delivery row in the same transaction.
     ///
     /// # Errors
-    /// Returns the same errors as the legacy writer.
+    /// Returns authority, validation, quota or commit failures.
     pub async fn submit_direct_message(
         &self,
         scope: MessageScope<'_>,
         command: &str,
         body: &[u8],
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
-        legacy: &(dyn Fn(&SeatBinding) -> bool + Sync),
     ) -> Result<MessageWriteReceipt, MessageError> {
-        self.submit_message_with_route(scope, command, body, consume, Some(legacy))
+        self.submit_message_with_route(scope, command, body, consume, true)
             .await
     }
 
@@ -932,7 +932,7 @@ impl Storage {
         command: &str,
         body: impl AsRef<[u8]> + Send,
         consume: impl FnOnce() -> Result<(), LedgerError> + Send,
-        legacy: Option<&(dyn Fn(&SeatBinding) -> bool + Sync)>,
+        track_direct: bool,
     ) -> Result<MessageWriteReceipt, MessageError> {
         let body = body.as_ref();
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -1013,7 +1013,7 @@ impl Storage {
                 validate_message_body(body)?;
                 let awaiting_session = binding.awaiting_session();
                 let legacy_route = !awaiting_session
-                    && (legacy.is_none_or(|legacy| legacy(&binding))
+                    && (!track_direct
                         || direct::window(&mut tx, &recipient.endpoint)
                             .await?
                             .is_none());
@@ -1051,7 +1051,7 @@ impl Storage {
                     },
                 )
                 .await?;
-                let direct_notice = if legacy.is_some() || awaiting_session {
+                let direct_notice = if track_direct || awaiting_session {
                     Some(direct::register(&mut tx, sequence, command, &recipient.endpoint).await?)
                 } else {
                     None

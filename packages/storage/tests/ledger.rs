@@ -4030,7 +4030,7 @@ async fn managed_restart_rejects_an_unsettled_message_for_either_provider() {
             .unwrap();
         let written = f
             .storage
-            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
             .await
             .unwrap();
         if session == codex {

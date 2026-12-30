@@ -1021,12 +1021,6 @@ impl WorkerService for WorkerTransport {
                 }
             }
             self.push_direct_node(&node, None).await;
-        } else if let Err(error) = self
-            .storage
-            .resume_legacy_message_notices(&node, (origin, &digest))
-            .await
-        {
-            tracing::debug!(%error, "Could not restore waiting notices for an older Worker");
         }
         tracing::info!(event = "worker_connected", node_id = %node, connection_generation = %generation);
         Response::ok(subscription)

@@ -379,7 +379,7 @@ async fn subscriber(storage: &Storage, cycles: usize) -> Vec<Value> {
                 .await
                 .unwrap();
             let m = storage
-                .scan_message_notice_candidates("fixture-node", GENERATION, false, &mut skipped)
+                .scan_message_notice_candidates("fixture-node", GENERATION, &mut skipped)
                 .await
                 .unwrap();
             assert!(skipped.is_empty());

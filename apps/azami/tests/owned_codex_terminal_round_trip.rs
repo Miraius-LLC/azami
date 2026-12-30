@@ -1911,13 +1911,7 @@ async fn terminal_round_trip(
                     .await
                     .unwrap();
                 let message = storage
-                    .submit_direct_message(
-                        scope,
-                        &prepared.command_id,
-                        body.as_bytes(),
-                        || Ok(()),
-                        &|_| false,
-                    )
+                    .submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(()))
                     .await
                     .unwrap();
                 let message_delivery = format!("delivery:{}", message.receipt.id);

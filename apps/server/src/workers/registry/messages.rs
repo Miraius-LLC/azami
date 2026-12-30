@@ -15,13 +15,11 @@ impl DeliveryRecovery {
         let capabilities = self
             .connections
             .capabilities(&self.node, &self.generation)?;
-        let has = |needed: &str| capabilities.iter().any(|capability| capability == needed);
         let candidates = match self
             .storage
             .scan_message_notice_candidates(
                 &self.node,
                 &self.generation,
-                has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY),
                 &mut self.unreadable_teams,
             )
             .await

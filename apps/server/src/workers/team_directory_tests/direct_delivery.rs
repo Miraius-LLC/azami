@@ -167,7 +167,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .unwrap();
         let recorded = transport
             .storage
-            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
             .await
             .unwrap();
         transport.push_direct_to(&prepared.recipient).await;
@@ -788,7 +788,7 @@ fn direct_dispatch_uses_the_window_after_session_attachment() -> impl AsyncFnOnc
                 .await
                 .unwrap();
             let written = storage
-                .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+                .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
                 .await
                 .unwrap();
             format!("delivery:{}", written.receipt.id)
@@ -958,7 +958,7 @@ fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
             .await
             .unwrap();
         let written = storage
-            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
             .await
             .unwrap();
         let delivery = format!("delivery:{}", written.receipt.id);
@@ -1083,7 +1083,7 @@ fn waiting_message_and_late_refusal() -> impl AsyncFnOnce(&mut Fixture) {
             .await
             .unwrap();
         let written = storage
-            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
             .await
             .unwrap();
         let delivery = format!("delivery:{}", written.receipt.id);
@@ -1334,7 +1334,7 @@ async fn waiting_message_wakes_when_the_seated_owned_conversation_returns(url: &
             .await
             .unwrap();
         let written = storage
-            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
             .await
             .unwrap();
         let delivery = format!("delivery:{}", written.receipt.id);
@@ -1413,9 +1413,7 @@ async fn waiting_message_wakes_when_the_seated_owned_conversation_returns(url: &
             .await
             .unwrap();
         let reverse = storage
-            .submit_direct_message(reverse_scope, &reverse.command_id, body, || Ok(()), &|_| {
-                false
-            })
+            .submit_direct_message(reverse_scope, &reverse.command_id, body, || Ok(()))
             .await
             .unwrap();
         let reverse = format!("delivery:{}", reverse.receipt.id);
@@ -3478,14 +3476,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     )));
 
     let digest = digest("directory-worker");
-    for _ in 0..2 {
-        fixture
-            .transport
-            .storage
-            .resume_legacy_message_notices("node", (&fixture.origin, &digest))
-            .await
-            .unwrap();
-    }
     let legacy = fixture
         .transport
         .storage
@@ -3695,7 +3685,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .scan_message_notice_candidates(
             "node",
             "unrelated",
-            true,
             &mut std::collections::HashSet::new(),
         )
         .await
@@ -4819,13 +4808,7 @@ async fn message_response_uses_the_dispatch_destination_after_a_move(url: &str) 
                     .await
                     .unwrap();
                 let write = storage
-                    .submit_direct_message(
-                        scope,
-                        &prepared.command_id,
-                        body.as_bytes(),
-                        || Ok(()),
-                        &|_| false,
-                    )
+                    .submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(()))
                     .await
                     .unwrap();
                 assert!(matches!(
@@ -5476,7 +5459,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                     scope, MessageRoute::OwnCoordinator, Sha256::digest(body).into(),
                 ).await.unwrap();
                 let recorded = transport.storage.submit_direct_message(
-                    scope, &prepared.command_id, body.as_bytes(), || Ok(()), &|_| false,
+                    scope, &prepared.command_id, body.as_bytes(), || Ok(()),
                 ).await.unwrap();
                 let transport = Arc::clone(transport);
                 tokio::spawn(async move { transport.push_direct_to(&prepared.recipient).await });
@@ -6752,7 +6735,7 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         .await
         .unwrap();
     let written = storage
-        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
         .await
         .unwrap();
     let delivery = format!("delivery:{}", written.receipt.id);
@@ -7119,7 +7102,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
             .await
             .unwrap();
         let written = storage
-            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
             .await
             .unwrap();
         let delivery = format!("delivery:{}", written.receipt.id);
@@ -7553,7 +7536,7 @@ async fn an_unavailable_agent_is_reoffered_once_after_reobservation() {
                 .await
                 .unwrap();
             let recorded = storage
-                .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+                .submit_direct_message(scope, &prepared.command_id, body, || Ok(()))
                 .await
                 .unwrap();
             let delivery_id = format!("delivery:{}", recorded.receipt.id);
@@ -7777,7 +7760,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
         let send = async |member: &MemberId| {
             let body = b"A Message for a seating cleanup test";
             let pending = storage.prepare_message(scope, MessageRoute::OwnMember(member.clone()), Sha256::digest(body).into()).await.unwrap();
-            let recorded = storage.submit_direct_message(scope, &pending.command_id, body, || Ok(()), &|_| false).await.unwrap();
+            let recorded = storage.submit_direct_message(scope, &pending.command_id, body, || Ok(())).await.unwrap();
             format!("delivery:{}", recorded.receipt.id)
         };
         let claim = async |id: &str, member: &MemberId| {
@@ -7993,7 +7976,7 @@ async fn verify_committed_seating_cleanup(url: &str) {
         };
         let body = b"A Message waiting for the Team that is about to close";
         let pending = storage.prepare_message(other_scope, MessageRoute::TeamCoordinator(team.clone()), Sha256::digest(body).into()).await.unwrap();
-        let closed = storage.submit_direct_message(other_scope, &pending.command_id, body, || Ok(()), &|_| false).await.unwrap();
+        let closed = storage.submit_direct_message(other_scope, &pending.command_id, body, || Ok(())).await.unwrap();
         let closed_delivery = format!("delivery:{}", closed.receipt.id);
         let held = gate.lock().await;
         crate::run_commands::end_run_with_authority(
@@ -8231,13 +8214,7 @@ async fn recover_message_backlog(mode: BacklogRetry) -> (Vec<String>, Vec<String
                 .await
                 .unwrap();
             let recorded = storage
-                .submit_direct_message(
-                    scope,
-                    &prepared.command_id,
-                    body.as_bytes(),
-                    || Ok(()),
-                    &|_| false,
-                )
+                .submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(()))
                 .await
                 .unwrap();
             if dispatch {
@@ -8864,13 +8841,7 @@ async fn sample_message_dispatch_reply(fixture: &mut Fixture) {
             .unwrap();
         let receipt = transport
             .storage
-            .submit_direct_message(
-                source,
-                &prepared.command_id,
-                body.as_bytes(),
-                || Ok(()),
-                &|_| false,
-            )
+            .submit_direct_message(source, &prepared.command_id, body.as_bytes(), || Ok(()))
             .await;
         let started = Instant::now();
         let reply = transport

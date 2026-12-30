@@ -2711,15 +2711,29 @@ mod admission_race {
                 "/azami.v1.HandshakeService/Handshake",
                 post({
                     let attempts = Arc::clone(&attempts);
-                    move || {
+                    move |body: Bytes| {
                         let attempt = attempts.fetch_add(1, Ordering::Relaxed);
                         async move {
+                            let request: azami_protocol::azami::v1::HandshakeRequest =
+                                connectrpc::codec::decode_proto(&body).unwrap();
+                            assert!(
+                                request
+                                    .peer
+                                    .as_option()
+                                    .unwrap()
+                                    .capabilities
+                                    .iter()
+                                    .any(|capability| capability
+                                        == azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY),
+                                "each managed Worker generation must advertise direct delivery"
+                            );
                             assert!(attempt <= LOSSES, "unexpected extra reconnect");
                             handshake(
                                 attempt,
                                 &[
                                     WORKER_CONNECTION_CAPABILITY,
                                     WORKER_OBSERVATIONS_CAPABILITY,
+                                    azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY,
                                     WORKER_DELIVERY_OFFERS_CAPABILITY,
                                     WORKER_DELIVERY_RECEIPTS_CAPABILITY,
                                     WORKER_DELIVERY_INPUT_CAPABILITY,

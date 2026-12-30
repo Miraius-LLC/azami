@@ -2998,13 +2998,7 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                     .await
                     .unwrap();
                 let written = storage
-                    .submit_direct_message(
-                        scope,
-                        &prepared.command_id,
-                        body.as_bytes(),
-                        || Ok(()),
-                        &|_| false,
-                    )
+                    .submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(()))
                     .await
                     .unwrap();
                 format!("delivery:{}", written.receipt.id)

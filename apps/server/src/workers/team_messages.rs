@@ -109,19 +109,9 @@ impl WorkerTransport {
                 validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
                     proof.check_payload(intent)
                 })?;
-                let legacy = |binding: &azami_formation::SeatBinding| {
-                    self.connections
-                        .uses_legacy_message_notice(&binding.node_id)
-                };
                 let receipt = self
                     .storage
-                    .submit_direct_message(
-                        scope,
-                        &request.command_id,
-                        &request.body,
-                        consume,
-                        &legacy,
-                    )
+                    .submit_direct_message(scope, &request.command_id, &request.body, consume)
                     .await;
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
