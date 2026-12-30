@@ -1999,3 +1999,95 @@ async fn shared_window_task_creation_read_trial() {
         );
     }
 }
+
+#[tokio::test]
+async fn sqlite_subscription_recovery_reads_no_extra_history() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    subscription_recovery_reads_no_extra_history(database.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_subscription_recovery_reads_no_extra_history() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    subscription_recovery_reads_no_extra_history(database.url()).await;
+}
+
+async fn subscription_recovery_reads_no_extra_history(url: &str) {
+    use super::member_discovery_tests::counted_rows;
+
+    let storage = scan_storage(url).await;
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let binding = scan_binding("first-node", "first-pane");
+    let run = "wait-without-reoffers";
+    seed(&storage, run, &binding, false).await;
+    let task = TaskId("task:waiting".into());
+    let delivery = DeliveryId("delivery:waiting".into());
+    append_events(
+        &storage,
+        run,
+        &binding,
+        [
+            (
+                "waiting-issue".into(),
+                RunTransition::IssueTask {
+                    by: MemberId("member".into()),
+                    task: Task {
+                        id: task.clone(),
+                        member: MemberId("member".into()),
+                        summary: "Wait for an observation".into(),
+                        touching: vec![],
+                        acceptance: vec!["Offer once".into()],
+                    },
+                },
+            ),
+            (
+                delivery.0.clone(),
+                RunTransition::RegisterDelivery {
+                    delivery: delivery.clone(),
+                    task,
+                    destination: binding.clone(),
+                },
+            ),
+            (
+                "waiting-deferred".into(),
+                RunTransition::DeferDelivery {
+                    delivery: delivery.clone(),
+                    generation: None,
+                    reason: DeliveryDeferralReason::ObservationUnavailable,
+                },
+            ),
+        ],
+    )
+    .await;
+    let registration = storage
+        .delivery_registration_sequence(&delivery)
+        .await
+        .unwrap()
+        .unwrap();
+    let reoffer_reader = Storage::connect(url).await.unwrap();
+    let combined_reader = Storage::connect(url).await.unwrap();
+    let (before, before_reads, before_rows) =
+        counted_rows(reoffer_reader.pending_delivery_reoffers(
+            &binding.node_id,
+            "replacement",
+            0,
+            &mut HashSet::new(),
+        ))
+        .await;
+    assert!(before.unwrap().1.is_empty());
+    let (after, after_reads, after_rows) = counted_rows(combined_reader.scan_delivery_recovery(
+        &binding.node_id,
+        "replacement",
+        0,
+        &mut HashSet::new(),
+    ))
+    .await;
+    let after = after.unwrap();
+    assert!(after.reoffers.is_empty());
+    assert_eq!(after.initial_observation_positions, [registration - 1]);
+    assert_eq!((after_reads, after_rows), (before_reads, before_rows));
+    eprintln!(
+        "Team history SELECTs: {before_reads} -> {after_reads}; rows: {before_rows} -> {after_rows}"
+    );
+}

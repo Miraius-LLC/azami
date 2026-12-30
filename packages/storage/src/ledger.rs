@@ -2585,6 +2585,14 @@ pub struct DeliveryReoffer {
     previous_generation: String,
 }
 
+/// Committed recovery candidates seen in one subscription scan.
+#[derive(Debug, Default)]
+pub struct DeliveryRecoveryScan {
+    pub through: i64,
+    pub reoffers: Vec<DeliveryReoffer>,
+    pub initial_observation_positions: Vec<i64>,
+}
+
 /// Result of rechecking a replacement offer under the Ledger writer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeliveryReofferReservation {
@@ -2608,6 +2616,36 @@ impl Storage {
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
+        let scan = self
+            .read_delivery_recovery(node, generation, after, false, skipped)
+            .await?;
+        Ok((scan.through, scan.reoffers))
+    }
+
+    /// Discover reoffers and use the first scan's existing Team snapshots to
+    /// locate Tasks still waiting for their initial observation.
+    ///
+    /// # Errors
+    /// Returns an error when the ledger snapshot cannot be read.
+    pub async fn scan_delivery_recovery(
+        &self,
+        node: &str,
+        generation: &str,
+        after: i64,
+        skipped: &mut HashSet<RunId>,
+    ) -> Result<DeliveryRecoveryScan, LedgerError> {
+        self.read_delivery_recovery(node, generation, after, after == 0, skipped)
+            .await
+    }
+
+    async fn read_delivery_recovery(
+        &self,
+        node: &str,
+        generation: &str,
+        after: i64,
+        first_subscription_scan: bool,
+        skipped: &mut HashSet<RunId>,
+    ) -> Result<DeliveryRecoveryScan, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
             // Writers allocate and commit sequences under the same lock.
@@ -2622,10 +2660,10 @@ impl Storage {
                 }
             }
             .map_err(|_| LedgerError::Read)?;
-            let mut candidates = Vec::new();
             if through <= after {
-                return Ok((after, candidates));
+                return Ok(DeliveryRecoveryScan { through: after, ..Default::default() });
             }
+            let mut scan = DeliveryRecoveryScan { through, ..Default::default() };
 
             const RUNS: &str = "SELECT changed.run_id,
                        (SELECT MAX(latest.sequence) FROM azami_ledger_events AS latest
@@ -2677,7 +2715,7 @@ impl Storage {
                 let Some(history) = delivery_scan_result(history, &run, skipped)? else { continue };
                 let projection = history.projection()?;
                 let mut seen = std::collections::HashSet::new();
-                candidates.extend(
+                scan.reoffers.extend(
                     history
                         .events()
                         .after(after)
@@ -2694,6 +2732,17 @@ impl Storage {
                                 return None;
                             }
                             if projection.is_cancellation_delivery(delivery) || projection.is_message_notice(delivery) { return None; }
+                            if first_subscription_scan
+                                && matches!(
+                                    projection.delivery_deferral_reason(delivery),
+                                    Some(DeliveryDeferralReason::ObservationUnavailable | DeliveryDeferralReason::WorkerQueueFull)
+                                )
+                                && projection.fenced_delivery_generation(delivery).is_none()
+                                && projection.delivery_recovery_outcome(delivery).is_none()
+                                && projection.delivery_recovery_target(delivery).is_some_and(|destination| destination.node_id == node)
+                            {
+                                scan.initial_observation_positions.push(row.sequence.saturating_sub(1));
+                            }
                             let (destination, previous) =
                                 projection.delivery_reoffer_target_for(delivery, generation)?;
                             if destination.node_id != node {
@@ -2709,7 +2758,7 @@ impl Storage {
                         }),
                 );
             }
-            Ok((through, candidates))
+            Ok(scan)
         }
         .await;
         transaction.finish(result).await

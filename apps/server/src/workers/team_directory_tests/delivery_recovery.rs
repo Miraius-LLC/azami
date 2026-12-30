@@ -3401,3 +3401,372 @@ async fn verify_task_recovery_binding_race(fixture: &mut Fixture, reoffer: bool)
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn sqlite_replacement_rediscovers_initial_observation_waits() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    verify_replacement_rediscovers_initial_observation_waits(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_replacement_rediscovers_initial_observation_waits() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    verify_replacement_rediscovers_initial_observation_waits(database.url()).await;
+}
+
+async fn verify_replacement_rediscovers_initial_observation_waits(url: &str) {
+    Fixture::with_database(url).await.run(async |fixture| {
+        seed_completed_registrations(fixture, 0, 4_762).await;
+        let run = RunId("a".into());
+        fixture.seed(&run.0, "owner").await;
+        let before = &fixture.transport;
+        let capability = azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY;
+        let credential = digest("directory-worker");
+        for (original, replacement, restart_server) in [
+            ("first", "worker-replacement", false),
+            ("second", "server-replacement", true),
+        ] {
+            connect(fixture, original, &[capability]).await;
+            let prior = before.connections.subscribe("node", original).unwrap();
+            fixture.observe_generation(original, 2, "a", true).await;
+            for index in 0..if restart_server { 3 } else { 5 } {
+                let command = format!("{original}-{index}");
+                let created = crate::run_commands::create_task_with_authority(
+                    &before.lifecycle,
+                    &before.connections,
+                    principal(&run),
+                    CreateAssignmentRequest {
+                        run_id: run.0.clone(),
+                        command_id: command,
+                        member_id: "leader".into(),
+                        summary: "Recover the pending first offer".into(),
+                        acceptance_criteria: vec!["One offer".into()],
+                        ..Default::default()
+                    },
+                    None,
+                    Some(before),
+                ).await.unwrap().body;
+                assert_eq!(created.delivery_status.as_known(), Some(TaskCreateDeliveryStatus::Deferred));
+            }
+            drop(prior);
+            let fresh;
+            let after = if restart_server {
+                fresh = WorkerTransport::new(
+                    Arc::new(Storage::connect(url).await.unwrap()),
+                    Duration::from_secs(30),
+                    ServerCredentialLifetimes::resolve(None).unwrap(),
+                    crate::config::TokenHashes::default(),
+                );
+                &fresh
+            } else {
+                before
+            };
+            after.connections.connect(
+                "node", replacement, WorkerResources::default(), vec![
+                    capability.to_owned(),
+                    WORKER_OBSERVATIONS_CAPABILITY.to_owned(),
+                    WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned(),
+                    WORKER_DELIVERY_INPUT_CAPABILITY.to_owned(),
+                    WORKER_DELIVERY_RECEIPTS_CAPABILITY.to_owned(),
+                    WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned(),
+                ],
+            );
+            let mut stream = after.subscribe_node_deliveries(
+                "node", replacement, (&fixture.origin, credential), NORMAL_WAIT,
+            ).unwrap();
+            let started = Instant::now();
+            after.connections.report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: replacement.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    ..Default::default()
+                                }.into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            ).unwrap();
+
+            let mut expected = vec![0, 1, 2];
+            if !restart_server {
+                let scanned = Arc::new(tokio::sync::Notify::new());
+                let resume = Arc::new(tokio::sync::Notify::new());
+                *after.connections.recovery_initial_scan_pause.lock().unwrap() =
+                    Some((Arc::clone(&scanned), Arc::clone(&resume)));
+                let mut first = std::pin::pin!(stream.next());
+                tokio::select! {
+                    frame = &mut first => panic!("offer before the initial-scan barrier: {frame:?}"),
+                    reached = timeout(NORMAL_WAIT, scanned.notified()) => reached.unwrap(),
+                }
+                let command = |command_id| RunCommand { run: &run, command_id, occurred_at: now_ms().unwrap() };
+                after.lifecycle.cancel_task(
+                    &command("cancel-after-scan"), &principal(&run),
+                    TaskId("task:first-3".into()), "No longer needed".into(),
+                ).await.unwrap();
+                let finished = TaskId("task:first-4".into());
+                after.lifecycle.report_with_body(
+                    &command("report-after-scan"), &principal(&run), &finished,
+                    azami_formation::ReportId("report:after-scan".into()),
+                    azami_formation::ReportKind::Result, "Already complete",
+                ).await.unwrap();
+                after.lifecycle.close_task(
+                    &command("close-after-scan"), &principal(&run), &finished, |_, _, _, _| Ok(()),
+                ).await.unwrap();
+                fixture.observe_generation(replacement, 2, "a", true).await;
+                let newcomer = crate::run_commands::create_task_with_authority(
+                    &after.lifecycle,
+                    &after.connections,
+                    principal(&run),
+                    CreateAssignmentRequest {
+                        run_id: run.0.clone(),
+                        command_id: "first-5".into(),
+                        member_id: "leader".into(),
+                        summary: "Create the next Task before applying the scan".into(),
+                        acceptance_criteria: vec!["One offer".into()],
+                        ..Default::default()
+                    },
+                    None,
+                    Some(after),
+                ).await.unwrap().body;
+                assert_eq!(newcomer.delivery_status.as_known(), Some(TaskCreateDeliveryStatus::Deferred));
+                fixture.observe_generation(replacement, 3, "a", false).await;
+                resume.notify_one();
+                expected.push(5);
+            }
+            for index in expected {
+                let assignment = format!("task:{original}-{index}");
+                let check = tokio::time::timeout_at(started + NORMAL_WAIT, stream.next())
+                    .await.expect("replacement did not recover a pending check").unwrap().unwrap();
+                assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+                assert_eq!(check.assignment_id, assignment);
+                after.connections.complete_recovery_check(
+                    &after.storage,
+                    "node",
+                    (replacement, &check.recovery_check_id, &check.delivery_id),
+                    azami_formation::DeliveryRecoveryOutcome::Ready,
+                    (&fixture.origin, &credential),
+                ).await.unwrap();
+                let work = tokio::time::timeout_at(started + NORMAL_WAIT, stream.next())
+                    .await.expect("replacement did not offer the pending Task").unwrap().unwrap();
+                assert_eq!(work.action.as_known(), Some(DeliveryAction::FencedHandOff));
+                assert_eq!(work.assignment_id, assignment);
+                let delivery = DeliveryId(work.delivery_id);
+                after.lifecycle.record_delivery_receipt(
+                    "node",
+                    &DeliveryCommand {
+                        command_id: &format!("test-receipt:{}", delivery.0),
+                        delivery: &delivery,
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    None,
+                    DeliveryReceiptEvidence::PaneHandoff,
+                ).await.unwrap();
+                assert_eq!(after.lifecycle.load_run(&run).await.unwrap().unwrap()
+                    .delivery_receipts(&delivery).len(), 1);
+            }
+            eprintln!("{replacement}: offers in {:.3}s, {} deferred pages",
+                started.elapsed().as_secs_f64(),
+                after.connections.deferred_page_reads.load(std::sync::atomic::Ordering::Relaxed));
+            assert!(timeout(Duration::from_millis(1100), stream.next()).await.is_err());
+            drop(stream);
+            if restart_server {
+                azami_storage::test_fixtures::close_pool(&after.storage).await;
+            }
+        }
+    }).await;
+}
+
+#[tokio::test]
+async fn sqlite_resubscribe_preserves_order_while_another_window_does_not_reply() {
+    Fixture::sqlite(async |fixture| verify_resubscribe_preserves_order(fixture).await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_resubscribe_preserves_order_while_another_window_does_not_reply() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(verify_resubscribe_preserves_order)
+        .await;
+}
+
+async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
+    use azami_formation::DeliveryDeferralReason;
+
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let capability = azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY;
+    let generation = "burst-replacement";
+    let credential = digest("directory-worker");
+    let panes: Vec<_> = (0..10).map(|i| format!("burst-{i}")).collect();
+    for (window, pane) in panes.iter().enumerate() {
+        let run = RunId(pane.clone());
+        fixture.seed(pane, "owner").await;
+        let mut principal = principal(&run);
+        if let RunPrincipal::Member { binding, .. } = &mut principal {
+            binding.pane_id.clone_from(pane);
+            binding.session_id.clone_from(pane);
+        }
+        for index in 0..if window == 0 { 24 } else { 1 } {
+            let command = format!("{pane}-{index}");
+            transport
+                .lifecycle
+                .create_task_with_fenced_delivery(
+                    &RunCommand {
+                        run: &run,
+                        command_id: &command,
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    &principal,
+                    Task {
+                        id: TaskId(format!("task:{command}")),
+                        member: MemberId("leader".into()),
+                        summary: command.clone(),
+                        touching: vec![],
+                        acceptance: vec!["One ordered offer".into()],
+                    },
+                    |_, _| Err(DeliveryDeferralReason::ObservationUnavailable),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    connect(fixture, generation, &[capability]).await;
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+    connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence: 2,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: panes
+                            .iter()
+                            .map(|pane| ObservedPane {
+                                pane_id: pane.clone(),
+                                session: ObservedSession {
+                                    session_id: pane.clone(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            })
+                            .collect(),
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, credential),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+    let read = async |stream: &mut connectrpc::ServiceStream<Delivery>| {
+        timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    };
+    let unanswered = read(&mut stream).await;
+    assert_eq!(unanswered.assignment_id, "task:burst-0-0");
+    assert_eq!(
+        unanswered.action.as_known(),
+        Some(DeliveryAction::CheckRecovery)
+    );
+    *connections.recovery_clock.lock().unwrap() = Some(clock + NORMAL_WAIT);
+    connections.wake_delivery_recovery("node", Some(generation));
+    let mut check = read(&mut stream).await;
+    assert_ne!(
+        check.pane_id, panes[0],
+        "the expired check must let another window proceed"
+    );
+    let complete = async |check: &Delivery| {
+        connections
+            .complete_recovery_check(
+                &transport.storage,
+                "node",
+                (generation, &check.recovery_check_id, &check.delivery_id),
+                azami_formation::DeliveryRecoveryOutcome::Ready,
+                (&fixture.origin, &credential),
+            )
+            .await
+            .unwrap()
+    };
+    assert!(complete(&unanswered).await.is_none());
+    let mut offered = HashSet::new();
+    let mut first_window = Vec::new();
+    for counter in 0..33 {
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        complete(&check).await;
+        let work = read(&mut stream).await;
+        assert_eq!(work.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        assert_eq!(work.assignment_id, check.assignment_id);
+        assert!(
+            offered.insert(work.assignment_id.clone()),
+            "duplicate Task offer"
+        );
+        if work.pane_id == panes[0] {
+            first_window.push(work.assignment_id.clone());
+        }
+        let delivery = DeliveryId(work.delivery_id);
+        transport
+            .lifecycle
+            .record_delivery_receipt(
+                "node",
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: &format!("receipt:{}", delivery.0),
+                    occurred_at: now_ms().unwrap(),
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        connections.delivery_capacity_progress("node", generation, &delivery, false);
+        connections.wake_observation_order(Some(&SeatBinding {
+            node_id: "node".into(),
+            pane_id: work.pane_id,
+            session_id: work.expected_session_id,
+            window_id: None,
+        }));
+        if counter + 1 < 33 {
+            check = read(&mut stream).await;
+        }
+    }
+    assert_eq!(
+        first_window,
+        (0..24)
+            .map(|i| format!("task:burst-0-{i}"))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        timeout(Duration::from_millis(1100), stream.next())
+            .await
+            .is_err()
+    );
+}

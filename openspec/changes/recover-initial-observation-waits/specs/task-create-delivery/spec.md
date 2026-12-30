@@ -88,3 +88,9 @@ the existing recovery and input admission rules.
 - **AND** the Worker generation remains current
 - **THEN** the Server leaves the subscription open and discards only the work based on that observation
 - **AND** the Server retains the candidate or check position and checks the Task again when usable evidence returns
+
+#### Scenario: A replacement subscription restores pending first observation checks
+
+- **WHEN** a Worker starts a new subscription and reports a usable observation for a Task still awaiting its first offer
+- **THEN** the Server finds the Task's saved registration during the subscription's reoffer scan and resumes its observation check from that position
+- **AND** the check preserves the original destination and the order of earlier work

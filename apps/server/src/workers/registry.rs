@@ -88,6 +88,9 @@ pub struct WorkerConnections {
     pub(super) recovery_selection_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     #[cfg(test)]
+    pub(super) recovery_initial_scan_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
     pub(super) cancellation_reservation_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
@@ -507,6 +510,8 @@ impl WorkerConnections {
             recovery_scan_idle: tokio::sync::Notify::new(),
             #[cfg(test)]
             recovery_selection_pause: Mutex::default(),
+            #[cfg(test)]
+            recovery_initial_scan_pause: Mutex::default(),
             #[cfg(test)]
             cancellation_reservation_pause: Mutex::default(),
         }
@@ -3112,9 +3117,9 @@ impl DeliveryRecovery {
                 .any(|cap| cap == azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
             if Instant::now() >= self.next_scan {
                 if supports_task_recovery {
-                    let (through, candidates) = self
+                    let scan = self
                         .storage
-                        .pending_delivery_reoffers(
+                        .scan_delivery_recovery(
                             &self.node,
                             &self.generation,
                             self.scanned_through,
@@ -3122,7 +3127,26 @@ impl DeliveryRecovery {
                         )
                         .await
                         .map_err(recovery_error)?;
-                    self.scanned_through = through;
+                    self.scanned_through = scan.through;
+                    if !scan.initial_observation_positions.is_empty() {
+                        #[cfg(test)]
+                        {
+                            let pause = self
+                                .connections
+                                .recovery_initial_scan_pause
+                                .lock()
+                                .unwrap()
+                                .take();
+                            if let Some((scanned, resume)) = pause {
+                                scanned.notify_one();
+                                resume.notified().await;
+                            }
+                        }
+                        current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                            .observation_scan_positions
+                            .extend(scan.initial_observation_positions);
+                    }
+                    let candidates = scan.reoffers;
                     if !candidates.is_empty() {
                         let refreshed: HashSet<_> = candidates
                             .iter()
