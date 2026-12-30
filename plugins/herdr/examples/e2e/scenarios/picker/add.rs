@@ -100,12 +100,18 @@ pub(super) async fn ordinary_agy(
         let picker = open_picker(&world, &host, &source).await?;
         visible(&host, &picker, "--match", TEAM).await?;
         if embedded {
-            assert_ne!(row["seating"]["status"], "ready", "{row}");
+            assert_eq!(row["seating"]["status"], "shared_server_disconnected");
             select_candidate(&host, &picker, "picker-c").await?;
             host.invoke(&["pane", "send-keys", &picker, "space"])
                 .await?;
-            visible(&host, &picker, "--regex", "(?i)embedded").await?;
-            agy::assert_embedded_guidance(&screen(&host, &picker).await?)?;
+            let frame = matched_screen(
+                &host,
+                &picker,
+                "--match",
+                "no verified shared server connection",
+            )
+            .await?;
+            agy::assert_embedded_guidance(&frame)?;
             return agy::assert_only_coordinator(&mut lead.member, &team).await;
         }
         let target = row["target_id"]

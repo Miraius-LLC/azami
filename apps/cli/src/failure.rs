@@ -260,6 +260,7 @@ pub enum Failure {
     SeatingObservationStale {
         subcommand: &'static str,
     },
+    SeatingSharedServerDisconnected,
     SeatingIdentityPending {
         subcommand: &'static str,
         seats: String,
@@ -1098,6 +1099,9 @@ impl Failure {
             } => "cli-error-invalid-initial-seating-selection".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
+            }
+            Self::SeatingSharedServerDisconnected => {
+                "cli-pane-shared-server-disconnected".to_owned()
             }
             Self::MemberDeleteTargetNotFound { .. } => {
                 "cli-error-member-delete-target-not-found".to_owned()

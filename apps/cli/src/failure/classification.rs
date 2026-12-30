@@ -262,6 +262,7 @@ impl Failure {
                 formation_write_help(subcommand),
                 5,
             ),
+            Self::SeatingSharedServerDisconnected => ("target_session_ineligible", false, "agy", 5),
             Self::SeatingIdentityPending { subcommand, .. } => (
                 "seat_identity_pending",
                 false,

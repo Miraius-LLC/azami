@@ -108,7 +108,7 @@ pub fn assert_no_send(world: &World) -> Result<()> {
 pub fn assert_embedded_guidance(text: &str) -> Result<()> {
     if text.lines().any(|line| {
         let line = line.to_ascii_lowercase();
-        line.contains("embedded") && line.contains("shared") && line.contains("open")
+        line.contains("no verified shared server connection") && line.contains("reopen agy")
     }) {
         return Ok(());
     }
@@ -385,8 +385,9 @@ pub async fn seat_via_cli(
         let entry = format!("reviewer@{target}");
         let args = ["member", "add", "--team", &team, "--new-role", &entry];
         if matches!(case, SeatCase::Embedded) {
-            assert_ne!(row["seating"]["status"], "ready", "{row}");
+            assert_eq!(row["seating"]["status"], "shared_server_disconnected");
             let refusal = lead.invoke_failure(&args, None).await?;
+            assert_eq!(refusal["code"], "target_session_ineligible");
             assert_only_coordinator(&mut lead, &team).await?;
             assert_embedded_guidance(refusal["message"].as_str().unwrap_or_default())?;
         } else if matches!(case, SeatCase::Fresh) {

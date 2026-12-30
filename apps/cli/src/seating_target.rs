@@ -42,6 +42,8 @@ pub(crate) enum TargetSelectionError {
     IdentityPending,
     #[error("the selected window observation is stale")]
     Stale,
+    #[error("the selected window has no verified shared server connection")]
+    SharedServerDisconnected,
 }
 
 /// Resolve an exact label or target ID against the observed targets the picker uses.
@@ -69,6 +71,13 @@ fn verified_target(
 ) -> Result<PaneTarget, TargetSelectionError> {
     if observation.freshness == ObservationFreshness::Stale {
         return Err(TargetSelectionError::Stale);
+    }
+    if observation.freshness == ObservationFreshness::Current
+        && observation.seating_issue.as_option().is_some_and(|issue| {
+            issue.reason.as_known() == Some(SeatingIssueReason::SharedServerDisconnected)
+        })
+    {
+        return Err(TargetSelectionError::SharedServerDisconnected);
     }
     let mut target = observed_target(observation).ok_or(TargetSelectionError::Invalid)?;
     if observation.freshness == ObservationFreshness::Current
@@ -421,6 +430,12 @@ mod tests {
 
         let mut stale_pending = pending.clone();
         stale_pending.freshness = ObservationFreshness::Stale.into();
+        let mut disconnected = pending.clone();
+        disconnected.seating_issue = SeatingIssue {
+            reason: SeatingIssueReason::SharedServerDisconnected.into(),
+            ..Default::default()
+        }
+        .into();
         let stale = PickerPaneObservation {
             freshness: ObservationFreshness::Stale.into(),
             ..current.clone()
@@ -437,6 +452,11 @@ mod tests {
             ),
             ("stale before pending", vec![stale_pending], "stale"),
             ("stale with revision", vec![stale.clone()], "stale"),
+            (
+                "shared server disconnected",
+                vec![disconnected],
+                "disconnected",
+            ),
             (
                 "pending before missing verified binding",
                 vec![pending],
@@ -456,6 +476,7 @@ mod tests {
                 Err(TargetSelectionError::Invalid) => "invalid",
                 Err(TargetSelectionError::IdentityPending) => "pending",
                 Err(TargetSelectionError::Stale) => "stale",
+                Err(TargetSelectionError::SharedServerDisconnected) => "disconnected",
                 Ok(_) => "accepted",
             };
             assert_eq!(outcome, expected, "{name}");

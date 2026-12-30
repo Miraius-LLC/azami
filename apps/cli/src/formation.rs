@@ -2921,6 +2921,9 @@ impl SeatSelection {
                     ),
                 },
                 TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
+                TargetSelectionError::SharedServerDisconnected => {
+                    Failure::SeatingSharedServerDisconnected
+                }
             })?
         };
         let session_id = target.session_id.unwrap_or_default();
