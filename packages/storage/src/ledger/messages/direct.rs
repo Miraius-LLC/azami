@@ -1601,6 +1601,7 @@ impl Storage {
             pane,
             session,
             window,
+            false,
             None::<std::future::Ready<Option<()>>>,
         )
         .await
@@ -1616,23 +1617,26 @@ impl Storage {
         pane: &str,
         session: &str,
         window: &str,
+        checked_snapshot: bool,
         confirm: Option<impl Future<Output = Option<G>> + Send>,
     ) -> Result<(), MessageError> {
         const UNMARKED: &str =
             "node_id = $1 AND pane_id = $2 AND session_id = $3 AND window_id IS NULL";
-        let mut read = self.begin_ledger_read().await?;
-        let unmarked: bool = query!(&mut read, |conn| {
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS(SELECT 1 FROM azami_delivery_seats WHERE {UNMARKED})"
-            )))
-            .bind(node)
-            .bind(pane)
-            .bind(session)
-            .fetch_one(conn)
-        })?;
-        read.finish(Ok(())).await?;
-        if !unmarked {
-            return Ok(());
+        if !checked_snapshot {
+            let mut read = self.begin_ledger_read().await?;
+            let unmarked: bool = query!(&mut read, |conn| {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT EXISTS(SELECT 1 FROM azami_delivery_seats WHERE {UNMARKED})"
+                )))
+                .bind(node)
+                .bind(pane)
+                .bind(session)
+                .fetch_one(conn)
+            })?;
+            read.finish(Ok(())).await?;
+            if !unmarked {
+                return Ok(());
+            }
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let guard = if let Some(confirm) = confirm {

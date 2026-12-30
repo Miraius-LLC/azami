@@ -46,6 +46,7 @@ mod event_encoding;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
 mod enrolled_seats;
+pub use enrolled_seats::ObservedSeat;
 pub(super) mod rebind;
 pub mod reconnect;
 use enrolled_seats::occupied_panes;
@@ -215,6 +216,9 @@ impl Storage {
         &self,
         replay_slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<LedgerReadTx, LedgerError> {
+        #[cfg(feature = "test-fixtures")]
+        self.ledger_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let database = match &self.pool {
             Pool::Sqlite(pool) => {
                 DatabaseTransaction::Sqlite(pool.begin().await.map_err(|_| LedgerError::Read)?)

@@ -682,7 +682,33 @@ pub(super) async fn record_window(
     Ok(())
 }
 
+#[derive(sqlx::FromRow)]
+pub struct ObservedSeat {
+    pub pane_id: String,
+    pub window_id: Option<String>,
+    pub session_id: String,
+    pub has_attachment: bool,
+}
+
 impl crate::Storage {
+    /// Read the Node's seat placements together before reconciling an initial snapshot.
+    ///
+    /// # Errors
+    /// Returns a Ledger read error.
+    pub async fn observation_seats(&self, node: &str) -> Result<Vec<ObservedSeat>, LedgerError> {
+        const SQL: &str = "SELECT pane_id, window_id, session_id,
+            EXISTS (SELECT 1 FROM azami_ledger_events WHERE event_id = 'seat-session:' || placement_event_id) AS has_attachment
+            FROM azami_delivery_seats WHERE node_id = $1";
+        let mut tx = self.begin_ledger_read().await?;
+        let seats = match tx.connection() {
+            LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(node).fetch_all(conn).await,
+            LedgerConnection::Postgres(conn) => {
+                sqlx::query_as(SQL).bind(node).fetch_all(conn).await
+            }
+        }
+        .map_err(|_| LedgerError::Read);
+        tx.finish(seats).await
+    }
     /// Count current seats per Team for one Node, without reading Ledger Events.
     ///
     /// # Errors
@@ -738,6 +764,7 @@ impl crate::Storage {
         binding: &SeatBinding,
         session: &str,
         credential: (&str, &[u8; 32]),
+        checked_snapshot: bool,
         confirm: impl Future<Output = Option<G>> + Send,
         mut reserve: impl FnMut(&SeatBinding) -> Option<(String, bool, R)> + Send,
     ) -> Result<Vec<(RunId, DeliveryId, Task, R)>, LedgerError> {
@@ -752,10 +779,12 @@ impl crate::Storage {
             return Err(LedgerError::InvalidCommand);
         }
 
-        let mut read = self.begin_ledger_read().await?;
-        let pending = window_seats(read.connection(), binding, window, session).await;
-        if read.finish(pending).await?.is_empty() {
-            return Ok(Vec::new());
+        if !checked_snapshot {
+            let mut read = self.begin_ledger_read().await?;
+            let pending = window_seats(read.connection(), binding, window, session).await;
+            if read.finish(pending).await?.is_empty() {
+                return Ok(Vec::new());
+            }
         }
 
         // Use the committed view inside the writer for attachment and delivery.

@@ -795,6 +795,7 @@ async fn window_session_candidates(url: &str) {
             &seat,
             "observed",
             (origin, &digest),
+            false,
             std::future::ready(Some(())),
             |_| None::<(String, bool, ())>,
         )

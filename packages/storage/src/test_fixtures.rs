@@ -1,5 +1,12 @@
 //! Fault injection for disposable storage fixtures.
 
+/// Count read transactions begun by this isolated Storage instance.
+pub fn ledger_read_count(storage: &Storage) -> u64 {
+    storage
+        .ledger_reads
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
 use std::cell::RefCell;
 
 use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition, SeatBinding};

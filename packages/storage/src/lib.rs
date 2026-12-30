@@ -20,6 +20,7 @@ mod workers;
 pub use workers::{CoordinatorTeam, NodeInventoryEntry, NodeInventoryPage, NodeRevocation};
 mod writer_diagnostics;
 
+pub use ledger::ObservedSeat;
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
@@ -108,6 +109,8 @@ pub struct Storage {
     writer_diagnostics: writer_diagnostics::WriterDiagnostics,
     postgres_writer_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
     #[cfg(feature = "test-fixtures")]
+    ledger_reads: std::sync::atomic::AtomicU64,
+    #[cfg(feature = "test-fixtures")]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
     #[cfg(feature = "test-fixtures")]
     fail_next_moved_sender_read: std::sync::atomic::AtomicBool,
@@ -190,6 +193,8 @@ impl Storage {
             writer_histories: ledger::writer_history::WriterHistories::default(),
             writer_diagnostics,
             postgres_writer_gate: std::sync::Arc::default(),
+            #[cfg(feature = "test-fixtures")]
+            ledger_reads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "test-fixtures")]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-fixtures")]

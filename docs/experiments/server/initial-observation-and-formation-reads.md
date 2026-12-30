@@ -98,6 +98,25 @@ reason = "Both instrumented page shapes had Receipt targets, so zero samples use
 revisit_when = "Pair runs on an empty-target page with the same history, checking output parity and measuring projection and warm CLI p95."
 anchor = "empty-receipt-targets"
 
+[[trials]]
+date = "2026-12-30"
+topic = "server"
+trial_kind = "latency"
+title = "Batch seat checks for the initial observation Snapshot"
+status = "Adopted"
+reason = "The initial Snapshot used one Ledger read at both widths. At 50 panes the paired PostgreSQL median went from 322.40 to 4.03 ms."
+anchor = "batch-initial-seat-checks"
+
+[[trials]]
+date = "2026-12-30"
+topic = "server"
+trial_kind = "latency"
+title = "Compile the initial Snapshot batch candidate"
+status = "Stopped"
+reason = "Three internal call sites were missing the new snapshot argument. The compiler stopped before timings were recorded."
+revisit_when = "Pass the existing per-pane fallback at those call sites, as in the completed trial."
+anchor = "batch-initial-seat-checks"
+
 +++
 
 # Initial observations and Formation reads on PostgreSQL
@@ -407,3 +426,42 @@ the archive. The published tables use synthetic inputs.
 
 The [conflicting window comparison](conflicting-window-heartbeat-cli.md)
 covers established Heartbeats and concurrent CLI calls separately.
+
+## Batch initial seat checks
+
+On 2026-12-30, a local Worker connection sent a real ReportObservations
+RPC with the first Snapshot containing 1 or 50 distinct unseated panes.
+The fixture timed the RPC after enrollment and counted Ledger read
+transactions. An initial Snapshot should take one read at both widths.
+The baseline used three reads per pane. The batch reads Node seats and
+attachment history together. Writes for candidates still recheck the
+current Ledger.
+
+Both arms used the same Apple silicon host (18 logical cores, macOS
+27.3, Rust 1.101.0) and a disposable PostgreSQL 19 instance. The host
+was shared, and this experiment used direct loopback without the
+latency relay used for the earlier baseline. The baseline and candidate
+were built from instrumented snapshots
+`568c39d4e922d163961732c3da163a21dc23cb19` and
+`4f37dc6d2905e90314a899c57c9d3d8b1d01d26a`, respectively. Their
+binary SHA-256 values were
+`afb3d6c00660bcb300593dadc3c20772c91f0ed3107e941a0898d6b158a71416`
+and `1ccf961c047455e43433b2a0c42baedc6877d2cf391201dea6c60afbb162ea8d`.
+
+The test was
+`workers::team_directory_tests::window_seating::postgres_initial_snapshot_reads_unchanged_seats_in_one_batch`.
+Set `AZAMI_J23_TRIAL=1` and run it with `--ignored --nocapture` for
+timing on both arms. Run one warmup on each arm, three A/A pairs, then
+three A/B pairs with alternating order. See the [raw samples](initial-observation-reconnect-samples.tsv).
+
+| Panes | Baseline reads | Batch reads | A/A max absolute difference | A/B baseline median / p95 | A/B batch median / p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 | 1 | 1.53 ms | 12.08 / 12.63 ms | 6.05 / 6.06 ms |
+| 50 | 150 | 1 | 17.54 ms | 322.40 / 331.41 ms | 4.03 / 4.27 ms |
+
+The p95 uses nearest rank and is the maximum of three points.
+SQLite also measured one read at both widths. This supports batching
+the first Snapshot. The trial does not estimate production tail latency
+or the cost of writes for changed seats. The first candidate build
+failed before timing at three call sites. The measured candidate
+passed the SQLite and PostgreSQL regression tests.

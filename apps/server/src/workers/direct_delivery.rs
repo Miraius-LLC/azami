@@ -6,10 +6,10 @@ use azami_protocol::azami::v1::{
     DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
-use azami_storage::ObservedWindowRebind;
 use azami_storage::messages::{
     AGENT_UNAVAILABLE_RETRY_MS, DirectMessage, DirectWindowKind, MessageError,
 };
+use azami_storage::{ObservedSeat, ObservedWindowRebind};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -19,6 +19,39 @@ use std::{
 };
 
 use super::registry::{DirectOfferExpiry, DirectWindow};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ObservedWindowWork {
+    mark: bool,
+    attach: bool,
+    pub(super) rebind: bool,
+}
+
+impl ObservedWindowWork {
+    pub(super) fn for_window(seats: &[ObservedSeat], window: &DirectWindow) -> Self {
+        let mut work = Self::default();
+        let Some(session) = window.session.as_deref() else {
+            return work;
+        };
+        // An ended predecessor can be on another pane. Owned rebind has its own
+        // evidence; neither is excluded by this native placement snapshot.
+        work.rebind = window.follow.1.is_some()
+            || azami_protocol::owned_session::ExternalSession::classify(session).is_owned_codex();
+        let observed_window = window.window_id.as_deref();
+        for seat in seats {
+            let same_session = seat.session_id == session;
+            let same_window = seat.window_id.as_deref() == observed_window;
+            let unmarked = same_session && seat.window_id.is_none();
+            work.mark |= unmarked;
+            work.attach |= (same_window || unmarked)
+                && (seat.session_id.is_empty() || (same_session && seat.has_attachment));
+            work.rebind |= !seat.session_id.is_empty()
+                && (!same_session
+                    || (seat.window_id.is_some() && observed_window.is_some() && !same_window));
+        }
+        work
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DirectOfferOutcome {
@@ -377,7 +410,7 @@ impl WorkerTransport {
             }) && rebound.insert(pane.clone())
             {
                 rebinds.extend(
-                    self.rebind_observed_window(node, generation, pane, session, credential)
+                    self.rebind_observed_window(node, generation, pane, session, credential, false)
                         .await,
                 );
                 redispatch.insert(pane.clone());
@@ -404,12 +437,14 @@ impl WorkerTransport {
             }
             if saved_session.is_empty() {
                 self.direct_dispatcher()
-                    .complete_observed_window(node, generation, &pane, window, credential)
+                    .complete_observed_window(node, generation, &pane, window, credential, None)
                     .await;
             } else if rebound.insert(pane.clone()) {
                 rebinds.extend(
-                    self.rebind_observed_window(node, generation, &pane, session, credential)
-                        .await,
+                    self.rebind_observed_window(
+                        node, generation, &pane, session, credential, false,
+                    )
+                    .await,
                 );
             }
             redispatch.insert(pane);
@@ -419,6 +454,28 @@ impl WorkerTransport {
 }
 
 impl DirectDispatcher {
+    pub(super) async fn observation_seats(
+        &self,
+        node: &str,
+    ) -> Option<HashMap<String, Vec<ObservedSeat>>> {
+        match self.storage.observation_seats(node).await {
+            Ok(seats) => {
+                let mut by_pane = HashMap::<_, Vec<_>>::new();
+                for seat in seats {
+                    by_pane.entry(seat.pane_id.clone()).or_default().push(seat);
+                }
+                Some(by_pane)
+            }
+            Err(error) => {
+                tracing::debug!(
+                    code = error.code(),
+                    "Could not read the initial observation seats"
+                );
+                None
+            }
+        }
+    }
+
     pub(super) async fn complete_observed_window(
         &self,
         node: &str,
@@ -426,6 +483,7 @@ impl DirectDispatcher {
         pane: &str,
         window: &DirectWindow,
         credential: (&str, &[u8; 32]),
+        work: Option<ObservedWindowWork>,
     ) {
         let (Some(window_id), Some(session)) = (&window.window_id, &window.session) else {
             return;
@@ -445,12 +503,23 @@ impl DirectDispatcher {
                 .then_some(guard)
         };
         // Close can use the recorded window immediately after the observation reply.
-        if let Err(error) = self
-            .storage
-            .remember_verified_direct_window(node, pane, session, window_id, Some(confirm()))
-            .await
+        if work.is_none_or(|work| work.mark)
+            && let Err(error) = self
+                .storage
+                .remember_verified_direct_window(
+                    node,
+                    pane,
+                    session,
+                    window_id,
+                    work.is_some(),
+                    Some(confirm()),
+                )
+                .await
         {
             tracing::debug!(%error, "Could not bind the direct delivery window");
+        }
+        if work.is_some_and(|work| !work.attach) {
+            return;
         }
         let reserve = |destination: &azami_formation::SeatBinding| {
             let offer = self
@@ -461,7 +530,14 @@ impl DirectDispatcher {
         };
         let offers = match self
             .storage
-            .attach_window_session(&binding, session, credential, confirm(), reserve)
+            .attach_window_session(
+                &binding,
+                session,
+                credential,
+                work.is_some(),
+                confirm(),
+                reserve,
+            )
             .await
         {
             Ok(offers) => offers,
@@ -1727,8 +1803,15 @@ impl DirectDispatcher {
             && let Some((origin, digest)) =
                 self.connections.connection_credential(node, &generation)
         {
-            self.complete_observed_window(node, &generation, pane, &observed, (&origin, &digest))
-                .await;
+            self.complete_observed_window(
+                node,
+                &generation,
+                pane,
+                &observed,
+                (&origin, &digest),
+                None,
+            )
+            .await;
             self.retry_node(node, &generation, None);
         }
         Ok(())

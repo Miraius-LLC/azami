@@ -816,6 +816,7 @@ fn direct_dispatch_uses_the_window_after_session_attachment() -> impl AsyncFnOnc
                     RECIPIENT,
                     &windows[RECIPIENT],
                     scope.credential,
+                    None,
                 )
                 .await;
             let waiting = storage
