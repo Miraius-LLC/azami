@@ -298,7 +298,7 @@ impl SentRow {
             accepted_ms: self.accepted_ms,
             delivery_ms: self.delivery_ms,
             stage: self.stage,
-            reason: self.reason,
+            reason: self.reason.map(direct::reason::display),
             awaiting_outcome_at: self.awaiting_outcome_at,
             unoffered_node: self.unoffered_node,
             unoffered_window: self.unoffered_window,

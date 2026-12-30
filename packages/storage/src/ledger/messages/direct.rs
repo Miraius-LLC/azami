@@ -9,6 +9,7 @@ use message_notices::{
 use std::collections::{HashMap, HashSet};
 
 pub(in crate::ledger) mod first_input;
+pub(super) mod reason;
 #[cfg(test)]
 mod waiting_tests;
 mod window_notices;
@@ -511,7 +512,7 @@ pub(in crate::ledger) async fn record_expired_message_input(
                AND started_ms IS NULL AND input_unknown <> 2",
         )
         .bind(&delivery.0)
-        .bind(reason)
+        .bind(reason::code(reason))
         .bind(now)
         .execute(conn)
     })?;
@@ -577,19 +578,21 @@ pub(in crate::ledger) async fn moved_message_senders(
     team: &RunId,
 ) -> Result<Vec<MessageEndpoint>, MessageError> {
     let rows = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, String)>(
+        sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
             "SELECT DISTINCT n.team_id, n.member_id
                  FROM azami_direct_deliveries d
                  JOIN azami_direct_deliveries n ON n.delivery_id = $2 || d.delivery_id
                  WHERE d.team_id = $1 AND d.state = 'waiting' AND n.state = 'waiting'
                    AND ((d.kind = 'message'
-                     AND (d.reason = $3 OR (d.reason = $4 AND n.notice_body LIKE '%' || $3)))
+                     AND ({matched_reason} = $3 OR ({matched_reason} = $4 AND n.notice_body LIKE '%' || $5)))
                      OR (d.kind = 'report' AND d.offer_route = 'direct' AND d.input_unknown <> 2))",
-        )
+         matched_reason = reason::sql("d.reason"),
+        )))
         .bind(&team.0)
         .bind(NON_DELIVERY_PREFIX)
+        .bind(reason::code(MOVED_SEAT_REASON))
+        .bind(reason::code(CODEX_THREAD_MISSING))
         .bind(MOVED_SEAT_REASON)
-        .bind(CODEX_THREAD_MISSING)
         .fetch_all(conn)
     })?;
     Ok(rows
@@ -1331,10 +1334,10 @@ impl Storage {
             };
             let is_task_notice = task_body.is_some();
             let placement = query!(&mut tx, |conn| {
-                sqlx::query_scalar::<_, String>(
+                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
                     "UPDATE azami_direct_deliveries
                      SET offer_route = 'direct', outcome_ms = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN outcome_ms END,
-                         reason = CASE WHEN input_unknown = 2 AND reason IS DISTINCT FROM $11
+                         reason = CASE WHEN input_unknown = 2 AND {delivery_reason} IS DISTINCT FROM $11
                                   THEN NULL ELSE reason END,
                          input_unknown = CASE
                              WHEN offer_route = 'direct' AND (outcome_ms IS NULL
@@ -1382,8 +1385,8 @@ impl Storage {
                              ON original.delivery_id = substr(azami_direct_deliveries.delivery_id, $12)
                            WHERE m.sequence = azami_direct_deliveries.message_sequence AND m.expires_ms > $7
                              AND original.kind = 'message'
-                             AND (original.reason = $11
-                                  OR (original.reason = $16 AND azami_direct_deliveries.offer_route IS NULL)
+                             AND ({original_reason} = $11
+                                  OR ({original_reason} = $16 AND azami_direct_deliveries.offer_route IS NULL)
                                   OR (original.offer_route IS DISTINCT FROM 'legacy'
                                       AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                                           WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
@@ -1394,15 +1397,17 @@ impl Storage {
                      RETURNING COALESCE(CAST($15 AS TEXT), (SELECT s.placement_event_id FROM azami_delivery_seats s
                          WHERE s.team_id = azami_direct_deliveries.team_id
                            AND s.member_id = azami_direct_deliveries.member_id))",
-                )
+                    delivery_reason = reason::sql("reason"),
+                    original_reason = reason::sql("original.reason"),
+                )))
                 .bind(delivery).bind(node).bind(window).bind(now)
                 .bind(&legacy_prefix).bind(&next_prefix).bind(report_cutoff).bind(&member.0)
-                .bind(session).bind(is_task_notice).bind(CODEX_THREAD_MISSING)
+                .bind(session).bind(is_task_notice).bind(reason::code(CODEX_THREAD_MISSING))
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
                 .bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
                 .bind(window_kind == DirectWindowKind::NativeTerminal)
                 .bind(closing_placement.as_deref())
-                .bind(super::super::input_expiry::REASON)
+                .bind(reason::code(super::super::input_expiry::REASON))
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -1720,9 +1725,11 @@ impl Storage {
                 .bind(window)
                 .bind(report_cutoff)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
-                .bind(CODEX_THREAD_MISSING)
-                .bind(super::super::input_expiry::REASON)
-                .bind(azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
+                .bind(reason::code(CODEX_THREAD_MISSING))
+                .bind(reason::code(super::super::input_expiry::REASON))
+                .bind(reason::code(
+                    azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+                ))
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -1763,18 +1770,18 @@ impl Storage {
             let observed_session = observe_session();
             let observed_session = observed_session.as_ref();
             let changed = execute!(&mut tx, |conn| {
-                sqlx::query(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "UPDATE azami_direct_deliveries AS d
                      SET outcome_ms = $5,
                          reason = CASE WHEN d.input_unknown = 1
-                                  OR (d.kind <> 'message' AND d.reason = $8) THEN d.reason ELSE $6 END,
+                                  OR (d.kind <> 'message' AND {matched_reason} = $8) THEN d.reason ELSE $6 END,
                          input_unknown = CASE
                              WHEN d.offer_route = 'direct' AND (d.outcome_ms IS NULL
                                   OR d.kind = 'message')
                              THEN 1
                              ELSE d.input_unknown END
                      WHERE delivery_id = $1 AND d.state = 'waiting' AND d.kind IN ('message', 'report')
-                       AND d.reason IS DISTINCT FROM $6 AND d.reason IS DISTINCT FROM $11
+                       AND {matched_reason} IS DISTINCT FROM $6 AND d.reason IS DISTINCT FROM $11
                        AND d.input_unknown <> 2
                        AND (NOT $7 OR (d.kind = 'message' AND d.offer_route = 'direct'))
                        AND EXISTS (SELECT 1 FROM azami_delivery_seats s
@@ -1782,9 +1789,10 @@ impl Storage {
                              AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4
                              AND (CAST($9 AS TEXT) IS NULL OR s.session_id <> $9
                                  OR ($10 AND s.session_id = s.window_id)))",
-                )
-                .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
-                .bind(unknown_only).bind(CODEX_THREAD_MISSING)
+                    matched_reason = reason::sql("d.reason"),
+                )))
+                .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason::code(reason))
+                .bind(unknown_only).bind(reason::code(CODEX_THREAD_MISSING))
                 .bind(observed_session.map(|(session, _)| session.as_str()))
                 .bind(observed_session.is_some_and(|(_, kind)| *kind == DirectWindowKind::NativeTerminal))
                 .bind(CODEX_QUEUED)
@@ -1842,7 +1850,7 @@ impl Storage {
                     SELECT d.* FROM ({ids}) wanted
                     CROSS JOIN azami_direct_deliveries d
                     WHERE d.delivery_id = wanted.value
-                      AND d.state = 'waiting' AND d.input_unknown = 2 AND d.reason = $2
+                      AND d.state = 'waiting' AND d.input_unknown = 2 AND {matched_reason} = $2
                  )
                  SELECT d.delivery_id,
                         NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
@@ -1862,14 +1870,15 @@ impl Storage {
                            FROM azami_message_notices n WHERE n.delivery_id = d.delivery_id)
                  ) d
                  JOIN azami_messages m ON m.sequence = d.message_sequence
-                 WHERE d.state = 'waiting' AND d.input_unknown = 2 AND d.reason = $2
+                 WHERE d.state = 'waiting' AND d.input_unknown = 2 AND {matched_reason} = $2
                    AND m.expires_ms > $3 AND m.body_swept = 0
                  ORDER BY m.sequence",
+            matched_reason = reason::sql("d.reason"),
         );
         let checks = query!(&mut tx, |conn| {
             sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(node)
-                .bind(CODEX_THREAD_MISSING)
+                .bind(reason::code(CODEX_THREAD_MISSING))
                 .bind(now)
                 .bind(NON_DELIVERY_PREFIX)
                 .bind(format!("{CLOSING_NOTICE_COMMAND_PREFIX}%"))
@@ -1921,6 +1930,7 @@ impl Storage {
         if let Some(reason) = failure {
             validate_message_body(reason.as_bytes())?;
         }
+        let failure = failure.map(reason::code);
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker_on_connection(
@@ -1952,7 +1962,7 @@ impl Storage {
             // A later claim for another conversation leaves its own reference.
             // Keep the outcome unresolved when the refusal cannot exclude that claim.
             let row = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, Option<bool>, bool, bool)>(
+                sqlx::query_as::<_, (String, Option<bool>, bool, bool)>(sqlx::AssertSqlSafe(format!(
                     "WITH retired AS MATERIALIZED (
                          SELECT previous.delivery_id FROM azami_direct_deliveries previous
                          JOIN azami_delivery_references r USING (delivery_id)
@@ -1977,24 +1987,24 @@ impl Storage {
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
                          reason = CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%' OR (($7 OR $19) AND d.reason = $20) THEN d.reason
-                                  WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
+                                  WHEN $2 = 'waiting' AND {matched_reason} = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
                              WHEN EXISTS (SELECT 1 FROM retired) THEN 2
                              WHEN $10 OR (($7 OR $19) AND d.reason = $20) THEN 0
                              WHEN $2 <> 'waiting' THEN 0
-                             WHEN $21 AND d.reason = $22 THEN 2
+                             WHEN $21 AND {matched_reason} = $22 THEN 2
                              WHEN input_unknown = 1 OR $7 THEN 1
                              WHEN d.kind = 'message' OR $11 OR (d.kind = 'report' AND $14) THEN 2
                              ELSE 0 END
                      WHERE delivery_id = $1 AND state = 'waiting' AND d.offer_route IS DISTINCT FROM 'retired'
-                       AND (EXISTS (SELECT 1 FROM retired) OR NOT $21 OR (d.started_ms IS NULL AND d.reason IS DISTINCT FROM $20 AND (d.input_unknown <> 1 OR d.reason = $22)))
-                       AND (NOT $8 OR (d.input_unknown = 2 AND d.reason = $4))
+                       AND (EXISTS (SELECT 1 FROM retired) OR NOT $21 OR (d.started_ms IS NULL AND d.reason IS DISTINCT FROM $20 AND (d.input_unknown <> 1 OR {matched_reason} = $22)))
+                       AND (NOT $8 OR (d.input_unknown = 2 AND {matched_reason} = $4))
                        AND (d.kind <> 'report' OR d.offer_route = 'direct')
                        AND (NOT $10 OR (d.kind = 'message' AND d.input_unknown <> 2
                            AND d.outcome_ms IS NULL
-                           AND (d.input_unknown = 1 OR d.reason IS DISTINCT FROM $4)))
+                           AND (d.input_unknown = 1 OR {matched_reason} IS DISTINCT FROM $4)))
                        AND (EXISTS (SELECT 1 FROM retired) OR $17 OR EXISTS (SELECT 1 FROM azami_delivery_seats s
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5
@@ -2011,7 +2021,8 @@ impl Storage {
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
                            AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END,
                        COALESCE(reason = $20, FALSE), COALESCE(offer_route = 'retired', FALSE)",
-                )
+                    matched_reason = reason::sql("d.reason"),
+                )))
                 .bind(delivery)
                 .bind(state)
                 .bind(now)
@@ -2020,7 +2031,7 @@ impl Storage {
                 .bind(window)
                 .bind(input_unknown)
                 .bind(matches!(outcome, DirectMessageOutcome::CodexStillNotLoaded))
-                .bind(CODEX_THREAD_MISSING)
+                .bind(reason::code(CODEX_THREAD_MISSING))
                 .bind(queued)
                 .bind(delivery.starts_with(TASK_FAILURE_PREFIX))
                 .bind(placement)
@@ -2042,11 +2053,11 @@ impl Storage {
                 .bind(
                     matches!(outcome, DirectMessageOutcome::ReconcilingCodex)
                         || failure
-                            == Some(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
+                            == Some(reason::code(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED)),
                 )
                 .bind(CODEX_QUEUED)
                 .bind(matches!(outcome, DirectMessageOutcome::BeforeInput(_)))
-                .bind(DIRECT_WINDOW_MISSING)
+                .bind(reason::code(DIRECT_WINDOW_MISSING))
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice, accepted_queue, retired)) = row else {
@@ -2057,7 +2068,7 @@ impl Storage {
                 DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::BeforeClaudeRebind
             )) && !accepted_queue
                 && let Some(reason) = failure
-                && (retired || reason != azami_formation::message::DIRECT_AGENT_UNAVAILABLE)
+                && (retired || reason != reason::code(azami_formation::message::DIRECT_AGENT_UNAVAILABLE))
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((
@@ -2227,11 +2238,12 @@ fn unsettled_deliveries(postgres: bool) -> String {
          JOIN azami_messages m ON m.sequence = d.message_sequence
          WHERE d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
            AND d.started_ms IS NULL AND d.input_unknown = 2
-           AND d.reason = $5 AND d.outcome_ms <= $6
+           AND {matched_reason} = $5 AND d.outcome_ms <= $6
            AND m.source_member IS NOT NULL AND m.expires_ms > $4
          UNION ALL
          {first_input}",
         first_input = first_input::UNCONFIRMED_DELIVERIES,
+        matched_reason = reason::sql("d.reason"),
     )
 }
 
@@ -2259,7 +2271,7 @@ impl Storage {
                 .bind(CODEX_RECONCILING)
                 .bind(CODEX_QUEUED)
                 .bind(now)
-                .bind(rebind_reason)
+                .bind(reason::code(rebind_reason))
                 .bind(now.saturating_sub(rebind_budget_ms))
                 .fetch_one(conn)
         });
@@ -2278,9 +2290,10 @@ impl Storage {
             let sql = format!(
                 "WITH due AS ({candidates} ORDER BY written_sequence LIMIT $7)
                  UPDATE azami_direct_deliveries
-                 SET reason = CASE WHEN reason = $5 OR offer_route = 'first_input' THEN $9 ELSE $8 END,
+                 SET reason = CASE WHEN {matched_reason} = $5 OR offer_route = 'first_input' THEN $9 ELSE $8 END,
                      outcome_ms = $4, input_unknown = 1
-                 WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id, reason, kind, team_id"
+                 WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id, reason, kind, team_id",
+                matched_reason = reason::sql("reason"),
             );
             let deliveries: Vec<(String, String, String, String)> = query!(&mut tx, |conn| {
                 sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
@@ -2288,11 +2301,11 @@ impl Storage {
                     .bind(CODEX_RECONCILING)
                     .bind(CODEX_QUEUED)
                     .bind(now)
-                    .bind(rebind_reason)
+                    .bind(reason::code(rebind_reason))
                     .bind(now.saturating_sub(rebind_budget_ms))
                     .bind(CLEANUP_BATCH)
-                    .bind(CODEX_WORKER_DISCONNECTED)
-                    .bind(crate::ledger::input_expiry::REASON)
+                    .bind(reason::code(CODEX_WORKER_DISCONNECTED))
+                    .bind(reason::code(crate::ledger::input_expiry::REASON))
                     .fetch_all(conn)
             })?;
             let mut senders = Vec::new();
@@ -2331,7 +2344,7 @@ pub(super) async fn notice_expired_messages(
 ) -> Result<(), MessageError> {
     let sql = format!(
         "WITH batch AS ({}) SELECT d.delivery_id, d.team_id, d.member_id,
-              COALESCE(d.reason = $3, FALSE), COALESCE(d.offer_route IN ('direct', 'first_input'), FALSE),
+              COALESCE({matched_reason} = $3, FALSE), COALESCE(d.offer_route IN ('direct', 'first_input'), FALSE),
               COALESCE(d.offer_route = 'first_input', FALSE)
          FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
          JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
@@ -2340,6 +2353,7 @@ pub(super) async fn notice_expired_messages(
            AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                            WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')",
         super::MESSAGE_SWEEP_BATCH,
+        matched_reason = reason::sql("d.reason"),
     );
     let expired = query!(tx, |conn| {
         sqlx::query_as::<_, (String, String, String, bool, bool, bool)>(sqlx::AssertSqlSafe(
@@ -2347,7 +2361,7 @@ pub(super) async fn notice_expired_messages(
         ))
         .bind(now)
         .bind(limit)
-        .bind(CODEX_THREAD_MISSING)
+        .bind(reason::code(CODEX_THREAD_MISSING))
         .fetch_all(conn)
     })?;
     for (delivery, team, member, held_codex, offered, first_input) in expired {
@@ -2491,7 +2505,7 @@ pub(in crate::ledger) async fn record_moved_message_outcomes(
     // Clear the old destination's waiting reason after an explicit verified move.
     // Keep the committed before-input evidence for the next claim.
     let moved = query!(tx, |conn| {
-        sqlx::query_scalar::<_, Option<String>>(
+        sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
             "UPDATE azami_direct_deliveries AS d
              SET outcome_ms = COALESCE(d.outcome_ms, $2),
                  offer_route = CASE WHEN (d.input_unknown = 2 OR d.offer_route IS NULL) AND NOT EXISTS (
@@ -2507,7 +2521,7 @@ pub(in crate::ledger) async fn record_moved_message_outcomes(
                               WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                                 AND e.event_type = 'member_rebound' AND e.actor_kind IN ('member', 'operator')
                                 AND s.window_id = $6 AND s.session_id <> '')
-                     THEN NULL WHEN d.reason = $7 THEN d.reason ELSE $3 END,
+                     THEN NULL WHEN {matched_reason} = $7 THEN d.reason ELSE $3 END,
                  input_unknown = CASE WHEN d.input_unknown = 2 OR d.offer_route IS NULL THEN 2 ELSE 1 END
              WHERE d.team_id = $1 AND d.kind = 'message' AND d.state = 'waiting'
                AND d.reason IS DISTINCT FROM 'codex_queued'
@@ -2544,14 +2558,15 @@ pub(in crate::ledger) async fn record_moved_message_outcomes(
              RETURNING CASE WHEN reason IS NULL OR (CAST($5 AS TEXT) IS NULL AND EXISTS (
                  SELECT 1 FROM azami_messages m WHERE m.sequence = message_sequence AND m.source_team = $1
              )) THEN NULL ELSE delivery_id END",
-        )
+            matched_reason = reason::sql("d.reason"),
+        )))
         .bind(&team.0)
         .bind(now)
-        .bind(MOVED_SEAT_REASON)
+        .bind(reason::code(MOVED_SEAT_REASON))
         .bind(NON_DELIVERY_PREFIX)
         .bind(member.map(|member| member.0.as_str()))
         .bind(window)
-        .bind(CODEX_THREAD_MISSING)
+        .bind(reason::code(CODEX_THREAD_MISSING))
         .bind(only_uncertain)
         .bind(format!("{CLOSING_NOTICE_COMMAND_PREFIX}%"))
         .bind(reopened)
@@ -2668,7 +2683,7 @@ pub(in crate::ledger) async fn register_non_delivery(
         )
         .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
         .bind(delivery)
-        .bind(reason)
+        .bind(reason::text(reason))
         .bind(NON_DELIVERY_REASON)
         .bind(NON_DELIVERY_UNCONFIRMED)
         .bind(NON_DELIVERY_STATUS_HINT)
@@ -2742,9 +2757,9 @@ fn waiting_statement(postgres: bool) -> String {
                             AS original_body_expired,
                         (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                             AS original_delivered,
-                        (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
-                        (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
-                        CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
+                        (d.kind = 'message' AND COALESCE({matched_reason} = $7, FALSE)) AS require_loaded_codex,
+                        (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE({matched_reason} = $7, FALSE)) AS waiting_for_codex_load,
+                        CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND {matched_reason} = $9
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms
                              WHEN d.kind = 'non_delivery' AND d.delivery_id LIKE 'start-unconfirmed:%'
@@ -2785,8 +2800,8 @@ fn waiting_statement(postgres: bool) -> String {
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
                      OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
                      OR (d.kind = 'non_delivery' AND original.kind = 'message' AND m.expires_ms > $5
-                         AND (original.reason = $7
-                              OR (original.reason = $8 AND d.offer_route IS NULL)
+                         AND ({original_reason} = $7
+                              OR ({original_reason} = $8 AND d.offer_route IS NULL)
                               OR (original.offer_route IS DISTINCT FROM 'legacy'
                                   AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                                       WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
@@ -2807,5 +2822,7 @@ fn waiting_statement(postgres: bool) -> String {
                        WHERE n.command_id = m.command_id AND n.state = 'admitted'
                    ))
                  ORDER BY COALESCE(d.message_sequence, d.event_sequence), d.delivery_id",
+        matched_reason = reason::sql("d.reason"),
+        original_reason = reason::sql("original.reason"),
         )
 }
