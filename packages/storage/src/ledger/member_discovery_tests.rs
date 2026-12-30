@@ -1174,6 +1174,73 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding,
     assert!(counts("missing-node").await.is_empty());
 }
 
+#[tokio::test]
+async fn sqlite_revocation_survives_unreadable_team_guidance() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    revocation_survives_unreadable_team_guidance(fixture.url()).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_revocation_survives_unreadable_team_guidance() {
+    let fixture = crate::PostgresDatabase::create().await.unwrap();
+    revocation_survives_unreadable_team_guidance(fixture.url()).await;
+}
+
+async fn revocation_survives_unreadable_team_guidance(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    storage
+        .migrate(crate::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let origin = "https://directory.example.test";
+    let node = "retired-node";
+    let digest = [78; 32];
+    let authority = [79; 32];
+    register_directory_worker(&storage, node, origin, &digest).await;
+    storage
+        .configure_enrollment_registry(Some(&authority), Some(&[80; 32]), false)
+        .await
+        .unwrap();
+    seed_owned(
+        &storage,
+        "unreadable-team",
+        "owner",
+        &SeatBinding {
+            window_id: None,
+            node_id: node.into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        },
+        false,
+    )
+    .await;
+    replace_discovery_payload(&storage, "unreadable-team-0", "{").await;
+    assert!(storage.node_inventory(origin, "").await.is_err());
+
+    let changed = storage
+        .revoke_worker_as_bootstrap(node, origin, &authority)
+        .await;
+    assert!(
+        storage
+            .authenticate_worker(origin, &digest)
+            .await
+            .unwrap()
+            .is_none(),
+        "the credential must be revoked even when Team guidance is unreadable"
+    );
+    assert!(changed.unwrap().unwrap().is_empty());
+    assert!(
+        storage
+            .revoke_worker_as_bootstrap(node, origin, &authority)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    crate::test_fixtures::close_pool(&storage).await;
+}
+
 async fn register_directory_worker(storage: &Storage, node: &str, origin: &str, digest: &[u8; 32]) {
     crate::test_fixtures::seed_enrolled_worker(storage, node, origin, digest)
         .await

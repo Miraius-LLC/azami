@@ -78,6 +78,7 @@
   Suggested commands use PowerShell syntax. Windows x64 builds ship as a
   [release ZIP](docs/release.md#release-assets).
 - Update the D-Bus dependencies used by the Linux credential store.
+- Node revocation succeeds even when its Team recovery guidance cannot be read.
 
 ## 2026-12
 
