@@ -74,15 +74,14 @@ Task and sends or reads Messages with the seated CLI.
 
 See the [Windows seating requirements](../getting-started.md#open-codex-for-seating).
 This walkthrough uses the coordinator's Picker.
-Use a Windows x64 build from the same commit as the Server and coordinator.
-On Windows 11 x64, follow the
-[native Windows toolchain setup](../development.md#verify-on-native-windows),
-then run `cargo build --locked --package azami` in the checkout. Put the
-absolute `target\debug` directory, native Herdr and the Codex CLI on the
-standard user's PATH. Compare the commit from `azami --version` across the
-builds before enrolling. The Codex CLI needs its own login for normal
-conversation use. The [v0.0.3 release workflow](../release.md#release-assets)
-includes a Windows x64 archive alongside Linux and macOS archives.
+Use Windows 11 x64 and an Azami build from the same commit as the Server
+and coordinator. When available for that build, use the
+[Windows release ZIP](../release.md#release-assets). Otherwise follow
+[native Windows toolchain setup](../development.md#verify-on-native-windows)
+and build the same commit with `cargo build --locked --package azami`.
+Put the directory containing `azami.exe`, native Herdr, and the Codex CLI
+on the standard user's PATH. Compare `azami --version` across the builds
+before enrolling, then sign in to Codex in that Windows account.
 
 1. Open PowerShell in a dedicated Herdr pane and follow
    [Windows Worker setup](../getting-started.md#start-the-worker-at-sign-in-on-windows).

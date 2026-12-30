@@ -107,7 +107,7 @@ command -v azami
 azami --version
 ```
 
-Use [mise's global link](https://mise.jdx.dev/ide-integration.html#a-fixed-path-to-the-global-version)
+Use [mise's global link](https://mise.jdx.dev/ide-integration.html)
 for your first Worker registration and setup. If you changed mise's data
 directory, adjust the example path. A plain `azami` invocation can
 save a version-specific path, so the login service can keep starting the old
@@ -165,8 +165,9 @@ too.
    if registration succeeds and service setup reports an error. Run
    `azami setup` in the Worker account to choose agent skills and, on macOS
    or Linux, receipt hooks. Check the Worker service with `azami node show`,
-   then [open Codex for seating](#open-codex-for-seating). If the Worker fails
-   to connect, check the [Worker connection notices](operations/server.md#worker-connection-notices).
+   then [open Codex for seating](#open-codex-for-seating). For a
+   missing window or a stalled delivery, see
+   [Check a stalled Worker or missing delivery](worker-service.md#check-a-stalled-worker-or-missing-delivery).
 
 Run the same command to resume an interrupted request. If the Server
 rejects the saved credential, `yes` in the requesting terminal starts a
@@ -187,7 +188,8 @@ account that will run the Worker. Stop any foreground Worker with Ctrl+C
 before registering. Registration creates a task that starts the Worker at each
 interactive sign-in. Keep the executable at its recorded path.
 The default working directory is your Windows user profile.
-The Worker is configured for background startup. After signing in, check
+On Windows 11 24H2 and later, the Worker is configured to start without a
+terminal window. After signing in, check
 the Worker status and its log with `azami node show`.
 For a separate Worker deployment file, use
 `azami node add SERVER --config WORKER-CONFIG` with its path in place of
@@ -197,8 +199,11 @@ Status shows the Task Scheduler login task state. The Worker PID and
 connection state come from the live Worker in the same Windows logon. When
 checking from SSH, a running task can be visible even if the Worker PID and
 connection cannot be verified. Run `azami node show` in the interactive
-Windows session and check for `Connected` before asking a coordinator to seat
-a Member.
+Windows session and check for `Connected` beside the Worker PID. If the
+task is running but the Worker is disconnected, check the printed log and
+the Server origin. After [opening Codex](#open-codex-for-seating), check that
+the intended window appears ready in `azami --json pane list` from that
+window before asking a coordinator to seat it.
 
 ```powershell
 azami worker restart
@@ -297,12 +302,12 @@ when the Server is ready. From a second terminal in the same directory, run
 `azami server node add --config server.toml` and follow the
 [approval steps](#register-with-a-live-approval-code).
 
-Run `azami setup` in the requesting terminal. If setup rejects skills because
+Run `azami setup` in the requesting terminal and select the skills and hooks
+for your agent. If setup rejects skills because
 `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory,
 fix the override or unset it to use the disposable account’s default location.
 
-Select the skills and hooks for your agent. Stop the managed Worker before
-starting the foreground Worker, which inherits the trial CA:
+Stop the managed Worker before starting the foreground Worker, which inherits the trial CA:
 
 ```sh
 azami worker stop

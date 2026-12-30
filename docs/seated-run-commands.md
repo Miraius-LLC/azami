@@ -153,16 +153,28 @@ outcome still needs evidence from its original attempt.
 
 ## Restore delivery after a machine restarts
 
-If the same conversation returns in the same pane after a machine restart,
-Azami restores its seat automatically once the Worker reports a current
-layout and confirms the old window is gone. Waiting Messages, Reports, and
-notices can then reach the seat, including a coordinator's seat.
+Start the enrolled Worker and return to the original conversation. Run
+`azami member show` in that window to check whether your seat returned.
+When the Worker can verify the continuation and resolve the old window's
+identity, waiting Messages, Reports, and notices can reach the restored
+seat, including a coordinator's seat.
 
-If a Message was already offered, Azami submits it to the restored window
-only when it can confirm that the previous offer sent no input. Otherwise,
-the sender gets a notice that the outcome is unknown. Check the original
-Message in `azami message list` before sending it again. Late confirmation
-can still settle the original offer.
+On macOS and Linux, the Worker saves Claude Code window records under
+`$XDG_DATA_HOME/azami/claude-windows` (default
+`~/.local/share/azami/claude-windows`). Keep the same Worker account and
+data directory across restarts. A brief gap in reading one source can keep
+an already verified window resolvable while delivery waits for fresh
+evidence. If the window is still open, check its foreground conversation
+and the [Worker status](worker-service.md#check-a-stalled-worker-or-missing-delivery)
+before moving the seat or opening a replacement.
+
+If a Message was already offered, check the original record in
+`azami message list`. An unknown outcome can mean that input already reached
+the old window. Ask the recipient to check before sending it again. Azami
+can offer it to the restored window when it confirms the previous offer
+sent no input. Late confirmation can still settle the original offer. For a
+Task, check `azami task list --all` and its Report history with
+`azami task read TASK --history`.
 
 ## Reconnect after Claude exits in the same pane
 
@@ -200,8 +212,8 @@ publishes the same live Claude conversation at a new window address and its
 old address is absent from the current observations on the same enrolled Node.
 
 After the old session ends, start the replacement on the same enrolled
-Node. From the current coordinator's seat, use its pane ID from
-`azami pane list` and move the Member in one invocation.
+Node. From the current coordinator's seat, run `azami pane list` to find
+the replacement window's pane ID, then move the Member in one invocation.
 
 ```sh
 azami member move member-2 replacement-pane

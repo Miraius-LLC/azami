@@ -67,8 +67,10 @@ another existing directory. Config sources and enrollment must work without
 shell-only server/credential overrides.
 
 The LaunchAgent is `~/Library/LaunchAgents/org.azami.worker.plist`.
-It starts once now and once at each GUI login. It does not start before
-login, start Herdr, install hooks, or automatically restart after a crash.
+A new installation starts it now and enables it at each GUI login. It
+requires login and leaves Herdr startup and hook installation to you.
+If the service supervisor exits, launchd leaves it stopped until you restart
+it or log in again.
 Repeating install for an owned registration preserves its executable entry,
 configuration, working directory, and Herdr socket. It refreshes the saved
 PATH from the invoking terminal. Use `azami worker restart` to start a stopped
@@ -126,12 +128,28 @@ remove this record. The service supervisor keeps its build when the Worker proce
 Missing or invalid startup evidence is
 `unknown`; it is never replaced with the selected executable's version.
 
-Process state, Herdr availability, and server connection are separate.
-Managed delivery readiness reflects the last verified control handshake.
-Use the existing Worker diagnostics and your normal Formation workflow to
-confirm ongoing end-to-end operation.
-
 To label the current registration, see [Set a Worker display name](configuration.md#set-a-worker-display-name).
+
+## Check a stalled Worker or missing delivery
+
+1. Run `azami node show` in the Worker account. Check the process state,
+   running build, and managed delivery status. If the managed Worker is
+   stopped, use `azami worker restart`, then check status again. If the
+   supervisor is already recovering or replacing its delivery process,
+   follow the status and logs until it opens delivery or reports a failure.
+2. On macOS and Linux, use the log command printed by status to check the
+   Server connection. Match `worker_reconnected` to the last
+   `worker_connection_lost` for the same process and incident. A running
+   process alone does not establish a connection.
+3. If the terminal adapter is unavailable, start it at the saved socket or
+   follow [the socket change procedure](#install-and-inspect). In the
+   intended window, run `azami member show` to check the seat, then check the
+   [original delivery](seated-run-commands.md#restore-delivery-after-a-machine-restarts)
+   before resending anything.
+
+If Azami cannot identify the window, run the seat check again from inside
+the agent conversation. Changing the Node registration does not repair a
+missing window context.
 
 ## Logs and removal
 
@@ -200,15 +218,17 @@ azami worker stop
 azami node show
 ```
 
-Once the managed process is confirmed stopped, use the same HOME and
-XDG runtime context in the intended Herdr session:
+Once the managed process is confirmed stopped, use the same HOME and XDG
+runtime context. If a Herdr socket was saved, start the foreground Worker
+in that Herdr session with the saved socket:
 
 ```sh
 AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
 ```
 
-Keep that terminal open and use Ctrl+C to stop it. If the service used a
-nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
+Without Herdr, use `azami worker start`. If the service used a nondefault
+deployment file, add `--config /absolute/worker.toml` to the start command.
+Keep that terminal open and use Ctrl+C to stop it.
 Managed stop and restart use the saved service definition.
 Stop the foreground Worker before logging out or restarting the managed
 Worker. The login definition and enrollment remain available.
@@ -216,11 +236,10 @@ Worker. The login definition and enrollment remain available.
 ## Receipt during a Worker outage
 
 If a Worker exits with status 14 after the Server connection drops during
-a Receipt report, run `azami node show` and restart the same
-installed Worker with `azami worker restart`. Inspect the original
-Delivery's Receipt before deciding how to proceed. Do not send its input
-again. A managed Claude launcher can remain running through this Worker
-failure.
+a Receipt report, follow [Check a stalled Worker or missing delivery](#check-a-stalled-worker-or-missing-delivery).
+Keep the same installed build and inspect the original Delivery's Receipt
+before deciding how to proceed. A managed Claude launcher can remain running
+through this Worker failure.
 
 ## Screen examples
 
@@ -253,8 +272,8 @@ verification requires a real macOS login session.
    the normal Formation workflow works without exports or re-enrollment.
 5. For a new build, follow the coordinated replacement procedure. Confirm
    the running server and Worker and the selected CLI use matching builds.
-   Test uninstall and reinstall on the new build and verify that
-   the enrollment remains usable.
+   Test uninstall and reinstall on the new build with a new approval. Check
+   the new registration and confirm the normal Formation workflow works.
 
 Record outcomes, failures and skipped steps in the release acceptance
 record. Do not mark reboot or end-to-end acceptance complete based only on
