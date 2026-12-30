@@ -55,7 +55,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
             "run_started_with_communication",
             1,
             RunTransition::StartWithSeating {
-                start: RunStart {
+                start: Box::new(RunStart {
                     definition: FormationDefinition::from_toml(
                         "version = 1\nid = 'codec'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'",
                     )
@@ -64,7 +64,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
                     azami_version: env!("CARGO_PKG_VERSION").into(),
                     policy_version: "1".into(),
                     enrolled_create: None,
-                },
+                }),
                 operator_id: "codec-operator".into(),
                 communication_tag: Some("codec-channel".into()),
                 source_run: Some(RunId("run:source".into())),

@@ -8310,6 +8310,8 @@ async fn replays_a_version_one_end_with_tagged_actor() {
 }
 
 #[cfg(test)]
+mod baseline_encoding_tests;
+#[cfg(test)]
 mod delivery_scan_tests;
 #[cfg(test)]
 mod member_discovery_tests;
