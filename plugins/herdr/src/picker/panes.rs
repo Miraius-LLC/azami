@@ -341,22 +341,19 @@ pub fn place_windows(
         if no_agent && pane.binding.is_none() && pane.agent.is_none() {
             pane.state = PaneState::NoAgent;
         }
-        if pane.binding.as_ref().is_some_and(|binding| {
-            !binding.session.is_empty()
-                && window
-                    .adopted
-                    .as_ref()
-                    .and_then(|(_, session)| session.as_deref())
-                    != Some(&binding.session)
-        }) {
+        let local_session = window.adopted.and_then(|(_, session)| session);
+        if let Some(binding) = &pane.binding
+            && !binding.session.is_empty()
+            && local_session.as_deref() != Some(binding.session.as_str())
+        {
             pane.binding = None;
-            pane.state = PaneState::SessionChanged;
+            pane.state = if local_session.is_some() {
+                PaneState::SessionChanged
+            } else {
+                PaneState::Unavailable
+            };
         }
-        pane.session = window
-            .adopted
-            .as_ref()
-            .and_then(|(_, session)| session.clone())
-            .unwrap_or_default();
+        pane.session = local_session.unwrap_or_default();
         if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
@@ -482,6 +479,61 @@ pub fn move_focus(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_local_session_is_not_displayed_as_a_changed_session() {
+        let local = PickerWindow {
+            adopted: Some(("same-pane".into(), None)),
+            id: "same-pane".into(),
+            name: "Live pane".into(),
+            group: String::new(),
+            group_id: String::new(),
+            nearby: true,
+            activity: Activity::Unknown,
+            agent: Some(PickerAgent::Codex),
+            agent_reported: true,
+            window_id: Some("same-window".into()),
+            repo_unverified: false,
+        };
+        let observed = Pane {
+            node: "node".into(),
+            id: "same-pane".into(),
+            window_id: Some("same-window".into()),
+            state: PaneState::Ready,
+            binding: Some(Binding {
+                node: "node".into(),
+                pane: "same-pane".into(),
+                session: "known-session".into(),
+                revision: "revision".into(),
+                local: None,
+            }),
+            ..Pane::default()
+        };
+        let place = |local| place_windows(vec![local], vec![observed.clone()], Some("node"), None);
+        let panes = place(local.clone());
+        let [pane] = panes.as_slice() else {
+            panic!("expected one window");
+        };
+        assert!(
+            pane.vacancy().is_none(),
+            "an unverified window is unsafe to seat"
+        );
+        assert!(pane.state == PaneState::Unavailable);
+        assert_eq!(
+            pane.state.selection_help(),
+            Some("herdr-picker-unavailable-help")
+        );
+        for (session, state, vacant) in [
+            ("known-session", PaneState::Ready, true),
+            ("different", PaneState::SessionChanged, false),
+        ] {
+            let mut local = local.clone();
+            local.adopted.as_mut().unwrap().1 = Some(session.into());
+            let panes = place(local);
+            assert!(panes[0].state == state);
+            assert_eq!(panes[0].vacancy().is_some(), vacant);
+        }
+    }
 
     #[test]
     fn displayed_builds_fallback_details_only_for_missing_seats() {

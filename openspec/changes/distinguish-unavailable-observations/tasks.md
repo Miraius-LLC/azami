@@ -4,4 +4,4 @@
 - [x] 1.2 Preserve the native window while its conversation is temporarily unverified.
 - [x] 1.3 Report observation gaps separately from confirmed owned binding changes.
 - [x] 1.4 Distinguish an enrollment administrator lock conflict from unsafe permissions.
-- [ ] 1.5 Display an unverified Picker session separately from a changed one.
+- [x] 1.5 Display an unverified Picker session separately from a changed one.
