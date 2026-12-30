@@ -2,7 +2,8 @@
 
 ## Set up and check a checkout
 
-Install Git, mise, rustup, and a native linker. Use the
+Install Git, mise, rustup, jq, and a native linker. The release fixtures
+in the workspace check use jq. Use the
 [native Windows setup](#verify-on-native-windows) for the Windows toolchain
 and full-check entry point. In a fresh checkout, review
 `.config/mise.toml` and `.config/mise.lock` before running project tools.
@@ -123,8 +124,8 @@ or process restarts and replacement, use the
 ## Verify on native Windows
 
 Use the pinned MSVC Rust toolchain with rustfmt and Clippy, Visual Studio
-Build Tools with the C++ workload and Windows SDK, Git for Windows, mise,
-and `jq`. In the check session, put Git for Windows' `usr\bin` on PATH so
+Build Tools with the C++ workload and Windows SDK, and Git for Windows.
+In the check session, put Git for Windows' `usr\bin` on PATH so
 the release fixtures can find `sh` and `sha256sum`. From a local checkout
 that includes Git history, complete the [tool setup](#set-up-and-check-a-checkout)
 including [OpenSpec](#install-openspec), then run the Windows check from
