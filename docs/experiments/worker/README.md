@@ -52,6 +52,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | Latency | Compare active-turn Message delivery across Codex launch modes | On hold | A profiled embedded resume queued for the next turn. The managed App Server delivered in the original turn at the next model step. | [Record](../worker/codex-active-turn-launch-modes.md) |
 | 2026-12-29 | Latency | Measure a pending Task after a Worker replacement | On hold | All six Tasks arrived once. Three took 60.64–60.75 seconds because their earlier recovery check had found no observation, which follows the current recovery schedule. | [Record](../worker/busy-codex-message-timing.md#worker-replacement) |
 | 2026-12-28 | Latency | Hold a Codex history reply after an interrupted turn | On hold | The next Message in the same window waited 30.08 seconds in one run while its Task arrived in 0.24 seconds. The earlier build was not compared. | [Record](../worker/busy-codex-message-timing.md#interrupted-turn) |
 | 2026-12-28 | Latency | Fan out Messages through one Worker | On hold | All 84 Messages across 18 runs reached their window once on both builds, so concurrent sends did not explain the early notices. | [Record](../worker/busy-codex-message-timing.md#fan-out) |
@@ -95,6 +96,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Compare active-turn Message delivery across Codex launch modes** — Repeat the paired resume fixture after an embedded server exposes an authenticated active-turn endpoint, and require the same turn and one input across reply loss. ([Record](../worker/codex-active-turn-launch-modes.md))
 - **Reuse the macOS process table for foreground verification** — Reopen after a PID-only enumeration is available through an approved safe API. Compare paired foreground behavior, including a stopped job in a different group on the same TTY. ([Record](../worker/macos-pid-enumeration.md))
 - **Measure a pending Task after a Worker replacement** — Repeat the three matched pairs if the recovery check interval changes. ([Record](../worker/busy-codex-message-timing.md#worker-replacement))
 - **Hold a Codex history reply after an interrupted turn** — Repeat the interrupted-turn fixture on both builds, with five runs each, before changing the 30-second history budget. ([Record](../worker/busy-codex-message-timing.md#interrupted-turn))
