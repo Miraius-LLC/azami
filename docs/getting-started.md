@@ -378,8 +378,8 @@ enrolled Worker.
 4. To stop using Azami with Antigravity only, close its windows and remove
    the `azami-delivery-receipt` entry from `~/.gemini/config/hooks.json`.
    In `~/.gemini/antigravity-cli/settings.json`, remove the Azami title
-   callback and restore your previous `sharedServer` setting if setup
-   enabled it. Keep your other hooks and settings. To remove all Azami
+   callback and the `sharedServer` entry if setup added it. Keep your
+   other hooks and settings. To remove all Azami
    receipt hooks, including those for Claude Code and Codex, and unchanged
    Azami-managed Antigravity settings, run `azami hooks uninstall`.
 
