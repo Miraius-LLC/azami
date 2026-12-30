@@ -2055,7 +2055,7 @@ impl Storage {
                                    WHERE r.delivery_id = d.delivery_id AND r.direct_node = s.node_id
                                      AND r.direct_window = $6 AND r.direct_session = s.session_id
                                      AND r.direct_reference IS NOT NULL)))))
-                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN (
+                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind IN ('message', 'report') THEN (
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
                            AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END,
@@ -2173,7 +2173,7 @@ impl Storage {
                        AND notice.offer_route = 'direct')
                  FROM azami_direct_deliveries original
                  LEFT JOIN azami_delivery_seats s USING (team_id, member_id)
-                 WHERE original.delivery_id = $1 AND original.kind = 'message'
+                 WHERE original.delivery_id = $1 AND original.kind IN ('message', 'report')
                    AND original.offer_route = 'direct'
                    AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)
                    AND ($7 OR (s.node_id = $3 AND s.placement_event_id = $5

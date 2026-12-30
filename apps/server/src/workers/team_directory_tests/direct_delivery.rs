@@ -5005,7 +5005,24 @@ enum DirectReportCase<'a> {
     CodexPickup,
     ClaudeSocketStart,
     NoticeAfterReconnect,
+    NoticeAfterHistory,
     UnsentClaim,
+}
+
+#[tokio::test]
+async fn report_history_confirmation_withdraws_failure_notice() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::NoticeAfterHistory).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_report_history_confirmation_withdraws_failure_notice() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::NoticeAfterHistory).await;
 }
 
 #[tokio::test]
@@ -5279,6 +5296,81 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             .send()
             .await
     };
+    if matches!(case, DirectReportCase::NoticeAfterHistory) {
+        use futures_util::FutureExt as _;
+
+        let storage = &transport.storage;
+        let outcome = async |offer: &Delivery, outcome: DirectDeliveryOutcome| {
+            fixture.rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: "reports".into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: outcome.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                    reason: if outcome == DirectDeliveryOutcome::InputUnknown {
+                        "The Report input could not be confirmed.".into()
+                    } else {
+                        String::new()
+                    },
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                }).unwrap()).send().await.unwrap()
+        };
+        let mut observed = Vec::new();
+        for (command, offered, lose_commit_ack) in [
+            ("history-offered", true, false),
+            ("history-lost-ack", true, true),
+            ("history-unoffered", false, false),
+        ] {
+            let id = format!("delivery:report:{command}");
+            let notice_id = format!("non-delivery:{id}");
+            submit(command, body).await.unwrap().error_for_status().unwrap();
+            let offer = next_for(&mut subscription, &id).await;
+            if offered {
+                outcome(&offer, DirectDeliveryOutcome::InputUnknown).await.error_for_status().unwrap();
+                let notice = next_for(&mut subscription, &notice_id).await;
+                assert_eq!(notice.member_id, "author");
+                assert_eq!(notice.action.as_known(), Some(DeliveryAction::DirectHandOff));
+            } else {
+                // Leave the notice durably registered before the dispatcher has offered it.
+                let (recorded, pending, _) = storage.record_direct_message_outcome(
+                    &id, "node", (offer.window_id.as_deref().unwrap(), None),
+                    (&fixture.origin, &digest("directory-worker")),
+                    azami_storage::messages::DirectMessageOutcome::InputUnknown("The Report input could not be confirmed."),
+                ).await.unwrap();
+                assert!(recorded);
+                assert_eq!(pending.unwrap().member.0, "author");
+            }
+            let route = async || azami_storage::test_fixtures::direct_input_evidence(storage, &notice_id)
+                .await.unwrap().2;
+            assert_eq!(route().await.as_deref(), offered.then_some("direct"));
+
+            if lose_commit_ack {
+                storage.lose_next_prepared_commit_acknowledgement();
+            }
+            // No start Receipt is sent. The history-backed success is the only evidence.
+            let response = outcome(&offer, DirectDeliveryOutcome::HandedOff).await;
+            transport.push_direct_node("node", Some("author")).await;
+            let mut withdrawals = 0;
+            while let Some(frame) = subscription.next().now_or_never() {
+                let frame = frame.unwrap().unwrap();
+                if frame.delivery_id == notice_id {
+                    assert_eq!(frame.action.as_known(), Some(DeliveryAction::WithdrawDirect));
+                    withdrawals += 1;
+                }
+            }
+            observed.push((command, response.status().is_success(), withdrawals, route().await));
+        }
+        assert_eq!(observed, [
+            ("history-offered", true, 1, Some("direct".into())),
+            ("history-lost-ack", true, 1, Some("direct".into())),
+            ("history-unoffered", true, 0, Some("suppressed".into())),
+        ], "Report history confirmation must withdraw or suppress its failure notice");
+        return;
+    }
+
     if matches!(case, DirectReportCase::UnsentClaim) {
         use azami_formation::message::MessageRoute;
         use azami_storage::messages::MessageScope;
