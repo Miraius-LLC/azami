@@ -67,6 +67,12 @@ The Server SHALL authorize at most one first input at a time to the verified win
 - **THEN** the adapter submits the body with a reference that the receiving conversation can confirm
 - **AND** an existing draft does not prevent the reference from being recognized
 
+#### Scenario: The window is not verified for seating
+
+- **WHEN** the current adapter observation does not affirm that the window can be seated
+- **THEN** the Server does not reserve or authorize first input for that observation
+- **AND** the Task or Message remains available for reevaluation when the window is verified
+
 #### Scenario: A confirmation is open
 
 - **WHEN** the terminal host cannot affirm that the current window is idle

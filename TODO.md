@@ -22,7 +22,7 @@ This comes before every release item.
 
 - [ ] **Qualify installation in clean logins.** Close when the same candidate passes [installed-platform acceptance](docs/reviews/v0-0-3-acceptance-evidence.md#remaining-rows-for-v003) through Homebrew, the Linux mise global link, and the Windows package.
 - [ ] **Replace the Server and Worker separately during work.** Close when the [operational replacement checks](docs/experiments/server/operational-replacement-acceptance.md#passing-a-cycle) pass with TLS, a verified fallback, and uninterrupted effects and Receipts.
-- [ ] **Publish v0.0.3.** On hold, with no date. Close when the exact release build satisfies the [release criteria](docs/roadmap/v0-0-3.md#completion-criteria), including the full-day trial, and completes the [publication checks](docs/release.md#prepare-and-publish-later-releases).
+- [ ] **Publish v0.0.3.** On hold, with no date. Close when the exact release build satisfies the [release criteria](docs/roadmap/v0-0-3.md#completion-criteria), including the full-day trial, and completes the [publication checks](docs/release.md#publication-checks).
 
 ## After v0.0.3
 

@@ -42,3 +42,9 @@ checks SHALL apply.
 - **THEN** the Worker rechecks the listener's loaded conversation inventory through the existing observation path
 - **AND** the notification alone does not authorize input
 - **AND** the Worker publishes a verified conversation only when the existing window, listener and sole-conversation checks pass
+
+#### Scenario: An earlier inventory reply arrives during the recheck
+
+- **WHEN** a late reply to an earlier Codex inventory request arrives on the same listener while the Worker is rechecking readiness
+- **THEN** the Worker does not use the earlier reply to complete the current inventory
+- **AND** the current inventory still determines whether the expected conversation is ready
