@@ -44,6 +44,7 @@
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
 - Retry a saved Result with its original Command ID after supplying the Task ID when seat verification failed.
 - Continue Task waits from the displayed cursor in both Windows PowerShell 5.1 and PowerShell 7.
+- Keep commands shown for PowerShell intact when a name or path contains a typographic quote.
 - An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
 - After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
 - `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.

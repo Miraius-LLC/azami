@@ -212,7 +212,16 @@ pub fn message_reply_command_with_quote(
 
 /// Quote a literal for PowerShell.
 pub fn quote_powershell_word(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    // PowerShell also closes single-quoted strings at typographic quotes.
+    let mut word = String::from("'");
+    for ch in value.chars() {
+        if matches!(ch, '\'' | '\u{2018}'..='\u{201b}') {
+            word.push(ch);
+        }
+        word.push(ch);
+    }
+    word.push('\'');
+    word
 }
 
 fn shell_word(value: &str) -> String {
@@ -222,6 +231,16 @@ fn shell_word(value: &str) -> String {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    #[test]
+    fn powershell_words_escape_every_single_quote_character() {
+        for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+            assert_eq!(
+                quote_powershell_word(&format!("O{quote}Brien")),
+                format!("'O{quote}{quote}Brien'")
+            );
+        }
+    }
 
     fn assignment_example(member: &str) -> String {
         render(
