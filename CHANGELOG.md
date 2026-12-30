@@ -24,6 +24,7 @@
   to select an unambiguous window label or a window ID. Team status shows
   seats, open Tasks, and unresolved delivery. Herdr discovery can wait for
   an initial observation and keep verified windows during temporary gaps.
+- From a registered Node, Team summaries and lists open faster before you take a seat, even for Teams with long histories.
 - The Herdr Picker identifies already seated windows and directs you to the Team coordinator’s window to add Members.
 - The Herdr Picker can show available windows when the Team lookup times out.
 - **Recover verified seats.** Claude Code seats can survive temporary-file

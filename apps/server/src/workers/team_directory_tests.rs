@@ -13,6 +13,7 @@ use connectrpc::codec::{decode_proto, encode_proto};
 mod delivery_recovery;
 mod derived_team;
 mod direct_delivery;
+mod enrolled_summary;
 mod observe_reply;
 mod window_seating;
 
@@ -230,6 +231,19 @@ impl Fixture {
         window: Option<&str>,
         enrolled_create: Option<azami_formation::EnrolledCreate>,
     ) {
+        self.seed_named_team((id, id), owner, session, node, window, enrolled_create)
+            .await;
+    }
+
+    async fn seed_named_team(
+        &self,
+        (id, name): (&str, &str),
+        owner: &str,
+        session: &str,
+        node: &str,
+        window: Option<&str>,
+        enrolled_create: Option<azami_formation::EnrolledCreate>,
+    ) {
         let run = RunId(id.into());
         let actor = if enrolled_create.is_some() {
             SeatingActor::EnrolledWorker {
@@ -277,10 +291,28 @@ impl Fixture {
                 .start_enrolled(
                     &command,
                     initial,
-                    azami_formation::TeamName::parse(id).unwrap(),
-                    (&self.origin, &digest("directory-worker")),
+                    azami_formation::TeamName::parse(name).unwrap(),
+                    (
+                        &self.origin,
+                        &digest(if node == "node" {
+                            "directory-worker"
+                        } else {
+                            node
+                        }),
+                    ),
                     async { Ok(((), false, None)) },
                     None,
+                )
+                .await
+                .unwrap();
+        } else if id != name {
+            lifecycle
+                .start_named_with_seating(
+                    &command,
+                    initial,
+                    azami_formation::TeamName::parse(name).unwrap(),
+                    None,
+                    |_| true,
                 )
                 .await
                 .unwrap();

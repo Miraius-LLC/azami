@@ -48,6 +48,27 @@ async fn with_paused_deferred_scan(
     work.await;
 }
 
+async fn with_paused_history_scan<T: std::fmt::Debug>(
+    scan: impl Future<Output = T>,
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = ()>,
+) {
+    use tokio::{sync::oneshot, time::timeout_at};
+
+    let (entered, reached) = oneshot::channel();
+    let (resume, stopped) = oneshot::channel();
+    let scan = SCAN_PAUSE.scope(std::cell::RefCell::new(Some((entered, stopped))), scan);
+    tokio::pin!(scan);
+    tokio::select! {
+        result = &mut scan => panic!("scan did not pause: {result:?}"),
+        result = timeout_at(deadline, reached) => {
+            result.expect("scan must reach its pause point").unwrap();
+        }
+    }
+    work.await;
+    drop(resume);
+}
+
 #[tokio::test]
 async fn sqlite_delivery_scans_on_other_nodes_finish() {
     let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
@@ -296,6 +317,156 @@ async fn delivery_scans_leave_capacity_for_foreground_history(url: &str) {
         .await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn sqlite_enrolled_directories_leave_capacity_for_foreground_history() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    enrolled_directories_leave_capacity_for_foreground_history(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_enrolled_directories_leave_capacity_for_foreground_history() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    enrolled_directories_leave_capacity_for_foreground_history(database.url()).await;
+}
+
+async fn enrolled_directories_leave_capacity_for_foreground_history(url: &str) {
+    use crate::{MemberPlacement, MemberReadScope};
+    use tokio::time::{Instant, timeout_at};
+
+    let seeded = scan_storage(url).await;
+    let reader = seeded.register_ledger_reader().await.unwrap();
+    let listed = scan_binding("directory", "listed");
+    let binding = scan_binding("foreground", "foreground");
+    for (node, digest) in [
+        (&listed.node_id, [29; 32]),
+        (&binding.node_id, WORKER_DIGEST),
+    ] {
+        crate::test_fixtures::seed_enrolled_worker(&seeded, node, ORIGIN, &digest)
+            .await
+            .unwrap();
+    }
+    seed_enrolled_directory_team(&seeded, "listed", &listed, &[29; 32]).await;
+    seed(&seeded, "foreground", &binding, false).await;
+    seed_scan_task(&seeded, "foreground", &binding, "foreground", false).await;
+    drop(reader);
+    drop(seeded);
+
+    // A new Storage has an empty committed history cache, even for Teams
+    // populated by the fixture writer.
+    let storage = Storage::connect(url).await.unwrap();
+    let team = RunId("foreground".into());
+    let task = TaskId("task:foreground".into());
+    let placement = MemberPlacement {
+        seat: ActiveMemberSeat {
+            run: team.clone(),
+            team_name: None,
+            member: MemberId("member".into()),
+            role: RoleId("lead".into()),
+        },
+        event_id: "foreground-1".into(),
+        ended: false,
+        inferred_task: None,
+    };
+    let scope = MemberReadScope {
+        placement: &placement,
+        binding: &binding,
+        credential: (ORIGIN, &WORKER_DIGEST),
+        confirm_live: &|| Ok(()),
+        proof_access: None,
+    };
+    let list =
+        || storage.read_enrolled_team_directory(&listed.node_id, (ORIGIN, &[29; 32]), || Ok(()));
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    with_paused_history_scan(list(), deadline, async {
+        with_paused_history_scan(list(), deadline, async {
+            let (member, wait) = timeout_at(deadline, async {
+                tokio::join!(
+                    storage.with_member_read_history(&team, scope, |run, _| run.id().clone()),
+                    storage
+                        .with_member_wait_history(&team, scope, |run, _| run.task(&task).is_some()),
+                )
+            })
+            .await
+            .expect(
+                "Member read and Task wait must finish while both cold Node directories are paused",
+            );
+            assert_eq!(member.unwrap(), team);
+            assert!(wait.unwrap());
+        })
+        .await;
+    })
+    .await;
+    let teams = list().await.unwrap();
+    assert_eq!(teams.len(), 1);
+    assert_eq!(teams[0].id(), &RunId("listed".into()));
+}
+
+async fn seed_enrolled_directory_team(
+    storage: &Storage,
+    id: &str,
+    binding: &SeatBinding,
+    digest: &[u8; 32],
+) {
+    let first = include_str!("../../tests/fixtures/ledger-v1.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let RunTransition::Start(mut start) = v1::decode(first).unwrap() else {
+        unreachable!()
+    };
+    start.enrolled_create = Some(azami_formation::EnrolledCreate {
+        node_id: binding.node_id.clone(),
+        pane_id: binding.pane_id.clone(),
+        intent_digest: [0; 32],
+    });
+    let entries = [
+        RunTransition::StartWithSeating {
+            name: Some(azami_formation::TeamName::parse(id).unwrap()),
+            start,
+            operator_id: "operator".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: 1,
+        },
+        RunTransition::ChangeSeat(SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: MemberId("member".into()),
+            binding: binding.clone(),
+        }),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, transition)| NewLedgerEvent {
+        event_id: format!("{id}-{index}"),
+        occurred_at: 1,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(binding.node_id.clone()),
+        command_id: Some(id.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: RunId(id.into()),
+            transition,
+        },
+    })
+    .collect::<Vec<_>>();
+    storage
+        .append_enrolled_create(
+            &entries,
+            &SeatingActor::EnrolledWorker {
+                node_id: binding.node_id.clone(),
+            },
+            ORIGIN,
+            digest,
+            async { Ok(((), false, None)) },
+            (None, None),
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
