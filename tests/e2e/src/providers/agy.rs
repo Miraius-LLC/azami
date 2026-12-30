@@ -251,6 +251,28 @@ pub(crate) async fn invoke_notice_hook(
 pub(crate) async fn replace_next_notice_daemon(
     world: &crate::World,
 ) -> crate::Result<tokio::process::Child> {
+    let child = start_foreign_daemon(world).await?;
+    fs::write(world.root().join(REPLACE_NOTICE_DAEMON), "")?;
+    Ok(child)
+}
+
+pub(crate) async fn invoke_later_notice_hook(
+    world: &crate::World,
+    session: &str,
+    notice: &str,
+    foreign: bool,
+) -> crate::Result<Value> {
+    let daemon = if foreign { FOREIGN_DAEMON } else { shared::SOCKET };
+    Ok(shared::request(
+        &world.root().join(daemon).with_extension("hk"),
+        json!({"conversationId":session, "lastUserInput":notice, "invocationNum":1}),
+    )
+    .await?)
+}
+
+pub(crate) async fn start_foreign_daemon(
+    world: &crate::World,
+) -> crate::Result<tokio::process::Child> {
     let mut command = world.command(&world.root().join("bin/agy"))?;
     let child = command
         .args(["server", "run"])
@@ -260,9 +282,7 @@ pub(crate) async fn replace_next_notice_daemon(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .spawn()?;
-    let child = shared::ready_daemon(child).await?;
-    fs::write(world.root().join(REPLACE_NOTICE_DAEMON), "")?;
-    Ok(child)
+    Ok(shared::ready_daemon(child).await?)
 }
 
 async fn unsupported<T>() -> crate::Result<T> {

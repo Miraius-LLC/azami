@@ -119,14 +119,14 @@ struct NoticeInput {
 pub struct NoticeInvocation {
     conversation_id: String,
     notice: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    later: bool,
 }
 
 impl NoticeInvocation {
-    /// Read the exact input of the first top-level invocation.
-    ///
+    /// Read the exact input of a top-level invocation.
     /// # Errors
-    /// Rejects malformed input, subsequent invocations and hooks without
-    /// a matching root conversation or notice.
+    /// Rejects malformed input and hooks without a matching root conversation or notice.
     pub fn read(input: impl Read) -> Result<Self, ObservationReadError> {
         let input: NoticeInput = read_observation(input)?;
         let hook = input.hook;
@@ -135,16 +135,23 @@ impl NoticeInvocation {
         {
             return Err(ObservationReadError::InvalidConversation);
         }
-        if hook.hook_event_name != HookEvent::PreInvocation
-            || input.invocation_num != 0
-            || input.last_user_input.is_empty()
-        {
+        if hook.hook_event_name != HookEvent::PreInvocation || input.last_user_input.is_empty() {
             return Err(ObservationReadError::InvalidInput);
         }
         Ok(Self {
             conversation_id: hook.conversation_id,
             notice: input.last_user_input,
+            later: input.invocation_num != 0,
         })
+    }
+
+    /// Later invocations can supply evidence, but cannot retrieve input.
+    pub fn is_later(&self) -> bool {
+        self.later
+    }
+
+    pub fn notice(&self) -> &str {
+        &self.notice
     }
 
     /// Compare the input with the exact notice submitted for the receiver.

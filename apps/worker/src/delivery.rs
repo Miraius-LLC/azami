@@ -11676,6 +11676,11 @@ pub mod hook_receipts {
         invocation: azami_agent_runtime::agy::NoticeInvocation,
         deadline: Instant,
     ) -> Option<Vec<u8>> {
+        if invocation.is_later()
+            && crate::antigravity::recovery_notice(invocation.notice()).is_none()
+        {
+            return None;
+        }
         let now = azami_client::suspend_aware_now()?;
         let expires = now.checked_add(deadline.checked_duration_since(Instant::now())?)?;
         let report = serde_json::to_vec(&serde_json::json!({

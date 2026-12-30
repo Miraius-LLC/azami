@@ -52,19 +52,12 @@ impl NoticeReservation {
     }
 }
 
-pub(crate) fn reserve_notice(
-    receiver: SharedReceiver,
-    notice: String,
-    (body, guidance, identity): (&str, &str, Option<&str>),
+fn notice_response(
+    body: &str,
+    guidance: &str,
+    identity: Option<&str>,
     reference: &str,
-    deadline: Instant,
-    cancelled: watch::Receiver<bool>,
-    worker: &azami_client::ConnectedWorker,
-) -> Option<NoticeReservation> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
-    let conversation = receiver.conversation.clone()?;
-    let history = history_path(&conversation)?;
+) -> serde_json::Value {
     let marker = azami_message::DeliveryFrame::append_reference("", reference);
     let inject = |body: &str| {
         serde_json::json!({
@@ -100,6 +93,23 @@ pub(crate) fn reserve_notice(
             ));
         }
     }
+    response
+}
+
+pub(crate) fn reserve_notice(
+    receiver: SharedReceiver,
+    notice: String,
+    (body, guidance, identity): (&str, &str, Option<&str>),
+    reference: &str,
+    deadline: Instant,
+    cancelled: watch::Receiver<bool>,
+    worker: &azami_client::ConnectedWorker,
+) -> Option<NoticeReservation> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
+    let conversation = receiver.conversation.clone()?;
+    let history = history_path(&conversation)?;
+    let response = notice_response(body, guidance, identity, reference);
     let uid = worker_effective_uid()?;
     let status_directory = super::scope()?;
     prune_notices(&PENDING, |id, pending| {
@@ -245,9 +255,24 @@ pub async fn take_response(
     pid: u32,
     expires: std::time::Duration,
 ) -> Option<serde_json::Value> {
-    let caller = shared::Process::read(pid, worker_effective_uid()?)?;
     let conversation = invocation.conversation_id();
-    let pending = PENDING.lock().ok()?.get(conversation)?.clone();
+    let pending = PENDING.lock().ok()?.get(conversation).cloned();
+    if invocation.is_later() {
+        // The original confirmation owns this turn as long as the Worker has
+        // its reservation. Do not reread its history on the ordinary path.
+        if !pending
+            .as_ref()
+            .is_some_and(|pending| pending.notice == invocation.notice())
+        {
+            let deadline = crate::hook_receipts::antigravity_hook_deadline(expires)?;
+            let _ =
+                tokio::time::timeout_at(deadline, recover_later_start(&invocation, pid, deadline))
+                    .await;
+        }
+        return None;
+    }
+    let pending = pending?;
+    let caller = shared::Process::read(pid, worker_effective_uid()?)?;
     let daemon = pending.receiver.connection.as_ref()?.daemon;
     if !invocation.matches(pending.receiver.conversation.as_deref()?, &pending.notice)
         || !hook_from_daemon(caller, daemon)
@@ -362,25 +387,13 @@ pub(crate) async fn reconcile_original_notice(
     let Some(conversation) = receiver.conversation.as_deref() else {
         return ExistingNotice::NotObserved;
     };
-    let Some(history) = history_path(conversation) else {
-        return ExistingNotice::NotObserved;
-    };
-    let reference_owned = reference.to_owned();
-    let scan = tokio::task::spawn_blocking(move || {
-        tail(&history, None).map(|read| {
-            inspect_history_with(
-                &read,
-                &notice,
-                &reference_owned,
-                |body| {
-                    azami_message::DeliveryFrame::reference(body) == Some(reference_owned.as_str())
-                },
-                false,
-            )
-        })
-    });
     let deadline = deadline.into();
-    let Ok(Ok(Some(proof))) = tokio::time::timeout_at(deadline, scan).await else {
+    let Ok(Some(proof)) = tokio::time::timeout_at(
+        deadline,
+        original_notice_proof(conversation, notice, reference),
+    )
+    .await
+    else {
         return ExistingNotice::NotObserved;
     };
     if !proof.saw_notice {
@@ -401,6 +414,58 @@ pub(crate) async fn reconcile_original_notice(
         return ExistingNotice::Started;
     }
     ExistingNotice::Unconfirmed
+}
+
+pub(crate) fn recovery_notice(notice: &str) -> Option<&str> {
+    let (kind, reference) = notice.strip_suffix(").")?.split_once(" (delivery ")?;
+    if !matches!(kind, "Azami Task" | "Azami Report") {
+        return None;
+    }
+    azami_formation::ShortReference::parse(reference)?;
+    Some(reference)
+}
+
+async fn recover_later_start(
+    invocation: &NoticeInvocation,
+    pid: u32,
+    deadline: tokio::time::Instant,
+) -> Option<()> {
+    let reference = recovery_notice(invocation.notice())?;
+    let conversation = invocation.conversation_id();
+    let caller = shared::Process::read(pid, worker_effective_uid()?)?;
+    let receiver = super::receivers()
+        .await
+        .into_iter()
+        .find(|receiver| receiver.conversation.as_deref() == Some(conversation))?;
+    let daemon = receiver.connection?.daemon;
+    if !hook_from_daemon(caller, daemon) {
+        return None;
+    }
+    let proof =
+        original_notice_proof(conversation, invocation.notice().to_owned(), reference).await?;
+    if !proof.started || !hook_from_daemon(caller, daemon) {
+        return None;
+    }
+    let marker = azami_message::DeliveryFrame::append_reference("", reference);
+    let socket = crate::hook_receipts::socket_path().ok()?;
+    crate::hook_receipts::try_forward_until(&socket, conversation, &marker, deadline)
+        .await
+        .ok()
+}
+
+async fn original_notice_proof(
+    conversation: &str,
+    notice: String,
+    reference: &str,
+) -> Option<HistoryProof> {
+    let history = history_path(conversation)?;
+    let reference = reference.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let read = tail(&history, None)?;
+        Some(inspect_history(&read, &notice, &reference, None))
+    })
+    .await
+    .ok()?
 }
 
 async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation: u64) {
@@ -494,22 +559,6 @@ fn inspect_history(
     reference: &str,
     body: Option<&str>,
 ) -> HistoryProof {
-    inspect_history_with(
-        history,
-        notice,
-        reference,
-        |observed| body.is_some_and(|expected| matches_body(observed, expected)),
-        body.is_none(),
-    )
-}
-
-fn inspect_history_with(
-    history: &str,
-    notice: &str,
-    reference: &str,
-    matches_body: impl Fn(&str) -> bool,
-    reference_only: bool,
-) -> HistoryProof {
     let marker = azami_message::DeliveryFrame::append_reference("", reference);
     let mut proof = HistoryProof::default();
     let mut selected = false;
@@ -538,12 +587,16 @@ fn inspect_history_with(
                     .strip_prefix("<USER_REQUEST>\n")
                     .and_then(|wrapped| wrapped.strip_suffix("\n</USER_REQUEST>"))
                     .unwrap_or(content);
-                if annotated && matches_body(input) {
+                if annotated
+                    && match body {
+                        Some(expected) => matches_body(input, expected),
+                        None => azami_message::DeliveryFrame::reference(input) == Some(reference),
+                    }
+                {
                     proof.started = true;
                 } else {
                     selected = input == notice;
                     proof.saw_notice |= selected;
-                    proof.started |= selected && reference_only;
                 }
                 annotated = false;
             }
@@ -584,7 +637,7 @@ fn matches_body(observed: &str, expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HistoryCursor, inspect_history, inspect_history_with, tail};
+    use super::{HistoryCursor, inspect_history, tail};
     use serde_json::json;
     use std::{io::Write as _, os::unix::fs::MetadataExt as _};
 
@@ -607,25 +660,6 @@ mod tests {
         let current = notices.into_inner().unwrap();
         assert!(!current.contains_key("expired"));
         assert!(std::sync::Arc::ptr_eq(&current["replaced"], &replacement));
-    }
-
-    #[test]
-    fn a_reference_only_turn_uses_its_exact_notice_as_start_evidence() {
-        let notice = "Azami Message 1234abcd. Read it with `azami message read 1234abcd`.";
-        let input = json!({"type":"USER_INPUT","content":notice});
-        let reply = json!({"type":"PLANNER_RESPONSE","content":"Read the notice."});
-        let started = inspect_history(&input.to_string(), notice, "abcd1234", None);
-        assert!(started.started);
-        assert!(!started.finished);
-        let finished = inspect_history(&format!("{input}\n{reply}"), notice, "abcd1234", None);
-        assert!(finished.started && finished.finished);
-        let unrelated = inspect_history(
-            &format!("{input}\n{reply}"),
-            "Different notice",
-            "abcd1234",
-            None,
-        );
-        assert!(!unrelated.started && !unrelated.finished);
     }
 
     #[test]
@@ -694,27 +728,53 @@ mod tests {
     }
 
     #[test]
+    fn restart_proof_accepts_a_full_task_when_its_identity_does_not_fit() {
+        use crate::hook_receipts::ANTIGRAVITY_HOOK_RESPONSE_LIMIT as LIMIT;
+        use azami_message::DeliveryFrame;
+
+        let notice = "Azami Task (delivery abcd1234).";
+        let reference = "abcd1234";
+        let guidance = "Find the Task with azami task list.";
+        let identity = Some("Task identity annotation");
+        let empty = DeliveryFrame::append_reference("", reference);
+        let baseline = super::notice_response(&empty, guidance, None, reference);
+        let payload_bytes = LIMIT - serde_json::to_vec(&baseline).unwrap().len();
+        let body = DeliveryFrame::append_reference(&"x".repeat(payload_bytes), reference);
+        let short = super::notice_response(&empty, guidance, identity, reference);
+        assert_eq!(short["injectSteps"].as_array().unwrap().len(), 3);
+
+        let response = super::notice_response(&body, guidance, identity, reference);
+        assert_eq!(serde_json::to_vec(&response).unwrap().len(), LIMIT);
+        let steps = response["injectSteps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1]["userMessage"], body);
+        let notice_row = json!({"type":"USER_INPUT","content":notice});
+        let marker =
+            json!({"type":"SYSTEM_MESSAGE","content":steps[0]["systemMessage"]["systemMessage"]});
+        let input = json!({"type":"USER_INPUT","content":steps[1]["userMessage"]});
+        let history = format!("{notice_row}\n{marker}\n{input}");
+        assert!(inspect_history(&history, notice, reference, Some(&body)).started);
+        assert!(inspect_history(&history, notice, reference, None).started);
+    }
+
+    #[test]
     fn restart_proof_uses_the_original_notice_and_reference_in_one_turn() {
-        let notice = "Azami Report for Task task:assign-a (delivery abcd1234).";
+        let notice = "Azami Task (delivery abcd1234).";
         let reference = "abcd1234";
         let frame =
             |body, reference| azami_message::DeliveryFrame::append_reference(body, reference);
         let notice_row = json!({"type":"USER_INPUT","content":notice});
         let marker = json!({"type":"SYSTEM_MESSAGE","content":frame("", reference).trim_start()});
-        let body = json!({"type":"USER_INPUT","content":frame("Old Report", reference)});
-        let unrelated = json!({"type":"USER_INPUT","content":frame("Another Report", "1234abcd")});
+        let guidance = frame("Find the Task with azami task list.", reference);
+        let body = json!({"type":"USER_INPUT","content":guidance});
+        let unrelated = json!({"type":"USER_INPUT","content":frame("Another Task", "1234abcd")});
         let ended = json!({"type":"PLANNER_RESPONSE","content":"Done."});
-        let proof = |text: &str| {
-            inspect_history_with(
-                text,
-                notice,
-                reference,
-                |body| azami_message::DeliveryFrame::reference(body) == Some(reference),
-                false,
-            )
-        };
-        assert!(proof(&format!("{notice_row}\n{marker}\n{body}")).started);
+        let proof = |text: &str| inspect_history(text, notice, reference, None);
+        let delivered = format!("{notice_row}\n{marker}\n{body}");
+        assert!(inspect_history(&delivered, notice, reference, Some(&guidance)).started);
+        assert!(proof(&delivered).started);
         for input in [
+            format!("{notice_row}\n{marker}"),
             format!("{marker}\n{body}"),
             format!("{notice_row}\n{body}"),
             format!("{notice_row}\n{marker}\n{unrelated}"),

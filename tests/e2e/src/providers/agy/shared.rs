@@ -155,8 +155,9 @@ async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
     let request: Value = serde_json::from_str(&line)?;
     let id = request["conversationId"].as_str().ok_or_else(invalid)?;
     let notice = request["lastUserInput"].as_str();
+    let invocation = request["invocationNum"].as_u64().unwrap_or(0);
     let payload = json!({"hookEventName":"PreInvocation", "conversationId":id,
-        "rootConversationId":id,"invocationNum":0,"lastUserInput":notice.unwrap_or("Fixture hook input")});
+        "rootConversationId":id,"invocationNum":invocation,"lastUserInput":notice.unwrap_or("Fixture hook input")});
     let response = if notice.is_some() {
         let output = super::run_callback(payload, Some("AZAMI_AGY_PRE_INVOCATION")).await?;
         if output.is_empty() {

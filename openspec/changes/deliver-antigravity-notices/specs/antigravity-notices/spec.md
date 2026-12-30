@@ -97,6 +97,13 @@ command ID, belongs in the matching hook response.
 - **AND** if the matching body and correlation annotation are later observed in that conversation, Azami records the existing start Receipt without returning the body again
 - **AND** if that evidence never appears, Azami preserves the sender's existing start-unconfirmed notice
 
+#### Scenario: A later invocation follows Worker replacement
+
+- **WHEN** the verified daemon sends a later top-level invocation for the exact notice in the original conversation
+- **THEN** Azami can recover the original start Receipt from the correlated input in that conversation's history
+- **AND** correlated read guidance can establish start for a reference-only Task or Report
+- **AND** Azami returns no body and reuses the original receipt identity
+
 #### Scenario: Only the reference fits
 
 - **WHEN** the body is too large for the provider's hook response

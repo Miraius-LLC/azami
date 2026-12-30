@@ -34,6 +34,8 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-hook-no-transcript",
     "message/write-agy-hook-replaced-transcript",
     "task/create-agy-hook",
+    "task/create-agy-hook-restart",
+    "task/create-agy-reference-restart",
     "task/write-agy-hook",
     "task/write-agy-reference",
     "task/write-agy-reference-restart",
@@ -93,6 +95,8 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-no-transcript"
                     | "message/write-agy-hook-replaced-transcript"
                     | "task/create-agy-hook"
+                    | "task/create-agy-hook-restart"
+                    | "task/create-agy-reference-restart"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
                     | "task/write-agy-reference-restart"
@@ -144,6 +148,8 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-no-transcript"
                     | "message/write-agy-hook-replaced-transcript"
                     | "task/create-agy-hook"
+                    | "task/create-agy-hook-restart"
+                    | "task/create-agy-reference-restart"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
                     | "task/write-agy-reference-restart"
@@ -231,6 +237,13 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 if selection == "message/write-agy-hook-restart" {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
                     message::agy_restart::run(binary, &peer, coordinator).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "task/create-agy-hook-restart" | "task/create-agy-reference-restart") {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_restart::run(
+                        binary, &peer, coordinator, selection == "task/create-agy-reference-restart",
+                    ).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if matches!(selection, "task/create-agy-hook" | "task/write-agy-hook" | "task/write-agy-reference" | "task/write-agy-reference-restart") {
