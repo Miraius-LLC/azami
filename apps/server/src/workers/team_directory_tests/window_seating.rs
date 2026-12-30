@@ -4133,11 +4133,35 @@ async fn native_window_loss_survives_a_write_failure_after_a_heartbeat_seat_read
     sqlite_worker_replacement_and_window_loss(Some(LossDuringRetry::WriteCompleted)).await;
 }
 
+#[tokio::test]
+async fn incomplete_window_snapshot_waits_for_confirmed_loss() {
+    sqlite_worker_replacement_and_window_loss(Some(LossDuringRetry::IncompleteWindowSnapshot))
+        .await;
+}
+
+#[tokio::test]
+async fn complete_window_snapshot_can_notify_eight_absences() {
+    sqlite_worker_replacement_and_window_loss(Some(LossDuringRetry::OmittedWindows)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_incomplete_window_snapshot_waits_for_confirmed_loss() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_worker_replacement_and_window_loss(
+        database.url(),
+        Some(LossDuringRetry::IncompleteWindowSnapshot),
+    )
+    .await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LossDuringRetry {
     NewClose,
     SkippedSeatRead,
     WriteCompleted,
+    IncompleteWindowSnapshot,
+    OmittedWindows,
 }
 
 async fn sqlite_worker_replacement_and_window_loss(race: Option<LossDuringRetry>) {
@@ -4255,6 +4279,9 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
             .await
             .unwrap();
         for index in 0..30 {
+            if index == 3 && race == Some(LossDuringRetry::IncompleteWindowSnapshot) {
+                continue;
+            }
             let command = format!("loss-work-{index}");
             lifecycle
                 .create_task(
@@ -4278,15 +4305,19 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
 
         let connect = |generation: &str| {
             let connections = &fixture.transport.connections;
-            connections.connect(
-                "node",
-                generation,
-                WorkerResources::default(),
-                vec![
-                    WORKER_OBSERVATIONS_CAPABILITY.into(),
-                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-                ],
-            );
+            let mut capabilities = vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ];
+            if race == Some(LossDuringRetry::IncompleteWindowSnapshot) {
+                capabilities.extend(
+                    azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES
+                        .into_iter()
+                        .chain([azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY])
+                        .map(str::to_owned),
+                );
+            }
+            connections.connect("node", generation, WorkerResources::default(), capabilities);
             connections.subscribe("node", generation).unwrap()
         };
         let report_observation =
@@ -4331,6 +4362,129 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
 
         let original = connect("original");
         observe("original", 1, snapshot(panes.clone())).await;
+        if race == Some(LossDuringRetry::OmittedWindows) {
+            panes.drain(4..12);
+            observe("original", 2, snapshot(panes)).await;
+            let count = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let count = pending().await.len();
+                    if count >= 8 {
+                        break count;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("a complete layout confirms all eight absences");
+            assert_eq!(count, 8);
+            return;
+        }
+        if race == Some(LossDuringRetry::IncompleteWindowSnapshot) {
+            observe(
+                "original",
+                2,
+                report_observations_request::Report::ContinuityLost(Box::new(
+                    ObservationContinuityLost {
+                        reason: ObservationContinuityReason::Disconnected.into(),
+                        ..Default::default()
+                    },
+                )),
+            )
+            .await;
+            let mut reconnected = panes.clone();
+            reconnected.drain(4..12);
+            observe("original", 3, snapshot(reconnected)).await;
+            assert!(
+                pending().await.is_empty(),
+                "a new subscription starts a baseline"
+            );
+            observe("original", 4, snapshot(panes.clone())).await;
+            let mut unconfirmed = panes.clone();
+            for pane in &mut unconfirmed[4..12] {
+                pane.window_id = None;
+                pane.session = Default::default();
+            }
+            observe("original", 5, snapshot(unconfirmed)).await;
+            assert!(
+                pending().await.is_empty(),
+                "a partial layout proves no loss"
+            );
+            assert_eq!(
+                fixture
+                    .transport
+                    .connections
+                    .with_active_projection("node", |_, projection| {
+                        panes[4..12].iter().all(|pane| {
+                            projection.window_still_absent(5, pane.window_id.as_deref().unwrap())
+                                == Some(false)
+                        })
+                    },),
+                Some(true),
+                "the partial layout does not reserve a loss notice"
+            );
+            let denied = &panes[4];
+            let blocked = fixture
+                .transport
+                .connections
+                .with_active_projection("node", |_, projection| {
+                    projection.input_observation_pending(&denied.pane_id)
+                });
+            assert_eq!(blocked, Some(true), "unverified windows grant no input");
+            let created = crate::run_commands::create_task_with_authority(
+                lifecycle,
+                &fixture.transport.connections,
+                principal.clone(),
+                CreateAssignmentRequest {
+                    run_id: run.0.clone(),
+                    command_id: "task-during-gap".into(),
+                    member_id: "work-3".into(),
+                    summary: "Continue after a successful inventory".into(),
+                    acceptance_criteria: vec!["Report the result".into()],
+                    ..Default::default()
+                },
+                None,
+                Some(&fixture.transport),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                created.body.delivery_status.as_known(),
+                Some(azami_protocol::azami::v1::TaskCreateDeliveryStatus::Deferred)
+            );
+            let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+            let delivery = DeliveryId("delivery:task-during-gap".into());
+            assert_eq!(
+                projection.current_task_delivery_deferral(&delivery),
+                Some(azami_formation::DeliveryDeferralReason::ObservationUnavailable),
+            );
+            let destination = projection.delivery_recovery_target(&delivery).unwrap();
+
+            // The same complete report restores seven windows and confirms one close.
+            let closed = panes.remove(11);
+            observe("original", 6, snapshot(panes)).await;
+            let mut original = original;
+            let offer = tokio::time::timeout(
+                Duration::from_secs(5),
+                futures_util::StreamExt::next(&mut original),
+            )
+            .await
+            .expect("a confirmed loss must notify the coordinator")
+            .unwrap()
+            .unwrap();
+            assert_eq!(offer.member_id, "lead");
+            assert!(offer.message.body.contains(&closed.pane_id));
+            assert_eq!(
+                pending().await.len(),
+                1,
+                "only the confirmed close is recorded"
+            );
+            fixture
+                .transport
+                .connections
+                .confirm_input_binding(destination, "original")
+                .unwrap();
+            return;
+        }
         drop(original);
         let mut replacement = connect("replacement");
         observe("replacement", 1, snapshot(vec![panes[0].clone()])).await;
