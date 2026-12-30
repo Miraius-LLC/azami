@@ -176,7 +176,7 @@ pub async fn run(
     super::finish_agy_hook_world(world, launcher.is_some(), outcome).await
 }
 
-async fn replace_delivery_worker(world: &mut World, managed: bool) -> Result<()> {
+pub(super) async fn replace_delivery_worker(world: &mut World, managed: bool) -> Result<()> {
     if !managed {
         world.stop_worker().await?;
         return world.start_worker().await;

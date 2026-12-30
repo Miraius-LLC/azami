@@ -513,13 +513,14 @@ pub async fn agy_work_response(
                         assert!(!lead.has_input_line(marker)?);
                         if restart {
                             assert!(!report_started(&world, command)?);
-                            world.stop_worker_for_restart().await?;
+                            agy_task_restart::replace_delivery_worker(&mut world, launcher.is_some()).await?;
                             let history = world.root().join("home/.gemini/antigravity-cli/brain")
                                 .join(&session).join(".system_generated/logs/transcript.jsonl");
                             std::fs::create_dir_all(history.parent().ok_or("missing transcript directory")?)?;
                             let recorded = agy_restart::history(&notice, &response, &expected)?;
                             std::fs::write(&history, &recorded)?;
-                            start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
+                            let recovered = fixture::invoke_later_notice_hook(&world, &session, &notice, false).await?;
+                            assert!(recovered["response"].is_null());
                             await_report_start(&world, command).await?;
                             assert_eq!(std::fs::read_to_string(&history)?, recorded);
                             let sends = std::fs::read_to_string(world.root().join(fixture::STARTUP_ATTEMPTS))?;
