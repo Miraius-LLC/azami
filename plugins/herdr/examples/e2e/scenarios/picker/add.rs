@@ -73,7 +73,21 @@ pub(super) async fn ordinary_agy(
         let neighbor = if embedded {
             None
         } else {
-            Some(agy::start_ordinary(&world, "agy-neighbor", None).await?)
+            let pane = split(&host, &source).await?;
+            host.invoke(&["pane", "rename", &pane, "picker-neighbor"])
+                .await?;
+            let launch = |command| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<()>> + '_>,
+            > { Box::pin(host.launch_substitute(&pane, command)) };
+            let member = agy::start_ordinary(&world, "agy-neighbor", Some(&launch)).await?;
+            let row = agy::published_window(&world, &mut lead.member, |row| {
+                row["label"] == "picker-neighbor" && row["eligible"] == true
+            })
+            .await?;
+            let target = row["target_id"]
+                .as_str()
+                .ok_or("missing neighboring agy target ID")?;
+            Some((member, target.to_owned()))
         };
         let row = agy::published_window(&world, &mut lead.member, |row| {
             row["label"] == "picker-c" && (embedded || row["eligible"] == true)
@@ -103,15 +117,18 @@ pub(super) async fn ordinary_agy(
             copy("herdr-picker-add-committed")?,
         )
         .await?;
+        let (neighbor, neighbor_target) =
+            neighbor.ok_or("missing neighboring Antigravity window")?;
         agy::first_turn_delivery(
             &world,
             &mut lead.member,
             &mut member,
-            neighbor.ok_or("missing neighboring Antigravity window")?,
+            neighbor,
             agy::FreshSeat {
                 team: &team,
                 target,
                 role: ROLE,
+                neighbor_target: &neighbor_target,
             },
         )
         .await?;

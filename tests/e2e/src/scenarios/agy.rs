@@ -122,6 +122,7 @@ pub struct FreshSeat<'a> {
     pub team: &'a str,
     pub target: &'a str,
     pub role: &'a str,
+    pub neighbor_target: &'a str,
 }
 
 /// Exercise the seat before and after the first local turn through either entry point.
@@ -132,7 +133,13 @@ pub async fn first_turn_delivery(
     mut neighbor: Member,
     seat: FreshSeat<'_>,
 ) -> Result<()> {
-    let FreshSeat { team, target, role } = seat;
+    let FreshSeat {
+        team,
+        target,
+        role,
+        neighbor_target,
+    } = seat;
+    assert_ne!(target, neighbor_target);
     let before = reviewer.provider_event("window-status").await?;
     assert!(before["conversation_id"].is_null(), "{before}");
     assert_eq!(before["attached"], true, "{before}");
@@ -161,21 +168,10 @@ pub async fn first_turn_delivery(
         .ok_or("missing waiting Message ID")?;
     assert_no_send(world)?;
 
+    let before = neighbor.provider_event("window-status").await?;
+    assert!(before["conversation_id"].is_null(), "{before}");
     let peer = neighbor.provider_event("first-local-turn").await?;
-    let predicate = format!(" ({})", neighbor.provider_pid()?);
-    let neighbor_row = lead
-        .await_inventory(world.deadline.at(), Some(team), |rows| {
-            rows.iter()
-                .find(|row| {
-                    row["eligible"] == true
-                        && row["label"]
-                            .as_str()
-                            .is_some_and(|label| label.ends_with(&predicate))
-                })
-                .cloned()
-        })
-        .await?;
-    assert_ne!(neighbor_row["target_id"], target);
+    lead.await_seating_target(neighbor_target).await?;
     assert_no_send(world)?;
     let still_waiting = reviewer.provider_event("window-status").await?;
     assert!(
@@ -355,7 +351,9 @@ pub async fn seat_via_cli(
                     .is_some_and(|label| label.ends_with(&process))
             })
             .await?;
-            assert_ne!(neighbor_row["target_id"], target);
+            let neighbor_target = neighbor_row["target_id"]
+                .as_str()
+                .ok_or("missing neighboring agy target ID")?;
             lead.await_seating_target(target).await?;
             lead.invoke(&args, None).await?;
             first_turn_delivery(
@@ -367,6 +365,7 @@ pub async fn seat_via_cli(
                     team: &team,
                     target,
                     role: "reviewer",
+                    neighbor_target,
                 },
             )
             .await?;
