@@ -1518,6 +1518,7 @@ fn start_fake_herdr_with_review_pane(
                     return;
                 }
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let mut omitted_reviewer = false;
                 let response = match request["method"].as_str() {
                     Some("events.subscribe") => serde_json::json!({"type":"subscription_started"}),
                     Some("session.snapshot") => {
@@ -1576,6 +1577,7 @@ fn start_fake_herdr_with_review_pane(
                         }
                         if reviewer_hidden.exists() {
                             panes.retain(|pane| pane["pane_id"] != review_pane);
+                            omitted_reviewer = true;
                         }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":panes}})
                     }
@@ -1611,6 +1613,13 @@ fn start_fake_herdr_with_review_pane(
                     serde_json::json!({"id":request["id"],"result":response})
                 );
                 if stream.get_mut().write_all(reply.as_bytes()).await.is_ok() {
+                    if omitted_reviewer
+                        && let Err(error) =
+                            std::fs::remove_file(reviewer_hidden.with_extension("pending"))
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        panic!("could not signal the hidden reviewer snapshot: {error}");
+                    }
                     if request["method"] == "pane.process_info"
                         && request["params"]["pane_id"] == review_pane
                         && foreground.is_some()

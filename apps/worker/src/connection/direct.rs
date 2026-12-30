@@ -2014,16 +2014,15 @@ mod tests {
         };
         let saved_alias = reused_alias || matches!(fixture, ClaudePinFixture::SavedAlias { .. });
         let original = host(if saved_alias { &[REUSED_TARGET] } else { &[] }, None);
-        let published = original.observe().await.unwrap().initial;
+        let original_snapshot = original.observe().await.unwrap().initial;
+        let original_alias = original_snapshot
+            .panes
+            .iter()
+            .find(|pane| pane.target.0 == REUSED_TARGET);
         let pin = pins.join(hex::encode(Sha256::digest(&broken.0)));
         let saved = std::fs::read(&pin).unwrap();
         if saved_alias {
-            assert!(
-                published
-                    .panes
-                    .iter()
-                    .any(|pane| pane.target.0 == "plugin-a")
-            );
+            assert!(original_alias.is_some());
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["alias"]["target"],
                 "plugin-a"
@@ -2094,7 +2093,14 @@ mod tests {
             .map(|pane| pane.target.0.as_str())
             .collect();
         published_targets.sort_unstable();
-        let mut expected = [broken.0.as_str(), healthy.0.as_str()];
+        let mut expected = vec![healthy.0.as_str()];
+        if !reused_alias {
+            expected.push(if saved_alias {
+                REUSED_TARGET
+            } else {
+                broken.0.as_str()
+            });
+        }
         expected.sort_unstable();
         assert_eq!(published_targets, expected);
         let mut projected: Vec<_> = replacement
@@ -2105,7 +2111,12 @@ mod tests {
             .map(|identity| identity.target.0)
             .collect();
         projected.sort_unstable();
-        assert_eq!(projected, expected);
+        let mut expected_routes = vec![healthy.0.as_str()];
+        if !saved_alias {
+            expected_routes.push(broken.0.as_str());
+        }
+        expected_routes.sort_unstable();
+        assert_eq!(projected, expected_routes);
         let current_binding = |target: &TargetId| {
             published
                 .panes
@@ -2119,7 +2130,17 @@ mod tests {
                 .0
                 .as_str()
         };
-        let issued = offer(&broken, current_binding(&broken), "1234abcd");
+        let issued = if let Some(alias) = original_alias {
+            let mut stale = offer(
+                &alias.target,
+                &alias.session.as_ref().unwrap().id.0,
+                "1234abcd",
+            );
+            stale.window_id.clone_from(&alias.window_id);
+            stale
+        } else {
+            offer(&broken, current_binding(&broken), "1234abcd")
+        };
 
         let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
             .iter()
@@ -2191,7 +2212,8 @@ mod tests {
         for bytes in reports {
             let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
             let expected = match report.delivery_id.as_str() {
-                "offer-1234abcd" | "offer-abcd1234" => DirectDeliveryOutcome::HandedOff,
+                "offer-1234abcd" if !saved_alias => DirectDeliveryOutcome::HandedOff,
+                "offer-abcd1234" => DirectDeliveryOutcome::HandedOff,
                 _ => DirectDeliveryOutcome::NotHandedOff,
             };
             assert_eq!(report.outcome.as_known(), Some(expected), "{report:?}");
@@ -2214,6 +2236,13 @@ mod tests {
             let mut bytes = Vec::new();
             terminal.output.read_to_end(&mut bytes).unwrap();
             assert!(terminal.child.wait().unwrap().success());
+            if saved_alias && session == "broken" {
+                assert!(
+                    bytes.is_empty(),
+                    "the old conversation received input: {bytes:?}"
+                );
+                continue;
+            }
             // Parsing exactly one JSON value also rejects a duplicate input.
             let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(payload["session_id"], session);

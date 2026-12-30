@@ -18,7 +18,9 @@ async fn entry() {
     rustix::process::setsid().unwrap();
     rustix::process::ioctl_tiocsctty(std::io::stdin()).unwrap();
     let pid = std::process::id();
-    let config = root.join("home/.claude");
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("home/.claude"));
     let socket = managed_fixture_socket_name(&root, pid);
     let listener = claude_peer::listen(&socket).unwrap();
     let mut terminate =
