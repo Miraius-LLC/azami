@@ -802,6 +802,34 @@ async fn postgres_first_input_disconnect_keeps_task_receipt_only() {
 }
 
 #[tokio::test]
+async fn sqlite_lost_first_task_rejection_queues_one_notice() {
+    for late_receipt in [false, true] {
+        let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        exercise(
+            fixture.url(),
+            Arrival::LostFirstTaskRejection { late_receipt },
+        )
+        .await;
+        fixture.close().unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_lost_first_task_rejection_queues_one_notice() {
+    for late_receipt in [false, true] {
+        let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
+        exercise(
+            fixture.url(),
+            Arrival::LostFirstTaskRejection { late_receipt },
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn sqlite_lost_first_message_rejection_queues_one_notice() {
     for settlement in [
         LostFirstMessageSettlement::Notify,
@@ -5251,6 +5279,7 @@ enum Arrival {
     HeldFirstInput,
     AfterFirstInputClaim(bool, FirstInputChange),
     FirstInputDisconnected,
+    LostFirstTaskRejection { late_receipt: bool },
     LostFirstMessageRejection(LostFirstMessageSettlement),
     FirstInputRecovery(FirstInputSettlement),
     FirstInputReformed { confirmed: bool },
@@ -5281,6 +5310,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 if matches!(
                     arrival,
                     Arrival::FirstInputDisconnected
+                        | Arrival::LostFirstTaskRejection { .. }
                         | Arrival::LostFirstMessageRejection(_)
                         | Arrival::FirstInputRecovery(_)
                         | Arrival::FirstInputReformed { .. }
@@ -6508,7 +6538,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                 );
                 return;
             }
-            if arrival == Arrival::FirstInputDisconnected {
+            if matches!(
+                arrival,
+                Arrival::FirstInputDisconnected | Arrival::LostFirstTaskRejection { .. }
+            ) {
                 let offered = tokio::time::timeout(Duration::from_secs(2), subscription.next())
                     .await
                     .expect("first Task")
@@ -6522,9 +6555,55 @@ async fn exercise(url: &str, arrival: Arrival) {
                     subscription.next().now_or_never().is_none(),
                     "the first reservation is shared"
                 );
+                let check_notice = matches!(arrival, Arrival::LostFirstTaskRejection { .. });
+                if check_notice {
+                    use azami_protocol::azami::v1::{
+                        DirectDeliveryOutcome, DirectDeliveryRoute,
+                        ReportDirectDeliveryOutcomeRequest,
+                    };
+                    drop(subscription);
+                    connect("replacement");
+                    subscription = connections.subscribe("node", "replacement").unwrap();
+                    report_observation("replacement", 1, snapshot(fresh())).await;
+                    fixture
+                        .rpc(
+                            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                            "directory-worker",
+                        )
+                        .body(
+                            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                                delivery_id: offered.delivery_id.clone(),
+                                connection_generation: "fresh".into(),
+                                window_id: offered.window_id.clone(),
+                                direct_offer_reference: offered.direct_offer_reference.clone(),
+                                outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                                route: DirectDeliveryRoute::FirstInput.into(),
+                                ..Default::default()
+                            })
+                            .unwrap(),
+                        )
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap();
+                    assert_eq!(
+                        azami_storage::test_fixtures::direct_input_evidence(
+                            store,
+                            &offered.delivery_id
+                        )
+                        .await
+                        .unwrap(),
+                        (1, true, Some("first_input".into()))
+                    );
+                }
                 let mut panes = fresh();
                 panes[1] = pane("reader", "w-reader", Some("first-conversation"));
-                observe(6, snapshot(panes.clone())).await;
+                if check_notice {
+                    report_observation("replacement", 2, snapshot(panes.clone())).await;
+                } else {
+                    observe(6, snapshot(panes.clone())).await;
+                }
                 let next = tokio::time::timeout(Duration::from_secs(2), async {
                     loop {
                         let next = subscription.next().await.unwrap().unwrap();
@@ -6538,24 +6617,14 @@ async fn exercise(url: &str, arrival: Arrival) {
                 .expect("the next Message is offered on the established conversation");
                 assert_eq!(next.action.as_known(), Some(DeliveryAction::DirectHandOff));
                 assert_eq!(next.expected_session_id, "first-conversation");
-                connect("replacement");
-                let mut replacement = connections.subscribe("node", "replacement").unwrap();
-                fixture
-                    .rpc("WorkerService/ReportObservations", "directory-worker")
-                    .body(
-                        encode_proto(&ReportObservationsRequest {
-                            connection_generation: "replacement".into(),
-                            sequence: 1,
-                            report: Some(snapshot(panes)),
-                            ..Default::default()
-                        })
-                        .unwrap(),
-                    )
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap();
+                let mut replacement = if check_notice {
+                    subscription
+                } else {
+                    connect("replacement");
+                    let replacement = connections.subscribe("node", "replacement").unwrap();
+                    report_observation("replacement", 1, snapshot(panes)).await;
+                    replacement
+                };
                 while let Some(Some(Ok(next))) = replacement.next().now_or_never() {
                     assert_ne!(next.delivery_id, offered.delivery_id);
                 }
@@ -6582,6 +6651,59 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .into(),
                     ..Default::default()
                 };
+                let sweep = || async {
+                    let protected = vec!["node".to_owned()];
+                    store
+                        .notice_disconnected_messages(
+                            &protected,
+                            30_000,
+                            std::future::ready(Some(((), protected.clone()))),
+                        )
+                        .await
+                        .unwrap()
+                };
+                let sender = azami_formation::message::MessageEndpoint {
+                    team: run.clone(),
+                    member: MemberId("lead-member".into()),
+                };
+                if let Arrival::LostFirstTaskRejection { late_receipt } = arrival {
+                    assert!(
+                        sweep().await.is_empty(),
+                        "attachment starts the notice deadline"
+                    );
+                    azami_storage::test_fixtures::age_fixture_session_attachment(
+                        store,
+                        &run,
+                        &original_reader,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        sweep().await.as_slice(),
+                        std::slice::from_ref(&sender),
+                        "the unresolved first Task needs one coordinator notice",
+                    );
+                    assert!(sweep().await.is_empty());
+                    if !late_receipt {
+                        fixture.transport.push_direct_to(&sender).await;
+                        let notice =
+                            tokio::time::timeout(Duration::from_secs(2), replacement.next())
+                                .await
+                                .expect("the coordinator must receive the notice")
+                                .unwrap()
+                                .unwrap();
+                        assert_eq!(
+                            notice.action.as_known(),
+                            Some(DeliveryAction::DirectHandOff)
+                        );
+                        assert_eq!(notice.pane_id, "lead");
+                        assert!(notice.delivery_id.starts_with("non-delivery:task-notice:"));
+                        assert!(!notice.message.body.contains(&request.summary));
+                        fixture.transport.push_direct_to(&sender).await;
+                        assert!(replacement.next().now_or_never().is_none());
+                        return;
+                    }
+                }
                 fixture
                     .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
                     .body(encode_proto(&receipt).unwrap())
@@ -6597,6 +6719,12 @@ async fn exercise(url: &str, arrival: Arrival) {
                         .len(),
                     1
                 );
+                if check_notice {
+                    fixture.transport.push_direct_to(&sender).await;
+                    while let Some(Some(Ok(next))) = replacement.next().now_or_never() {
+                        assert_eq!(next.action.as_known(), Some(DeliveryAction::WithdrawDirect));
+                    }
+                }
                 return;
             }
             let message = waiting_message(fixture, &run, &original_reader).await;

@@ -93,6 +93,7 @@ pub struct DirectDeliveryNotice {
 /// Prefix for the sender notice associated with a direct delivery ID.
 pub const NON_DELIVERY_PREFIX: &str = "non-delivery:";
 const TASK_FAILURE_PREFIX: &str = "non-delivery:task-notice:";
+const FIRST_INPUT_NOTICE: &str = "first-input:";
 const NON_DELIVERY_REASON: &str = " is waiting. It could not reach the recipient's window: ";
 const NON_DELIVERY_EXPIRED: &str = ": ";
 const NON_DELIVERY_UNCONFIRMED: &str = ": delivery could not be confirmed. ";
@@ -445,16 +446,25 @@ pub(in crate::ledger) async fn register_task_failure(
     if !eligible {
         return Ok(None);
     }
+    let evidence = if blocked_window {
+        delivery.0.as_str()
+    } else {
+        ""
+    };
+    register_task_failure_notice(tx, run, delivery, evidence).await
+}
+
+async fn register_task_failure_notice(
+    tx: &mut LedgerWriteTx,
+    run: &Run,
+    delivery: &DeliveryId,
+    evidence: &str,
+) -> Result<Option<MessageEndpoint>, LedgerError> {
     let Some((task, _)) = run.delivery_binding(delivery) else {
         return Ok(None);
     };
     let Some(coordinator) = run.occupant(&run.start_facts().definition.coordinator) else {
         return Ok(None);
-    };
-    let blocked_offer = if blocked_window {
-        delivery.0.as_str()
-    } else {
-        ""
     };
     let inserted = query!(tx, |conn| {
         sqlx::query_scalar::<_, String>(
@@ -470,7 +480,7 @@ pub(in crate::ledger) async fn register_task_failure(
         .bind(&run.id().0)
         .bind(&task.0)
         .bind(&coordinator.0)
-        .bind(blocked_offer)
+        .bind(evidence)
         .fetch_optional(conn)
     })
     .map_err(|_| LedgerError::Write)?;
@@ -518,6 +528,13 @@ pub(in crate::ledger) async fn record_expired_message_input(
         return Ok(None);
     }
     register_non_delivery(tx, &delivery.0, reason).await
+}
+
+fn first_task_input_unconfirmed(run: &Run, delivery: &DeliveryId) -> bool {
+    run.delivery_has_open_assignment(delivery)
+        && !run.delivery_has_current_assignment_report(delivery)
+        && run.delivery_receipts(delivery).is_empty()
+        && run.delivery_successor(delivery).is_none()
 }
 
 fn task_failure_body(
@@ -1224,7 +1241,11 @@ impl Storage {
                 run.task(&task).filter(|task| !task.is_closed()).and_then(|state| {
                 if !blocked_offer.is_empty()
                     && let Some(unconfirmed) =
-                        run.window_rebind_input_unconfirmed(&DeliveryId(blocked_offer))
+                        if let Some(original) = blocked_offer.strip_prefix(FIRST_INPUT_NOTICE) {
+                            first_task_input_unconfirmed(&run, &DeliveryId(original.into())).then_some(true)
+                        } else {
+                            run.window_rebind_input_unconfirmed(&DeliveryId(blocked_offer))
+                        }
                 {
                     return Some(if unconfirmed {
                         format!(
@@ -2265,14 +2286,14 @@ async fn suppress_unoffered_notice(
     Ok(())
 }
 
-fn unsettled_messages(postgres: bool) -> String {
+fn unsettled_deliveries(postgres: bool) -> String {
     let workers = if postgres {
         "SELECT jsonb_array_elements_text($1::text::jsonb)"
     } else {
         "SELECT value FROM json_each($1)"
     };
     format!(
-        "SELECT d.delivery_id, d.message_sequence FROM azami_delivery_seats s
+        "SELECT d.delivery_id, d.message_sequence AS written_sequence FROM azami_delivery_seats s
          CROSS JOIN azami_direct_deliveries d
          JOIN azami_messages m ON m.sequence = d.message_sequence
          WHERE s.node_id NOT IN ({workers}) AND d.team_id = s.team_id AND d.member_id = s.member_id
@@ -2289,12 +2310,12 @@ fn unsettled_messages(postgres: bool) -> String {
            AND m.source_member IS NOT NULL AND m.expires_ms > $4
          UNION ALL
          {first_input}",
-        first_input = first_input::UNCONFIRMED_MESSAGES,
+        first_input = first_input::UNCONFIRMED_DELIVERIES,
     )
 }
 
 impl Storage {
-    /// Settle unconfirmed Messages after a lost Worker lease, rebind deadline, or first attachment.
+    /// Settle unconfirmed direct deliveries after their confirmation deadline.
     ///
     /// # Errors
     /// Returns a storage error if the bounded batch cannot be committed.
@@ -2306,7 +2327,7 @@ impl Storage {
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
         let candidates =
-            unsettled_messages(matches!(read.connection(), LedgerConnection::Postgres(_)));
+            unsettled_deliveries(matches!(read.connection(), LedgerConnection::Postgres(_)));
         let rebind_reason = azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT;
         let sql = format!("SELECT EXISTS ({candidates})");
         let protected = encode(&protected)?;
@@ -2334,13 +2355,13 @@ impl Storage {
             let protected = encode(&protected)?;
             let now = database_time_ms(&mut tx).await?;
             let sql = format!(
-                "WITH due AS ({candidates} ORDER BY message_sequence LIMIT $7)
+                "WITH due AS ({candidates} ORDER BY written_sequence LIMIT $7)
                  UPDATE azami_direct_deliveries
                  SET reason = CASE WHEN reason = $5 OR offer_route = 'first_input' THEN $9 ELSE $8 END,
                      outcome_ms = $4, input_unknown = 1
-                 WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id, reason"
+                 WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id, reason, kind, team_id"
             );
-            let deliveries: Vec<(String, String)> = query!(&mut tx, |conn| {
+            let deliveries: Vec<(String, String, String, String)> = query!(&mut tx, |conn| {
                 sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(protected)
                     .bind(CODEX_RECONCILING)
@@ -2354,8 +2375,20 @@ impl Storage {
                     .fetch_all(conn)
             })?;
             let mut senders = Vec::new();
-            for (delivery, reason) in deliveries {
-                if let Some(sender) = register_non_delivery(&mut tx, &delivery, &reason).await? {
+            for (delivery, reason, kind, team) in deliveries {
+                let sender = if kind == "task" {
+                    let run = crate::ledger::load_reoffer_run(&mut tx, &RunId(team)).await?;
+                    let original = DeliveryId(delivery);
+                    if !first_task_input_unconfirmed(&run, &original) {
+                        continue;
+                    }
+                    register_task_failure_notice(
+                        &mut tx, &run, &original, &format!("{FIRST_INPUT_NOTICE}{}", original.0),
+                    ).await?
+                } else {
+                    register_non_delivery(&mut tx, &delivery, &reason).await?
+                };
+                if let Some(sender) = sender {
                     senders.push(sender);
                 }
             }
