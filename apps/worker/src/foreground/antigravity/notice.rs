@@ -100,10 +100,9 @@ pub(crate) fn reserve_notice(
             ));
         }
     }
-    let mut notices = PENDING.lock().expect("pending notice");
     let uid = worker_effective_uid()?;
     let status_directory = super::scope()?;
-    notices.retain(|id, pending| {
+    prune_notices(&PENDING, |id, pending| {
         let receiver = &pending.receiver;
         let daemon_live = receiver.connection.as_ref().is_some_and(|connection| {
             shared::Process::read(connection.daemon.pid, uid) == Some(connection.daemon)
@@ -114,21 +113,14 @@ pub(crate) fn reserve_notice(
             return false;
         }
         let expired = pending.deadline <= Instant::now() || *pending.cancelled.borrow();
-        if expired {
-            pending
-                .response
-                .lock()
-                .expect("pending notice reply")
-                .take();
-        }
         let invocation = pending.releasable_invocation.load(Ordering::Acquire);
-        if id != &conversation {
+        if id != conversation {
             return true;
         }
         let idle = super::read_status(&status_directory, receiver.receiver, uid).filter(|status| {
             status.idle
                 && status.callback_started.get() > invocation.max(pending.previous_status)
-                && status.conversation_id.as_deref() == Some(id.as_str())
+                && status.conversation_id.as_deref() == Some(id)
         });
         let Some(idle) = idle else {
             return true;
@@ -150,18 +142,6 @@ pub(crate) fn reserve_notice(
                 inspect_history(&history, &pending.notice, &pending.reference, None).finished
             })
     });
-    let Entry::Vacant(entry) = notices.entry(conversation) else {
-        return None;
-    };
-    let status = super::read_status(&status_directory, receiver.receiver, uid)?;
-    if !status.idle
-        || status.conversation_id.as_deref() != Some(entry.key().as_str())
-        || Instant::now() >= deadline
-        || *cancelled.borrow()
-    {
-        return None;
-    }
-    let previous_status = status.callback_started.get();
     let history_cursor = open_history(&history)
         .and_then(|file| file.metadata().ok())
         .map(|info| HistoryCursor {
@@ -169,6 +149,15 @@ pub(crate) fn reserve_notice(
             inode: info.ino(),
             offset: info.len(),
         });
+    let status = super::read_status(&status_directory, receiver.receiver, uid)?;
+    if !status.idle
+        || status.conversation_id.as_deref() != Some(conversation.as_str())
+        || Instant::now() >= deadline
+        || *cancelled.borrow()
+    {
+        return None;
+    }
+    let previous_status = status.callback_started.get();
     let pending = Arc::new(PendingNotice {
         receiver,
         notice,
@@ -183,7 +172,12 @@ pub(crate) fn reserve_notice(
         worker: worker.clone(),
         releasable_invocation: AtomicU64::new(0),
     });
+    let mut notices = PENDING.lock().expect("pending notice");
+    let Entry::Vacant(entry) = notices.entry(conversation) else {
+        return None;
+    };
     entry.insert(Arc::clone(&pending));
+    drop(notices);
     let expires = Arc::downgrade(&pending);
     tokio::spawn(async move {
         tokio::time::sleep_until(deadline.into()).await;
@@ -196,6 +190,24 @@ pub(crate) fn reserve_notice(
         }
     });
     Some(NoticeReservation(pending))
+}
+
+fn prune_notices<T>(notices: &Mutex<HashMap<String, Arc<T>>>, keep: impl Fn(&str, &T) -> bool) {
+    let mut observed: Vec<_> = notices
+        .lock()
+        .expect("pending notice")
+        .iter()
+        .map(|(id, pending)| (id.clone(), Arc::clone(pending)))
+        .collect();
+    observed.retain(|(id, pending)| !keep(id, pending));
+    let mut notices = notices.lock().expect("pending notice");
+    for (id, pending) in observed {
+        if let Entry::Occupied(entry) = notices.entry(id)
+            && Arc::ptr_eq(entry.get(), &pending)
+        {
+            entry.remove();
+        }
+    }
 }
 
 /// Return the already offered body to the authenticated daemon hook at most once.
@@ -575,6 +587,27 @@ mod tests {
     use super::{HistoryCursor, inspect_history, inspect_history_with, tail};
     use serde_json::json;
     use std::{io::Write as _, os::unix::fs::MetadataExt as _};
+
+    #[test]
+    fn a_notice_check_leaves_the_map_unlocked_and_preserves_a_new_reservation() {
+        let original = std::sync::Arc::new(1);
+        let replacement = std::sync::Arc::new(1);
+        let notices = std::sync::Mutex::new(std::collections::HashMap::from([
+            ("replaced".to_owned(), original.clone()),
+            ("expired".to_owned(), original),
+        ]));
+        super::prune_notices(&notices, |id, pending| {
+            assert_eq!(*pending, 1);
+            let mut current = notices.try_lock().expect("notice checks hold no map lock");
+            if id == "replaced" {
+                current.insert(id.to_owned(), replacement.clone());
+            }
+            false
+        });
+        let current = notices.into_inner().unwrap();
+        assert!(!current.contains_key("expired"));
+        assert!(std::sync::Arc::ptr_eq(&current["replaced"], &replacement));
+    }
 
     #[test]
     fn a_reference_only_turn_uses_its_exact_notice_as_start_evidence() {
