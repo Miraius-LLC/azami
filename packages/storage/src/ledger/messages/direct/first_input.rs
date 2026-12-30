@@ -7,19 +7,21 @@ use azami_formation::{
     DeliveryReceiptStage, TaskId,
 };
 
-pub(super) const UNCONFIRMED_MESSAGES: &str = "SELECT d.delivery_id, d.message_sequence
+pub(super) const UNCONFIRMED_DELIVERIES: &str = "SELECT d.delivery_id,
+            COALESCE(d.message_sequence, d.event_sequence) AS written_sequence
      FROM azami_delivery_seats s
      JOIN azami_direct_deliveries d USING (team_id, member_id)
      JOIN azami_delivery_references r USING (delivery_id)
      JOIN azami_ledger_events e ON e.event_id = 'seat-session:' || s.placement_event_id
-     JOIN azami_messages m ON m.sequence = d.message_sequence
-     WHERE s.session_id <> '' AND d.kind = 'message' AND d.offer_route = 'first_input'
+     LEFT JOIN azami_messages m ON m.sequence = d.message_sequence
+     WHERE s.session_id <> '' AND d.offer_route = 'first_input'
        AND d.state = 'waiting' AND d.input_unknown = 1
        AND d.started_ms IS NULL AND d.outcome_ms IS NULL
        AND r.direct_node = s.node_id AND r.direct_window = s.window_id
        AND r.direct_session = '' AND r.bind_command_id = s.placement_event_id
        AND e.occurred_at <= $4 - 60000
-       AND m.source_member IS NOT NULL AND m.expires_ms > $4";
+       AND (d.kind = 'task' OR (d.kind = 'message'
+           AND m.source_member IS NOT NULL AND m.expires_ms > $4))";
 
 pub struct FirstInputOffer {
     pub delivery: String,
