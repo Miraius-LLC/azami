@@ -307,6 +307,29 @@ fn lock_launch_directory(directory: &Path) -> io::Result<File> {
     Ok(directory)
 }
 
+fn server_config_arguments(arguments: &[OsString]) -> Vec<&OsStr> {
+    let mut flags = Vec::new();
+    let mut arguments = arguments.iter().take_while(|argument| *argument != "--");
+    while let Some(argument) = arguments.next() {
+        let value = match argument.to_str() {
+            Some("-c" | "--config") => arguments.next().map(OsString::as_os_str),
+            Some(argument) => argument
+                .strip_prefix("--config=")
+                .or_else(|| {
+                    argument
+                        .strip_prefix("-c=")
+                        .or_else(|| argument.strip_prefix("-c"))
+                })
+                .map(OsStr::new),
+            None => None,
+        };
+        if let Some(value) = value {
+            flags.extend([OsStr::new("-c"), value]);
+        }
+    }
+    flags
+}
+
 async fn guard(
     directory: &Path,
     input: &Path,
@@ -321,6 +344,7 @@ async fn guard(
     } else {
         None
     };
+    let arguments: Vec<_> = arguments.collect();
     let mut closed = signal(SignalKind::hangup())?;
     let mut terminated = signal(SignalKind::terminate())?;
     let mut child_changed = signal(SignalKind::child())?;
@@ -364,6 +388,7 @@ async fn guard(
         let Ok(child) = Command::new("codex")
             .args(["app-server", "--listen", &address])
             .args(["-c", "thread_unload_delay_secs=2"])
+            .args(server_config_arguments(&arguments))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(diagnostics)
@@ -647,6 +672,36 @@ mod tests {
                 "tmpfiles kept the released alias: {path}"
             );
         }
+    }
+
+    #[test]
+    fn dedicated_server_receives_overrides_in_order_and_ignores_positional_text() {
+        let arguments = [
+            "-c",
+            "model=first",
+            "--config=model=second",
+            "-cmodel=third",
+            "resume",
+            "session",
+            "--config",
+            "model=fourth",
+            "--",
+            "-capproval_policy=never",
+        ]
+        .map(OsString::from);
+        assert_eq!(
+            server_config_arguments(&arguments),
+            [
+                "-c",
+                "model=first",
+                "-c",
+                "model=second",
+                "-c",
+                "model=third",
+                "-c",
+                "model=fourth",
+            ]
+        );
     }
 
     #[test]

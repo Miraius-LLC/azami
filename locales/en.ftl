@@ -230,7 +230,7 @@ cli-example-status = Example: azami team show
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
-cli-error-managed-codex-profile = Profile settings, including permissions, do not apply to this managed launch. Azami did not open Codex. Open a window with codex and the same arguments instead. You can seat it and receive Messages.
+cli-error-managed-codex-profile = Codex App Server does not support named profiles. For managed Codex, pass the settings you need with -c key=value. To keep the named profile, open codex with the same arguments and take a seat. Messages sent while Codex is working enter the next turn in that window.
 cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with an explicit --team, or read again from the beginning.
 cli-error-invalid-task-report-page-token = Cannot continue reading reports. The page token is invalid for this Task. Use the command below to read the first page.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
