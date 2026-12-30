@@ -7696,12 +7696,13 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         async fn recovery_checks_never_bind_admit_or_submit_native_input() {
             use buffa::Message as _;
 
-            for (available, oversized, invalid, size_supported) in [
-                (false, false, false, true),
-                (true, false, false, true),
-                (true, true, false, true),
-                (false, false, true, true),
-                (true, true, false, false),
+            for (available, oversized, invalid, size_supported, observation_times_out) in [
+                (false, false, false, true, false),
+                (true, false, false, true, false),
+                (true, true, false, true, false),
+                (false, false, true, true, false),
+                (true, true, false, false, false),
+                (true, false, false, true, true),
             ] {
                 let directory = tempfile::tempdir().unwrap();
                 let program = queue_fixture(directory.path());
@@ -7737,7 +7738,11 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     changes: AtomicUsize::new(0),
                     replace_after_selection: false,
                     failed_lookups: 0,
-                    lookup_delay: Duration::ZERO,
+                    lookup_delay: if observation_times_out {
+                        Duration::from_secs(60)
+                    } else {
+                        Duration::ZERO
+                    },
                 };
                 let result = handle_offer_with(
                     &host,
@@ -7745,7 +7750,11 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     &worker,
                     &gate,
                     offer,
-                    Duration::from_secs(3),
+                    if observation_times_out {
+                        Duration::from_millis(100)
+                    } else {
+                        Duration::from_secs(3)
+                    },
                     async |_, _| {
                         available
                             .then(|| unpinned_queue(program.clone()))
@@ -7763,7 +7772,9 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     assert_eq!(report.delivery_id, delivery_id);
                     assert_eq!(report.check_id, "check");
                     assert_eq!(report.connection_generation, "generation");
-                    let expected = if oversized {
+                    let expected = if observation_times_out {
+                        RecoveryOutcome::ObservationUnavailable
+                    } else if oversized {
                         RecoveryOutcome::PayloadTooLarge
                     } else if invalid {
                         RecoveryOutcome::InvalidIdentity
