@@ -200,7 +200,10 @@ async fn check_ordinary_window(shared: bool, resumed: bool) -> azami_e2e::Result
                 format!("{pid}\nhook-receipt\n1\n")
             );
             let published: Value = serde_json::from_slice(&std::fs::read(file("callback.json"))?)?;
-            assert_eq!(published, json!({"conversation_id":selection}));
+            assert_eq!(
+                published,
+                json!({"conversation_id":selection,"agent_state":"idle"})
+            );
             Ok(())
         };
         assert_callback(json!(session))?;
