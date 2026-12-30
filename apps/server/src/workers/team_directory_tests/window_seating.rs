@@ -8540,7 +8540,14 @@ async fn enrolled_create_reports_pending_proof_for_the_listed_caller() {
 
 #[tokio::test]
 async fn sqlite_move_lookup_accepts_the_moves_fenced_offer_deferral() {
-    Fixture::sqlite(exercise_move_lookup_with_fenced_offer).await;
+    Fixture::sqlite(async |fixture| exercise_move_lookup_with_fenced_offer(fixture, false).await)
+        .await;
+}
+
+#[tokio::test]
+async fn sqlite_cross_node_move_makes_rebound_task_discoverable_on_destination() {
+    Fixture::sqlite(async |fixture| exercise_move_lookup_with_fenced_offer(fixture, true).await)
+        .await;
 }
 
 #[tokio::test]
@@ -8549,11 +8556,21 @@ async fn postgres_move_lookup_accepts_the_moves_fenced_offer_deferral() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     Fixture::with_database(database.url())
         .await
-        .run(exercise_move_lookup_with_fenced_offer)
+        .run(async |fixture| exercise_move_lookup_with_fenced_offer(fixture, false).await)
         .await;
 }
 
-async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_cross_node_move_makes_rebound_task_discoverable_on_destination() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| exercise_move_lookup_with_fenced_offer(fixture, true).await)
+        .await;
+}
+
+async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_node: bool) {
     use azami_formation::{DeliveryDeferralReason, DeliveryRecoveryProof, RunEvent, Task, TaskId};
     use azami_protocol::azami::v1::{MemberRebindResult, MoveCoordinatorRequest};
 
@@ -8568,44 +8585,47 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
     fixture
         .seed_at_session(&team.0, "operator", &source.session_id)
         .await;
-    let task = TaskId("task:fenced-move".into());
+    let task = TaskId("task:create-fenced-move-task".into());
     let predecessor = DeliveryId("delivery:create-fenced-move-task".into());
-    let assigned = fixture
-        .transport
-        .storage
-        .append_task_fenced_delivery(
-            &azami_storage::NewLedgerEvent {
-                event_id: "create-fenced-move-task".into(),
-                command_id: Some("create-fenced-move-task".into()),
-                occurred_at: 2,
-                source_at: None,
-                actor: azami_storage::LedgerActor {
-                    member: Some(member.clone()),
-                    role: Some(RoleId("lead".into())),
-                    session_id: Some(source.session_id.clone()),
-                    ..Default::default()
-                },
-                node_id: None,
-                causation_id: None,
-                event: RunEvent {
-                    run: team.clone(),
-                    transition: RunTransition::IssueTask {
-                        by: member.clone(),
-                        task: Task {
-                            id: task.clone(),
-                            member: member.clone(),
-                            summary: "Retain this Task through the Move".into(),
-                            touching: vec![],
-                            acceptance: vec![],
+    let issue = async |command: &str| {
+        fixture
+            .transport
+            .storage
+            .append_task_fenced_delivery(
+                &azami_storage::NewLedgerEvent {
+                    event_id: command.into(),
+                    command_id: Some(command.into()),
+                    occurred_at: 2,
+                    source_at: None,
+                    actor: azami_storage::LedgerActor {
+                        member: Some(member.clone()),
+                        role: Some(RoleId("lead".into())),
+                        session_id: Some(source.session_id.clone()),
+                        ..Default::default()
+                    },
+                    node_id: None,
+                    causation_id: None,
+                    event: RunEvent {
+                        run: team.clone(),
+                        transition: RunTransition::IssueTask {
+                            by: member.clone(),
+                            task: Task {
+                                id: TaskId(format!("task:{command}")),
+                                member: member.clone(),
+                                summary: "Retain this Task through the Move".into(),
+                                touching: vec![],
+                                acceptance: vec![],
+                            },
                         },
                     },
                 },
-            },
-            &source,
-            |_, _| Ok(("generation".into(), true)),
-        )
-        .await
-        .unwrap();
+                &source,
+                |_, _| Ok(("generation".into(), true)),
+            )
+            .await
+            .unwrap()
+    };
+    let assigned = issue("create-fenced-move-task").await;
     assert_eq!(
         assigned.projection.delivery_recovery_proof(&predecessor),
         Some(DeliveryRecoveryProof::BeforeAdmission)
@@ -8615,13 +8635,85 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
         None
     );
 
+    let handed_off = DeliveryId("delivery:handed-off-move-task".into());
+    issue("handed-off-move-task").await;
+    fixture
+        .transport
+        .lifecycle
+        .record_delivery_receipt(
+            &source.node_id,
+            &DeliveryCommand {
+                delivery: &handed_off,
+                command_id: "handed-off-receipt",
+                occurred_at: 3,
+            },
+            None,
+            DeliveryReceiptEvidence::PaneHandoff,
+        )
+        .await
+        .unwrap();
+    issue("cancelled-move-task").await;
+    fixture
+        .transport
+        .lifecycle
+        .cancel_task(
+            &RunCommand {
+                run: &team,
+                command_id: "cancel-before-move",
+                occurred_at: 4,
+            },
+            &RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            },
+            TaskId("task:cancelled-move-task".into()),
+            "Cancel the other Task before moving.".into(),
+        )
+        .await
+        .unwrap();
+
+    let (node, generation, credential) = if cross_node {
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &fixture.transport.storage,
+            "destination-node",
+            &fixture.origin,
+            &digest("destination-worker"),
+        )
+        .await
+        .unwrap();
+        fixture.transport.connections.connect(
+            "destination-node",
+            "destination-generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        fixture
+            .transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::default())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        (
+            "destination-node",
+            "destination-generation",
+            "destination-worker",
+        )
+    } else {
+        ("node", "generation", "directory-worker")
+    };
     fixture
         .transport
         .connections
         .report_observations(
-            "node",
+            node,
             ReportObservationsRequest {
-                connection_generation: "generation".into(),
+                connection_generation: generation.into(),
                 sequence: 1,
                 report: Some(report_observations_request::Report::Snapshot(Box::new(
                     ObservationSnapshot {
@@ -8645,7 +8737,7 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
 
     let move_seat = async |lookup| {
         fixture
-            .rpc("WorkerService/MoveCoordinator", "directory-worker")
+            .rpc("WorkerService/MoveCoordinator", credential)
             .body(
                 encode_proto(&MoveCoordinatorRequest {
                     team_id: team.0.clone(),
@@ -8677,6 +8769,32 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
         panic!("the original Move must continue the fenced Task once");
     };
     assert_eq!(registered.task_id, task.0);
+    if cross_node {
+        let storage = &fixture.transport.storage;
+        let (_, candidates) = storage
+            .deferred_delivery_candidates(node, generation, None, 0, &mut Default::default())
+            .await
+            .unwrap();
+        let [candidate] = candidates.as_slice() else {
+            panic!("the new Node must discover only the committed rebound Delivery");
+        };
+        assert_eq!(candidate.delivery.0, registered.delivery_id);
+        assert_eq!(candidate.root, predecessor);
+        let (_, old_candidates) = storage
+            .deferred_delivery_candidates(
+                &source.node_id,
+                "generation",
+                None,
+                0,
+                &mut Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            old_candidates.is_empty(),
+            "the old Node must not recover the moved Task"
+        );
+    }
     let rows = fixture
         .transport
         .storage
@@ -8704,6 +8822,17 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
             }
         ] if delivery == &predecessor && rebound_from == &predecessor
     ));
+    let node_for = |event: &str| {
+        rows.iter()
+            .find(|row| row.entry.event_id == event)
+            .and_then(|row| row.entry.node_id.as_deref())
+    };
+    assert_eq!(node_for(&registered.delivery_id), Some(node));
+    assert_eq!(node_for(&predecessor.0), Some(source.node_id.as_str()));
+    assert_eq!(
+        node_for(&format!("rebind-deferred:{}", registered.delivery_id)),
+        Some(source.node_id.as_str())
+    );
 
     let recovered = move_seat(true).await;
     let status = recovered.status();

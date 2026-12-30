@@ -889,7 +889,7 @@ pub(super) async fn append_rebind(
             occurred_at: request.occurred_at,
             source_at: None,
             actor: LedgerActor::default(),
-            node_id: Some(old.node_id.clone()),
+            node_id: Some(request.destination.node_id.clone()),
             command_id: Some(request.command_id.into()),
             causation_id: Some(entry.event_id.clone()),
             event: RunEvent {
