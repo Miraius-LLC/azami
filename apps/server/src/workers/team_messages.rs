@@ -344,7 +344,7 @@ impl WorkerTransport {
         if matches!(
             &write.notice,
             MessageNotice::Direct {
-                unoffered: true,
+                unoffered_node: Some(_),
                 ..
             } | MessageNotice::Pending {
                 retrying: false,
@@ -362,7 +362,12 @@ impl WorkerTransport {
     fn wire_outcome(&self, outcome: MessageOutcome) -> Result<WireResult, ConnectError> {
         Ok(match outcome {
             MessageOutcome::Recorded(receipt) => {
-                WireResult::Recorded(Box::new(self.wire_write_receipt(*receipt, None)))
+                let node = match &receipt.notice {
+                    MessageNotice::Direct { unoffered_node, .. } => unoffered_node.clone(),
+                    MessageNotice::Pending { destination, .. } => Some(destination.node_id.clone()),
+                    _ => None,
+                };
+                WireResult::Recorded(Box::new(self.wire_write_receipt(*receipt, node.as_deref())))
             }
             MessageOutcome::Pending { remaining_ms } => {
                 WireResult::Pending(Box::new(TeamMessagePending {
