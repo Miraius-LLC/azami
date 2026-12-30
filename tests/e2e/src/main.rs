@@ -33,8 +33,10 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-hook-no-trace",
     "message/write-agy-hook-no-transcript",
     "message/write-agy-hook-replaced-transcript",
+    "message/write-agy-hook-resumed-elsewhere",
     "task/create-agy-hook",
     "task/create-agy-hook-restart",
+    "task/create-agy-hook-reconnect",
     "task/create-agy-reference-restart",
     "task/write-agy-hook",
     "task/write-agy-reference",
@@ -94,8 +96,10 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-no-trace"
                     | "message/write-agy-hook-no-transcript"
                     | "message/write-agy-hook-replaced-transcript"
+                    | "message/write-agy-hook-resumed-elsewhere"
                     | "task/create-agy-hook"
                     | "task/create-agy-hook-restart"
+                    | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
@@ -147,8 +151,10 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-no-trace"
                     | "message/write-agy-hook-no-transcript"
                     | "message/write-agy-hook-replaced-transcript"
+                    | "message/write-agy-hook-resumed-elsewhere"
                     | "task/create-agy-hook"
                     | "task/create-agy-hook-restart"
+                    | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
@@ -223,11 +229,12 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     message::agy_hook_response(binary, &peer, coordinator, case).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
-                if matches!(selection, "message/write-agy-hook-no-trace" | "message/write-agy-hook-no-transcript" | "message/write-agy-hook-replaced-transcript") {
+                if matches!(selection, "message/write-agy-hook-no-trace" | "message/write-agy-hook-no-transcript" | "message/write-agy-hook-replaced-transcript" | "message/write-agy-hook-resumed-elsewhere") {
                     use message::agy_missing_trace::History;
                     let history = match selection {
                         "message/write-agy-hook-no-transcript" => History::Missing,
                         "message/write-agy-hook-replaced-transcript" => History::Replaced,
+                        "message/write-agy-hook-resumed-elsewhere" => History::ResumedElsewhere,
                         _ => History::Unchanged,
                     };
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
@@ -239,10 +246,10 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     message::agy_restart::run(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
-                if matches!(selection, "task/create-agy-hook-restart" | "task/create-agy-reference-restart") {
+                if matches!(selection, "task/create-agy-hook-restart" | "task/create-agy-reference-restart" | "task/create-agy-hook-reconnect") {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
                     message::agy_task_restart::run(
-                        binary, &peer, coordinator, selection == "task/create-agy-reference-restart",
+                        binary, &peer, coordinator, selection == "task/create-agy-reference-restart", selection == "task/create-agy-hook-reconnect",
                     ).await?;
                     return Ok(ExitCode::SUCCESS);
                 }

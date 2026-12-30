@@ -30,7 +30,7 @@ struct PendingNotice {
     history: PathBuf,
     history_cursor: Option<HistoryCursor>,
     previous_status: u64,
-    worker: azami_client::ConnectedWorker,
+    worker: Mutex<Option<azami_client::ConnectedWorker>>,
     releasable_invocation: AtomicU64,
 }
 
@@ -113,21 +113,39 @@ pub(crate) fn reserve_notice(
     let uid = worker_effective_uid()?;
     let status_directory = super::scope()?;
     prune_notices(&PENDING, |id, pending| {
-        let receiver = &pending.receiver;
-        let daemon_live = receiver.connection.as_ref().is_some_and(|connection| {
+        let previous = &pending.receiver;
+        let daemon_live = previous.connection.as_ref().is_some_and(|connection| {
             shared::Process::read(connection.daemon.pid, uid) == Some(connection.daemon)
         });
         let receiver_live =
-            shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver);
+            shared::Process::read(previous.receiver.pid, uid) == Some(previous.receiver);
         if !daemon_live || !receiver_live {
             return false;
         }
-        let expired = pending.deadline <= Instant::now() || *pending.cancelled.borrow();
+        let expired = !notice_live(pending.deadline, *pending.cancelled.borrow());
         let invocation = pending.releasable_invocation.load(Ordering::Acquire);
         if id != conversation {
             return true;
         }
-        let idle = super::read_status(&status_directory, receiver.receiver, uid).filter(|status| {
+        let idle_after_expiry = |status: &super::StoredStatus| {
+            status
+                .observed_at
+                .zip(pending.observed_deadline)
+                .is_some_and(|(idle, deadline)| idle > deadline)
+        };
+        if expired
+            && receiver.receiver != previous.receiver
+            && super::read_status(&status_directory, receiver.receiver, uid).is_some_and(|status| {
+                status.idle
+                    && status.conversation_id.as_deref() == Some(id)
+                    && idle_after_expiry(&status)
+            })
+        {
+            // The verified receiving window moved. It can replace an expired
+            // reservation without granting its old hook a body or a Receipt.
+            return false;
+        }
+        let idle = super::read_status(&status_directory, previous.receiver, uid).filter(|status| {
             status.idle
                 && status.callback_started.get() > invocation.max(pending.previous_status)
                 && status.conversation_id.as_deref() == Some(id)
@@ -143,11 +161,7 @@ pub(crate) fn reserve_notice(
         }
         // Fresh idle after expiry releases the reservation even if history
         // is unavailable. It grants no start Receipt.
-        let idle_after_expiry = idle
-            .observed_at
-            .zip(pending.observed_deadline)
-            .is_some_and(|(idle, deadline)| idle > deadline);
-        !idle_after_expiry
+        !idle_after_expiry(&idle)
             && !tail(&pending.history, pending.history_cursor).is_some_and(|history| {
                 inspect_history(&history, &pending.notice, &pending.reference, None).finished
             })
@@ -162,8 +176,7 @@ pub(crate) fn reserve_notice(
     let status = super::read_status(&status_directory, receiver.receiver, uid)?;
     if !status.idle
         || status.conversation_id.as_deref() != Some(conversation.as_str())
-        || Instant::now() >= deadline
-        || *cancelled.borrow()
+        || !notice_live(deadline, *cancelled.borrow())
     {
         return None;
     }
@@ -179,7 +192,7 @@ pub(crate) fn reserve_notice(
         history,
         history_cursor,
         previous_status,
-        worker: worker.clone(),
+        worker: Mutex::new(Some(worker.clone())),
         releasable_invocation: AtomicU64::new(0),
     });
     let mut notices = PENDING.lock().expect("pending notice");
@@ -200,6 +213,23 @@ pub(crate) fn reserve_notice(
         }
     });
     Some(NoticeReservation(pending))
+}
+
+/// Stop confirmations that can no longer write on this connection generation.
+pub(crate) fn retire_notice_worker(worker: &azami_client::ConnectedWorker) {
+    let notices = PENDING.lock().expect("pending notice");
+    for pending in notices.values() {
+        let mut owner = pending.worker.lock().expect("pending notice Worker");
+        if owner.as_ref().is_some_and(|owner| {
+            owner.node_id() == worker.node_id() && owner.generation() == worker.generation()
+        }) {
+            owner.take();
+        }
+    }
+}
+
+fn notice_live(deadline: Instant, cancelled: bool) -> bool {
+    deadline > Instant::now() && !cancelled
 }
 
 fn prune_notices<T>(notices: &Mutex<HashMap<String, Arc<T>>>, keep: impl Fn(&str, &T) -> bool) {
@@ -258,12 +288,21 @@ pub async fn take_response(
     let conversation = invocation.conversation_id();
     let pending = PENDING.lock().ok()?.get(conversation).cloned();
     if invocation.is_later() {
-        // The original confirmation owns this turn as long as the Worker has
-        // its reservation. Do not reread its history on the ordinary path.
-        if !pending
-            .as_ref()
-            .is_some_and(|pending| pending.notice == invocation.notice())
-        {
+        // Only an active confirmation on the original connection owns this turn.
+        if !pending.as_ref().is_some_and(|pending| {
+            pending.notice == invocation.notice()
+                && pending
+                    .response
+                    .lock()
+                    .expect("pending notice reply")
+                    .is_none()
+                && notice_live(pending.deadline, *pending.cancelled.borrow())
+                && pending
+                    .worker
+                    .lock()
+                    .expect("pending notice Worker")
+                    .is_some()
+        }) {
             let deadline = crate::hook_receipts::antigravity_hook_deadline(expires)?;
             let _ =
                 tokio::time::timeout_at(deadline, recover_later_start(&invocation, pid, deadline))
@@ -306,7 +345,7 @@ fn take_live_response(
     let mut response = response.lock().ok()?;
     let cancellation = cancelled.borrow();
     crate::hook_receipts::antigravity_hook_deadline(expires)?;
-    if *cancellation || deadline <= Instant::now() {
+    if !notice_live(deadline, *cancellation) {
         return None;
     }
     response.take()
@@ -490,11 +529,19 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
         return;
     };
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
-    while !*pending.cancelled.borrow()
+    while notice_live(pending.deadline, *pending.cancelled.borrow())
         && tokio::time::timeout_at(pending.deadline.into(), interval.tick())
             .await
             .is_ok()
     {
+        let Some(worker) = pending
+            .worker
+            .lock()
+            .expect("pending notice Worker")
+            .clone()
+        else {
+            return;
+        };
         let observation = Arc::clone(&pending);
         let body = body.clone();
         let proof = tokio::task::spawn_blocking(move || {
@@ -521,8 +568,7 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
         if proof.started
             && for_window(&pending.receiver.target).await.as_ref() == Some(&pending.receiver)
             && !*pending.cancelled.borrow()
-            && pending
-                .worker
+            && worker
                 .record_delivery_receipt(request.clone())
                 .await
                 .is_ok()

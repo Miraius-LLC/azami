@@ -74,6 +74,7 @@ command ID, belongs in the matching hook response.
 
 - **WHEN** the exact notice starts its first top-level invocation in the verified receiving conversation and the original placement still matches
 - **THEN** the Worker returns the original offer's Message, Task or Report through the provider hook once
+- **AND** once the Worker takes the response, expiration or cancellation cannot retract it while the hook relay writes it
 - **AND** Azami records the existing start Receipt only after the conversation history records the matching injected body
 - **AND** the hook does not grant access to another offer or conversation
 
@@ -81,14 +82,14 @@ command ID, belongs in the matching hook response.
 
 - **WHEN** another item is recorded for a conversation whose earlier notice is outstanding or whose receiver is not verified idle
 - **THEN** Azami keeps the new item waiting without launching another notice sender for that conversation
-- **WHEN** the outstanding notice is resolved and the same receiver is verified idle
+- **WHEN** the outstanding notice is resolved and the current receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
 
 #### Scenario: The notice expires without confirmed start
 
-- **WHEN** after the deadline the same receiver reports that the same conversation is idle and start is still unconfirmed
+- **WHEN** after the deadline a fresh observation shows that the same conversation is idle in the verified receiving window, including when it has moved to another window, and start is still unconfirmed
 - **THEN** Azami leaves its start unconfirmed and invalidates its hook response before admitting another notice, including when the original history is missing or was replaced
-- **AND** a late hook cannot retrieve the expired body or establish start
+- **AND** a late hook cannot retrieve the expired body or create new start evidence
 
 #### Scenario: The hook result is lost
 
@@ -97,7 +98,7 @@ command ID, belongs in the matching hook response.
 - **AND** if the matching body and correlation annotation are later observed in that conversation, Azami records the existing start Receipt without returning the body again
 - **AND** if that evidence never appears, Azami preserves the sender's existing start-unconfirmed notice
 
-#### Scenario: A later invocation follows Worker replacement
+#### Scenario: A later invocation follows Worker replacement or reconnection
 
 - **WHEN** the verified daemon sends a later top-level invocation for the exact notice in the original conversation
 - **THEN** Azami can recover the original start Receipt from the correlated input in that conversation's history

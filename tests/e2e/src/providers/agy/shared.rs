@@ -120,7 +120,7 @@ pub(super) async fn run_daemon(socket: &Path) -> io::Result<()> {
                 let (mut stream, _) = accepted?;
                 tokio::spawn(async move { let _ = stream.read(&mut [0]).await; });
             }
-            result = async { emit_hook(hooks.as_ref().ok_or_else(invalid)?).await }, if hooks.is_some() => result?,
+            result = async { emit_hook(hooks.as_ref().ok_or_else(invalid)?, socket).await }, if hooks.is_some() => result?,
         }
     }
 }
@@ -147,7 +147,7 @@ pub(super) async fn ready_daemon(mut child: Child) -> io::Result<Child> {
     Ok(child)
 }
 
-async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
+async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<()> {
     let (socket, _) = listener.accept().await?;
     let mut socket = BufReader::new(socket);
     let mut line = String::new();
@@ -183,11 +183,11 @@ async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
         let history = directory.join("transcript.jsonl");
         append(&history, &json!({"type":"USER_INPUT","content":notice}))?;
         for body in record_steps(&history, &response)? {
-            let receiver = crate::peer::variable("AZAMI_E2E_TRANSCRIPT")?;
-            append(&receiver, &json!(body))?;
-            if let Some(window) = receiver.parent() {
-                let _ = UnixStream::connect(window.join("input.sock")).await;
-            }
+            self::request(
+                &daemon_socket.with_file_name(SOCKET),
+                json!({"action":"hook-input","conversation":id,"body":body}),
+            )
+            .await?;
         }
     }
     let reply = json!({"owner_pid":rustix::process::getppid().map(rustix::process::Pid::as_raw_nonzero),
@@ -429,6 +429,17 @@ impl Sessions {
                         local_window: Some(path),
                     });
                 Ok(json!({"conversation_id":session}))
+            }
+            "hook-input" => {
+                let id = conversation()?;
+                let body = json!(text(request, "body")?);
+                for (path, window) in &self.windows {
+                    if window.attached && window.current.as_deref() == Some(id) {
+                        append(&path.join("conversation.jsonl"), &body)?;
+                        let _ = UnixStream::connect(path.join("input.sock")).await;
+                    }
+                }
+                Ok(Value::Null)
             }
             "hold-before-approval" => {
                 // The lab observed a queued notice before the modal appeared.

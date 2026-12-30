@@ -12,7 +12,7 @@ use crate::{
     world::{
         AgentMode,
         formation::starts_team,
-        rpc_fault::{Boundary, PERMIT, RECEIPT},
+        rpc_fault::{Boundary, PERMIT, RECEIPT, SUBSCRIPTION},
     },
 };
 
@@ -21,11 +21,28 @@ pub async fn run(
     peer: &Path,
     coordinator: &Provider,
     reference_only: bool,
+    reconnect: bool,
 ) -> Result<()> {
     let mut world = World::start_with_rpc_faults(binary, peer, AgentMode::Substitute).await?;
     let launcher = std::env::var_os("AZAMI_E2E_MANAGED_LAUNCHER");
     let outcome = async {
+        let subscription = reconnect
+            .then(|| {
+                world
+                    .rpc_relay()?
+                    .arm(SUBSCRIPTION, Boundary::Streaming, None)
+            })
+            .transpose()?;
         super::start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
+        let subscription = if let Some(mut gate) = subscription {
+            let generation = gate
+                .observed_reference(world.deadline.at())
+                .await?
+                .ok_or_else(|| io::Error::other("no original subscription generation"))?;
+            Some((gate, generation))
+        } else {
+            None
+        };
         world.stop_shared_agent_server().await?;
         let mut lead = coordinator.start(&world, "agy-task-restart-sender").await?;
         let session = uuid::Uuid::new_v4().to_string();
@@ -87,8 +104,24 @@ pub async fn run(
                 "the original observer owns the turn"
             );
             // Drop the first start Receipt after the provider has recorded the body.
-            replace_delivery_worker(&mut world, launcher.is_some()).await?;
-            drop(receipt);
+            if let Some((gate, generation)) = subscription {
+                let mut current =
+                    world
+                        .rpc_relay()?
+                        .arm(SUBSCRIPTION, Boundary::Streaming, None)?;
+                gate.release(false)?;
+                let replacement = current
+                    .observed_reference(world.deadline.at())
+                    .await?
+                    .ok_or_else(|| io::Error::other("no replacement subscription generation"))?;
+                assert_ne!(generation, replacement);
+                current.release(true)?;
+                world.wait_for_worker().await?;
+                println!("Subscription renewed in the running Worker");
+            } else {
+                replace_delivery_worker(&mut world, launcher.is_some()).await?;
+            }
+            let _receipt = reconnect.then_some(receipt);
             let path = world
                 .root()
                 .join("home/.gemini/antigravity-cli/brain")
@@ -139,7 +172,7 @@ pub async fn run(
             let repeated =
                 fixture::invoke_later_notice_hook(&world, &session, &notice, false).await?;
             assert!(repeated["response"].is_null());
-            if launcher.is_none() {
+            if launcher.is_none() && !reconnect {
                 replace_delivery_worker(&mut world, false).await?;
                 let repeated =
                     fixture::invoke_later_notice_hook(&world, &session, &notice, false).await?;

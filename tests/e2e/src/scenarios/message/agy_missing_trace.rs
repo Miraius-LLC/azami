@@ -16,6 +16,7 @@ pub enum History {
     Unchanged,
     Missing,
     Replaced,
+    ResumedElsewhere,
 }
 
 pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: History) -> Result<()> {
@@ -66,6 +67,40 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Histo
             // This idle callback precedes expiry and cannot release the original reference.
             receiver.provider_event("turn-idle").await?;
             list::unknown(&mut lead, &team, &original, world.deadline.at()).await?;
+            if matches!(case, History::ResumedElsewhere) {
+                let another = uuid::Uuid::new_v4();
+                receiver
+                    .provider_event(&format!("resume:{another}"))
+                    .await?;
+                fixture::enable_auto_start(&world)?;
+                let mut resumed = fixture::start_ordinary(
+                    &world,
+                    "agy-resumed-receiver",
+                    None,
+                    Some(&session),
+                    false,
+                )
+                .await?;
+                let target = super::ready_seating_target(&world, &mut resumed).await?;
+                lead.invoke(&["member", "move", &member, &target, "--team", &team], None)
+                    .await?;
+                let next_body = "Deliver one Message to the resumed window.";
+                let next = lead.sends_to(&format!("id={member}"), next_body).await?;
+                let next_notice = await_notice(&resumed, &next).await?;
+                let late =
+                    fixture::invoke_notice_hook(&world, &session, &original_notice, true).await?;
+                assert!(late["response"].is_null(), "the expired hook got a body");
+                fixture::invoke_notice_hook(&world, &session, &next_notice, true).await?;
+                resumed.conversation_shows_once(next_body).await?;
+                list::started(&mut lead, &team, &[&next]).await?;
+                assert!(!receiver.check_input_count(next_body)?);
+                assert!(!resumed.check_input_count(body)?);
+                assert_eq!(
+                    list::sent_message(&mut lead, &team, &original).await?["delivery_stage"],
+                    "unknown"
+                );
+                return resumed.stop().await;
+            }
             let next_body = "Deliver the next Message after a new idle callback.";
             let next = lead.sends_to(&format!("id={member}"), next_body).await?;
             list::awaiting_pickup(&mut lead, &team, &next).await?;

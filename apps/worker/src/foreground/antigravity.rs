@@ -4,6 +4,7 @@ mod notice;
 
 pub(crate) use notice::{
     ExistingNotice, reconcile_original_notice, recovery_notice, reserve_notice,
+    retire_notice_worker,
 };
 pub use notice::{reply_to_invocation, take_response, write_response};
 
