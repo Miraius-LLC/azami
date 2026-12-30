@@ -243,7 +243,19 @@ impl WorkerConnections {
         &self,
         node: &str,
     ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        let gate = Arc::clone(&self.nodes().get(node)?.direct_claim);
+        self.nodes().get(node)?;
+        // Revoking a Node must not create a second lock while its old claim is
+        // still being settled.
+        let mut gates = self.direct_claims.lock().expect("direct claim registry");
+        let gate = gates
+            .get(node)
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_else(|| {
+                gates.retain(|_, gate| gate.strong_count() != 0);
+                let gate = Arc::default();
+                gates.insert(node.to_owned(), Arc::downgrade(&gate));
+                gate
+            });
         gate.try_lock_owned().ok()
     }
 

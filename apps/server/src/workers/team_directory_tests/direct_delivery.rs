@@ -5005,6 +5005,7 @@ enum DirectReportCase<'a> {
     CodexPickup,
     ClaudeSocketStart,
     UnsentClaim,
+    RevokedClaim,
 }
 
 #[tokio::test]
@@ -5021,6 +5022,22 @@ async fn reconnect_reoffers_unsent_direct_claim() {
 async fn postgres_reconnect_reoffers_unsent_direct_claim() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     exercise_direct_reports(database.url(), DirectReportCase::UnsentClaim).await;
+}
+
+#[tokio::test]
+async fn credential_revocation_reoffers_unsent_direct_claim() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::RevokedClaim).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_credential_revocation_reoffers_unsent_direct_claim() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::RevokedClaim).await;
 }
 
 #[tokio::test]
@@ -5152,9 +5169,11 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         .await
         .unwrap();
     let connect = |generation| {
-        transport.connections.connect(
+        transport.connections.connect_generation(
             "node",
             generation,
+            matches!(case, DirectReportCase::RevokedClaim)
+                .then(|| (fixture.origin.clone(), digest("directory-worker"))),
             WorkerResources::default(),
             vec![
                 WORKER_OBSERVATIONS_CAPABILITY.into(),
@@ -5178,7 +5197,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                     .or_else(|| Some(format!("window-{}", seat.pane_id))),
                 session: ObservedSession {
                     agent_runtime_id: ((changed_window.is_some()
-                        || matches!(case, DirectReportCase::ClaudeSocketStart | DirectReportCase::UnsentClaim))
+                        || matches!(case, DirectReportCase::ClaudeSocketStart | DirectReportCase::UnsentClaim | DirectReportCase::RevokedClaim))
                         && seat.pane_id == "lead")
                         .then(|| "claude-code".into()),
                     session_id: if changed_window.is_some() && seat.pane_id == "lead" {
@@ -5262,7 +5281,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             .send()
             .await
     };
-    if matches!(case, DirectReportCase::UnsentClaim) {
+    if matches!(case, DirectReportCase::UnsentClaim | DirectReportCase::RevokedClaim) {
         use azami_formation::message::MessageRoute;
         use azami_storage::messages::MessageScope;
         use futures_util::FutureExt as _;
@@ -5310,6 +5329,9 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 format!("delivery:{}", recorded.receipt.id)
             };
             let resume = tokio::time::timeout(Duration::from_secs(3), claimed).await.unwrap().unwrap();
+            if matches!(case, DirectReportCase::RevokedClaim) {
+                transport.connections.revoke_credential("node", &credential);
+            }
             drop(subscription);
             subscription = connect(recovered);
             let replacement_dispatch = transport.connections.direct_gate("node").unwrap().1;

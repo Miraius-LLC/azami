@@ -54,6 +54,7 @@ pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
     nodes: Mutex<HashMap<String, Node>>,
     authorization: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    direct_claims: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     #[cfg(test)]
     seating_pause: Mutex<Option<SeatingPause>>,
     report_wakes: Mutex<HashMap<String, broadcast::Sender<String>>>,
@@ -186,7 +187,6 @@ struct Node {
     projection: ObservationProjection,
     connection: Option<Connection>,
     last_lease_deadline: Option<Instant>,
-    direct_claim: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Node {
@@ -411,6 +411,7 @@ impl WorkerConnections {
         Self {
             create_observations: Arc::default(),
             authorization: Mutex::default(),
+            direct_claims: Mutex::default(),
             #[cfg(test)]
             seating_pause: Mutex::default(),
             nodes: Mutex::default(),
@@ -529,7 +530,6 @@ impl WorkerConnections {
             projection: ObservationProjection::new(node_id, generation),
             connection: None,
             last_lease_deadline: None,
-            direct_claim: Arc::default(),
         });
         node.projection.reconnect(generation);
         node.connection = Some(Connection {
