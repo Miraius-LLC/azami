@@ -34,6 +34,7 @@
 
 ### Tasks and Messages
 
+- An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
 - After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
 - `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
