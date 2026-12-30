@@ -1,5 +1,10 @@
 //! Bind receiver-side Antigravity status to locally verified process facts.
 
+mod notice;
+
+pub(crate) use notice::reserve_notice;
+pub use notice::{reply_to_invocation, take_response, write_response};
+
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, DirBuilder, File, Metadata, OpenOptions},
@@ -34,7 +39,7 @@ fn shared_runtime() -> Option<&'static AgentDefinition> {
     RUNTIME.as_ref()
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SharedReceiver {
     pub target: TargetId,
     pub conversation: Option<String>,
@@ -43,7 +48,7 @@ pub struct SharedReceiver {
     ambiguous_conversation: bool,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct SharedAttachment {
     daemon: shared::Process,
     peer: SocketAddrV4,
@@ -226,6 +231,8 @@ fn status_name(process: shared::Process) -> String {
 struct StoredStatus {
     callback_started: NonZeroU64,
     conversation_id: Option<String>,
+    #[serde(default)]
+    idle: bool,
 }
 
 fn read_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option<StoredStatus> {
@@ -279,6 +286,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
         return None;
     }
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).ok()?;
+    let mut idle = observation.as_ref().is_some_and(|status| status.idle);
     let mut conversation_id = observation.and_then(|status| status.conversation_id);
     if let Some(previous) = read_status(&directory, receiver, uid) {
         if previous.callback_started > callback.generation {
@@ -290,6 +298,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
             && previous.conversation_id != conversation_id
         {
             conversation_id = None;
+            idle = false;
         }
     }
     let mut temporary = tempfile::NamedTempFile::new_in(&directory).ok()?;
@@ -298,6 +307,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
         &StoredStatus {
             callback_started: callback.generation,
             conversation_id,
+            idle,
         },
     )
     .ok()?;
@@ -433,13 +443,18 @@ async fn receivers() -> Vec<SharedReceiver> {
     .unwrap_or_default()
 }
 
-pub(crate) async fn for_window(target: &TargetId) -> Option<SharedReceiver> {
-    let mut matches = receivers()
-        .await
-        .into_iter()
-        .filter(|receiver| &receiver.target == target);
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first)
+pub(crate) fn for_window(
+    target: &TargetId,
+) -> impl Future<Output = Option<SharedReceiver>> + Send + use<> {
+    let target = target.clone();
+    async move {
+        let mut matches = receivers()
+            .await
+            .into_iter()
+            .filter(|receiver| receiver.target == target);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
 }
 
 /// Publish verified terminal identities alongside the other native windows.

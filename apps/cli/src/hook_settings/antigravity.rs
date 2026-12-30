@@ -111,15 +111,22 @@ fn verify_hook_owner(
 }
 
 fn hook(executable: &Path) -> Result<Value, Failure> {
+    let executable = quote_path(executable)?;
     let handler = json!({
         "type":"command",
         "command": format!(
-            "{} {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1; printf '{{}}\\n'",
-            quote_path(executable)?
+            "{executable} {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1; printf '{{}}\\n'"
         ),
         "timeout":1,
     });
-    Ok(json!({"SessionStart":[handler], "PreInvocation":[handler], "Stop":[handler]}))
+    let pre_invocation = json!({
+        "type":"command",
+        "command": format!(
+            "if response=$(AZAMI_AGY_PRE_INVOCATION=1 {executable} {HOOK_RECEIPT_COMMAND} 2>/dev/null) && [ -n \"$response\" ]; then printf '%s\\n' \"$response\"; fi"
+        ),
+        "timeout":1,
+    });
+    Ok(json!({"SessionStart":[handler], "PreInvocation":[pre_invocation], "Stop":[handler]}))
 }
 
 pub(super) fn hook_status(path: &Path) -> &'static str {
@@ -284,4 +291,54 @@ fn write(
         },
     )
     .map_err(|error| failure(install, error.into()))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+
+    use super::*;
+
+    #[test]
+    fn only_pre_invocation_returns_a_successful_hook_response() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("azami");
+        fs::write(
+            &executable,
+            concat!(
+                "#!/bin/sh\n",
+                "read -r input\n",
+                "case $input in empty) exit 0;; esac\n",
+                "printf '%s\\n' '{\"injectSteps\":[{\"userMessage\":\"fixture body\"}]}'\n",
+                "[ \"$input\" != error ]\n",
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let hooks = hook(&executable).unwrap();
+        let run = |event: &str, input: &str| {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", hooks[event][0]["command"].as_str().unwrap()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        let response = run("PreInvocation", "success");
+        let json: Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(json["injectSteps"][0]["userMessage"], "fixture body");
+        assert!(run("PreInvocation", "empty").is_empty());
+        assert!(run("PreInvocation", "error").is_empty());
+        assert_eq!(run("SessionStart", "success"), b"{}\n");
+        assert_eq!(run("Stop", "success"), b"{}\n");
+    }
 }

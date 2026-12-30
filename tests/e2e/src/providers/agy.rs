@@ -202,6 +202,43 @@ pub(crate) async fn start_ordinary<'a>(
         .map(|member| member.with_identity("agy", conversation.map(str::to_owned)))
 }
 
+pub(crate) async fn start_daemon_owner(
+    world: &crate::World,
+    session: &str,
+) -> crate::Result<crate::Member> {
+    world
+        .member_in_terminal(
+            "agy-daemon-owner",
+            &world.root().join("bin/agy"),
+            &["--server", "--resume", session],
+            &[("AZAMI_E2E_AGY_DAEMON_OWNER", "1")],
+            None,
+        )
+        .await
+        .map(|member| member.with_identity("agy", session.to_owned()))
+}
+
+pub(crate) async fn emit_daemon_hook(world: &crate::World, session: &str) -> crate::Result<Value> {
+    Ok(shared::request(
+        &world.root().join(shared::SOCKET).with_extension("hk"),
+        json!({"conversationId":session}),
+    )
+    .await?)
+}
+
+pub(crate) async fn invoke_notice_hook(
+    world: &crate::World,
+    session: &str,
+    notice: &str,
+    record: bool,
+) -> crate::Result<Value> {
+    Ok(shared::request(
+        &world.root().join(shared::SOCKET).with_extension("hk"),
+        json!({"conversationId":session, "lastUserInput":notice, "record":record}),
+    )
+    .await?)
+}
+
 async fn unsupported<T>() -> crate::Result<T> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -319,6 +356,11 @@ async fn receive(
     session: Option<&str>,
     attached: bool,
 ) -> io::Result<()> {
+    let _owned_daemon = if std::env::var_os("AZAMI_E2E_AGY_DAEMON_OWNER").is_some() {
+        Some(shared::start_owned_daemon(socket).await?)
+    } else {
+        None
+    };
     let connection = if attached {
         Some(shared::attach(socket).await?)
     } else {
@@ -381,6 +423,10 @@ async fn receive(
             "window-status" => {
                 shared::request(socket, json!({"action":"window-status","window":window})).await
             }
+            "lose-conversation-status" => {
+                publish_status(None).await?;
+                Ok(json!({"reported":null}))
+            }
             "approval-pending" | "hold-before-approval" | "receiver-allow" | "receiver-deny" => {
                 shared::request(
                     socket,
@@ -409,15 +455,28 @@ async fn receive(
 }
 
 async fn publish_status(conversation: Option<&str>) -> io::Result<()> {
+    publish_hook(json!({"conversation_id":conversation}), true).await
+}
+
+async fn publish_hook(payload: Value, status_callback: bool) -> io::Result<()> {
+    run_callback(payload, status_callback.then_some("AZAMI_AGY_STATUS_LINE"))
+        .await
+        .map(|_| ())
+}
+
+async fn run_callback(payload: Value, mode: Option<&str>) -> io::Result<Vec<u8>> {
     use std::process::Stdio;
 
     use tokio::{io::AsyncWriteExt as _, process::Command};
 
-    let mut callback = Command::new(crate::peer::variable("AZAMI_E2E_BINARY")?)
+    let mut command = Command::new(crate::peer::variable("AZAMI_E2E_BINARY")?);
+    if let Some(mode) = mode {
+        command.env(mode, "1");
+    }
+    let mut callback = command
         .arg("hook-receipt")
-        .env("AZAMI_AGY_STATUS_LINE", "1")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
@@ -425,14 +484,11 @@ async fn publish_status(conversation: Option<&str>) -> io::Result<()> {
         .stdin
         .take()
         .ok_or_else(crate::peer::invalid)?
-        .write_all(
-            json!({"conversation_id":conversation})
-                .to_string()
-                .as_bytes(),
-        )
+        .write_all(payload.to_string().as_bytes())
         .await?;
-    if callback.wait().await?.success() {
-        Ok(())
+    let output = callback.wait_with_output().await?;
+    if output.status.success() {
+        Ok(output.stdout)
     } else {
         Err(io::Error::other(
             "Antigravity fixture status callback failed",

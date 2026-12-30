@@ -225,6 +225,102 @@ async fn reopen_after_shared_server_loss(
     Ok(())
 }
 
+/// Record or drop the provider's first injection response before checking its Receipt.
+pub async fn agy_hook_response(
+    binary: &std::path::Path,
+    peer: &std::path::Path,
+    coordinator: &Provider,
+    record: bool,
+) -> Result<()> {
+    use crate::{providers::agy as fixture, team::NoticeKind};
+
+    let mut world = World::start(binary, peer).await?;
+    let outcome = async {
+        world.start_worker().await?;
+        world.stop_shared_agent_server().await?;
+        let mut lead = coordinator.start(&world, "agy-hook-loss-lead").await?;
+        let session = uuid::Uuid::new_v4().to_string();
+        let mut receiver = fixture::start_daemon_owner(&world, &session).await?;
+        let team = starts_team(&mut lead, "agy-hook-loss").await?;
+        let member = seat_at(&world, &mut lead, &mut receiver, &team, "reviewer").await?;
+        let body = "Keep the original Message when its hook response is lost.";
+        let message = lead.sends_to(&format!("id={member}"), body).await?;
+        receiver
+            .await_input(
+                || receiver.has_delivery_notice(NoticeKind::Message, &message),
+                &message,
+            )
+            .await?;
+        let inputs = receiver.inputs()?;
+        let notice = inputs
+            .iter()
+            .find(|input| fixture::notice::names_item(input, NoticeKind::Message, &message))
+            .ok_or("missing original notice")?;
+        crate::team::check_teams(async {
+            let foreign = uuid::Uuid::new_v4().to_string();
+            for (conversation, input) in [
+                (foreign.as_str(), notice.as_str()),
+                (session.as_str(), "A different invocation"),
+            ] {
+                let rejected =
+                    fixture::invoke_notice_hook(&world, conversation, input, false).await?;
+                assert!(
+                    rejected["response"].is_null(),
+                    "an unrelated invocation could obtain the pending Message"
+                );
+            }
+            let first = fixture::invoke_notice_hook(&world, &session, notice, record).await?;
+            assert_eq!(
+                first["response"]["injectSteps"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|step| step["userMessage"].as_str())
+                    .filter(|text| text.lines().any(|line| line == body))
+                    .count(),
+                1,
+                "the original notice did not return its Message body"
+            );
+            let repeat = fixture::invoke_notice_hook(&world, &session, notice, false).await?;
+            assert!(
+                repeat["response"]["injectSteps"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+                "the replay returned an injection after an uncertain first response"
+            );
+            if record {
+                receiver
+                    .await_input(|| has_message_input(&receiver, body), body)
+                    .await?;
+                list::started(&mut lead, &team, &[&message]).await?;
+            } else {
+                list::unknown(&mut lead, &team, &message, world.deadline.at()).await?;
+                lead.await_input(|| lead.check_input_count(body), body)
+                    .await?;
+                assert!(!has_message_input(&receiver, body)?);
+            }
+            assert_eq!(
+                receiver
+                    .inputs()?
+                    .iter()
+                    .filter(|input| fixture::notice::names_item(
+                        input,
+                        NoticeKind::Message,
+                        &message
+                    ))
+                    .count(),
+                1
+            );
+            Ok(())
+        })
+        .await?;
+        receiver.stop().await?;
+        lead.stop().await
+    }
+    .await;
+    outcome.and(world.finish().await)
+}
+
 async fn basic(action: &str, world: &mut World) -> Result<()> {
     let team = providers::available(world.agents())?;
     let [sender, recipient] = team.as_slice() else {

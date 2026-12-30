@@ -43,12 +43,14 @@ pub use ObservationReadError as HookReadError;
 #[derive(Debug, Eq, PartialEq)]
 pub struct StatusObservation {
     pub conversation_id: Option<String>,
+    pub idle: bool,
 }
 
 #[derive(Deserialize)]
 struct StatusInput {
     #[serde(deserialize_with = "Option::deserialize")]
     conversation_id: Option<String>,
+    agent_state: Option<String>,
 }
 
 impl StatusObservation {
@@ -63,7 +65,10 @@ impl StatusObservation {
         if conversation_id.as_deref().is_some_and(|id| !valid_id(id)) {
             return Err(ObservationReadError::InvalidConversation);
         }
-        Ok(Self { conversation_id })
+        Ok(Self {
+            conversation_id,
+            idle: status.agent_state.as_deref() == Some("idle"),
+        })
     }
 }
 
@@ -96,6 +101,60 @@ impl HookObservation {
             event: hook.hook_event_name,
             conversation_id: hook.conversation_id,
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoticeInput {
+    #[serde(flatten)]
+    hook: HookInput,
+    invocation_num: u64,
+    last_user_input: String,
+}
+
+/// Hook evidence for a notice already admitted to a separately verified receiver.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeInvocation {
+    conversation_id: String,
+    notice: String,
+}
+
+impl NoticeInvocation {
+    /// Read the exact input of the first top-level invocation.
+    ///
+    /// # Errors
+    /// Rejects malformed input, subsequent invocations and hooks without
+    /// a matching root conversation or notice.
+    pub fn read(input: impl Read) -> Result<Self, ObservationReadError> {
+        let input: NoticeInput = read_observation(input)?;
+        let hook = input.hook;
+        if !valid_id(&hook.conversation_id)
+            || hook.root_conversation_id.as_deref() != Some(hook.conversation_id.as_str())
+        {
+            return Err(ObservationReadError::InvalidConversation);
+        }
+        if hook.hook_event_name != HookEvent::PreInvocation
+            || input.invocation_num != 0
+            || input.last_user_input.is_empty()
+        {
+            return Err(ObservationReadError::InvalidInput);
+        }
+        Ok(Self {
+            conversation_id: hook.conversation_id,
+            notice: input.last_user_input,
+        })
+    }
+
+    /// Compare the input with the exact notice submitted for the receiver.
+    pub fn matches(&self, conversation_id: &str, notice: &str) -> bool {
+        self.conversation_id == conversation_id && self.notice == notice
+    }
+
+    /// Select a pending delivery for the conversation named in the hook.
+    pub fn conversation_id(&self) -> &str {
+        &self.conversation_id
     }
 }
 

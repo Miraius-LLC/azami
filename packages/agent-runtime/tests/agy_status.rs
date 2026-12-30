@@ -25,6 +25,16 @@ fn status_can_withdraw_the_conversation() {
 }
 
 #[test]
+fn only_an_explicit_idle_callback_reports_idle() {
+    let idle = br#"{"conversation_id":"current","agent_state":"idle"}"#;
+    let busy = br#"{"conversation_id":"current","agent_state":"working"}"#;
+    let unknown = br#"{"conversation_id":"current"}"#;
+    assert!(StatusObservation::read(idle.as_slice()).unwrap().idle);
+    assert!(!StatusObservation::read(busy.as_slice()).unwrap().idle);
+    assert!(!StatusObservation::read(unknown.as_slice()).unwrap().idle);
+}
+
+#[test]
 fn status_rejects_invalid_or_ambiguous_conversations() {
     for input in [
         r#"{}"#,

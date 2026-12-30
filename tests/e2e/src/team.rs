@@ -658,6 +658,9 @@ pub(crate) async fn wait_for_message_receipts(
                 "started" => {}
                 "handed_off" if !require_started => {}
                 "waiting" | "awaiting_confirmation" | "handed_off" => complete = false,
+                // An active direct claim is exposed as unknown without a
+                // reason. An unresolved outcome has its own reason.
+                "unknown" if row.get("reason").is_some_and(Value::is_null) => complete = false,
                 stage => {
                     return Err(
                         io::Error::other(format!("sender sees delivery {stage}: {row}")).into(),

@@ -127,6 +127,13 @@ fn main() -> ExitCode {
             let _ = azami_worker::antigravity::record_status(io::stdin().lock());
             return ExitCode::SUCCESS;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(_hook, azami_cli::HookReceiptInvocation::Environment)
+            && std::env::var_os("AZAMI_AGY_PRE_INVOCATION").is_some_and(|value| value == "1")
+        {
+            run_antigravity_invocation();
+            return ExitCode::SUCCESS;
+        }
         #[cfg(unix)]
         run_hook_receipt(_hook, composition::hook_target);
         return ExitCode::SUCCESS;
@@ -139,6 +146,31 @@ fn main() -> ExitCode {
         return code;
     }
     ExitCode::from(run_parsed(azami_cli::parse()))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn run_antigravity_invocation() {
+    use azami_agent_runtime::agy::NoticeInvocation;
+    use azami_worker::hook_receipts::{HOOK_RECEIPT_BUDGET, antigravity_response};
+    use std::io::Write as _;
+    use tokio::time::{Instant, timeout_at};
+
+    let deadline = Instant::now() + HOOK_RECEIPT_BUDGET;
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let response = runtime.block_on(async {
+        let input = tokio::task::spawn_blocking(|| NoticeInvocation::read(io::stdin().lock()));
+        let invocation = timeout_at(deadline, input).await.ok()?.ok()?.ok()?;
+        antigravity_response(invocation, deadline).await
+    });
+    runtime.shutdown_background();
+    if let Some(response) = response {
+        let _ = io::stdout().lock().write_all(&response);
+    }
 }
 
 fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
@@ -4169,6 +4201,14 @@ async fn run_worker(
                         .await
                         .map_err(hook_accept_error)?;
                     match report {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        LocalHookReport::Antigravity(invocation) => {
+                            if generation.borrow().is_some() {
+                                tokio::spawn(azami_worker::antigravity::reply_to_invocation(
+                                    invocation, peer,
+                                ));
+                            }
+                        }
                         LocalHookReport::Receipt(request) => {
                             if let Ok(request) = validate_intake(
                                 host.as_deref().map(|host| host as &dyn WorkerHost),

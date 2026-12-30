@@ -48,7 +48,7 @@ impl Server {
                 "Antigravity fixture daemon is already started",
             ));
         }
-        let mut daemon = Command::new(self.root.join("bin/agy"))
+        let daemon = Command::new(self.root.join("bin/agy"))
             .args(["server", "run"])
             .env_clear()
             .env(super::SERVER_ENV, self.root.join(SOCKET))
@@ -57,15 +57,7 @@ impl Server {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        let mut output = BufReader::new(daemon.stdout.take().ok_or_else(invalid)?);
-        let mut ready = String::new();
-        tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut ready)).await??;
-        if ready.trim_end() != "Listening" {
-            return Err(io::Error::other(
-                "Antigravity fixture daemon did not publish its listener",
-            ));
-        }
-        self.daemon = Some(daemon);
+        self.daemon = Some(ready_daemon(daemon).await?);
         Ok(())
     }
 
@@ -101,6 +93,9 @@ impl Transport {
 
 pub(super) async fn run_daemon(socket: &Path) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let hooks = std::env::var_os("AZAMI_E2E_AGY_DAEMON_OWNER")
+        .map(|_| UnixListener::bind(socket.with_extension("hk")))
+        .transpose()?;
     fs::write(
         socket.with_extension("tcp"),
         listener.local_addr()?.to_string(),
@@ -111,11 +106,91 @@ pub(super) async fn run_daemon(socket: &Path) -> io::Result<()> {
         output.flush()?;
     }
     loop {
-        let (mut stream, _) = listener.accept().await?;
-        tokio::spawn(async move {
-            let _ = stream.read(&mut [0]).await;
-        });
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (mut stream, _) = accepted?;
+                tokio::spawn(async move { let _ = stream.read(&mut [0]).await; });
+            }
+            result = async { emit_hook(hooks.as_ref().ok_or_else(invalid)?).await }, if hooks.is_some() => result?,
+        }
     }
+}
+
+pub(super) async fn start_owned_daemon(socket: &Path) -> io::Result<Child> {
+    let root = socket.parent().ok_or_else(invalid)?;
+    let child = Command::new(root.join("bin/agy"))
+        .args(["server", "run"])
+        .env(super::SERVER_ENV, socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    ready_daemon(child).await
+}
+
+async fn ready_daemon(mut child: Child) -> io::Result<Child> {
+    let mut output = BufReader::new(child.stdout.take().ok_or_else(invalid)?);
+    let mut ready = String::new();
+    tokio::time::timeout(Duration::from_secs(5), output.read_line(&mut ready)).await??;
+    if ready.trim_end() != "Listening" {
+        return Err(invalid());
+    }
+    Ok(child)
+}
+
+async fn emit_hook(listener: &UnixListener) -> io::Result<()> {
+    let (socket, _) = listener.accept().await?;
+    let mut socket = BufReader::new(socket);
+    let mut line = String::new();
+    socket.read_line(&mut line).await?;
+    let request: Value = serde_json::from_str(&line)?;
+    let id = request["conversationId"].as_str().ok_or_else(invalid)?;
+    let notice = request["lastUserInput"].as_str();
+    let payload = json!({"hookEventName":"PreInvocation", "conversationId":id,
+        "rootConversationId":id,"invocationNum":0,"lastUserInput":notice.unwrap_or("Fixture hook input")});
+    let response = if notice.is_some() {
+        let output = super::run_callback(payload, Some("AZAMI_AGY_PRE_INVOCATION")).await?;
+        if output.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&output)?
+        }
+    } else {
+        super::publish_hook(payload, false).await?;
+        // A daemon-issued callback is not receiver evidence.
+        super::publish_status(Some(id)).await?;
+        Value::Null
+    };
+    if request["record"] == true
+        && let (Some(notice), Some(steps)) = (notice, response["injectSteps"].as_array())
+    {
+        let home = crate::peer::variable("HOME")?;
+        let directory = Path::new(&home)
+            .join(".gemini/antigravity-cli/brain")
+            .join(id)
+            .join(".system_generated/logs");
+        fs::create_dir_all(&directory)?;
+        let history = directory.join("transcript.jsonl");
+        append(&history, &json!({"type":"USER_INPUT","content":notice}))?;
+        for step in steps {
+            if let Some(body) = step["userMessage"].as_str() {
+                append(&history, &json!({"type":"USER_INPUT","content":body}))?;
+                let receiver = crate::peer::variable("AZAMI_E2E_TRANSCRIPT")?;
+                append(&receiver, &json!(body))?;
+                if let Some(window) = receiver.parent() {
+                    let _ = UnixStream::connect(window.join("input.sock")).await;
+                }
+            } else if let Some(marker) = step["systemMessage"]["systemMessage"].as_str() {
+                append(&history, &json!({"type":"SYSTEM_MESSAGE","content":marker}))?;
+            }
+        }
+    }
+    let reply = json!({"owner_pid":rustix::process::getppid().map(rustix::process::Pid::as_raw_nonzero),
+        "daemon_pid":std::process::id(),"conversation_id":id,"response":response});
+    socket
+        .get_mut()
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
 }
 
 pub(super) async fn attach(socket: &Path) -> io::Result<TcpStream> {
@@ -123,7 +198,9 @@ pub(super) async fn attach(socket: &Path) -> io::Result<TcpStream> {
         .parse()
         .map_err(io::Error::other)?;
     if *address.ip() != Ipv4Addr::LOCALHOST {
-        return Err(invalid());
+        return Err(io::Error::other(
+            "Antigravity fixture daemon did not publish its listener",
+        ));
     }
     TcpStream::connect(address).await
 }
