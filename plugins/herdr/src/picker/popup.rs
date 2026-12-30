@@ -2364,6 +2364,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_creation_draft_clears_a_role_when_only_the_window_revision_changes() {
+        let mut popup = creation_popup(false);
+        popup.button = None;
+        let source = popup.panes[0].clone();
+        popup.origin.pane = Some(source.id.clone());
+        let mut candidate = picker_pane("candidate-window", "candidate-session");
+        candidate.id = "candidate".into();
+        let binding = candidate.binding.as_mut().unwrap();
+        binding.pane = candidate.id.clone();
+        binding.local.as_mut().unwrap().source = candidate.id.clone();
+        let windows = [&source, &candidate].map(|pane| crate::picker::PickerWindow {
+            id: pane.id.clone(),
+            adopted: Some((pane.id.clone(), Some(pane.session.clone()))),
+            name: pane.label.clone(),
+            group: String::new(),
+            group_id: String::new(),
+            nearby: true,
+            activity: Activity::Unknown,
+            agent: None,
+            agent_reported: true,
+            window_id: pane.window_id.clone(),
+            repo_unverified: false,
+        });
+        popup.update_panes(Update::Windows(windows.to_vec(), true));
+        let observed = vec![source, candidate];
+        popup.update_panes(Update::Panes("node".into(), observed.clone()));
+        popup.key(KeyCode::Down).await;
+        popup.key(KeyCode::Char(' ')).await;
+        assert_eq!(
+            popup.draft.placements,
+            [(observed[1].vacancy().unwrap().clone(), 0)]
+        );
+
+        popup.update_panes(Update::Panes("node".into(), observed.clone()));
+        assert_eq!(popup.draft.placements.len(), 1);
+        let mut updated = observed;
+        updated[1].binding.as_mut().unwrap().revision = "updated-revision".into();
+        let current = updated[1].vacancy().unwrap().clone();
+        popup.update_panes(Update::Panes("node".into(), updated));
+
+        assert_eq!(popup.panes[popup.draft.focus].vacancy(), Some(&current));
+        assert!(popup.draft.placements.is_empty());
+        assert_eq!(popup.message, Some("herdr-picker-changed"));
+        popup.key(KeyCode::Char(' ')).await;
+        assert_eq!(popup.draft.placements, [(current, 0)]);
+        assert!(popup.backend.submitted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_refused_creation_requires_another_review_before_submitting_again() {
         let mut popup = creation_popup(true);
         popup.key(KeyCode::Enter).await;
