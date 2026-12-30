@@ -1406,6 +1406,17 @@ impl DirectDispatcher {
                     continue;
                 }
                 let reference = preferred_reference(&message);
+                let can_record_unsent = message.delivery_id.starts_with("delivery:message:")
+                    || message.delivery_id.starts_with("delivery:report:");
+                let claim_guard = if can_record_unsent {
+                    let Some(guard) = self.connections.try_direct_claim(node) else {
+                        failed = true;
+                        continue;
+                    };
+                    Some(guard)
+                } else {
+                    None
+                };
                 let claim = async {
                     #[cfg(test)]
                     if self
@@ -1432,6 +1443,7 @@ impl DirectDispatcher {
                 let (reference, retransmission, task_body, placement) = match claim {
                     Ok(Some(claim)) if !held => claim,
                     Ok(_) => {
+                        drop(claim_guard);
                         let (condition, reason) = if held {
                             (
                                 (true, None),
@@ -1530,10 +1542,7 @@ impl DirectDispatcher {
                 }
                 // For a Claude offer, Report, or notice, the claim matched
                 // this session against the committed placement.
-                let unsent_claim = (!retransmission
-                    && (message.delivery_id.starts_with("delivery:message:")
-                        || message.delivery_id.starts_with("delivery:report:")))
-                .then(|| {
+                let unsent_claim = (!retransmission && can_record_unsent).then(|| {
                     (
                         message.delivery_id.clone(),
                         reference.clone(),

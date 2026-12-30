@@ -186,6 +186,7 @@ struct Node {
     projection: ObservationProjection,
     connection: Option<Connection>,
     last_lease_deadline: Option<Instant>,
+    direct_claim: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Node {
@@ -528,6 +529,7 @@ impl WorkerConnections {
             projection: ObservationProjection::new(node_id, generation),
             connection: None,
             last_lease_deadline: None,
+            direct_claim: Arc::default(),
         });
         node.projection.reconnect(generation);
         node.connection = Some(Connection {

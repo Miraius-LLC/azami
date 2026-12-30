@@ -5209,6 +5209,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
     if matches!(case, DirectReportCase::UnsentClaim) {
         use azami_formation::message::MessageRoute;
         use azami_storage::messages::MessageScope;
+        use futures_util::FutureExt as _;
 
         let author_member = MemberId("author".into());
         let credential = digest("directory-worker");
@@ -5221,17 +5222,16 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             commit_gate: None,
         };
         let observe = async |generation: &str| {
-            fixture.observe_and_wait_for_direct_dispatch(async {
-                fixture.rpc("WorkerService/ReportObservations", "directory-worker")
-                    .body(encode_proto(&ReportObservationsRequest {
-                        connection_generation: generation.into(),
-                        sequence: 1,
-                        report: Some(report_observations_request::Report::Snapshot(Box::new(snapshot.clone()))),
-                        ..Default::default()
-                    }).unwrap())
-                    .send().await.unwrap().error_for_status().unwrap();
-            }).await;
+            fixture.rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(snapshot.clone()))),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
         };
+        let mut incorrect_reoffers = Vec::new();
         for (kind, recovered, check) in [
             ("report", "report-recovered", "report-check"),
             ("message", "message-recovered", "message-check"),
@@ -5255,13 +5255,26 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             };
             let resume = tokio::time::timeout(Duration::from_secs(3), claimed).await.unwrap().unwrap();
             drop(subscription);
+            subscription = connect(recovered);
+            let replacement_dispatch = transport.connections.direct_gate("node").unwrap().1;
+            let (pause_read, reading) = tokio::sync::oneshot::channel();
+            *transport.direct_dispatch.before_waiting_direct_read.lock().unwrap() = Some(pause_read);
+            observe(recovered).await;
+            tokio::time::timeout(Duration::from_secs(3), reading).await.unwrap().unwrap().send(()).unwrap();
+            // The replacement's first dispatch can finish while the old claim is paused.
+            drop(tokio::time::timeout(Duration::from_secs(3), replacement_dispatch.lock()).await.unwrap());
+            let early_offer = next_for(&mut subscription, &id).now_or_never();
             resume.send(()).unwrap();
             drop(dispatch.lock().await);
 
-            subscription = connect(recovered);
-            observe(recovered).await;
-            let offer = next_for(&mut subscription, &id).await;
-            assert!(!offer.retransmission, "{kind} was never sent");
+            let offer = match early_offer {
+                Some(offer) => offer,
+                None => next_for(&mut subscription, &id).await,
+            };
+            if offer.retransmission {
+                incorrect_reoffers.push(kind);
+            }
+            assert!(!offer.short_reference.is_empty());
             assert!(offer.message.body.ends_with(body));
             transport.push_direct_node("node", Some("lead")).await;
             assert!(tokio::time::timeout(Duration::from_millis(100), subscription.next()).await.is_err());
@@ -5269,7 +5282,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             // Losing the outcome after a successful send still requires a read-only reoffer.
             drop(subscription);
             subscription = connect(check);
-            observe(check).await;
+            fixture.observe_and_wait_for_direct_dispatch(observe(check)).await;
             let reoffer = next_for(&mut subscription, &id).await;
             assert!(reoffer.retransmission, "{kind} may already have been written");
             fixture.rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
@@ -5283,6 +5296,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 }).unwrap())
                 .send().await.unwrap().error_for_status().unwrap();
         }
+        assert!(incorrect_reoffers.is_empty(), "offers for input never sent became read-only: {incorrect_reoffers:?}");
         return;
     }
     if matches!(case, DirectReportCase::ClaudeSocketStart) {
