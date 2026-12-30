@@ -47,6 +47,52 @@ impl PaneReadFailure {
     }
 }
 
+/// Display guidance for typed outcomes reported by the executable backend.
+#[derive(Clone, Copy)]
+pub enum BackendNotice {
+    EndpointMissing,
+    EnrollmentMissing,
+    EnrollmentUnreadable,
+    EndpointUnavailable,
+    SettingsUnavailable,
+    Connect,
+    Incompatible,
+    TeamReadDenied,
+    AdditionUnknown,
+    AdditionChanged,
+    SourceUnavailable,
+    AdjustmentRefused,
+    CreationChanged,
+    ReadError,
+    ReadDenied,
+}
+
+impl BackendNotice {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EndpointMissing => "herdr-picker-endpoint-help",
+            Self::EnrollmentMissing => "herdr-picker-node-missing",
+            Self::EnrollmentUnreadable => "herdr-picker-node-unreadable",
+            Self::EndpointUnavailable => "herdr-picker-node-endpoint",
+            Self::SettingsUnavailable => "herdr-picker-settings-error",
+            Self::Connect => "herdr-picker-create-connect",
+            Self::Incompatible => "herdr-picker-incompatible",
+            Self::TeamReadDenied => "herdr-picker-team-status-denied",
+            Self::AdditionUnknown => "herdr-picker-add-unknown",
+            Self::AdditionChanged => "herdr-picker-add-changed",
+            Self::SourceUnavailable => "herdr-picker-source-unavailable",
+            Self::AdjustmentRefused => "herdr-picker-adjust-refused",
+            Self::CreationChanged => "herdr-picker-create-changed",
+            Self::ReadError => "herdr-picker-read-error",
+            Self::ReadDenied => "herdr-picker-denied",
+        }
+    }
+
+    pub fn read_failure(self) -> PaneReadFailure {
+        PaneReadFailure::Message(self.label())
+    }
+}
+
 pub type Pending<T> = Pin<Box<dyn Future<Output = T>>>;
 
 pub struct Updates<T> {
@@ -314,6 +360,54 @@ mod tests {
 mod member_view_tests {
     use super::*;
     use crate::picker::bundled::Status;
+
+    #[test]
+    fn backend_notices_preserve_the_picker_recovery_guidance() {
+        for (notice, label) in [
+            (BackendNotice::EndpointMissing, "herdr-picker-endpoint-help"),
+            (
+                BackendNotice::EnrollmentMissing,
+                "herdr-picker-node-missing",
+            ),
+            (
+                BackendNotice::EnrollmentUnreadable,
+                "herdr-picker-node-unreadable",
+            ),
+            (
+                BackendNotice::EndpointUnavailable,
+                "herdr-picker-node-endpoint",
+            ),
+            (
+                BackendNotice::SettingsUnavailable,
+                "herdr-picker-settings-error",
+            ),
+            (BackendNotice::Connect, "herdr-picker-create-connect"),
+            (BackendNotice::Incompatible, "herdr-picker-incompatible"),
+            (
+                BackendNotice::TeamReadDenied,
+                "herdr-picker-team-status-denied",
+            ),
+            (BackendNotice::AdditionUnknown, "herdr-picker-add-unknown"),
+            (BackendNotice::AdditionChanged, "herdr-picker-add-changed"),
+            (
+                BackendNotice::SourceUnavailable,
+                "herdr-picker-source-unavailable",
+            ),
+            (
+                BackendNotice::AdjustmentRefused,
+                "herdr-picker-adjust-refused",
+            ),
+            (
+                BackendNotice::CreationChanged,
+                "herdr-picker-create-changed",
+            ),
+            (BackendNotice::ReadError, "herdr-picker-read-error"),
+            (BackendNotice::ReadDenied, "herdr-picker-denied"),
+        ] {
+            assert_eq!(notice.label(), label);
+            assert_eq!(notice.read_failure().label(), label);
+        }
+    }
 
     #[tokio::test]
     async fn member_view_publishes_sorted_seats_and_clamps_the_selected_team() {

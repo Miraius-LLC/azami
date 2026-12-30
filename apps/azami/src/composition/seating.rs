@@ -22,7 +22,7 @@ use azami_plugin_herdr::picker::{
     self,
     bundled::*,
     panes::{self, Binding, ObservedPane, Pane},
-    reads::{self, PaneReadFailure, READ_TIMEOUT, create_refusal},
+    reads::{self, BackendNotice, PaneReadFailure, READ_TIMEOUT, create_refusal},
     terminal::MemberActivity,
 };
 use azami_worker::target_resolution::Target as Resolved;
@@ -114,7 +114,7 @@ impl PopupBackend {
             .resolve()
             .map_err(|error| picker_connection_error(&error))?
             .server_url
-            .ok_or("herdr-picker-create-connect")?
+            .ok_or(BackendNotice::Connect.label())?
             .value
             .to_string();
         let binding = MemberConnectionBinding {
@@ -225,10 +225,10 @@ impl Backend for PopupBackend {
         let Ok(configuration) =
             crate::MemberConfiguration::for_pane(azami_plugin::TargetId(target.target.clone()))
         else {
-            return Some(PaneReadFailure::Message("herdr-picker-create-connect"));
+            return Some(BackendNotice::Connect.read_failure());
         };
         let Ok(settings) = configuration.resolve() else {
-            return Some(PaneReadFailure::Message("herdr-picker-create-connect"));
+            return Some(BackendNotice::Connect.read_failure());
         };
         load_server(target, &settings, team_index, deadline, send).await
     }
@@ -279,7 +279,7 @@ impl Backend for PopupBackend {
             .map_err(|error| create_refusal(error.code()))?
             .enrolled_team_directory
             .into_option()
-            .ok_or("herdr-picker-incompatible")?;
+            .ok_or(BackendNotice::Incompatible.label())?;
         Ok(team_rows(directory))
     }
 
@@ -319,22 +319,22 @@ impl Backend for PopupBackend {
         .map_err(|_| READ_TIMEOUT)?
         .map_err(|error| match &error {
             Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch) => {
-                "herdr-picker-team-status-denied"
+                BackendNotice::TeamReadDenied.label()
             }
             Failure::MemberConnection(client)
                 if matches!(client.code(), "run_not_found" | "team_actor_required") =>
             {
-                "herdr-picker-team-status-denied"
+                BackendNotice::TeamReadDenied.label()
             }
             _ => team_read_error(&error),
         })?;
         let detail = match detail {
             TeamStatusRead::Member(prepared) => {
                 let ContextViews::Status(statuses) = prepared.views else {
-                    return Err("herdr-picker-incompatible");
+                    return Err(BackendNotice::Incompatible.label());
                 };
                 let [current] = statuses.as_slice() else {
-                    return Err("herdr-picker-incompatible");
+                    return Err(BackendNotice::Incompatible.label());
                 };
                 return Ok(status(current));
             }
@@ -380,15 +380,14 @@ impl Backend for PopupBackend {
                 .collect(),
         };
         if matches!(action, AdditionAction::Submit { attempted: true })
-            && team
-                .recorded(addition)
-                .await
-                .map_err(|error| map_error(false, Some("herdr-picker-add-unknown"), error))?
+            && team.recorded(addition).await.map_err(|error| {
+                map_error(false, Some(BackendNotice::AdditionUnknown.label()), error)
+            })?
         {
             return Ok(None);
         }
         if matches!(action, AdditionAction::Submit { .. }) {
-            verify_reviewed_windows(&addition.bindings, "herdr-picker-add-changed")
+            verify_reviewed_windows(&addition.bindings, BackendNotice::AdditionChanged.label())
                 .await
                 .map_err(|title| WriteError {
                     review_again: true,
@@ -403,7 +402,9 @@ impl Backend for PopupBackend {
                     ClientError::OutcomeUnknown
                     | ClientError::DeadlineExceeded
                     | ClientError::Unavailable
-                    | ClientError::ServerErrorUnknown => (false, "herdr-picker-add-unknown"),
+                    | ClientError::ServerErrorUnknown => {
+                        (false, BackendNotice::AdditionUnknown.label())
+                    }
                     _ if matches!(
                         error.code(),
                         "target_session_ineligible"
@@ -415,7 +416,7 @@ impl Backend for PopupBackend {
                             | "seat_identity_pending"
                     ) =>
                     {
-                        (true, "herdr-picker-add-changed")
+                        (true, BackendNotice::AdditionChanged.label())
                     }
                     _ => (true, create_refusal(error.code())),
                 };
@@ -426,7 +427,7 @@ impl Backend for PopupBackend {
                 )
             }
             error @ Failure::SeatingWindowOccupied { .. } => map_error(true, None, error),
-            error => map_error(true, Some("herdr-picker-source-unavailable"), error),
+            error => map_error(true, Some(BackendNotice::SourceUnavailable.label()), error),
         })
     }
 
@@ -443,7 +444,7 @@ impl Backend for PopupBackend {
             .flat_map(|addition| &addition.bindings)
             .chain(changes.reviewed().filter_map(|row| row.binding.as_ref()));
         if !lookup {
-            verify_reviewed_windows(bindings, "herdr-picker-add-changed")
+            verify_reviewed_windows(bindings, BackendNotice::AdditionChanged.label())
                 .await
                 .map_err(|title| WriteError {
                     review_again: true,
@@ -462,7 +463,7 @@ impl Backend for PopupBackend {
                         | azami_client::ClientError::Unavailable
                         | azami_client::ClientError::ServerErrorUnknown,
                     ) => return Ok(AdjustmentOutcome::Unknown),
-                    _ => "herdr-picker-adjust-refused",
+                    _ => BackendNotice::AdjustmentRefused.label(),
                 };
                 Err(WriteError {
                     review_again: true,
@@ -536,18 +537,18 @@ impl Backend for PopupBackend {
     async fn create(&self, intent: Intent) -> Result<Outcome<create::Unconfirmed>, &'static str> {
         verify_reviewed_windows(
             intent.seats.iter().map(|seat| &seat.binding),
-            "herdr-picker-create-changed",
+            BackendNotice::CreationChanged.label(),
         )
         .await?;
         let config =
-            crate::LocalWorkerConfiguration::load().map_err(|_| "herdr-picker-create-connect")?;
+            crate::LocalWorkerConfiguration::load().map_err(|_| BackendNotice::Connect.label())?;
         let settings = config
             .resolve()
-            .map_err(|_| "herdr-picker-create-connect")?;
+            .map_err(|_| BackendNotice::Connect.label())?;
         let origin = settings
             .server_url
             .as_ref()
-            .ok_or("herdr-picker-create-connect")?;
+            .ok_or(BackendNotice::Connect.label())?;
         let client = crate::enrolled_worker_client(
             origin.value.as_str(),
             settings.non_replayable_unary_deadline_ms().get(),
@@ -704,12 +705,14 @@ fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
 
 fn node_setup_message(error: Failure, settings_readable: bool) -> &'static str {
     match error {
-        Failure::MissingFormationServerOrigin => "herdr-picker-endpoint-help",
-        Failure::WorkerEnrollmentMissing => "herdr-picker-node-missing",
-        Failure::WorkerCredentialStore => "herdr-picker-node-unreadable",
-        Failure::InvalidConfiguration { .. } if settings_readable => "herdr-picker-node-unreadable",
-        Failure::MemberConnection(_) => "herdr-picker-node-endpoint",
-        _ => "herdr-picker-settings-error",
+        Failure::MissingFormationServerOrigin => BackendNotice::EndpointMissing.label(),
+        Failure::WorkerEnrollmentMissing => BackendNotice::EnrollmentMissing.label(),
+        Failure::WorkerCredentialStore => BackendNotice::EnrollmentUnreadable.label(),
+        Failure::InvalidConfiguration { .. } if settings_readable => {
+            BackendNotice::EnrollmentUnreadable.label()
+        }
+        Failure::MemberConnection(_) => BackendNotice::EndpointUnavailable.label(),
+        _ => BackendNotice::SettingsUnavailable.label(),
     }
 }
 
@@ -721,7 +724,7 @@ fn picker_connection_failure(error: &Failure) -> PaneReadFailure {
     match error {
         Failure::MemberConnection(azami_client::ClientError::DeadlineExceeded)
         | Failure::MemberPreparationTimedOut { .. } => PaneReadFailure::Timeout,
-        _ => PaneReadFailure::Message("herdr-picker-create-connect"),
+        _ => BackendNotice::Connect.read_failure(),
     }
 }
 
@@ -729,7 +732,7 @@ fn team_read_error(error: &Failure) -> &'static str {
     match error {
         Failure::MemberConnection(error) => read_error(error),
         Failure::MemberPreparationTimedOut { .. } => READ_TIMEOUT,
-        _ => "herdr-picker-read-error",
+        _ => BackendNotice::ReadError.label(),
     }
 }
 
@@ -741,14 +744,14 @@ fn read_failure(error: &azami_client::ClientError) -> PaneReadFailure {
     use azami_client::ClientError;
     match error {
         ClientError::DeadlineExceeded => PaneReadFailure::Timeout,
-        ClientError::ProtocolIncompatible => PaneReadFailure::Message("herdr-picker-incompatible"),
+        ClientError::ProtocolIncompatible => BackendNotice::Incompatible.read_failure(),
         ClientError::AuthenticationFailed
         | ClientError::RemoteAuthenticationRejected
-        | ClientError::MemberCredentialRejected => PaneReadFailure::Message("herdr-picker-denied"),
+        | ClientError::MemberCredentialRejected => BackendNotice::ReadDenied.read_failure(),
         ClientError::RunRejected(_) if error.exit_code() == 6 => {
-            PaneReadFailure::Message("herdr-picker-denied")
+            BackendNotice::ReadDenied.read_failure()
         }
-        _ => PaneReadFailure::Message("herdr-picker-read-error"),
+        _ => BackendNotice::ReadError.read_failure(),
     }
 }
 
@@ -796,7 +799,7 @@ async fn load_server(
     };
     let team = async {
         let Some(origin) = enrolled.member_binding(settings) else {
-            return Err(PaneReadFailure::Message("herdr-picker-create-connect"));
+            return Err(BackendNotice::Connect.read_failure());
         };
         match timeout_at(deadline, enrolled.statuses(&origin, deadline)).await {
             Err(_) => Err(PaneReadFailure::Timeout),
@@ -808,7 +811,7 @@ async fn load_server(
                     Failure::MemberConnection(error) if error.code() == "member_pane_unseated"
                 ) =>
             {
-                Err(PaneReadFailure::Message("herdr-picker-source-unavailable"))
+                Err(BackendNotice::SourceUnavailable.read_failure())
             }
             Ok(Err(error)) => Err(picker_connection_failure(&error)),
         }

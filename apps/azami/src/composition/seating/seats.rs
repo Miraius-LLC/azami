@@ -8,7 +8,7 @@ use azami_client::{
     SeatTarget, SeatVacate, SeatingChange,
 };
 
-use super::{AdditionRow, AdjustmentOutcome, Enrolled, Seat, SeatEvidence};
+use super::{AdditionRow, AdjustmentOutcome, BackendNotice, Enrolled, Seat, SeatEvidence};
 use crate::MemberConfiguration;
 use azami_config::ResolvedSettings;
 use tokio::time::{Instant, timeout_at};
@@ -88,7 +88,7 @@ impl Team {
                         seating.run_id == self.actor.run
                             && !seating.seating_plan_revision.is_empty()
                     })
-                    .ok_or(super::PaneReadFailure::Message("herdr-picker-incompatible"))?;
+                    .ok_or(BackendNotice::Incompatible.read_failure())?;
                 self.revision = Some(seating.seating_plan_revision.clone());
                 Ok(view)
             }
