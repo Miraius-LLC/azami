@@ -53,6 +53,83 @@ pub struct LocalWindow {
     pub window: String,
 }
 
+/// Freshness of the Server's observation, before Picker display classification.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ObservationFreshness {
+    Current,
+    Stale,
+    #[default]
+    Unavailable,
+}
+
+/// Facts from a scoped observation read. A row grants no authority to change a seat.
+#[derive(Default)]
+pub struct ObservedPane {
+    pub node: String,
+    pub pane: String,
+    pub window: Option<String>,
+    pub session: String,
+    pub label: Option<String>,
+    pub activity: Option<String>,
+    pub runtime: Option<String>,
+    pub binding_revision: Option<String>,
+    pub freshness: ObservationFreshness,
+    pub has_seating_issue: bool,
+}
+
+impl ObservedPane {
+    /// Display an occupied window even when the enrolled view withheld its revision.
+    pub fn into_row(self, enrolled_current_panes: bool) -> Pane {
+        let current = self.freshness == ObservationFreshness::Current;
+        let seated = enrolled_current_panes
+            && current
+            && self.binding_revision.is_none()
+            && !self.has_seating_issue;
+        let revision = self.binding_revision.unwrap_or_default();
+        let local = if self.session.is_empty() && !revision.is_empty() {
+            self.window.clone().map(|window| LocalWindow {
+                source: self.pane.clone(),
+                window,
+            })
+        } else {
+            None
+        };
+        let binding = (current && (!self.session.is_empty() || local.is_some())).then(|| Binding {
+            node: self.node.clone(),
+            pane: self.pane.clone(),
+            session: self.session,
+            revision,
+            local,
+        });
+        let mut row = Pane {
+            node: self.node,
+            id: self.pane,
+            window_id: self.window,
+            session: binding
+                .as_ref()
+                .map_or_else(String::new, |binding| binding.session.clone()),
+            label: self.label.unwrap_or_default(),
+            binding,
+            activity: if current {
+                Activity::observed(self.activity.as_deref())
+            } else {
+                Activity::Unknown
+            },
+            agent: self
+                .runtime
+                .as_deref()
+                .and_then(PickerAgent::from_runtime_id),
+            ..Pane::default()
+        };
+        if seated {
+            row.state = PaneState::Seated;
+        } else {
+            row.classify_observation(self.freshness == ObservationFreshness::Stale);
+        }
+        row
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Pane {
     pub node: String,
@@ -79,7 +156,7 @@ pub(super) enum WindowMatch {
 
 impl Pane {
     /// Classify a server row using its binding evidence and freshness.
-    pub fn classify_observation(&mut self, stale: bool) {
+    fn classify_observation(&mut self, stale: bool) {
         self.state = if self.vacancy().is_some() {
             PaneState::Ready
         } else if stale {
@@ -501,5 +578,49 @@ mod initial_window_tests {
             panes[1].vacancy().and_then(Binding::pending_window),
             Some("codex")
         );
+    }
+}
+
+#[cfg(test)]
+mod observation_projection_tests {
+    use super::*;
+
+    #[test]
+    fn only_current_observations_can_keep_a_revision_for_selection() {
+        let row = |freshness, revision| {
+            ObservedPane {
+                node: "node".into(),
+                pane: "pane".into(),
+                window: Some("window".into()),
+                session: "session".into(),
+                binding_revision: revision,
+                freshness,
+                ..ObservedPane::default()
+            }
+            .into_row(true)
+        };
+        let occupied = row(ObservationFreshness::Current, None);
+        assert!(occupied.state == PaneState::Seated);
+        assert!(occupied.vacancy().is_none());
+        let vacant = row(ObservationFreshness::Current, Some("revision".into()));
+        assert_eq!(vacant.vacancy().unwrap().revision, "revision");
+        let stale = row(ObservationFreshness::Stale, Some("revision".into()));
+        assert!(stale.state == PaneState::Stale);
+        assert!(stale.vacancy().is_none());
+    }
+
+    #[test]
+    fn a_window_without_a_session_keeps_its_confirmed_window_id() {
+        let row = ObservedPane {
+            node: "node".into(),
+            pane: "pane".into(),
+            window: Some("window".into()),
+            binding_revision: Some("revision".into()),
+            freshness: ObservationFreshness::Current,
+            ..ObservedPane::default()
+        }
+        .into_row(true);
+        assert_eq!(row.vacancy().unwrap().pending_window(), Some("window"));
+        assert!(row.session.is_empty());
     }
 }

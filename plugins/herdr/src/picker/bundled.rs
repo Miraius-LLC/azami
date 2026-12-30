@@ -68,6 +68,19 @@ pub enum WorkerState {
     Unavailable,
 }
 
+impl WorkerState {
+    /// Display the Worker's reported service state.
+    pub fn from_status(installed: bool, running: bool, ready: Option<bool>) -> Self {
+        match (installed, running, ready) {
+            (false, false, _) => Self::Unconfigured,
+            (_, false, _) => Self::Stopped,
+            (_, _, Some(true)) => Self::Ready,
+            (_, _, Some(false)) => Self::Preparing,
+            (_, _, None) => Self::Unavailable,
+        }
+    }
+}
+
 pub struct AgentSettings {
     pub name: String,
     pub hooks: IntegrationState,
@@ -82,6 +95,31 @@ pub enum IntegrationState {
     Disabled,
     Missing,
     Unavailable,
+}
+
+impl IntegrationState {
+    /// Interpret the stable receipt-hook status code reported by Azami.
+    pub fn from_hook_status(status: &str) -> Self {
+        match status {
+            "configured" => Self::Current,
+            "not_configured" => Self::Missing,
+            "needs_update" => Self::NeedsUpdate,
+            _ => Self::Unavailable,
+        }
+    }
+
+    /// Choose the displayed skill status for one agent.
+    pub fn from_skills<'a>(mut entries: impl Iterator<Item = (&'a str, bool)> + Clone) -> Self {
+        if entries.clone().any(|(_, disabled)| disabled) {
+            Self::Disabled
+        } else if entries.clone().all(|(state, _)| state == "absent") {
+            Self::Missing
+        } else if entries.all(|(state, _)| state == "current") {
+            Self::Current
+        } else {
+            Self::NeedsUpdate
+        }
+    }
 }
 
 #[derive(Default)]
@@ -121,6 +159,38 @@ pub struct Status {
     pub open_assignments: u64,
     pub close_unresolved_input: bool,
     pub close_input_member: Option<String>,
+}
+
+impl Status {
+    /// Present the Team summary available through enrollment without Member activity.
+    pub fn from_enrolled_team(
+        run_id: String,
+        team_name: String,
+        roles: impl IntoIterator<Item = (String, Option<String>, bool)>,
+    ) -> Self {
+        let mut members = Vec::new();
+        let mut vacant_role_ids = Vec::new();
+        for (role_id, member_id, is_coordinator) in roles {
+            if let Some(member_id) = member_id {
+                members.push(Member {
+                    member_id,
+                    role_id,
+                    is_coordinator,
+                    ..Member::default()
+                });
+            } else {
+                vacant_role_ids.push(role_id);
+            }
+        }
+        Self {
+            run_id,
+            team_name: Some(team_name),
+            seated_roles: members.len() as u64,
+            members: Some(members),
+            vacant_role_ids,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -377,14 +447,136 @@ pub trait Backend: Send + Sync + 'static {
     fn lookup(&self, pending: &Self::Lookup) -> impl Future<Output = Option<Creation>>;
 }
 
+type CountRenderer<'a> = dyn Fn(&str, [(&str, &str); 2]) -> Option<String> + 'a;
+
 pub struct Copy<'a> {
-    pub label: &'a dyn Fn(&str) -> String,
-    pub count: &'a dyn Fn(&str, usize, usize) -> String,
-    pub language: &'static str,
+    pub render_label: &'a dyn Fn(&str) -> Option<String>,
+    pub render_count: &'a CountRenderer<'a>,
+    pub language: &'a str,
     pub colors: u16,
     pub logo: &'a dyn Fn(usize, usize) -> Vec<String>,
     pub clip: fn(&str, u16) -> String,
     pub plain: fn(&str) -> String,
     pub wrap: fn(&str, u16) -> Vec<String>,
     pub member_label: fn(&str) -> String,
+}
+
+impl Copy<'_> {
+    pub(super) fn label(&self, key: &str) -> String {
+        (self.render_label)(key).unwrap_or_else(|| key.to_owned())
+    }
+
+    pub(super) fn count(&self, key: &str, number: usize, shown: usize) -> String {
+        (self.render_count)(
+            key,
+            [("n", &number.to_string()), ("shown", &shown.to_string())],
+        )
+        .unwrap_or_default()
+    }
+
+    pub(super) fn language_label(&self) -> &'static str {
+        super::language_label(self.language)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IntegrationState, Status, WorkerState};
+
+    #[test]
+    fn settings_actions_follow_reported_hook_and_skill_states() {
+        assert!(matches!(
+            IntegrationState::from_hook_status("configured"),
+            IntegrationState::Current
+        ));
+        assert!(matches!(
+            IntegrationState::from_hook_status("needs_update"),
+            IntegrationState::NeedsUpdate
+        ));
+        assert!(matches!(
+            IntegrationState::from_hook_status("not_configured"),
+            IntegrationState::Missing
+        ));
+        assert!(matches!(
+            IntegrationState::from_hook_status("unknown"),
+            IntegrationState::Unavailable
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("current", true)].into_iter()),
+            IntegrationState::Disabled
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("absent", false)].into_iter()),
+            IntegrationState::Missing
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("current", false)].into_iter()),
+            IntegrationState::Current
+        ));
+        assert!(matches!(
+            IntegrationState::from_skills([("current", false), ("absent", false)].into_iter()),
+            IntegrationState::NeedsUpdate
+        ));
+    }
+
+    #[test]
+    fn enrolled_team_shows_roles_without_unobserved_member_activity() {
+        let status = Status::from_enrolled_team(
+            "team".into(),
+            "Examples".into(),
+            [
+                ("lead".into(), Some("coordinator".into()), true),
+                ("reviewer".into(), None, false),
+            ],
+        );
+        assert_eq!(status.seated_roles, 1);
+        assert_eq!(status.vacant_role_ids, ["reviewer"]);
+        assert!(!status.activity_visible);
+        let members = status.members.unwrap();
+        assert_eq!(members[0].member_id, "coordinator");
+        assert!(members[0].is_coordinator);
+        assert!(members[0].seat.is_none());
+    }
+
+    #[test]
+    fn picker_owns_count_arguments_and_copy_fallbacks() {
+        let copy = super::Copy {
+            render_label: &|_| None,
+            render_count: &|key, args| {
+                (key == "count")
+                    .then(|| format!("{}={} {}={}", args[0].0, args[0].1, args[1].0, args[1].1))
+            },
+            language: "ja",
+            colors: 0,
+            logo: &|_, _| Vec::new(),
+            clip: |text, _| text.to_owned(),
+            plain: str::to_owned,
+            wrap: |text, _| vec![text.to_owned()],
+            member_label: str::to_owned,
+        };
+        assert_eq!(copy.count("count", 8, 3), "n=8 shown=3");
+        assert_eq!(copy.count("missing", 8, 3), "");
+        assert_eq!(copy.label("missing"), "missing");
+        assert_eq!(copy.language_label(), "herdr-picker-language-ja");
+    }
+
+    #[test]
+    fn worker_settings_keep_starting_distinct_from_ready_and_unavailable() {
+        for (installed, running, ready, expected) in [
+            (false, false, None, "unconfigured"),
+            (true, false, Some(true), "stopped"),
+            (true, true, Some(false), "preparing"),
+            (true, true, Some(true), "ready"),
+            (true, true, None, "unavailable"),
+        ] {
+            let actual = match WorkerState::from_status(installed, running, ready) {
+                WorkerState::Unconfigured => "unconfigured",
+                WorkerState::Stopped => "stopped",
+                WorkerState::Preparing => "preparing",
+                WorkerState::Ready => "ready",
+                WorkerState::Unavailable => "unavailable",
+            };
+            assert_eq!(actual, expected);
+        }
+    }
 }

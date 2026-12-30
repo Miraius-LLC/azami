@@ -90,17 +90,11 @@ pub(super) async fn details(registration: Result<(), &'static str>) -> SettingsD
                 .cloned()
         });
         WorkerSettings {
-            state: match (
+            state: WorkerState::from_status(
                 status.installed(),
                 status.running(),
                 status.delivery_ready(),
-            ) {
-                (false, false, _) => WorkerState::Unconfigured,
-                (_, false, _) => WorkerState::Stopped,
-                (_, _, Some(true)) => WorkerState::Ready,
-                (_, _, Some(false)) => WorkerState::Preparing,
-                (_, _, None) => WorkerState::Unavailable,
-            },
+            ),
             login_start: status.login_start(),
             restart_after_failure: status.restart_after_failure(),
             version: running.or(selected),
@@ -127,14 +121,11 @@ fn agent_settings() -> Vec<AgentSettings> {
         .into_iter()
         .filter_map(|definition| {
             let agent = Agent::for_runtime(definition.id.as_str())?;
-            let hooks = match azami_cli::agent_hook_status(agent, socket.as_deref()).0 {
-                "configured" => IntegrationState::Current,
-                "not_configured" => IntegrationState::Missing,
-                "needs_update" => IntegrationState::NeedsUpdate,
-                _ => IntegrationState::Unavailable,
-            };
+            let hooks = IntegrationState::from_hook_status(
+                azami_cli::agent_hook_status(agent, socket.as_deref()).0,
+            );
             let skills = match &skills {
-                Some(entries) => skill_state(
+                Some(entries) => IntegrationState::from_skills(
                     entries
                         .iter()
                         .filter(|entry| entry.agent == agent)
@@ -150,29 +141,4 @@ fn agent_settings() -> Vec<AgentSettings> {
             })
         })
         .collect()
-}
-
-fn skill_state<'a>(mut entries: impl Iterator<Item = (&'a str, bool)> + Clone) -> IntegrationState {
-    if entries.clone().any(|(_, disabled)| disabled) {
-        IntegrationState::Disabled
-    } else if entries.clone().all(|(state, _)| state == "absent") {
-        IntegrationState::Missing
-    } else if entries.all(|(state, _)| state == "current") {
-        IntegrationState::Current
-    } else {
-        IntegrationState::NeedsUpdate
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn codex_disabled_skill_does_not_offer_install() {
-        assert!(matches!(
-            skill_state([("current", true)].into_iter()),
-            IntegrationState::Disabled
-        ));
-    }
 }

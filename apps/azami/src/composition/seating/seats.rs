@@ -3,12 +3,12 @@ use azami_cli::{
     member_add_intent, member_add_request,
 };
 use azami_client::{
-    ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, PickerSeat, ReadPickerViewRequest,
+    ApplySeatingPlanRequest, ClientError, PickerSeat, ReadPickerViewRequest,
     ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatAdd, SeatReseat,
     SeatTarget, SeatVacate, SeatingChange,
 };
 
-use super::{AdditionRow, AdjustmentOutcome, Enrolled, SeatEvidence};
+use super::{AdditionRow, AdjustmentOutcome, BackendNotice, Enrolled, Seat, SeatEvidence};
 use crate::MemberConfiguration;
 use azami_config::ResolvedSettings;
 use tokio::time::{Instant, timeout_at};
@@ -21,12 +21,11 @@ pub(super) struct Team {
 }
 
 impl Team {
-    pub(super) fn from_statuses(
+    pub(super) fn current_seats(
         statuses: Vec<(MemberArgs, ReadRunStatusResponse)>,
         origin: &crate::MemberConnectionBinding,
-        team_index: usize,
-    ) -> (Vec<DiscoveredMemberSeat>, Option<Self>) {
-        let mut teams: Vec<_> = statuses
+    ) -> Vec<(Seat, Self)> {
+        statuses
             .into_iter()
             .filter_map(|(actor, status)| {
                 if status.ended {
@@ -38,12 +37,11 @@ impl Team {
                     .members
                     .iter()
                     .find(|member| member.member_id == actor.as_member)?;
-                let seat = DiscoveredMemberSeat {
+                let seat = Seat {
                     run_id: actor.run.clone(),
                     member_id: actor.as_member.clone(),
                     role: member.role_id.clone(),
                     team_name: status.team_name.clone(),
-                    ..Default::default()
                 };
                 let team = Self {
                     actor,
@@ -53,23 +51,7 @@ impl Team {
                 };
                 Some((seat, team))
             })
-            .collect();
-        teams.sort_by(|(left, _), (right, _)| {
-            (&left.run_id, &left.member_id).cmp(&(&right.run_id, &right.member_id))
-        });
-        let index = team_index.min(teams.len().saturating_sub(1));
-        let mut selected = None;
-        let seats = teams
-            .into_iter()
-            .enumerate()
-            .map(|(position, (seat, team))| {
-                if index == position {
-                    selected = Some(team);
-                }
-                seat
-            })
-            .collect();
-        (seats, selected)
+            .collect()
     }
 
     pub(super) fn source(&self) -> (&MemberArgs, &crate::MemberConnectionBinding) {
@@ -106,7 +88,7 @@ impl Team {
                         seating.run_id == self.actor.run
                             && !seating.seating_plan_revision.is_empty()
                     })
-                    .ok_or(super::PaneReadFailure::Message("herdr-picker-incompatible"))?;
+                    .ok_or(BackendNotice::Incompatible.read_failure())?;
                 self.revision = Some(seating.seating_plan_revision.clone());
                 Ok(view)
             }
