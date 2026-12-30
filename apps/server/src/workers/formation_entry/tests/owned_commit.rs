@@ -9,6 +9,7 @@ use futures_util::{StreamExt as _, poll};
 
 #[derive(Clone, Copy)]
 enum Loss {
+    Gap,
     Withdrawal,
     Replacement,
 }
@@ -432,6 +433,39 @@ async fn postgres_owned_formation_entry_loss_boundaries() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
     contract(&url).await;
+}
+
+#[tokio::test]
+async fn sqlite_owned_member_observation_gap() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    owned_member_observation_gap(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_owned_member_observation_gap() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    owned_member_observation_gap(&database.url()).await;
+}
+
+async fn owned_member_observation_gap(url: &str) {
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    Box::pin(verify_owned_observation_gap(&storage)).await;
+    Box::pin(verify_order(
+        &storage,
+        "codex-gap-loss-first",
+        Loss::Gap,
+        false,
+        false,
+    ))
+    .await;
+    drop(reader);
+    azami_storage::test_fixtures::close_pool(&storage).await;
 }
 
 #[tokio::test]
@@ -2482,6 +2516,109 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
     }
 }
 
+fn observation_gap() -> ReportObservationsRequest {
+    use azami_protocol::azami::v1::{
+        ObservationContinuityLost, ObservationContinuityReason, report_observations_request::Report,
+    };
+    ReportObservationsRequest {
+        connection_generation: GENERATION.into(),
+        sequence: 2,
+        report: Some(Report::ContinuityLost(Box::new(
+            ObservationContinuityLost {
+                reason: ObservationContinuityReason::Gap.into(),
+                ..Default::default()
+            },
+        ))),
+        ..Default::default()
+    }
+}
+
+async fn verify_owned_observation_gap(storage: &Arc<Storage>) {
+    let fixture = owned_task_fixture(storage, "owned-observation-gap").await;
+    let transport = &fixture.transport;
+    let binding = &fixture.binding;
+    let ctx = &fixture.ctx;
+    let intent = Intent::TaskList {
+        open_only: true,
+        cursor: None,
+    };
+    let request = || PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        team_id: fixture.team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        owned_actor: fixture.actor.clone().into(),
+        owned_generation: GENERATION.into(),
+        payload_digest: intent.payload_digest().to_vec(),
+        ..Default::default()
+    };
+    transport
+        .prepare_formation_scope(ctx, request())
+        .await
+        .unwrap();
+    let before = storage.read_run_events(&fixture.team).await.unwrap();
+
+    observe(transport, ctx, observation_gap()).await;
+    assert!(
+        transport
+            .connections
+            .renew(&binding.node_id, GENERATION)
+            .is_ok()
+    );
+    let failure = transport
+        .entry_observation(Route::TaskList, binding)
+        .unwrap_err();
+    assert_eq!(
+        failure.code,
+        connectrpc::ErrorCode::Unavailable,
+        "{failure:?}"
+    );
+    let failure = transport
+        .prepare_formation_scope(ctx, request())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure.code,
+        connectrpc::ErrorCode::Unavailable,
+        "{failure:?}"
+    );
+
+    observe(
+        transport,
+        ctx,
+        snapshot(
+            GENERATION,
+            3,
+            vec![observed_owner(&binding.pane_id, OLD_LAUNCH)],
+        ),
+    )
+    .await;
+    transport
+        .prepare_formation_scope(ctx, request())
+        .await
+        .unwrap();
+
+    observe(
+        transport,
+        ctx,
+        snapshot(
+            GENERATION,
+            4,
+            vec![observed_owner(&binding.pane_id, NEW_LAUNCH)],
+        ),
+    )
+    .await;
+    let wrong_owner = transport
+        .entry_observation(Route::TaskList, binding)
+        .unwrap_err();
+    assert_eq!(wrong_owner.code, connectrpc::ErrorCode::PermissionDenied);
+    assert_eq!(
+        storage.read_run_events(&fixture.team).await.unwrap(),
+        before
+    );
+}
+
 async fn verify_task_list_release(storage: &Arc<Storage>, scenario: &str, loss: Loss) {
     let OwnedTaskFixture {
         transport,
@@ -2552,6 +2689,7 @@ async fn verify_task_list_release(storage: &Arc<Storage>, scenario: &str, loss: 
         let gate = transport.connections.authorization_gate(&binding.node_id);
         assert!(gate.try_lock().is_ok());
         match loss {
+            Loss::Gap => observe(&transport, &ctx, observation_gap()).await,
             Loss::Withdrawal => {
                 drop(subscription.take());
                 assert!(
@@ -2582,11 +2720,18 @@ async fn verify_task_list_release(storage: &Arc<Storage>, scenario: &str, loss: 
     let Err(error) = outcome else {
         panic!("the Server released the buffered Task after launch loss");
     };
-    assert_eq!(error.code, connectrpc::ErrorCode::PermissionDenied);
-    assert_eq!(
-        error.message.as_deref(),
-        Some("formation_preparation_rejected")
-    );
+    let (code, message) = match loss {
+        Loss::Replacement => (
+            connectrpc::ErrorCode::PermissionDenied,
+            "formation_preparation_rejected",
+        ),
+        _ => (
+            connectrpc::ErrorCode::Unavailable,
+            azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+        ),
+    };
+    assert_eq!(error.code, code);
+    assert_eq!(error.message.as_deref(), Some(message));
     let body = error.to_json();
     let body = std::str::from_utf8(&body).unwrap();
     assert!(!body.contains(TASK_SUMMARY));
@@ -2697,6 +2842,10 @@ async fn verify_order(
         paused.await.unwrap();
         assert_eq!(gate.try_lock().is_err(), write_first);
         match loss {
+            Loss::Gap => {
+                observe(&transport, &ctx, observation_gap()).await;
+                resume.send(()).unwrap();
+            }
             Loss::Withdrawal => {
                 drop(subscription.take());
                 assert!(
@@ -2775,11 +2924,18 @@ async fn verify_order(
         );
     } else {
         let error = outcome.unwrap_err();
-        assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
-        assert_eq!(
-            error.message.as_deref(),
-            Some(LedgerError::SeatBindingChanged.code())
-        );
+        let (code, message) = match loss {
+            Loss::Replacement => (
+                connectrpc::ErrorCode::PermissionDenied,
+                LedgerError::FormationPreparationRejected.code(),
+            ),
+            _ => (
+                connectrpc::ErrorCode::Unavailable,
+                azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE,
+            ),
+        };
+        assert_eq!(error.code, code);
+        assert_eq!(error.message.as_deref(), Some(message));
         assert_eq!(committed, events);
         assert_eq!(
             storage
@@ -2809,7 +2965,14 @@ async fn verify_order(
             .is_err()
     );
 
-    if matches!(loss, Loss::Withdrawal) {
+    if matches!(loss, Loss::Gap) {
+        observe(
+            &transport,
+            &ctx,
+            snapshot(GENERATION, 3, vec![observed_coordinator()]),
+        )
+        .await;
+    } else if matches!(loss, Loss::Withdrawal) {
         connect(&transport, &binding.node_id, "coordinator-generation");
         observe(
             &transport,

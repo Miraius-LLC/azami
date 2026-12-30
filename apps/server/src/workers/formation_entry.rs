@@ -927,11 +927,35 @@ impl WorkerTransport {
         if !pending.is_owned() {
             return self.confirm_recoverable_observation(pending);
         }
-        let observation = self.caller_observation(&pending.binding).ok().flatten();
-        if observation.is_some() && observation == pending.observation {
+        let expected = pending
+            .observation
+            .as_ref()
+            .ok_or(LedgerError::MemberObservationUnavailable)?;
+        let observation =
+            self.required_caller_observation(&pending.binding, &expected.generation)?;
+        if &observation == expected {
             Ok(())
+        } else if (expected.window.is_some() && observation.window.is_none())
+            || (expected.foreground_launch.is_some() && observation.foreground_launch.is_none())
+        {
+            Err(LedgerError::MemberObservationUnavailable)
         } else {
-            Err(LedgerError::SeatBindingChanged)
+            Err(LedgerError::FormationPreparationRejected)
+        }
+    }
+
+    fn required_caller_observation(
+        &self,
+        binding: &SeatBinding,
+        generation: &str,
+    ) -> Result<CallerObservation, LedgerError> {
+        match self.caller_observation(binding) {
+            Ok(Some(current)) if current.generation == generation => Ok(current),
+            Ok(None) => Err(LedgerError::MemberObservationUnavailable),
+            Err(error) if error.code == connectrpc::ErrorCode::Unavailable => {
+                Err(LedgerError::MemberObservationUnavailable)
+            }
+            Ok(Some(_)) | Err(_) => Err(LedgerError::FormationPreparationRejected),
         }
     }
 
@@ -1151,7 +1175,9 @@ pub(super) fn entry_storage_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::CommitUnknown => unknown_command_outcome(),
         LedgerError::SeatBindingChanged => super::member_binding_rejected(),
-        LedgerError::MemberObservationUnavailable => prepared_observation_error(error),
+        LedgerError::MemberObservationUnavailable | LedgerError::FormationPreparationRejected => {
+            prepared_observation_error(error)
+        }
         LedgerError::WorkerCredentialRejected => {
             ConnectError::unauthenticated("Worker credential rejected")
         }

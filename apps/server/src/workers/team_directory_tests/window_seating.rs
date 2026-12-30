@@ -671,19 +671,9 @@ async fn retained_claude_and_owned_codex_can_prepare_member_commands() {
             if sequence == 3 {
                 continue;
             }
-            for (id, session, owned_generation, missing_status) in [
-                (
-                    "codex",
-                    codex.as_str(),
-                    "retained",
-                    reqwest::StatusCode::FORBIDDEN,
-                ),
-                (
-                    "claude",
-                    claude,
-                    "",
-                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
-                ),
+            for (id, session, owned_generation) in [
+                ("codex", codex.as_str(), "retained"),
+                ("claude", claude, ""),
             ] {
                 for route in [Route::MemberShow, Route::MessageWrite] {
                     let body = digest("fixture message");
@@ -720,7 +710,7 @@ async fn retained_claude_and_owned_codex_can_prepare_member_commands() {
                         .await
                         .unwrap();
                     let expected = if sequence == 4 {
-                        missing_status
+                        reqwest::StatusCode::SERVICE_UNAVAILABLE
                     } else {
                         reqwest::StatusCode::OK
                     };
