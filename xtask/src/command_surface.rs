@@ -26,9 +26,15 @@
 //! the same matching rules.
 //! Private values are checked in all tracked Markdown, Fluent, and skill YAML,
 //! including historical guidance. Diagnostics identify the form without the value.
+//! The host boundary also checks identifiers and comments in product Rust and
+//! keeps the shared catalog's existing Herdr labels explicit.
 use std::{collections::BTreeSet, fs, path::Path};
-use syn::visit::{self, Visit};
+use syn::{
+    spanned::Spanned,
+    visit::{self, Visit},
+};
 
+mod host_boundary;
 mod matching;
 mod private_values;
 
@@ -58,6 +64,7 @@ struct Finding {
 enum FindingKind {
     RemovedCommand,
     PrivateValue,
+    HostProductReference,
 }
 
 fn release_version(path: &str) -> Option<Vec<u64>> {
@@ -245,6 +252,7 @@ fn requires_test(meta: &syn::Meta) -> bool {
 
 struct Strings {
     values: Vec<(String, usize, bool)>,
+    test_items: Vec<std::ops::RangeInclusive<usize>>,
 }
 impl<'ast> Visit<'ast> for Strings {
     fn visit_item(&mut self, item: &'ast syn::Item) {
@@ -262,7 +270,10 @@ impl<'ast> Visit<'ast> for Strings {
             syn::Item::Macro(v) => &v.attrs,
             _ => &[],
         };
-        if !test_only(attrs) {
+        if test_only(attrs) {
+            let span = item.span();
+            self.test_items.push(span.start().line..=span.end().line);
+        } else {
             visit::visit_item(self, item);
         }
     }
@@ -351,9 +362,16 @@ fn scan_rust(path: &str, text: &str) -> Result<Vec<Finding>, Error> {
         path: path.into(),
         error,
     })?;
-    let mut strings = Strings { values: Vec::new() };
+    let mut strings = Strings {
+        values: Vec::new(),
+        test_items: Vec::new(),
+    };
     strings.visit_file(&parsed);
     let mut findings = BTreeSet::new();
+    findings.extend(host_findings(
+        path,
+        host_boundary::source_lines(path, text, &strings.test_items),
+    ));
     for (value, line, displayed) in strings.values {
         let mut forms = matches(&value, true);
         if displayed {
@@ -369,6 +387,15 @@ fn scan_rust(path: &str, text: &str) -> Result<Vec<Finding>, Error> {
         }
     }
     Ok(findings.into_iter().collect())
+}
+
+fn host_findings(path: &str, lines: Vec<usize>) -> impl Iterator<Item = Finding> {
+    lines.into_iter().map(|line| Finding {
+        path: path.into(),
+        line,
+        form: "Herdr",
+        kind: FindingKind::HostProductReference,
+    })
 }
 
 fn collect(root: &Path) -> Result<Vec<Finding>, Error> {
@@ -409,7 +436,12 @@ fn collect(root: &Path) -> Result<Vec<Finding>, Error> {
             findings.extend(if path.ends_with(".rs") {
                 scan_rust(path, &text)?
             } else {
-                scan_text(path, &text)
+                let mut findings = scan_text(path, &text);
+                findings.extend(host_findings(
+                    path,
+                    host_boundary::catalog_lines(path, &text),
+                ));
+                findings
             });
         }
     }
@@ -423,6 +455,9 @@ pub fn check(root: &Path) -> bool {
                 let description = match finding.kind {
                     FindingKind::RemovedCommand => "removed command form",
                     FindingKind::PrivateValue => "private value in public text",
+                    FindingKind::HostProductReference => {
+                        "host-specific reference outside the adapter boundary"
+                    }
                 };
                 eprintln!(
                     "{}:{}: {description} `{}`",
@@ -445,6 +480,42 @@ pub fn check(root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_references_stay_in_the_terminal_adapter_boundary() {
+        let rust = r#"
+#[cfg(feature = "bundled-herdr")]
+fn wire() {}
+#[cfg(test)]
+mod fixture { use herdr::test_only; }
+use azami_plugin_herdr::HerdrWorkerHost;
+// Read HERDR_PANE_ID from the shell.
+use azami_plugin_herdr::HerdrWorkerHost; // Restart Herdr here.
+"#;
+        let host_lines = |path| {
+            scan_rust(path, rust)
+                .unwrap()
+                .into_iter()
+                .filter(|finding| finding.kind == FindingKind::HostProductReference)
+                .map(|finding| finding.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(host_lines("apps/worker/src/session.rs"), [6, 7, 8]);
+        assert_eq!(host_lines("apps/azami/src/main.rs"), [7, 8]);
+        assert_eq!(host_lines("apps/azami/src/owned_worker/unix.rs"), [6, 7, 8]);
+        assert_eq!(
+            host_lines("apps/azami/src/owned_worker/windows.rs"),
+            [6, 7, 8]
+        );
+        assert!(host_lines("apps/azami/src/composition.rs").is_empty());
+        assert_eq!(
+            host_boundary::catalog_lines(
+                "locales/en.ftl",
+                "cli-setup-herdr = Herdr plugin\nunrelated = Herdr"
+            ),
+            [2]
+        );
+    }
+
     #[test]
     fn scope_preserves_history_but_checks_current_material() {
         let current = "docs/release/v0-0-3.md";

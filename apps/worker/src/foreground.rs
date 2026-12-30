@@ -234,7 +234,7 @@ mod tests {
         use std::io::Write as _;
         use std::process::{Command, Stdio};
 
-        let Some(path) = std::env::var_os("AZAMI_TEST_HERDR_ROLLOUT") else {
+        let Some(path) = std::env::var_os("AZAMI_TEST_TERMINAL_ROLLOUT") else {
             return;
         };
         let _rollout = std::fs::OpenOptions::new()
@@ -242,7 +242,7 @@ mod tests {
             .append(true)
             .open(path)
             .unwrap();
-        if let Some(child_rollout) = std::env::var_os("AZAMI_TEST_HERDR_CHILD_ROLLOUT") {
+        if let Some(child_rollout) = std::env::var_os("AZAMI_TEST_TERMINAL_CHILD_ROLLOUT") {
             assert!(
                 Command::new(std::env::current_exe().unwrap())
                     .args([
@@ -250,11 +250,11 @@ mod tests {
                         "foreground::tests::rollout_fixture_child",
                         "--nocapture"
                     ])
-                    .env("AZAMI_TEST_HERDR_ROLLOUT", child_rollout)
-                    .env_remove("AZAMI_TEST_HERDR_CHILD_ROLLOUT")
+                    .env("AZAMI_TEST_TERMINAL_ROLLOUT", child_rollout)
+                    .env_remove("AZAMI_TEST_TERMINAL_CHILD_ROLLOUT")
                     .env(
                         "HOME",
-                        std::env::var_os("AZAMI_TEST_HERDR_CHILD_HOME").unwrap()
+                        std::env::var_os("AZAMI_TEST_TERMINAL_CHILD_HOME").unwrap()
                     )
                     .stdin(Stdio::inherit())
                     .stdout(Stdio::inherit())
@@ -317,7 +317,7 @@ mod tests {
             .env("SHELL", "/bin/sh")
             .env("CODEX_HOME", directory.path())
             .env(
-                "AZAMI_TEST_HERDR_ROLLOUT",
+                "AZAMI_TEST_TERMINAL_ROLLOUT",
                 sessions.join(format!("rollout-fixture-{session}.jsonl")),
             )
             .env(
@@ -402,9 +402,9 @@ mod tests {
             ])
             .env_remove("CODEX_HOME")
             .env("HOME", &parent)
-            .env("AZAMI_TEST_HERDR_ROLLOUT", outer_rollout)
-            .env("AZAMI_TEST_HERDR_CHILD_HOME", child)
-            .env("AZAMI_TEST_HERDR_CHILD_ROLLOUT", inner_rollout)
+            .env("AZAMI_TEST_TERMINAL_ROLLOUT", outer_rollout)
+            .env("AZAMI_TEST_TERMINAL_CHILD_HOME", child)
+            .env("AZAMI_TEST_TERMINAL_CHILD_ROLLOUT", inner_rollout)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)

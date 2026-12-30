@@ -24,6 +24,24 @@ pub fn create_refusal(code: &str) -> &'static str {
 pub const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
 pub const SOURCE_OBSERVATION: &str = "herdr-picker-source-observation";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneReadFailure {
+    SourceObservation,
+    Timeout,
+    /// A catalog key for a failure that needs no special read handling.
+    Message(&'static str),
+}
+
+impl PaneReadFailure {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SourceObservation => SOURCE_OBSERVATION,
+            Self::Timeout => READ_TIMEOUT,
+            Self::Message(key) => key,
+        }
+    }
+}
+
 pub type Pending<T> = Pin<Box<dyn Future<Output = T>>>;
 
 pub struct Updates<T> {
@@ -131,28 +149,27 @@ impl<Row, Detail> Directory<Row, Detail> {
 }
 
 pub async fn finish_pane_read(
-    panes: impl Future<Output = Result<bool, &'static str>>,
-    team: impl Future<Output = Result<(), &'static str>>,
-    timeout: &'static str,
-) -> Option<&'static str> {
+    panes: impl Future<Output = Result<bool, PaneReadFailure>>,
+    team: impl Future<Output = Result<(), PaneReadFailure>>,
+) -> Option<PaneReadFailure> {
     tokio::pin!(panes, team);
     let (panes, team) = tokio::select! {
         biased;
         panes = &mut panes => {
-            if panes == Err(SOURCE_OBSERVATION) {
-                return Some(SOURCE_OBSERVATION);
+            if panes == Err(PaneReadFailure::SourceObservation) {
+                return Some(PaneReadFailure::SourceObservation);
             }
             let team = if panes == Ok(true) { Ok(()) } else { team.await };
             (panes, team)
         }
         team = &mut team => (panes.await, team),
     };
-    if panes == Err(SOURCE_OBSERVATION) {
-        Some(SOURCE_OBSERVATION)
+    if panes == Err(PaneReadFailure::SourceObservation) {
+        Some(PaneReadFailure::SourceObservation)
     } else if panes == Ok(true) {
         None
-    } else if panes == Err(timeout) || team == Err(timeout) {
-        Some(timeout)
+    } else if panes == Err(PaneReadFailure::Timeout) || team == Err(PaneReadFailure::Timeout) {
+        Some(PaneReadFailure::Timeout)
     } else {
         panes.err().or_else(|| team.err())
     }
@@ -187,7 +204,7 @@ pub async fn next_ready<Pane, Page>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Directory, Pending, finish_pane_read};
+    use super::{Directory, PaneReadFailure, Pending, finish_pane_read};
 
     #[test]
     fn discarding_the_team_directory_cancels_its_in_flight_page() {
@@ -221,15 +238,12 @@ mod tests {
 
     #[tokio::test]
     async fn vacant_window_wins_even_when_the_team_read_times_out_first() {
-        use super::READ_TIMEOUT;
-
         let message = finish_pane_read(
             async {
                 tokio::task::yield_now().await;
                 Ok(true)
             },
-            async { Err(READ_TIMEOUT) },
-            READ_TIMEOUT,
+            async { Err(PaneReadFailure::Timeout) },
         )
         .await;
         assert_eq!(message, None);
@@ -237,12 +251,10 @@ mod tests {
 
     #[tokio::test]
     async fn preserves_a_source_observation_failure_when_the_team_read_times_out() {
-        let message = finish_pane_read(
-            async { Err("herdr-picker-source-observation") },
-            async { Err("herdr-picker-read-timeout") },
-            "herdr-picker-read-timeout",
-        )
+        let message = finish_pane_read(async { Err(PaneReadFailure::SourceObservation) }, async {
+            Err(PaneReadFailure::Timeout)
+        })
         .await;
-        assert_eq!(message, Some("herdr-picker-source-observation"));
+        assert_eq!(message, Some(PaneReadFailure::SourceObservation));
     }
 }

@@ -307,7 +307,7 @@ pub(super) fn socket_selection(
             launch.selection.as_deref(),
         );
     }
-    // Older Herdr launches did not publish local records.
+    // Older adapter launches did not publish local records.
     let args = parent_process(socket.process_id)
         .and_then(process_arguments)
         .ok_or(io::ErrorKind::NotFound)?;

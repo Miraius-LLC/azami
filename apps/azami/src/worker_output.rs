@@ -160,7 +160,7 @@ impl WorkerOutput {
             .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
                 matches!(
                     meta.target(),
-                    "azami_plugin_herdr::observation" | OWNED_RESULT_DIAGNOSTIC
+                    crate::composition::TERMINAL_OBSERVATION_DIAGNOSTIC | OWNED_RESULT_DIAGNOSTIC
                 ) && *meta.level() <= tracing::Level::WARN
             }));
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer));

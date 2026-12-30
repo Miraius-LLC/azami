@@ -804,7 +804,7 @@ impl Windows {
             }
         }
         for (source, pane) in plugin {
-            // A native alias cannot refresh a Herdr window that was not read.
+            // A native alias cannot refresh an adapter window that was not read.
             if pane.continuity_only
                 && let Some(published) = current.get_mut(source)
                 && published.observation.window_id == pane.observation.window_id
@@ -2369,8 +2369,8 @@ mod tests {
     }
 
     #[test]
-    fn a_verified_herdr_window_remains_resolvable_during_a_read_gap() {
-        let (target, mut adapter) = pane("w9:p1", "herdr-window", SYNTHETIC_PID);
+    fn a_verified_adapter_window_remains_resolvable_during_a_read_gap() {
+        let (target, mut adapter) = pane("w9:p1", "adapter-window", SYNTHETIC_PID);
         let pid = std::process::id();
         let leader = Leader(
             pid,

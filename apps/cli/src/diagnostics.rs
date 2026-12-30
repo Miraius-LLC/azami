@@ -54,10 +54,18 @@ impl Diagnostic {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArgumentCommand {
+    MemberAdd,
+    MessageWrite,
+    Other,
+}
+
 #[derive(Debug)]
 pub struct ParseDiagnostic {
     pub(crate) detail: Diagnostic,
     pub(crate) help: String,
+    pub(crate) command: ArgumentCommand,
     candidates: Vec<String>,
     value_option: Option<String>,
     pub(crate) missing_target: Option<&'static str>,
@@ -155,13 +163,18 @@ pub(crate) fn parse(
             break;
         }
     }
+    let command_kind = match path.as_slice() {
+        ["azami", "member", "add"] => ArgumentCommand::MemberAdd,
+        ["azami", "message", "write"] => ArgumentCommand::MessageWrite,
+        _ => ArgumentCommand::Other,
+    };
     let kind = error.kind();
     let reason = match kind {
         ErrorKind::MissingRequiredArgument => DiagnosticReason::MissingArgument,
-        ErrorKind::ArgumentConflict if path == ["azami", "member", "add"] => {
+        ErrorKind::ArgumentConflict if command_kind == ArgumentCommand::MemberAdd => {
             DiagnosticReason::ConflictingArguments
         }
-        ErrorKind::ArgumentConflict if path == ["azami", "message", "write"] => {
+        ErrorKind::ArgumentConflict if command_kind == ArgumentCommand::MessageWrite => {
             let conflicts = |id| {
                 command.get_arguments().any(|arg| {
                     arg.get_id() == id
@@ -272,6 +285,7 @@ pub(crate) fn parse(
             input_position: unknown.then_some(index).filter(|index| *index < args.len()),
             observation_stage: None,
         },
+        command: command_kind,
         help: format!("{} --help", path.join(" ")),
         candidates,
         value_option,

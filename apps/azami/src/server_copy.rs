@@ -81,7 +81,7 @@ pub(super) fn window_task_notice(
             &[("remaining", MessageValue::Text(&remaining.to_string()))],
         )
     };
-    let body = azami_cli::team_messages::render(
+    azami_cli::team_messages::try_render(
         language,
         KEY,
         &[
@@ -91,6 +91,5 @@ pub(super) fn window_task_notice(
             ("more", MessageValue::Text(&more)),
             ("command", MessageValue::Text(&command)),
         ],
-    );
-    (body != KEY).then_some(body)
+    )
 }

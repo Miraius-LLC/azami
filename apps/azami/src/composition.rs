@@ -1,5 +1,10 @@
 //! Composition of the executable's optional host adapter.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) const CODEX_SHELL_ENVIRONMENT: [&str; 2] = ["HERDR_PANE_ID", "XDG_RUNTIME_DIR"];
+
+pub(super) const TERMINAL_OBSERVATION_DIAGNOSTIC: &str = "azami_plugin_herdr::observation";
+
 #[cfg(all(
     any(feature = "bundled-herdr", test),
     any(target_os = "linux", target_os = "macos")

@@ -261,10 +261,16 @@ impl MessageFailure {
 }
 
 pub fn render(language: Language, key: &str, values: &[(&str, MessageValue<'_>)]) -> String {
+    try_render(language, key, values).unwrap_or_else(|| key.to_owned())
+}
+
+pub fn try_render(
+    language: Language,
+    key: &str,
+    values: &[(&str, MessageValue<'_>)],
+) -> Option<String> {
     let lookup = |language| cached_product_catalog(language)?.render(key, values).ok();
-    lookup(language)
-        .or_else(|| lookup(Language::English))
-        .unwrap_or_else(|| key.to_owned())
+    lookup(language).or_else(|| lookup(Language::English))
 }
 
 pub fn escape_body(body: &str) -> String {

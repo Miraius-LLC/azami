@@ -385,7 +385,7 @@ async fn guard(
                 .args(["--remote", &address])
                 .args(["-c", azami_agent_runtime::CODEX_TUI_CONFIG_OVERRIDE])
                 .args(
-                    ["HERDR_PANE_ID", "XDG_RUNTIME_DIR"]
+                    crate::composition::CODEX_SHELL_ENVIRONMENT
                         .into_iter()
                         .filter_map(|key| {
                             std::env::var(key)

@@ -460,8 +460,13 @@ if [ -n "${FIXTURE_DEFAULT-}" ]; then
   case "$1" in
     app-server) [ "$#" -eq 3 ] && [ "$2" = --listen ] || exit 2 ;;
     --remote)
-    [ "$#" -eq 6 ] && [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] &&
-  [ "$5" = -c ] && [ "$6" = "shell_environment_policy.set.XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"" ] || exit 2 ;;
+    [ "$3" = -c ] && [ "$4" = notice.hide_rate_limit_model_nudge=true ] || exit 2
+    if [ "$FIXTURE_DEFAULT" = relay ]; then
+      [ "$5" = -c ] && [ "$6" = "shell_environment_policy.set.HERDR_PANE_ID=\"$HERDR_PANE_ID\"" ] || exit 2
+      [ "$#" -eq 8 ] && [ "$7" = -c ] && [ "$8" = "shell_environment_policy.set.XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"" ] || exit 2
+    else
+      [ "$#" -eq 6 ] && [ "$5" = -c ] && [ "$6" = "shell_environment_policy.set.XDG_RUNTIME_DIR=\"$XDG_RUNTIME_DIR\"" ] || exit 2
+    fi ;;
     *) exit 2 ;;
   esac
 fi
@@ -491,6 +496,10 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
                 .unwrap_or_else(|| env!("CARGO_BIN_EXE_azami").into()),
         )
         .env(mode, value)
+        .envs(
+            (mode == "FIXTURE_DEFAULT" && value == "relay")
+                .then_some(("HERDR_PANE_ID", "fixture:pane")),
+        )
         .env("FIXTURE_LANG", language)
         .env("HOME", directory)
         .env("TMPDIR", directory)

@@ -573,7 +573,10 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
                 .as_ref()
                 .and_then(|result| result.as_ref().err())
                 .and_then(std::error::Error::source)
-                .is_some_and(|source| source.to_string() == formation::RESERVED_MEMBER_ID);
+                .and_then(<dyn std::error::Error>::downcast_ref::<formation::SeatSelectionError>)
+                .is_some_and(|source| {
+                    matches!(source, formation::SeatSelectionError::ReservedMember)
+                });
             let detail = match error {
                 Some(Err(error)) => {
                     diagnostics::parse(&error, &args, &help::command(Language::English))
@@ -590,21 +593,21 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
                     Failure::ReservedMemberId
                 } else {
                     detail.map_or(Failure::InvalidArguments, |detail| {
-                        if detail.help == "azami message write --help"
+                        if detail.command == diagnostics::ArgumentCommand::MessageWrite
                             && matches!(
                                 detail.detail.reason,
                                 DiagnosticReason::ConflictingArguments
                             )
                         {
                             Failure::MessageLookupWithWriteInput
-                        } else if detail.help == "azami member add --help"
+                        } else if detail.command == diagnostics::ArgumentCommand::MemberAdd
                             && matches!(
                                 detail.detail.reason,
                                 DiagnosticReason::ConflictingArguments
                             )
                         {
                             Failure::MemberAddMixedModes
-                        } else if detail.help == "azami member add --help"
+                        } else if detail.command == diagnostics::ArgumentCommand::MemberAdd
                             && matches!(detail.detail.reason, DiagnosticReason::MissingArgument)
                         {
                             Failure::MemberAddMissingTarget

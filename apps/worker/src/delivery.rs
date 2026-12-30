@@ -4950,7 +4950,7 @@ pub mod native_input {
             }
 
             fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
-                panic!("Herdr text must never be called")
+                panic!("Adapter text must never be called")
             }
         }
 
@@ -6448,7 +6448,7 @@ done
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]
-        async fn direct_claude_refuses_stale_tty_and_herdr_offers_before_opening_the_socket() {
+        async fn direct_claude_refuses_stale_tty_and_adapter_offers_before_opening_the_socket() {
             use tokio::{io::AsyncReadExt as _, net::UnixListener};
 
             struct ClaudeSocket(NativeSocket, NativeSessionIdentity);
@@ -6485,7 +6485,11 @@ done
                     "claude:tty:42:1:current",
                     "claude:tty:42:1:prior",
                 ),
-                ("herdr-pane", "herdr:claude:current", "herdr:claude:prior"),
+                (
+                    "adapter-pane",
+                    "adapter:claude:current",
+                    "adapter:claude:prior",
+                ),
             ] {
                 let target = TargetId(pane.into());
                 let live = NativeSessionIdentity {
@@ -12494,7 +12498,7 @@ pub mod hook_receipts {
             assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
             assert!(Listener::bind(&path).is_err());
 
-            let provider_socket = root.path().join("herdr.sock");
+            let provider_socket = root.path().join("adapter.sock");
             let provider_record = path.with_file_name(PROVIDER_SOCKET);
             listener.publish_provider_socket(&provider_socket).unwrap();
             assert_eq!(

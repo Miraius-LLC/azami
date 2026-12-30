@@ -2899,24 +2899,30 @@ pub struct SeatSelection {
     label: String,
 }
 
-pub(crate) const RESERVED_MEMBER_ID: &str =
-    "Member ID self or coordinator is reserved; choose another Member ID";
+#[derive(Debug, thiserror::Error)]
+pub enum SeatSelectionError {
+    #[error("Expected ROLE=MEMBER@LABEL")]
+    Invalid,
+    #[error("Member ID self or coordinator is reserved; choose another Member ID")]
+    ReservedMember,
+}
 
 impl FromStr for SeatSelection {
-    type Err = &'static str;
+    type Err = SeatSelectionError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let invalid = "Expected ROLE=MEMBER@LABEL";
-        let (role, selection) = value.split_once('=').ok_or(invalid)?;
-        let (member, label) = selection.split_once('@').ok_or(invalid)?;
+        let (role, selection) = value.split_once('=').ok_or(SeatSelectionError::Invalid)?;
+        let (member, label) = selection
+            .split_once('@')
+            .ok_or(SeatSelectionError::Invalid)?;
         if [role, member, label]
             .iter()
             .any(|part| part.trim().is_empty())
         {
-            return Err(invalid);
+            return Err(SeatSelectionError::Invalid);
         }
         if azami_formation::is_reserved_member_id(member) {
-            return Err(RESERVED_MEMBER_ID);
+            return Err(SeatSelectionError::ReservedMember);
         }
         Ok(Self {
             role: role.into(),
