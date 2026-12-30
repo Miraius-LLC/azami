@@ -367,8 +367,9 @@ enrolled Worker.
    `title` key, and run setup again. To reinstall just the hooks, use
    `azami hooks install --agent agy`.
 2. Close the old Antigravity window and open `agy` again. Use `/resume`
-   to select an existing conversation. In a new conversation, send the first
-   prompt to establish its ID.
+   to select an existing conversation, or seat the new window before sending
+   your first prompt. Azami waits for the first conversation before trying
+   to deliver work to the seat.
 3. Use `azami config show` to check `agy.shared_server` and look for
    `configured` on `agy.title`. Check that the window appears in
    `azami --json pane list` before seating it. Open an attached window

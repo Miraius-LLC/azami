@@ -354,6 +354,13 @@ async fn receive(
     let control = crate::peer::cli_control_with(
         |_| {},
         async |event| match event {
+            event if event.starts_with("resume:") => {
+                let session = event.strip_prefix("resume:").ok_or_else(crate::peer::invalid)?;
+                uuid::Uuid::parse_str(session).map_err(io::Error::other)?;
+                let status = observe(Some(session)).await?;
+                current = Some(session.to_owned());
+                Ok(status)
+            }
             "clear-session" => {
                 let next = uuid::Uuid::new_v4().to_string();
                 let status = observe(Some(&next)).await?;

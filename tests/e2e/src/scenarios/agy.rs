@@ -7,7 +7,8 @@ use serde_json::Value;
 use crate::{
     Member, Result, World,
     providers::{Provider, agy as fixture},
-    scenarios::message::{await_message_input, input_once},
+    scenarios::message::{await_message_input, has_message_input, input_once, list},
+    team::NoticeKind,
     world::{TerminalLauncher, departure::confirm_delivery, formation::starts_team},
 };
 
@@ -37,14 +38,14 @@ pub async fn start_ordinary<'a>(
 pub async fn published_window(
     world: &World,
     coordinator: &mut Member,
-    matches_window: impl Fn(&str) -> bool,
+    matches_window: impl Fn(&Value) -> bool,
 ) -> Result<Value> {
     coordinator
         .await_inventory(world.deadline.at(), None, |rows| {
             rows.iter()
                 .find(|row| {
                     row["freshness"] == "current"
-                        && row["label"].as_str().is_some_and(&matches_window)
+                        && matches_window(row)
                         && row["target_id"].as_str().is_some_and(|id| !id.is_empty())
                 })
                 .cloned()
@@ -117,15 +118,21 @@ pub async fn assert_only_coordinator(lead: &mut Member, team: &str) -> Result<()
     Ok(())
 }
 
+pub struct FreshSeat<'a> {
+    pub team: &'a str,
+    pub target: &'a str,
+    pub role: &'a str,
+}
+
 /// Exercise the seat before and after the first local turn through either entry point.
 pub async fn first_turn_delivery(
     world: &World,
     lead: &mut Member,
     reviewer: &mut Member,
-    team: &str,
-    target: &str,
-    role: &str,
+    mut neighbor: Member,
+    seat: FreshSeat<'_>,
 ) -> Result<()> {
+    let FreshSeat { team, target, role } = seat;
     let before = reviewer.provider_event("window-status").await?;
     assert!(before["conversation_id"].is_null(), "{before}");
     assert_eq!(before["attached"], true, "{before}");
@@ -154,7 +161,6 @@ pub async fn first_turn_delivery(
         .ok_or("missing waiting Message ID")?;
     assert_no_send(world)?;
 
-    let mut neighbor = start_ordinary(world, "agy-neighbor", None).await?;
     let peer = neighbor.provider_event("first-local-turn").await?;
     let predicate = format!(" ({})", neighbor.provider_pid()?);
     let neighbor_row = lead
@@ -171,6 +177,12 @@ pub async fn first_turn_delivery(
         .await?;
     assert_ne!(neighbor_row["target_id"], target);
     assert_no_send(world)?;
+    let still_waiting = reviewer.provider_event("window-status").await?;
+    assert!(
+        still_waiting["conversation_id"].is_null(),
+        "{still_waiting}"
+    );
+    assert!(!has_message_input(reviewer, waiting)?);
 
     let started = reviewer.provider_event("first-local-turn").await?;
     assert!(started["conversation_id"].as_str().is_some(), "{started}");
@@ -185,7 +197,94 @@ pub async fn first_turn_delivery(
     await_message_input(reviewer, after).await?;
     input_once(after, reviewer, &[&neighbor])?;
     confirm_delivery(lead, team, member, &id).await?;
-    neighbor.stop().await
+    neighbor.stop().await?;
+
+    let other = peer["conversation_id"]
+        .as_str()
+        .ok_or("missing neighbor conversation")?;
+    let resumed = reviewer.provider_event(&format!("resume:{other}")).await?;
+    assert_eq!(resumed["conversation_id"], other, "{resumed}");
+    reviewer
+        .invoke_failure(&["member", "show", "--team", team], None)
+        .await?;
+    let old_seat = "Keep this Message assigned to the original conversation.";
+    let id = lead.sends_to(&address, old_seat).await?;
+    assert_eq!(
+        list::sent_message(lead, team, &id).await?["delivery_stage"],
+        "waiting"
+    );
+    assert!(!has_message_input(reviewer, old_seat)?);
+    assert_no_notice_for(world, &id)
+}
+
+fn assert_no_notice_for(world: &World, message: &str) -> Result<()> {
+    let attempts = match std::fs::read_to_string(world.root().join(fixture::STARTUP_ATTEMPTS)) {
+        Ok(attempts) => attempts,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for line in attempts.lines() {
+        let notice: String = serde_json::from_str(line)?;
+        assert!(
+            !fixture::notice::names_item(&notice, NoticeKind::Message, message),
+            "sender invoked for waiting Message {message}"
+        );
+    }
+    Ok(())
+}
+
+async fn closed_before_first_turn(world: &World, lead: &mut Member, team: &str) -> Result<()> {
+    let closing = start_ordinary(world, "agy-closing", None).await?;
+    let process = format!(" ({})", closing.provider_pid()?);
+    let row = published_window(world, lead, |row| {
+        row["label"]
+            .as_str()
+            .is_some_and(|label| label.ends_with(&process))
+    })
+    .await?;
+    let target = row["target_id"]
+        .as_str()
+        .ok_or("missing closing agy target ID")?;
+    lead.await_seating_target(target).await?;
+    let selection = format!("closing@{target}");
+    let added = lead
+        .invoke(
+            &["member", "add", "--team", team, "--new-role", &selection],
+            None,
+        )
+        .await?;
+    let member = added["result"]["added"][0]["member_id"]
+        .as_str()
+        .ok_or("missing closing Member ID")?;
+    let body = "Keep this Message with the closed window's seat.";
+    let message = lead.sends_to(&format!("id={member}"), body).await?;
+    assert_no_notice_for(world, &message)?;
+    closing.stop().await?;
+    let mut replacement = start_ordinary(world, "agy-replacement", None).await?;
+    replacement.provider_event("first-local-turn").await?;
+    let process = format!(" ({})", replacement.provider_pid()?);
+    let row = published_window(world, lead, |row| {
+        row["label"]
+            .as_str()
+            .is_some_and(|label| label.ends_with(&process))
+    })
+    .await?;
+    let successor = row["target_id"]
+        .as_str()
+        .ok_or("missing replacement agy target ID")?;
+    assert_ne!(successor, target);
+    lead.await_seating_target(successor).await?;
+    lead.await_team_targets(team, |rows| {
+        rows.iter()
+            .all(|row| row["target_id"] != target || row["eligible"] == false)
+    })
+    .await?;
+    replacement
+        .invoke_failure(&["member", "show", "--team", team], None)
+        .await?;
+    assert!(!has_message_input(&replacement, body)?);
+    assert_no_notice_for(world, &message)?;
+    replacement.stop().await
 }
 
 #[derive(Clone, Copy)]
@@ -232,7 +331,12 @@ pub async fn seat_via_cli(
             }
         };
         let process = format!(" ({})", reviewer.provider_pid()?);
-        let row = published_window(&world, &mut lead, |label| label.ends_with(&process)).await?;
+        let row = published_window(&world, &mut lead, |row| {
+            row["label"]
+                .as_str()
+                .is_some_and(|label| label.ends_with(&process))
+        })
+        .await?;
         let target = row["target_id"].as_str().ok_or("missing agy target ID")?;
         let team = starts_team(&mut lead, "agy-seat").await?;
         let entry = format!("reviewer@{target}");
@@ -243,10 +347,30 @@ pub async fn seat_via_cli(
             assert_only_coordinator(&mut lead, &team).await?;
             assert_embedded_guidance(refusal["message"].as_str().unwrap_or_default())?;
         } else if matches!(case, SeatCase::Fresh) {
+            let neighbor = start_ordinary(&world, "agy-neighbor", None).await?;
+            let process = format!(" ({})", neighbor.provider_pid()?);
+            let neighbor_row = published_window(&world, &mut lead, |row| {
+                row["label"]
+                    .as_str()
+                    .is_some_and(|label| label.ends_with(&process))
+            })
+            .await?;
+            assert_ne!(neighbor_row["target_id"], target);
             lead.await_seating_target(target).await?;
             lead.invoke(&args, None).await?;
-            first_turn_delivery(&world, &mut lead, &mut reviewer, &team, target, "reviewer")
-                .await?;
+            first_turn_delivery(
+                &world,
+                &mut lead,
+                &mut reviewer,
+                neighbor,
+                FreshSeat {
+                    team: &team,
+                    target,
+                    role: "reviewer",
+                },
+            )
+            .await?;
+            closed_before_first_turn(&world, &mut lead, &team).await?;
         } else {
             lead.await_seating_target(target).await?;
             let result = lead.invoke(&args, None).await?;

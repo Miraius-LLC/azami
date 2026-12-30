@@ -1,7 +1,7 @@
 //! Bind receiver-side Antigravity status to locally verified process facts.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, DirBuilder, File, Metadata, OpenOptions},
     io::{self, Write as _},
     net::SocketAddrV4,
@@ -16,8 +16,9 @@ use azami_plugin::{
     PaneObservation, SessionId, SessionObservation, TargetId,
     claude_process::{process_arguments, process_ids},
     unix_process::{process_info, worker_effective_uid},
-    worker::NativeSessionIdentity,
+    worker::{NativeSessionIdentity, TargetKind, TerminalHost},
 };
+use tokio::time::{Instant, timeout_at};
 
 use super::{process_terminal, shared};
 
@@ -50,6 +51,31 @@ struct SharedAttachment {
 impl SharedReceiver {
     pub fn attached(&self) -> bool {
         self.connection.is_some()
+    }
+
+    fn observation(&self, runtime: &AgentDefinition) -> PaneObservation {
+        PaneObservation {
+            alternate_target_id: None,
+            kind: if self.attached() {
+                TargetKind::AttachedSharedTerminal
+            } else {
+                TargetKind::DisconnectedSharedTerminal
+            },
+            window_id: Some(self.target.0.clone()),
+            target: self.target.clone(),
+            workspace_id: None,
+            label: Some(format!("{} ({})", runtime.display_name, self.receiver.pid)),
+            session: self
+                .conversation
+                .as_ref()
+                .map(|session| SessionObservation {
+                    id: SessionId(session.clone()),
+                    agent_label: Some(runtime.id.as_str().into()),
+                    activity: None,
+                    window_rebind_verified: false,
+                    ended_predecessor: None,
+                }),
+        }
     }
 
     pub(crate) fn into_delivery_identity(self) -> Option<NativeSessionIdentity> {
@@ -376,6 +402,11 @@ async fn receivers() -> Vec<SharedReceiver> {
             .into_iter()
             .filter_map(|receiver| observed(receiver, &directory, &daemons, uid))
             .collect();
+        let mut windows = HashMap::new();
+        for receiver in &receivers {
+            *windows.entry(receiver.target.clone()).or_insert(0) += 1;
+        }
+        receivers.retain(|receiver| windows.get(&receiver.target) == Some(&1));
         let mut counts = HashMap::new();
         for receiver in &receivers {
             if let Some(session) = &receiver.conversation {
@@ -413,30 +444,64 @@ pub(crate) async fn panes() -> Vec<PaneObservation> {
     };
     receivers()
         .await
-        .into_iter()
-        .map(|receiver| PaneObservation {
-            alternate_target_id: None,
-            kind: if receiver.attached() {
-                azami_plugin::worker::TargetKind::NativeTerminal
-            } else {
-                azami_plugin::worker::TargetKind::DisconnectedSharedTerminal
-            },
-            window_id: Some(receiver.target.0.clone()),
-            target: receiver.target,
-            workspace_id: None,
-            label: Some(format!(
-                "{} ({})",
-                runtime.display_name, receiver.receiver.pid
-            )),
-            session: receiver.conversation.map(|session| SessionObservation {
-                id: SessionId(session),
-                agent_label: Some(runtime.id.as_str().into()),
-                activity: None,
-                window_rebind_verified: false,
-                ended_predecessor: None,
-            }),
-        })
+        .iter()
+        .map(|receiver| receiver.observation(runtime))
         .collect()
+}
+
+/// Pair an adapter pane with the same independently verified native receiver.
+pub(crate) async fn qualify_adapter_panes(
+    terminal: &dyn TerminalHost,
+    panes: &mut BTreeMap<String, PaneObservation>,
+    deadline: Instant,
+) {
+    let Some((runtime, uid)) = shared_runtime().zip(worker_effective_uid()) else {
+        return;
+    };
+    let Ok(receivers) = timeout_at(deadline, receivers()).await else {
+        return;
+    };
+    if receivers.is_empty() {
+        return;
+    }
+    for pane in panes.values_mut().filter(|pane| {
+        pane.window_id.is_some()
+            && pane.session.as_ref().is_none_or(|session| {
+                !matches!(
+                    session.agent_label.as_deref(),
+                    Some("codex" | "claude-code")
+                )
+            })
+    }) {
+        let Ok(Ok((foreground, Some(_peer)))) =
+            timeout_at(deadline, terminal.stamped_foreground(&pane.target, uid)).await
+        else {
+            continue;
+        };
+        let mut matches = receivers.iter().filter(|receiver| {
+            foreground
+                .iter()
+                .any(|process| process.pid == receiver.receiver.pid)
+                && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
+        });
+        let (Some(receiver), None) = (matches.next(), matches.next()) else {
+            continue;
+        };
+        let Ok(Ok(Some(current))) = timeout_at(deadline, terminal.pane_at(&pane.target)).await
+        else {
+            continue;
+        };
+        if current.window_id != pane.window_id
+            || shared::Process::read(receiver.receiver.pid, uid) != Some(receiver.receiver)
+            || !foreground(receiver.receiver.pid, uid)
+        {
+            continue;
+        }
+        let observed = receiver.observation(runtime);
+        pane.alternate_target_id = Some(observed.target.0);
+        pane.kind = observed.kind;
+        pane.session = observed.session;
+    }
 }
 
 #[cfg(test)]

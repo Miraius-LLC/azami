@@ -44,7 +44,9 @@ impl Pane {
     }
 
     fn read(mut observation: PaneObservation, updates: &dyn ObservationUpdates) -> Self {
-        observation.alternate_target_id = None;
+        if !observation.kind.is_shared_terminal() {
+            observation.alternate_target_id = None;
+        }
         let target = &observation.target;
         let process = updates.qualified_foreground_process(target);
         let conversation = updates
@@ -350,9 +352,23 @@ impl Windows {
         choices.hidden.clear();
         let mut current: Panes = plugin
             .iter()
-            .filter(|(target, _)| !target.0.starts_with("tty:"))
+            .filter(|(target, pane)| {
+                !target.0.starts_with("tty:") && !pane.observation.kind.is_shared_terminal()
+            })
             .map(|(target, pane)| (target.clone(), pane.clone()))
             .collect();
+        let mut shared_aliases = HashMap::new();
+        for pane in plugin
+            .values()
+            .filter(|pane| pane.observation.kind.is_shared_terminal())
+        {
+            if let Some(target) = pane.observation.alternate_target_id.as_deref() {
+                shared_aliases
+                    .entry(target)
+                    .and_modify(|unique| *unique = None)
+                    .or_insert(Some(&pane.observation));
+            }
+        }
         let mut counterparts = HashMap::new();
         for (_, pane) in plugin
             .iter()
@@ -522,6 +538,19 @@ impl Windows {
                 .or_insert_with(|| choice.pending());
         }
         for (target, local) in native {
+            if local.observation.kind.is_shared_terminal() {
+                let mut local = local.clone();
+                if let Some(alias) = shared_aliases.get(target.0.as_str()).copied().flatten()
+                    && alias.kind == local.observation.kind
+                    && alias.session == local.observation.session
+                {
+                    local.observation.alternate_target_id = Some(alias.target.0.clone());
+                    local.observation.label.clone_from(&alias.label);
+                    resolved.insert(alias.target.clone(), resolution(alias, &local.observation));
+                }
+                current.insert(target.clone(), local);
+                continue;
+            }
             if local
                 .observation
                 .session

@@ -26,6 +26,10 @@ corroborate a conversation's activity. When evidence cannot establish
 the current conversation, keep pending work recorded and wait. Reuse the
 existing window-first seat and first-conversation attachment. Guide a user
 whose newly connected window has no conversation to start a turn there.
+Publish its verified native terminal as eligible for a window-only seat.
+Keep delivery waiting until the foreground callback reports the conversation.
+Use the same seat in the Picker when the adapter identifies that foreground
+process in its current pane.
 A resumed receiver can qualify as soon as it reports its current
 conversation and live shared attachment. Exercise the receiving screen
 before any local turn in the resumed process. An embedded window remains

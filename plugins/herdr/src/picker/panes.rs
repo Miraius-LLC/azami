@@ -356,9 +356,17 @@ pub fn place_windows(
             }
         };
         if pane.binding.as_ref().is_some_and(|binding| {
-            binding.session.is_empty()
-                && (!matches!(window.agent, Some(PickerAgent::Codex))
-                    || binding.pending_window() != window.window_id.as_deref())
+            if binding.session.is_empty() {
+                let native_alias = window.id != binding.pane
+                    && window.adopted.as_ref().is_some_and(|(target, session)| {
+                        target == &binding.pane && session.is_none()
+                    });
+                let adapter_window = matches!(window.agent, Some(PickerAgent::Codex))
+                    && binding.pending_window() == window.window_id.as_deref();
+                !native_alias && !adapter_window
+            } else {
+                false
+            }
         }) {
             pane.binding = None;
             pane.state = PaneState::Unavailable;
@@ -391,9 +399,10 @@ pub fn place_windows(
             pane.state = PaneState::RepoUnverified;
         }
         if let Some(binding) = &mut pane.binding {
+            let pending = binding.pending_window().map(str::to_owned);
             binding.local = window.window_id.clone().map(|id| LocalWindow {
                 source: window.id,
-                window: id,
+                window: pending.unwrap_or(id),
             });
             if binding.local.is_none() {
                 pane.binding = None;
@@ -401,7 +410,9 @@ pub fn place_windows(
             }
         }
         pane.source = is_source;
-        pane.window_id = window.window_id;
+        if pane.id == window.id {
+            pane.window_id = window.window_id;
+        }
         pane.activity = window.activity;
         pane.agent = pane.agent.or(window.agent);
         pane.group = Some((window.group_id, window.group));

@@ -854,10 +854,21 @@ pub enum TargetKind {
     AdapterWithWindowSeating,
     /// The Worker verified an operating-system terminal.
     NativeTerminal,
+    /// The Worker verified this terminal's attachment to its shared agent server.
+    AttachedSharedTerminal,
     /// The terminal remains live but its shared server connection is absent.
     DisconnectedSharedTerminal,
     /// The Worker verified a provider launch without a terminal.
     IndependentLaunch,
+}
+
+impl TargetKind {
+    pub fn is_shared_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::AttachedSharedTerminal | Self::DisconnectedSharedTerminal
+        )
+    }
 }
 
 /// A previously verified window whose foreground launch has ended.

@@ -107,7 +107,7 @@ pub(super) fn assert_not_started(row: &serde_json::Value) {
     );
 }
 
-pub(super) async fn sent_message(
+pub(crate) async fn sent_message(
     sender: &mut Member,
     team: &str,
     id: &str,

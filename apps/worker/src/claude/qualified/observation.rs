@@ -614,6 +614,12 @@ impl PaneQualifier for Qualification {
             if let Some(launches) = &self.launches {
                 launches.record(panes, &self.state.evidence);
             }
+            crate::antigravity::qualify_adapter_panes(
+                self.terminal.terminal.as_ref(),
+                panes,
+                deadline.into(),
+            )
+            .await;
             self.state
                 .evidence
                 .iter()

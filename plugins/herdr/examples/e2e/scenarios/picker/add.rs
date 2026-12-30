@@ -70,12 +70,17 @@ pub(super) async fn ordinary_agy(
             agy::enable_auto_start(&world)?;
         }
         let mut member = agy::start_ordinary(&world, "picker-c", Some(&launch)).await?;
-        let row =
-            agy::published_window(&world, &mut lead.member, |label| label == "picker-c").await?;
-        let target = row["target_id"].as_str().ok_or("missing agy target ID")?;
+        let neighbor = if embedded {
+            None
+        } else {
+            Some(agy::start_ordinary(&world, "agy-neighbor", None).await?)
+        };
         let picker = open_picker(&world, &host, &source).await?;
         visible(&host, &picker, "--match", TEAM).await?;
         if embedded {
+            let row =
+                agy::published_window(&world, &mut lead.member, |row| row["label"] == "picker-c")
+                    .await?;
             assert_ne!(row["seating"]["status"], "ready", "{row}");
             select_candidate(&host, &picker, "picker-c").await?;
             host.invoke(&["pane", "send-keys", &picker, "space"])
@@ -84,7 +89,13 @@ pub(super) async fn ordinary_agy(
             agy::assert_embedded_guidance(&screen(&host, &picker).await?)?;
             return agy::assert_only_coordinator(&mut lead.member, &team).await;
         }
-        lead.member.await_seating_target(target).await?;
+        let row = agy::published_window(&world, &mut lead.member, |row| {
+            row["label"] == "picker-c" && row["eligible"] == true
+        })
+        .await?;
+        let target = row["target_id"]
+            .as_str()
+            .ok_or("missing verified agy target ID")?;
         review_second_seat(&host, &picker, &candidate, &mut lead.member).await?;
         host.invoke(&["pane", "send-keys", &picker, "enter"])
             .await?;
@@ -95,8 +106,18 @@ pub(super) async fn ordinary_agy(
             copy("herdr-picker-add-committed")?,
         )
         .await?;
-        agy::first_turn_delivery(&world, &mut lead.member, &mut member, &team, target, ROLE)
-            .await?;
+        agy::first_turn_delivery(
+            &world,
+            &mut lead.member,
+            &mut member,
+            neighbor.ok_or("missing neighboring Antigravity window")?,
+            agy::FreshSeat {
+                team: &team,
+                target,
+                role: ROLE,
+            },
+        )
+        .await?;
         Ok(())
     }
     .await;
