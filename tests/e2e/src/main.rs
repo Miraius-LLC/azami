@@ -34,6 +34,7 @@ const SCENARIOS: &[&str] = &[
     "task/create-agy-hook",
     "task/write-agy-hook",
     "task/write-agy-reference",
+    "task/write-agy-reference-restart",
     "message/write-steer-receipt",
     "message/write-reconnect-before-commit",
     "message/write-reconnect-after-commit",
@@ -90,6 +91,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-hook"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
+                    | "task/write-agy-reference-restart"
             ) {
                 print!("\t@fixture\t@fixture-recipient\t@substitute");
             }
@@ -100,6 +102,7 @@ fn main() -> ExitCode {
                         | "task/create-agy-hook"
                         | "task/write-agy-hook"
                         | "task/write-agy-reference"
+                        | "task/write-agy-reference-restart"
                 )
             {
                 print!("\t@members");
@@ -137,6 +140,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-hook"
                     | "task/write-agy-hook"
                     | "task/write-agy-reference"
+                    | "task/write-agy-reference-restart"
             ) {
                 print!("\t@distinct");
             }
@@ -217,11 +221,12 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     message::agy_restart::run(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
-                if matches!(selection, "task/create-agy-hook" | "task/write-agy-hook" | "task/write-agy-reference") {
+                if matches!(selection, "task/create-agy-hook" | "task/write-agy-hook" | "task/write-agy-reference" | "task/write-agy-reference-restart") {
                     let peer_provider = azami_e2e::scenarios::agy::coordinator(&available)?;
                     let case = match selection {
                         "task/create-agy-hook" => message::AgyWorkCase::Task,
                         "task/write-agy-reference" => message::AgyWorkCase::LargeReport,
+                        "task/write-agy-reference-restart" => message::AgyWorkCase::LargeReportRestart,
                         _ => message::AgyWorkCase::Report,
                     };
                     message::agy_work_response(binary, &peer, peer_provider, case).await?;

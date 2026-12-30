@@ -401,6 +401,7 @@ pub enum AgyWorkCase {
     Task,
     Report,
     LargeReport,
+    LargeReportRestart,
 }
 
 pub async fn agy_work_response(
@@ -421,7 +422,7 @@ pub async fn agy_work_response(
         let other = other.start(&world, "agy-work-other").await?;
         let (mut lead, mut reviewer) = match case {
             AgyWorkCase::Task => (other, agy),
-            AgyWorkCase::Report | AgyWorkCase::LargeReport => (agy, other),
+            AgyWorkCase::Report | AgyWorkCase::LargeReport | AgyWorkCase::LargeReportRestart => (agy, other),
         };
         let team = starts_team(&mut lead, "agy-work-hook").await?;
         let member = seat_at(&world, &mut lead, &mut reviewer, &team, "reviewer").await?;
@@ -467,11 +468,12 @@ pub async fn agy_work_response(
                     )
                     .await?;
                 }
-                AgyWorkCase::Report | AgyWorkCase::LargeReport => {
+                AgyWorkCase::Report | AgyWorkCase::LargeReport | AgyWorkCase::LargeReportRestart => {
                     team::await_task_delivery(&mut lead, &reviewer, &team, &task, summary).await?;
                     let command = "agy-hook-original-report";
                     let marker = "Read the original Report through its provider hook.";
-                    let oversized = matches!(case, AgyWorkCase::LargeReport);
+                    let restart = matches!(case, AgyWorkCase::LargeReportRestart);
+                    let oversized = restart || matches!(case, AgyWorkCase::LargeReport);
                     // The JSON-encoded size exceeds the hook limit while the
                     // Report itself stays within the Ledger's body limit.
                     let body = if oversized {
@@ -487,7 +489,7 @@ pub async fn agy_work_response(
                         .await?;
                     let notice = agy_work_notice(&lead, "Azami Report (delivery ", ").").await?;
                     let response =
-                        fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                        fixture::invoke_notice_hook(&world, &session, &notice, !restart).await?;
                     if oversized {
                         let guidance = response["response"]["injectSteps"][1]["userMessage"]
                             .as_str().ok_or("missing reference-only Report guidance")?;
@@ -495,6 +497,21 @@ pub async fn agy_work_response(
                         assert!(guidance.lines().any(|line| line == expected.to_string()));
                         assert!(!guidance.contains(marker));
                         assert!(!lead.has_input_line(marker)?);
+                        if restart {
+                            assert!(!report_started(&world, command)?);
+                            world.stop_worker_for_restart().await?;
+                            let history = world.root().join("home/.gemini/antigravity-cli/brain")
+                                .join(&session).join(".system_generated/logs/transcript.jsonl");
+                            std::fs::create_dir_all(history.parent().ok_or("missing transcript directory")?)?;
+                            let recorded = agy_restart::history(&notice, &response, &expected.to_string())?;
+                            std::fs::write(&history, &recorded)?;
+                            start_agy_hook_worker(&mut world, launcher.as_deref()).await?;
+                            await_report_start(&world, command).await?;
+                            assert_eq!(std::fs::read_to_string(&history)?, recorded);
+                            let sends = std::fs::read_to_string(world.root().join(fixture::STARTUP_ATTEMPTS))?;
+                            assert_eq!(sends.lines().filter_map(|line| serde_json::from_str::<String>(line).ok())
+                                .filter(|input| input == &notice).count(), 1);
+                        }
                         let read = lead.invoke(&["task", "read", &task], None).await?;
                         assert!(read["result"]["reports"].as_array().is_some_and(|reports| {
                             reports
@@ -543,24 +560,28 @@ pub async fn agy_work_response(
 }
 
 async fn await_report_start(world: &World, command: &str) -> Result<()> {
-    let delivery = format!("delivery:report:{command}");
-    let log = world.root().join("server.log");
     let mut sampling = tokio::time::interval(std::time::Duration::from_millis(25));
     tokio::time::timeout(crate::team::DEFAULT_INPUT_TIMEOUT, async {
         loop {
             sampling.tick().await;
-            if std::fs::read_to_string(&log)?.lines().any(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|row| {
-                    row["fields"]["event"] == "direct_delivery_started"
-                        && row["fields"]["delivery_id"] == delivery
-                })
-            }) {
+            if report_started(world, command)? {
                 return Ok(());
             }
         }
     })
     .await
     .map_err(|_| io::Error::other("The original Report has no start Receipt"))?
+}
+
+fn report_started(world: &World, command: &str) -> io::Result<bool> {
+    let delivery = format!("delivery:report:{command}");
+    let log = world.root().join("server.log");
+    Ok(std::fs::read_to_string(log)?.lines().any(|line| {
+        serde_json::from_str::<Value>(line).is_ok_and(|row| {
+            row["fields"]["event"] == "direct_delivery_started"
+                && row["fields"]["delivery_id"] == delivery
+        })
+    }))
 }
 
 async fn agy_work_notice(member: &Member, prefix: &str, suffix: &str) -> Result<String> {

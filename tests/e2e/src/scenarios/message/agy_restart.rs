@@ -86,7 +86,7 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
     result.and(world.finish().await)
 }
 
-fn history(notice: &str, response: &Value, body: &str) -> Result<String> {
+pub(super) fn history(notice: &str, response: &Value, body: &str) -> Result<String> {
     let steps = response["response"]["injectSteps"]
         .as_array()
         .ok_or_else(|| io::Error::other("the original hook response is missing"))?;

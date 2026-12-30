@@ -63,7 +63,16 @@ pub(super) fn notice_text(offer: &Delivery, reference: &str) -> Option<NoticeTex
             // Only the registered Delivery reference belongs in the startup input.
             format!("Azami {kind} (delivery {reference}).")
         };
-    let lookup = serde_json::json!({"kind":kind,"id":id,"args":args});
+    let lookup = if kind == "Message" && id == offer.delivery_id {
+        let args = if id.starts_with("start-unconfirmed:delivery:message:") {
+            serde_json::json!(["message", "list", "--undelivered"])
+        } else {
+            serde_json::json!(["task", "list", "--json"])
+        };
+        serde_json::json!({"kind":"Status","id":id,"args":args})
+    } else {
+        serde_json::json!({"kind":kind,"id":id,"args":args})
+    };
     Some(NoticeText {
         notice,
         guidance: format!(
@@ -226,7 +235,7 @@ mod tests {
         );
     }
 
-    fn sender_notice(delivery_id: &str) -> String {
+    fn sender_notice(delivery_id: &str) -> super::NoticeText {
         let offer = Delivery {
             purpose: DeliveryPurpose::TeamMessage.into(),
             delivery_id: delivery_id.into(),
@@ -237,28 +246,28 @@ mod tests {
             .into(),
             ..Default::default()
         };
-        notice_text(&offer, "1234abcd")
-            .expect("sender notification")
-            .notice
+        notice_text(&offer, "1234abcd").expect("sender notification")
     }
 
     #[test]
     fn start_unconfirmed_notifications_can_start_a_turn() {
-        assert_eq!(
-            sender_notice(&format!(
-                "start-unconfirmed:delivery:message:message-write-{}",
-                "0".repeat(64)
-            )),
-            "Azami Message (delivery 1234abcd)."
+        let notice = sender_notice(&format!(
+            "start-unconfirmed:delivery:message:message-write-{}",
+            "0".repeat(64)
+        ));
+        assert_eq!(notice.notice, "Azami Message (delivery 1234abcd).");
+        assert!(
+            notice
+                .guidance
+                .contains(r#"["message","list","--undelivered"]"#)
         );
     }
 
     #[test]
     fn task_non_delivery_notifications_can_start_a_turn() {
-        assert_eq!(
-            sender_notice("non-delivery:task-notice:task:explicit-task-id"),
-            "Azami Message (delivery 1234abcd)."
-        );
+        let notice = sender_notice("non-delivery:task-notice:task:explicit-task-id");
+        assert_eq!(notice.notice, "Azami Message (delivery 1234abcd).");
+        assert!(notice.guidance.contains(r#"["task","list","--json"]"#));
     }
 
     #[test]

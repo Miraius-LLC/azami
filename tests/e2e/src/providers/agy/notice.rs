@@ -139,6 +139,28 @@ pub(super) async fn read(window: &Path, input: &str) -> io::Result<()> {
         return Ok(());
     };
     let id = guidance.id.as_str();
+    if guidance.kind == "Status" {
+        let args: &[&str] = if id.starts_with("start-unconfirmed:delivery:message:") {
+            &["message", "list", "--undelivered"]
+        } else {
+            &["task", "list", "--json"]
+        };
+        if guidance.args != args {
+            return Err(crate::peer::invalid());
+        }
+        // A status lookup is not evidence that the notification body arrived.
+        let command = crate::peer::invoke_cli(
+            &json!({"args":args,"json":args[0] != "task"}),
+            None,
+            &|_| {},
+        )
+        .await?;
+        return if command["status"] == 0 {
+            Ok(())
+        } else {
+            Err(crate::peer::invalid())
+        };
+    }
     let (kind, args): (_, &[&str]) = match guidance.kind.as_str() {
         "Message" => (Kind::Message, &["message", "read", "--", id]),
         "Task" => (Kind::Task, &["task", "list", "--json"]),
