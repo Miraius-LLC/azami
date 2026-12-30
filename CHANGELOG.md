@@ -20,6 +20,7 @@
 - `team show` accepts an eight-digit Team reference in any letter case before you take a seat.
 - Team closure notices still reach the original conversation after a verified seat recovery or a pane number change.
 - The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
+- Window-loss notices wait for a successful Herdr window check when the previous check timed out.
 - Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
 - Recover a Member at a new window address without moving its seat away from a live conversation.
 - Skip already seated windows when choosing the only available window for a Member addition.

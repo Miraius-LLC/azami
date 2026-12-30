@@ -1076,7 +1076,7 @@ impl Updates {
         .await;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use ObservationChange::{PaneRemoved, PaneUpdated};
+            use ObservationChange::PaneUpdated;
             let now = Instant::now();
             let end = self.retry_until.unwrap_or(now + Duration::from_secs(600));
             if result.is_err()
@@ -1087,31 +1087,54 @@ impl Updates {
                 self.reconcile_at = end.min(now + QUIET_RECONCILIATION_INTERVAL);
                 let (claude, owned) = (&self.reported_claude, &self.reported_owned);
                 let dedicated = &self.dedicated_codex.sessions;
-                let removed = self.current.extract_if(.., |id, pane| {
-                    let (Some(window), Some(session)) = (&pane.window_id, &pane.session) else {
-                        return true;
-                    };
-                    owned.contains_key(id)
-                        || (claude.get(id).is_none_or(|seen| seen.continuity_only)
-                            && !dedicated.get(id).is_some_and(|proof| {
-                                proof.matches_live_window(window, Some(&session.id))
-                            }))
-                });
-                self.pending = removed.map(|(_, pane)| PaneRemoved(pane.target)).collect();
-                self.window_layout_changed = !self.pending.is_empty();
-                if self.retry_until.is_none() {
-                    if !self.current.is_empty() {
-                        tracing::warn!("Herdr snapshot timed out; keeping verified windows");
-                    }
-                    for (id, pane) in &mut self.current {
+                let first_timeout = self.retry_until.is_none();
+                self.window_layout_changed = false;
+                if first_timeout && !self.current.is_empty() {
+                    tracing::warn!(
+                        "Herdr snapshot timed out; withholding unverified window evidence"
+                    );
+                }
+                let mut held = Vec::new();
+                for (id, pane) in &mut self.current {
+                    let verified = !owned.contains_key(id)
+                        && pane
+                            .window_id
+                            .as_deref()
+                            .zip(pane.session.as_ref())
+                            .is_some_and(|(window, session)| {
+                                claude.get(id).is_some_and(|seen| !seen.continuity_only)
+                                    || dedicated.get(id).is_some_and(|proof| {
+                                        proof.matches_live_window(window, Some(&session.id))
+                                    })
+                            });
+                    if !verified {
+                        // A target with no window identity makes the layout incomplete.
+                        let unconfirmed = PaneObservation {
+                            target: pane.target.clone(),
+                            kind: azami_plugin::worker::TargetKind::Adapter,
+                            alternate_target_id: None,
+                            window_id: None,
+                            workspace_id: None,
+                            label: None,
+                            session: None,
+                        };
+                        self.continuity_only.remove(id);
+                        if *pane != unconfirmed {
+                            *pane = unconfirmed;
+                            self.window_layout_changed = true;
+                            self.pending.push_back(PaneUpdated(pane.clone()));
+                        }
+                    } else if first_timeout {
                         pane.kind = azami_plugin::worker::TargetKind::Adapter;
                         let session = pane.session.as_mut().expect("retained session");
                         session.window_rebind_verified = false;
                         session.ended_predecessor = None;
                         self.continuity_only.insert(id.clone());
-                        self.pending.push_back(PaneUpdated(pane.clone()));
+                        held.push(PaneUpdated(pane.clone()));
                     }
                 }
+                // Withdraw unverified destinations before refreshing held continuity.
+                self.pending.extend(held);
                 self.retry_until = Some(end);
                 return Ok(());
             }
@@ -1217,6 +1240,9 @@ impl Updates {
 impl ObservationUpdates for Updates {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
+        if self.retry_until.is_some() {
+            return None;
+        }
         self.reported_owned.get(&target.0).cloned()
     }
 
@@ -4591,6 +4617,140 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(start_paused = true)]
+    async fn closed_subscription_requires_a_new_snapshot_for_eight_codex_windows() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = Arc::new(directory.path().join("herdr.sock"));
+        let listener = UnixListener::bind(socket.as_ref()).unwrap();
+        let panes: Vec<_> = (0..8)
+            .map(|index| {
+                let id = format!("codex-{index}");
+                json!({
+                    "pane_id": id, "terminal_id": id, "agent": "codex",
+                    "agent_session": {
+                        "agent": "codex", "source": "herdr:codex", "kind": "id", "value": id
+                    }
+                })
+            })
+            .collect();
+        let server = async {
+            let source = accept_subscription(&listener).await;
+            serve_panes(&listener, panes).await;
+            source
+        };
+        let (observed, source) = tokio::join!(observe(Arc::clone(&socket)), server);
+        let mut observed = observed.unwrap();
+        assert_eq!(observed.initial.panes.len(), 8);
+        drop(source);
+        assert_eq!(
+            observed.updates.next().await,
+            Err(ContinuityLost::Disconnected)
+        );
+        let fresh = async {
+            let source = accept_subscription(&listener).await;
+            serve_panes(&listener, Vec::new()).await;
+            source
+        };
+        let (resubscribed, _source) = tokio::join!(observe(socket), fresh);
+        assert!(resubscribed.unwrap().initial.panes.is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
+    async fn quiet_snapshot_timeout_does_not_report_eight_codex_windows_missing() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = Arc::new(directory.path().join("herdr.sock"));
+        let listener = UnixListener::bind(socket.as_ref()).unwrap();
+        let panes: Vec<_> = (0..8)
+            .map(|index| {
+                let id = format!("codex-{index}");
+                json!({
+                    "pane_id": id, "terminal_id": id, "agent": "codex", "agent_status": "working",
+                    "agent_session": {
+                        "agent": "codex", "source": "herdr:codex", "kind": "id", "value": id
+                    }
+                })
+            })
+            .collect();
+        let server = tokio::spawn(async move {
+            let _subscription = accept_subscription(&listener).await;
+            let (mut initial, request) = accept_snapshot(&listener).await;
+            reply_snapshot(&mut initial, &request, panes.clone()).await;
+            let (_slow, _) = accept_snapshot(&listener).await;
+            let (mut next, request) = accept_snapshot(&listener).await;
+            reply_snapshot(&mut next, &request, panes[..7].to_vec()).await;
+            std::future::pending::<()>().await;
+        });
+        let mut observation =
+            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
+                .await
+                .unwrap();
+        assert_eq!(observation.current.len(), 8);
+        let mut removed = Vec::new();
+        let mut unconfirmed = BTreeSet::new();
+        loop {
+            match observation.next().await.unwrap() {
+                ObservationChange::PaneRemoved(target) => removed.push(target.0),
+                ObservationChange::PaneUpdated(pane)
+                    if pane.window_id.is_none() && pane.session.is_none() =>
+                {
+                    assert_eq!(pane.kind, azami_plugin::worker::TargetKind::Adapter);
+                    assert!(observation.owned_launch(&pane.target).is_none());
+                    assert!(unconfirmed.insert(pane.target.0));
+                }
+                change => panic!("unexpected timeout update: {change:?}"),
+            }
+            if !observation.refresh_has_pending_changes() {
+                break;
+            }
+        }
+        assert!(
+            removed.is_empty(),
+            "a silent Snapshot reported these windows removed: {removed:?}"
+        );
+        assert_eq!(unconfirmed.len(), 8);
+        assert!(observation.window_layout_changed());
+
+        let mut restored = BTreeSet::new();
+        loop {
+            match observation.next().await.unwrap() {
+                ObservationChange::PaneRemoved(target) => removed.push(target.0),
+                ObservationChange::PaneUpdated(pane) => {
+                    assert!(pane.window_id.is_some() && pane.session.is_some());
+                    assert!(restored.insert(pane.target.0));
+                }
+                change => panic!("unexpected recovered update: {change:?}"),
+            }
+            if !observation.refresh_has_pending_changes() {
+                break;
+            }
+        }
+        assert_eq!(removed, ["codex-7"]);
+        assert_eq!(restored.len(), 7);
+        server.abort();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn assert_unconfirmed_target_cannot_receive_input_or_a_seat(
+        pane: &PaneObservation,
+        updates: &dyn ObservationUpdates,
+    ) {
+        assert!(
+            pane.session.is_none() && updates.owned_launch(&pane.target).is_none(),
+            "ordinary input requires verified session or launch evidence",
+        );
+        assert_eq!(
+            pane.kind,
+            azami_plugin::worker::TargetKind::Adapter,
+            "an unconfirmed target cannot advertise window-only seating",
+        );
+        assert!(
+            pane.window_id.is_none() && pane.alternate_target_id.is_none(),
+            "FIRST_INPUT requires a verified window identity",
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test(start_paused = true)]
     async fn quiet_snapshot_timeouts_keep_verified_conversations_on_the_same_subscription() {
         use azami_plugin::worker::{OwnedLaunch, OwnedLaunchProvider, PaneQualification};
 
@@ -4718,13 +4878,17 @@ mod tests {
             let mut subscription = subscription.into_subscription();
             assert_eq!(subscription.initial.panes.len(), 4);
             let updates = &mut subscription.updates;
-            let mut removed = BTreeSet::new();
+            let mut unconfirmed = BTreeSet::new();
             let mut held = None;
             let mut withdrawn = None;
             loop {
                 match updates.next().await.unwrap() {
-                    ObservationChange::PaneRemoved(target) => {
-                        assert!(removed.insert(target.0));
+                    ObservationChange::PaneUpdated(pane) if pane.window_id.is_none() => {
+                        assert_unconfirmed_target_cannot_receive_input_or_a_seat(
+                            &pane,
+                            updates.as_ref(),
+                        );
+                        assert!(unconfirmed.insert(pane.target.0));
                         withdrawn.get_or_insert_with(Instant::now);
                     }
                     ObservationChange::PaneUpdated(pane) => assert!(held.replace(pane).is_none()),
@@ -4736,7 +4900,7 @@ mod tests {
             }
             let held = held.expect("the first quiet timeout must downgrade the old Claude row");
             assert_eq!(
-                removed,
+                unconfirmed,
                 ["owned".into(), "stock".into(), "unattached".into()].into()
             );
             assert_eq!(held.target.0, "claude");
@@ -4878,15 +5042,26 @@ mod tests {
                 .sessions
                 .insert(id.into(), entry);
         }
-        for id in ["old-process", "other-session", "other-window", "stock"] {
-            assert_eq!(
-                observation.next().await,
-                Ok(ObservationChange::PaneRemoved(TargetId(id.into())))
-            );
+        let mut unconfirmed = BTreeSet::new();
+        let mut held = None;
+        for _ in ids {
+            let Ok(ObservationChange::PaneUpdated(pane)) = observation.next().await else {
+                panic!("expected a held or unconfirmed pane");
+            };
+            if pane.window_id.is_none() {
+                assert_unconfirmed_target_cannot_receive_input_or_a_seat(&pane, &observation);
+                assert!(unconfirmed.insert(pane.target.0));
+            } else {
+                assert!(held.replace(pane).is_none());
+            }
         }
-        let Ok(ObservationChange::PaneUpdated(held)) = observation.next().await else {
-            panic!("expected managed Codex to be held");
-        };
+        assert_eq!(
+            unconfirmed,
+            ["old-process", "other-session", "other-window", "stock"]
+                .map(str::to_owned)
+                .into(),
+        );
+        let held = held.expect("managed Codex must retain continuity while live");
         assert_eq!(held.target.0, "managed");
         assert_eq!(held.kind, azami_plugin::worker::TargetKind::Adapter);
         assert_eq!(
@@ -4897,10 +5072,11 @@ mod tests {
 
         // Finish the real process exit before starting another paused-clock timeout.
         app.kill().await.unwrap();
-        assert_eq!(
-            observation.next().await,
-            Ok(ObservationChange::PaneRemoved(held.target.clone()))
-        );
+        let Ok(ObservationChange::PaneUpdated(expired)) = observation.next().await else {
+            panic!("the ended process must lose its continuity");
+        };
+        assert_eq!(expired.target, held.target);
+        assert_unconfirmed_target_cannot_receive_input_or_a_seat(&expired, &observation);
         assert!(!observation.continuity_only(&held.target));
         let Ok(ObservationChange::PaneUpdated(restored)) = observation.next().await else {
             panic!("expected refreshed managed Codex address");
