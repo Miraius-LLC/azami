@@ -1,132 +1,106 @@
 # v0.0.3 pre-release audit
 
-Draft decision record for the audit that began on 2026-12-30 at `33264869b`.
-This record describes audit findings and fix status. Release readiness is
-tracked in the [acceptance evidence](v0-0-3-acceptance-evidence.md) and
-[publication checks](../release.md#publication-checks).
+The audit began on 2026-12-30 at `33264869b`. Eight independent reviews
+covered correctness, domain responsibilities, refactoring, and latency
+in four pairs. The scope was roughly 210,000 lines of product source,
+excluding tests and generated code. A second pass examined larger files
+and followed callers across boundaries. Three findings from immediately
+before the audit are included here.
 
-## Method
+The review prioritized reproducible harm, measured improvements, and
+removals that preserve existing behavior. The results below cover scoped
+checks. The [acceptance evidence](v0-0-3-acceptance-evidence.md) and
+[publication checks](../release.md#publication-checks) track release qualification.
 
-Eight review sessions covered four topics in independent pairs. Each pair
-received the same scope and worked separately before comparing findings.
+## Fixes and verification
 
-| Topic | Review focus |
+| Finding | Resolution and evidence |
 | --- | --- |
-| Correctness | Reproduce user-visible failures and look for equivalent paths. |
-| Domain and responsibility | Trace decisions about identity, authority, delivery evidence, and retry across boundaries. |
-| Refactoring | Identify duplicated or unreachable work and verify what existing callers and tests still require. |
-| Latency | Isolate expensive operations and compare equivalent inputs before deciding whether to change them. |
+| Already-seated windows and clipped Picker guidance | Show that the window is seated, explain which window to use, and shorten the clipped label. The reproduction and all 16 Picker scenarios passed after the changes (`bdccd242d`, `704005303`). |
+| Windows tests expecting POSIX examples | Make three assertions check the platform's shell syntax. The focused suite passed on Windows (`33264869b`). |
+| Reports handed off before a conversation exits | Notify the author when reading could not be confirmed and retain the original Report for lookup. The handoff and notice regression passed on SQLite and PostgreSQL 19 (`f4d537d51`). |
+| Manual seat moves and recovery | Preserve a seat while its original conversation is still live. Allow recovery when current observations place that conversation only at its new address. SQLite and PostgreSQL 19 checks passed, along with the CLI recovery tests (`e54ccab95`, `2a855aba4`, `0f50878be`). |
+| Missing Ledger tests | Restore registration and retain the valid refusal cases. The focused tests passed on SQLite and PostgreSQL 19. The remaining historical Event policy is recorded below (`6511c0a69`, `2ee83e161`). |
+| Saved Result retry without a Task ID | Show a replaceable `TASK_ID` and tell the reader how to find it with `azami task list`. An isolated SQLite run kept the saved body after a literal-placeholder failure and reused the original Command ID and body after substitution. PowerShell command rendering and cleanup were checked with a stand-in on macOS (`f28928e46`, `fe9e19a90`). |
+| PowerShell reply and seating examples | Quote replies for the receiving shell. In seating examples, target Member IDs that begin with `id=` or `-` exactly, and omit examples for IDs that require shell-specific escaping. The focused rendering tests passed for both shell forms. A separate Windows check exercised the straight apostrophe and four typographic apostrophes on both PowerShell versions (`5d8c6403c`, `4326bd8af`, `83a4e5622`). |
+| Windows Task wait continuation and Message lookup help | Document explicit cursors and preserve their JSON in the displayed commands. Both final commands preserved every character in eight native Windows checks using PowerShell 5.1 and PowerShell 7.6 in Windows, Legacy, and Standard modes. Show the POSIX and PowerShell Message lookup forms in both help languages and the CLI guide (`6a4639999`, `fe3cc4bfc`, `2b562ea1e`, `2297f1a06`). |
+| Implicit Member addition counts an occupied window | Exclude the same seated window without excluding a new window that reuses the pane number. The candidate-selection regression passed (`45c2c9e6d`). |
+| Retained activity appears current | Mark retained observations stale and clear the activity value. Observation-gap tests cover the retained row (`efb864eb9`). |
+| Interrupted owned Codex Result loses recovery identifiers | Log the original Command and Report IDs and lookup guidance. The Worker diagnostic regression covers the interrupted response path (`9c0706f05`). |
+| Active-turn Report notice and interrupted reconciliation | Keep the Report pending while checking the accepted turn. End reconciliation without another input when the pickup deadline passes. Server regressions passed on both backends. Worker tests used a Codex stand-in and verified one final response and zero Report reinputs (`3d0ea163f`, `525be6d3d`). |
+| Setup overwrites concurrent settings or accepts EOF | Preserve unrelated settings when saving the display name. Closing input cancels the name prompt while Enter and explicit noninteractive input retain their behavior. Focused regressions cover stale settings and the input paths (`a316e5e09`, `df53db657`). |
+| Linux setup without a systemd user manager | Continue installing skills and hooks when managed Worker startup was left unselected. The stand-in regression passed. An installed Linux run remains outstanding (`1bd0e8d25`). |
+| Admission cleanup stalls after Server restart | Scan past settled, slow, and unreadable records so that other Teams can progress. Focused regressions passed on SQLite and PostgreSQL 19 (`65ee4eccd`, `1a07e9b4b`). |
+| Oversized Report input blocks until EOF | Reject input as soon as it exceeds 64 KiB. The regression counts bytes read and verifies that reading stops at the first excess byte (`55f82a6d8`). |
+| Picker lookup timeout hides verified vacant windows | Keep the verified window observation when the Team lookup times out. The focused Picker regression covers that completion order (`c680c5dee`). |
+| Unrelated history slows enrolled Team queries | Load selected histories and keep foreground replay permits available during cold directories. Both backends reproduced the initial contention regression and passed the follow-up. See the measurements below (`bc82e961c`, `e4a47c033`). |
+| Disconnected Picker tests and redundant fixtures | Retire 12 inactive tests after preserving distinct assertions through live Picker paths. Remove unused translations and a duplicate credential test. The revision-only draft test failed with the comparison disabled and passed after restoration (`9147f5697`, `9b565fa8f`, `c4f19bde2`, `b0f5d050e`, `1631d8e12`). |
+| Offline reason missing during Message lookup | Report an offline Worker for unoffered direct Messages. Preserve the legacy offer path. Focused checks passed on SQLite and PostgreSQL 19 (`acde3e447`, `1f16699e0`). |
+| Conflicting Unix Task wait checkpoints | Keep the saved position and offer explicit-cursor continuation after a conflict. Accept an identical saved position. The regression covers both outcomes (`5ade7febd`). |
+| Overlapping delivery requests block other Teams | Release the preparation lock before building the rejection. A regression also completed another Team's Prepare (`1c0ebf7f9`). |
+| Repeated history reads during conflicting window Heartbeats | Reuse committed history, recheck seat evidence, and keep existing notice decisions. Five focused checks ran on SQLite and PostgreSQL 19. See the PostgreSQL contention trial below (`733acdff5`). |
+| Lookup after seat movement rejects a committed deferral | Recognize the actual Event sequence when reconciling the move. The regression passed on SQLite and PostgreSQL 19 (`d5cb1a010`). |
+| Windows owned Codex suppresses a valid Message retry | Clear the admission only with definitive evidence that no input occurred. Preserve conflicting evidence from another turn. Stand-ins on macOS exercised refusal and retry. Native Windows verification remains outstanding (`859279f49`, `4dce74395`, `d5cc4ca3f`). |
+| Window names disappear in a narrow Picker | Keep window names visible at about 40 columns. An automated frame test passed with ASCII names. A native terminal check remains outstanding (`0d22a0368`). |
+| Setup hides Worker recovery failure after plugin removal | Report the removal failure and the unconfirmed Worker restart together. Focused tests cover both errors and the single-failure output (`d2650ec79`). |
+| Team status misses start Receipts after a seat move | Include the rebound Delivery when computing JSON status. Regression cases cover rebound start Receipts on SQLite and PostgreSQL 19 (`2efc40327`). |
 
-The shared scope was the product source, about 210,000 lines excluding tests
-and generated files. Review depth varied by file. The second pass opened
-larger files and traced relevant functions and callers. Results distinguish
-source inspection, reproduction, and measurement. The reviewers reconciled
-duplicates and checked that each finding had a disposition. J1–J3 were
-nearby findings from before the audit. The decision record starts the audit
-findings at J4.
+### Measurements supporting adopted changes
 
-The review prioritized demonstrated harm, measured benefit, and code that
-could be removed without losing behavior. Regression tests preceded fixes
-where the failure was reproducible. Commit references identify the changes.
-Release candidate inclusion and qualification require separate evidence.
-`TBD` marks an open result, decision, or verification step.
+- In [enrolled Team reads](../experiments/storage/enrolled-team-reads.md#results),
+  summary p95 fell from 511.709 to 1.286 ms on SQLite and from 380.440 to
+  4.872 ms on PostgreSQL 19, with 24 samples per revision and backend.
+  [Under two cold Node directories](../experiments/storage/enrolled-team-reads.md#foreground-contention-results),
+  a short read's p95 moved from 3.917 to 12.491 ms on SQLite and from
+  785.825 to 594.416 ms on PostgreSQL 19 from the pre-change baseline to
+  the follow-up. These were synthetic tests using unoptimized builds.
+- In the [conflicting Heartbeat trial](../experiments/server/conflicting-window-heartbeat.md#results),
+  concurrent writer acquisition p95 fell from 224.139 to 2.861 ms with
+  one conflicting window, 30,003 Events, and 60 pairs per revision on
+  PostgreSQL 19. The first cold read and frequency in use remain unmeasured.
 
-## Fixes recorded at the draft baseline
+## In progress
 
-These commits are reachable from the draft baseline `0f50878be`.
-
-| Decision | Failure and correction | Commit |
-| --- | --- | --- |
-| J1–J2 | The Picker described an already seated window as unobserved, and its English label could be clipped. Show the seated state with guidance to use the coordinator's window and shorten the label. | `bdccd242d`, `704005303` |
-| J3 | Three Windows tests expected POSIX command forms. Make the assertions follow the platform's shell syntax. The focused checks passed on Windows. | `33264869b` |
-| J5 | A manual seat move could take the seat from a live conversation that had changed addresses. Verify whether the old conversation is still observed and preserve recovery at its new address. | `e54ccab95` |
-| J6 | Four Ledger tests had fallen out of the suite. Restore their registration and retain the valid refusal cases on both backends. The historical-format policy discrepancy remains open under J44. | `6511c0a69`, `2ee83e161` |
-| J12 | Retained activity such as idle could appear current during an observation gap. Mark the retained observation as stale and clear the activity value. | `efb864eb9` |
-| J13 | An interrupted owned Codex Result response could leave the operator without a recovery identifier in the Worker log. Route the original Command and Report IDs and lookup guidance through the existing diagnostic sink. | `9c0706f05` |
-| J34 | Command ID lookup dropped the offline reason shown after sending and in the sent list. Reuse the connection check for unoffered direct Messages. Keep the legacy offer path's existing lookup behavior. | `acde3e447`, `1f16699e0` |
-| J37 | Parallel Unix `task wait` commands could silently disagree on the saved position and show a Report again. Keep the saved position on conflict and use the existing explicit-cursor guidance. Treat an already saved identical position as success. | `5ade7febd` |
-| J50 | An enrolled coordinator could be refused at a new address for the same live conversation. Accept recovery when current observations place that conversation only at the new address and the old address is absent. Update the refusal guidance to explain the condition. | `2a855aba4`, `0f50878be` |
-
-## Fixes with release disposition pending
-
-These commits were available for review while drafting. Integration and
-qualification on the combined release candidate remain **TBD**.
-
-| Decision | Failure and correction | Commit or open result |
-| --- | --- | --- |
-| J4 | A Report handed off to a conversation that exited before reading could remain in the Ledger without a notice. Extend the unconfirmed-start notice to Reports and preserve the original Report for lookup. | `f4d537d51`. Combined evidence TBD. |
-| J7 | A refused saved Result could suggest a retry without a Task ID. Use the shared Report command formatter and a replaceable Task ID when the original target could not be resolved. | `f28928e46`. Final review TBD. |
-| J8, J32 | Quoted Member IDs could produce an unusable PowerShell reply or a seating example that selected another Member. Quote reply commands for the current shell. Use exact Member selection for prefixed IDs in seating examples and omit examples when an ID cannot be rendered portably. | `5d8c6403c`, `4326bd8af`, `7e3f0434b`. Seating examples still use a Team name. The disposition of old notices after Team rename and name reuse is TBD. |
-| J9, J15 | Windows guidance implied automatic continuation, and copying an explicit cursor could fail under PowerShell argument handling. Explain the explicit cursor and generate a command that preserves it in the supported PowerShell modes. | `6a4639999`, `2abbc3801`. The argument form was exercised separately in PowerShell 5.1 and 7.6. Final candidate check TBD. |
-| J10 | An implicit Member addition could count a window already seated in the Team as a candidate. Exclude that window from implicit selection. | `45c2c9e6d`. Final review TBD. |
-| J11 | A transient Ledger read failure could lose a window-closure notice. Retain the closure evidence for recovery on a later heartbeat. | `288fa936d`. Revised retry path and review TBD. |
-| J14 | A Report accepted into an active Codex turn could trigger an early unconfirmed-start notice. Keep the Report pending while Azami checks the relevant turn. | `3d0ea163f`. Follow-up for the Report reconciliation deadline TBD. |
-| J16 | Setup could overwrite unrelated Worker settings changed after display-name preparation. Preserve concurrent settings when saving the name. | `a316e5e09`. Combined evidence TBD. |
-| J17 | Linux setup could stop when a systemd user manager was unavailable, even with managed Worker startup unselected. Allow the remaining integration setup to proceed. | `1bd0e8d25`. Installed Linux verification TBD. |
-| J18–J19 | After restart, a bounded scan could spend its budget on settled, slow, or unreadable records and delay other Teams. Advance past settled and stalled work and continue scanning eligible admissions. | `65ee4eccd`, `1a07e9b4b`. Focused regressions passed on both backends. |
-| J20 | Oversized Report input could be read to EOF before rejection. Stop after the 64 KiB limit is exceeded. | `55f82a6d8`, also `59097b052`. |
-| J21 | A Team lookup timeout could hide verified vacant windows in the Picker. Keep the verified window data when the lookup times out. | `c680c5dee`. |
-| J22 | An enrolled window's Team query replayed unrelated history. Read only selected histories. A follow-up needs to preserve capacity for short foreground reads when cold lists overlap. | `bc82e961c`. Cold concurrent verification and final revision TBD. |
-| J26 | An unreadable Team or full mailbox could roll back a healthy Team's closure notices. Skip unreadable histories and roll back only the failed capacity charge. | `64508fa46`. Reproduced and verified on SQLite and PostgreSQL 19. |
-| J33 | Twelve disconnected Picker tests still looked active in the source record, alongside redundant tests and unused strings. Retire the disconnected fixtures, retain expected behavior in active Picker tests, remove unused translations, and remove the duplicate credential-boundary test. | `9147f5697`, `9b565fa8f`, `c4f19bde2`, `b0f5d050e`. Final coverage review TBD. |
-| J42 | Overlapping Execute requests could reacquire a lock while rejecting a delivery and block other Teams. Release the preparation lock before building the rejection. | `1c0ebf7f9`. A regression also exercised another Team's Prepare. |
-| J45 | Looking up a committed seat move could reject its recorded Task deferral as an invalid Event. Recognize the actual Event sequence during reconciliation. | `d5cb1a010`. Verified on both backends. |
-| J46 | An unreadable Team record could roll back Node credential revocation. Commit the revocation first and read recovery guidance afterward. If the guidance read fails, the current CLI confirms revocation with an empty Team list and the Server logs the failure. | `4f00fc94a`. Reproduced and verified on both backends. |
-| J48 | Closing display-name input during setup can accept the suggested name and continue installation. Preserve cancellation on EOF and preserve the Enter and explicit noninteractive paths. | Implementation and verification TBD. |
-| J51 | A definite refusal before input on the Windows owned Codex route could retain an admission reference and suppress a valid retry. Clear that reference only when there is definitive evidence of no input. | Implementation and Windows verification TBD. A stand-in reproduced the failure. |
-| J52 | If enrollment is interrupted just before local persistence and revoked in the meantime, the saved pending credential can block enrollment. Release the revoked pending enrollment so a fresh registration can proceed. | `7f68daee4`. Final review and qualification TBD. |
-| J53 | Around 40 columns, Picker rows could lose their window names. Keep names legible while preserving confirmation and selection. | Implementation and terminal verification TBD. |
-| J56 | Team status JSON could omit the start Receipt after a seat move. Include the rebound Delivery when deriving the status. | Implementation and verification TBD. |
-
-The J22 prototype used 24 samples per revision for each backend and each
-operation. In that fixture, SQLite p95 changed from 511.7 to 1.3 ms for
-summary and 513.5 to 1.4 ms for list. PostgreSQL 19 changed from 380.4 to
-4.9 ms and 413.8 to 6.3 ms respectively. These were in-process measurements
-with a test build, warm history, and short synthetic inputs. CLI launch,
-TLS, and cold contention are outside that measurement. The corresponding
-experiment record and index entry remain TBD for the combined revision.
+| Finding | Evidence to add |
+| --- | --- |
+| Window-closure notice lost after a transient read failure | An initial heartbeat recovery fix is integrated (`288fa936d`, `bb17553d6`, `b79512987`). **TBD** — record the final combined commit and prove that a later heartbeat delivers one notice after the failed read. |
+| A full mailbox or unreadable Team blocks other Teams' closure notices | **TBD** — record the final commit and the SQLite and PostgreSQL 19 checks for independent progress and retry after capacity returns. |
+| Node revocation rolls back after a recovery-guidance read fails | **TBD** — record the final commit and checks on both backends. Verify durable revocation and explicit guidance when the follow-up read fails. |
+| A Claude Code Result can be shown twice after a Worker interruption | **TBD** — record the final commit and the recovery check for the same conversation. Verify a single recorded Result and no second input when prior delivery remains uncertain. |
 
 ## Declined changes
 
-| Decision | Reason |
+| Finding | Reason |
 | --- | --- |
-| J24 | Reducing reads and copies in Team and Task listings saved about 3.4 ms in 60 samples per variant. The observed variation was about 10–12 ms. Revisit with a fixture that reproduces a material user-visible delay. |
-| J30 | A partial index for ended Teams changed p95 from 38.3 to 29.5 ms, below the 20 ms improvement threshold set before the trial. An index would add write and migration work. Revisit when the lookup contributes to an observed delay on representative Ledger sizes. |
-| J31 | Removing one Picker query saved 0.5–2.6 ms in the trial. Revisit if remote traces identify the same round trip as a meaningful part of the delay. |
-| J36 | An eight-character identifier can collide and force explicit selection. The full identifier already provides a safe recovery path. Revisit if collision failures are observed often enough to disrupt ordinary use. |
+| Reduce copies and reads in Team and Task listings | Paired CLI median savings of 3.41 and 3.48 ms were within A/A p95 differences of 12.08 and 10.21 ms. Task paging gains were also small and inconsistent. [Listing copies](../experiments/server/initial-observation-and-formation-reads.md#immutable-run-handles) · [Task page reads](../experiments/server/initial-observation-and-formation-reads.md#task-page-seek) |
+| Index ended Team lookups | The trial moved p95 from 38.3 to 29.5 ms, below the preset 20 ms improvement threshold. The index adds write and migration cost. |
+| Remove one Picker query | The measured gain of 0.5–2.6 ms was too small to justify the change. |
+| Change eight-character lookup conventions | Collisions already have a safe recovery path with the complete identifier. |
 
-## Deferred work and conditions for reopening
+## Deferred work
 
-| Decision | Remaining work and reopening condition |
+| Finding | Reason |
 | --- | --- |
-| J23 | Measure concurrent reporting alongside other writes before redesigning serial reads. The measured 50-window run with added network delay reached about 1.3 s at p95 against a 5 s budget, with all 80 attempts accepted. |
-| J25, J38 | Move delivery and retry classification away from display strings when a typed reason can preserve behavior for existing Ledger records and supported providers. For the Codex refusal fallback, keep unknown outcomes conservative until the provider supplies a structured reason. |
-| J27 | Design a durable unconfirmed-start notice handoff. First reproduce a crash between deciding and sending, then verify eventual delivery and a single notice across repeated recovery. |
-| J28 | Measure individual candidates for repeated Team, seat and process reads, response construction, and time spent holding writer or file locks. Reopen only candidates with a repeatable reduction on an affected workflow. |
-| J29 | Group the 90 cleanup entries by conversation and process qualification, window discovery and observation, failure and command formatting, repeated Ledger queries, and unused helpers, translations and fixtures. Five groups were identified independently. Start with a group whose existing behavior can be verified on its supported platforms and terminal modes. Keep the startup hook while fixtures use its readiness signal and the public plugin contract includes it. |
-| J35 | A piped input on Windows may be read before a Message lookup refuses it. Verify both pipe and ordinary-terminal behavior on native Windows before changing input handling. |
-| J39 | Measure native Codex startup with many ordinary terminal windows. The 34-window estimate of about 5.1 s is calculated from serial probes. Record actual startup latency before changing concurrency. |
-| J40 | Find the Picker inventory size at which the 128 KiB response limit hides the list. Use synthetic layouts to measure the threshold before changing the response. |
-| J41 | Quantify retained Server state after repeated cancellation during recovery and determine when it is released. Change the cleanup if retention is material. |
-| J43 | Test a large Team history with a persistent session mismatch on heartbeat and concurrent writes. The source suggests repeated full-history reads under a writer. Measurement and disposition TBD. |
-| J44 | Decide whether to read or refuse each of five retired Event shapes. Reconcile specification and tests on SQLite and PostgreSQL before supporting reuse of older Ledgers. v0.0.3 starts with a fresh Ledger. |
-| J47 | Reproduce managed Claude replacement exceeding the response budget when another Node's delivery is blocked. Test continuation and seat movement in the same fixture before changing response ordering. The original Command ID remains available for reconciliation. |
-| J49 | Test first input when Worker and Server clocks disagree across the expiry boundary. Use a controlled offset and capture whether input occurs after the Server's deadline. |
-| J54 | Reproduce both plugin removal failure and the subsequent Worker restart failure. Preserve both outcomes in the guidance so the operator can tell whether the Worker is running. |
-| J55 | After J51, measure how often the Windows owned Codex route reconciles an expired notice and whether other Messages wait behind it. Preserve the prohibition on sending the body again after uncertain input. |
-| J57 | Reproduce the startup probe gap during slow PostgreSQL initialization. Verify probe availability, readiness transitions and shutdown order before moving startup work. |
+| Initial observation reads serialize across windows | The [PostgreSQL trial](../experiments/server/initial-observation-and-formation-reads.md#initial-snapshot) accepted all 80 attempts. At 50 windows with relayed database delay, p95 was 1.301 s against 5 s. Measure overlap with other writes first. |
+| Decisions depend on display strings | Design typed outcomes that preserve existing Ledger and provider behavior. Keep unknown Codex refusals conservative until structured evidence is available. |
+| A crash can lose an unconfirmed-start notice before it is sent | Reproduce the interval before adding durable recovery that also prevents duplicate notices. |
+| Smaller latency candidates | Measure repeated reads, result construction, and lock holds before adopting individual changes. |
+| Broader behavior-preserving cleanup | The audit grouped 90 candidates. Qualify each group where shell, provider, or OS behavior can differ. Keep the startup hook while fixtures and the plugin contract depend on it. |
+| Old seating examples can target a reused Team name | Only a saved example combined with a rename and reuse of the old name can misdirect it. Keep ordinary examples readable. |
+| Windows Message lookup can read a pipe before refusing it | Verify both piped and interactive input on native Windows before changing the read order. |
+| Native Codex startup probes many ordinary terminal windows serially | The 34-window estimate of about 5.1 s is calculated. Measure actual startup before changing concurrency. |
+| Very large Picker inventories can exceed the 128 KiB response limit | Measure the cutoff with synthetic layouts before splitting the response. |
+| Repeatedly canceling recovering Tasks may retain Server state | Measure retention and cleanup timing before changing the recovery path. |
+| Five retired Event shapes disagree with the specification | All five are no longer written. v0.0.3 starts with a fresh Ledger, so align the specification and both backend suites before supporting older Ledgers. |
+| Managed Claude replacement, continuation, or seat movement can return an uncertain result under delivery contention | Reproduce the timeout before changing response order. The original Command ID remains usable for lookup. |
+| Clock skew near delivery expiry can allow late input | Reproduce the boundary with a controlled skew before changing expiry behavior. |
+| Interrupted enrollment followed by revocation can strand a pending credential | Automatic removal could discard valid credentials. Safe manual removal needs a way to identify and recheck the intended enrollment on each OS. |
+| Windows owned Codex can repeatedly reconcile an expired notice | Measure contention with Messages before changing reconciliation. Uncertain input already prevents resending the body. |
+| A slow database can delay the first startup probe response | Reproduce the probe gap and verify readiness and shutdown ordering before moving startup work. |
+| A very large Team can exceed the first-read expiry budget on every pass | The threshold case remains unmeasured and other Teams can still progress. |
+| An oversized Windows Codex Task list can return no items | The synthetic case required about 50 titles around 21 KiB each. `azami task list` remains available. |
+| A move can repeat a Task failure notice when the prior handoff is unrecorded | Recovery needs to distinguish notice state across windows. The Task and Report bodies are unaffected. |
+| Writers and simultaneous cold lists can exhaust database connections | Measure short reads under pool contention before changing connection use. |
 
-## Proposed roadmap and ADR placement
-
-Add one entry under [Later releases → Next-release verification](../roadmap/v0-0-3.md#next-release-verification)
-linking to this record's deferred-work table. Keep the reopening conditions
-here and put new measurements in the [experiment index](../experiments/README.md).
-
-If the J25 design is adopted, record in [ADR 0004](../adr/0004-delivery-and-state.md)
-which layer owns typed delivery evidence and retry decisions, and how display
-text is derived from that evidence. Put the J44 compatibility decision under
-[ADR 0005](../adr/0005-storage-and-speed.md) once the supported historical
-Event forms and migration policy are agreed. The fixes recorded here apply
-the existing seat, delivery, and revocation responsibilities.
-
-Return to the [documentation index](../README.md#folders).
+See the [experiment index](../experiments/README.md) for follow-up measurements
+and the [documentation index](../README.md#folders) for related records.
