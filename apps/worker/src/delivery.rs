@@ -39,6 +39,8 @@ pub(crate) enum DirectInput {
     CodexRecheckOnReconnect,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     SocketInputUnconfirmed,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    SharedReceiverBusy,
     #[cfg(unix)]
     CodexEndpointUnavailable,
 }
@@ -1473,7 +1475,7 @@ pub mod native_input {
             if reconciliation != CodexReconciliation::None || notice_recheck || codex_unconfirmed {
                 return Ok(DirectInput::SocketInputUnconfirmed);
             }
-            let outcome = submit_shared_notice(
+            let outcome = match submit_shared_notice(
                 receiver,
                 offer,
                 Submission {
@@ -1485,7 +1487,16 @@ pub mod native_input {
                 (worker, cancelled),
                 || watch(&identity.id, Route::SessionSocket),
             )
-            .await;
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(crate::antigravity::NoticeReservationError::ReceiverBusy) => {
+                    return Ok(DirectInput::SharedReceiverBusy);
+                }
+                Err(crate::antigravity::NoticeReservationError::Unavailable) => {
+                    SubmissionOutcome::Unavailable
+                }
+            };
             if outcome == SubmissionOutcome::Uncertain {
                 // Preserve the offer while its hook and history can still arrive.
                 let _ = until(deadline, started.wait_for_start()).await;
@@ -2062,26 +2073,28 @@ pub mod native_input {
         request: Submission<'_>,
         (worker, cancelled): (&ConnectedWorker, tokio::sync::watch::Receiver<bool>),
         allow_submit: impl FnOnce() -> bool,
-    ) -> SubmissionOutcome {
+    ) -> Result<SubmissionOutcome, crate::antigravity::NoticeReservationError> {
+        use crate::antigravity::NoticeReservationError::Unavailable;
+
         let Some(reference) = DeliveryFrame::reference(request.text)
             .filter(|reference| azami_formation::ShortReference::parse(reference).is_some())
         else {
-            return SubmissionOutcome::Unavailable;
+            return Err(Unavailable);
         };
         let Some(copy) = startup_notice::notice_text(offer, reference) else {
-            return SubmissionOutcome::Unavailable;
+            return Err(Unavailable);
         };
         let Some(conversation) = receiver.conversation.clone() else {
-            return SubmissionOutcome::Unavailable;
+            return Err(Unavailable);
         };
         let Some((executable, directory)) = until(request.deadline, receiver.sender_location())
             .await
             .flatten()
         else {
-            return SubmissionOutcome::Unavailable;
+            return Err(Unavailable);
         };
         let Some(expected_server) = receiver.sender_server() else {
-            return SubmissionOutcome::Unavailable;
+            return Err(Unavailable);
         };
         if until(
             request.deadline,
@@ -2090,7 +2103,7 @@ pub mod native_input {
         .await
             != Some(true)
         {
-            return SubmissionOutcome::Unavailable;
+            return Err(Unavailable);
         }
         if until(
             request.deadline,
@@ -2104,9 +2117,9 @@ pub mod native_input {
             || *cancelled.borrow()
             || !allow_submit()
         {
-            return SubmissionOutcome::Unavailable;
+            return Err(Unavailable);
         }
-        let Some(reservation) = crate::antigravity::reserve_notice(
+        let reservation = crate::antigravity::reserve_notice(
             receiver,
             copy.notice,
             (request.text, &copy.guidance, copy.identity.as_deref()),
@@ -2114,14 +2127,12 @@ pub mod native_input {
             request.deadline,
             cancelled,
             worker,
-        ) else {
-            return SubmissionOutcome::Unavailable;
-        };
+        )?;
         match startup_notice::launch(&executable, &directory, &conversation, reservation.notice()) {
-            Ok(()) => SubmissionOutcome::Uncertain,
+            Ok(()) => Ok(SubmissionOutcome::Uncertain),
             Err(_) => {
                 reservation.abort();
-                SubmissionOutcome::Unavailable
+                Err(Unavailable)
             }
         }
     }
@@ -3478,6 +3489,7 @@ pub mod native_input {
                             || !input_deadline.expired(),
                         )
                         .await
+                        .unwrap_or(SubmissionOutcome::Unavailable)
                     }
                     _ => SubmissionOutcome::Unavailable,
                 };

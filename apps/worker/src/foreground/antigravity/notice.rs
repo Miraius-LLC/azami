@@ -39,6 +39,11 @@ static PENDING: LazyLock<Mutex<HashMap<String, Arc<PendingNotice>>>> =
 
 pub(crate) struct NoticeReservation(Arc<PendingNotice>);
 
+pub(crate) enum NoticeReservationError {
+    Unavailable,
+    ReceiverBusy,
+}
+
 impl NoticeReservation {
     pub(crate) fn notice(&self) -> &str {
         &self.0.notice
@@ -104,14 +109,16 @@ pub(crate) fn reserve_notice(
     deadline: Instant,
     cancelled: watch::Receiver<bool>,
     worker: &azami_client::ConnectedWorker,
-) -> Option<NoticeReservation> {
+) -> Result<NoticeReservation, NoticeReservationError> {
+    use NoticeReservationError::{ReceiverBusy, Unavailable};
+
     let remaining = deadline.saturating_duration_since(Instant::now());
     let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
-    let conversation = receiver.conversation.clone()?;
-    let history = history_path(&conversation)?;
+    let conversation = receiver.conversation.clone().ok_or(Unavailable)?;
+    let history = history_path(&conversation).ok_or(Unavailable)?;
     let response = notice_response(body, guidance, identity, reference);
-    let uid = worker_effective_uid()?;
-    let status_directory = super::scope()?;
+    let uid = worker_effective_uid().ok_or(Unavailable)?;
+    let status_directory = super::scope().ok_or(Unavailable)?;
     prune_notices(&PENDING, |id, pending| {
         let previous = &pending.receiver;
         let daemon_live = previous.connection.as_ref().is_some_and(|connection| {
@@ -173,12 +180,15 @@ pub(crate) fn reserve_notice(
             inode: info.ino(),
             offset: info.len(),
         });
-    let status = super::read_status(&status_directory, receiver.receiver, uid)?;
-    if !status.idle
-        || status.conversation_id.as_deref() != Some(conversation.as_str())
+    let status =
+        super::read_status(&status_directory, receiver.receiver, uid).ok_or(Unavailable)?;
+    if status.conversation_id.as_deref() != Some(conversation.as_str())
         || !notice_live(deadline, *cancelled.borrow())
     {
-        return None;
+        return Err(Unavailable);
+    }
+    if !status.idle {
+        return Err(ReceiverBusy);
     }
     let previous_status = status.callback_started.get();
     let pending = Arc::new(PendingNotice {
@@ -197,7 +207,7 @@ pub(crate) fn reserve_notice(
     });
     let mut notices = PENDING.lock().expect("pending notice");
     let Entry::Vacant(entry) = notices.entry(conversation) else {
-        return None;
+        return Err(Unavailable);
     };
     entry.insert(Arc::clone(&pending));
     drop(notices);
@@ -212,7 +222,7 @@ pub(crate) fn reserve_notice(
                 .take();
         }
     });
-    Some(NoticeReservation(pending))
+    Ok(NoticeReservation(pending))
 }
 
 /// Stop confirmations that can no longer write on this connection generation.

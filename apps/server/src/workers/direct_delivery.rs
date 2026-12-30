@@ -2320,7 +2320,9 @@ impl DirectDeliveryService for WorkerTransport {
             outcome,
             DirectMessageOutcome::BeforeInput(Some(
                 azami_formation::message::DIRECT_AGENT_UNAVAILABLE
-            ))
+            )) | DirectMessageOutcome::ReportNotSubmitted(
+                azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+            )
         );
         let outcome = self
             .storage

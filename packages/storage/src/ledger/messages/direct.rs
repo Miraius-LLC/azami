@@ -2779,7 +2779,7 @@ fn waiting_statement(postgres: bool) -> String {
                             AS first_input_notice,
                         (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
-                        CASE WHEN d.kind = 'message' AND d.input_unknown = 2 AND d.reason = $9
+                        CASE WHEN d.kind IN ('message', 'report') AND d.input_unknown = 2 AND d.reason = $9
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms
                              WHEN d.kind = 'non_delivery' AND d.delivery_id LIKE 'start-unconfirmed:%'
