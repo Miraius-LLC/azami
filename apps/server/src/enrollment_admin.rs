@@ -10,7 +10,7 @@ use std::{
 };
 
 use azami_storage::{
-    CoordinatorTeam, LedgerError, NodeInventoryPage, Storage,
+    LedgerError, NodeInventoryPage, NodeRevocation, Storage,
     code_enrollment::{self as enrollment, Digest, Reply},
 };
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -52,7 +52,7 @@ pub enum Response {
     Preview(enrollment::Preview),
     Attempt(enrollment::Attempt),
     Nodes(NodeInventoryPage),
-    NodeRevoked(Vec<CoordinatorTeam>),
+    NodeRevoked(NodeRevocation),
     Changed,
     RestartUnavailable,
     Refused(enrollment::Refusal),
@@ -525,7 +525,7 @@ async fn execute(
                 .revoke_worker_locally(origin, node_id, &authority)
                 .await
             {
-                Ok(Some(teams)) => Response::NodeRevoked(teams),
+                Ok(Some(revocation)) => Response::NodeRevoked(revocation),
                 other => change(other.map(|_| false)),
             };
         }
@@ -840,7 +840,8 @@ mod tests {
                     })
                     .await
                     .unwrap(),
-                Response::NodeRevoked(teams) if teams.is_empty()
+                Response::NodeRevoked(revocation)
+                    if revocation.coordinator_teams.as_ref().is_some_and(Vec::is_empty)
             ));
             assert!(
                 storage

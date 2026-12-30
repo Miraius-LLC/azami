@@ -153,7 +153,9 @@ The Server-local Node inventory lists each active coordinator seat with
 its Team name, immutable Team ID, and coordinator Member ID. Explicit
 revocation prints the recovery command for each affected Team. The
 inventory continues to show that command for a revoked Node while an
-active coordinator seat remains on it.
+active coordinator seat remains on it. If the seat lookup fails, the
+revocation remains confirmed and the CLI directs the administrator back
+to the inventory.
 
 The final coordinator can read an ended Team with `team show TEAM-ID`
 from the same registered Node and conversation, even without late

@@ -5,6 +5,19 @@ pub(super) const PREFIX: &str = "window-task-notice:";
 pub type WindowTaskNoticeRenderer =
     fn(Option<&str>, &RunId, &MemberId, usize, &[&azami_formation::TaskId]) -> Option<String>;
 
+/// Committed recipients and whether a later observation should retry the loss.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WindowTaskNoticeBatch {
+    pub recipients: Vec<MessageEndpoint>,
+    pub retry_needed: bool,
+}
+
+enum NoticeAddress {
+    Addressed(MessageEndpoint),
+    AtCapacity,
+    Skipped,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct WindowNoticeStatus {
     pub notice_id: String,
@@ -24,6 +37,20 @@ struct PendingNotice {
     task_ids: String,
 }
 
+fn readable_history<T>(
+    team: &RunId,
+    history: Result<T, LedgerError>,
+) -> Result<Option<T>, LedgerError> {
+    match history {
+        Ok(history) => Ok(Some(history)),
+        Err(error @ (LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_))) => {
+            tracing::debug!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during window notice delivery");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 async fn address(
     tx: &mut LedgerWriteTx,
     run: &Run,
@@ -31,7 +58,7 @@ async fn address(
     notice: &PendingNotice,
     now: i64,
     render: WindowTaskNoticeRenderer,
-) -> Result<Option<MessageEndpoint>, MessageError> {
+) -> Result<NoticeAddress, MessageError> {
     let member = MemberId(notice.member_id.clone());
     let tasks: Vec<_> = serde_json::from_str::<Vec<String>>(&notice.task_ids)
         .map_err(|_| MessageError::InvalidRecord)?
@@ -40,7 +67,7 @@ async fn address(
         .collect();
     let task_count = usize::try_from(notice.task_count).map_err(|_| MessageError::InvalidRecord)?;
     let Some(owner) = run.operator_id() else {
-        return Ok(None);
+        return Ok(NoticeAddress::Skipped);
     };
     let Some(body) = render(
         run.communication_tag(),
@@ -49,7 +76,7 @@ async fn address(
         task_count,
         &tasks.iter().collect::<Vec<_>>(),
     ) else {
-        return Ok(None);
+        return Ok(NoticeAddress::Skipped);
     };
     validate_message_body(body.as_bytes())?;
     let command = &notice.command_id;
@@ -75,7 +102,8 @@ async fn address(
     let actor = SeatingActor::Operator {
         operator_id: owner.into(),
     };
-    let sequence = record_message(
+    message_savepoint(tx, "SAVEPOINT window_notice").await?;
+    let recorded = record_message(
         tx,
         &event,
         Some(&actor),
@@ -92,7 +120,15 @@ async fn address(
             body: body.as_bytes(),
         },
     )
-    .await?;
+    .await;
+    if recorded == Err(MessageError::Capacity) {
+        // The shared body budget may have been charged before the mailbox filled.
+        message_savepoint(tx, "ROLLBACK TO SAVEPOINT window_notice").await?;
+        message_savepoint(tx, "RELEASE SAVEPOINT window_notice").await?;
+        return Ok(NoticeAddress::AtCapacity);
+    }
+    let sequence = recorded?;
+    message_savepoint(tx, "RELEASE SAVEPOINT window_notice").await?;
     register(tx, sequence, command, &recipient).await?;
     if notice.observed_ms < now {
         execute!(tx, |conn| {
@@ -102,7 +138,7 @@ async fn address(
                 .execute(conn)
         })?;
     }
-    Ok(Some(recipient))
+    Ok(NoticeAddress::Addressed(recipient))
 }
 
 impl Storage {
@@ -116,7 +152,7 @@ impl Storage {
         window: &str,
         confirm_absent: impl Future<Output = Option<G>> + Send,
         render: WindowTaskNoticeRenderer,
-    ) -> Result<Vec<MessageEndpoint>, MessageError> {
+    ) -> Result<WindowTaskNoticeBatch, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let mut observation = None;
         let result = async {
@@ -130,17 +166,20 @@ impl Storage {
                 .fetch_all(conn)
             })?;
             if seats.is_empty() {
-                return Ok(Vec::new());
+                return Ok(WindowTaskNoticeBatch::default());
             }
             observation = confirm_absent.await;
             if observation.is_none() {
-                return Ok(Vec::new());
+                return Ok(WindowTaskNoticeBatch::default());
             }
-            let mut recipients = Vec::new();
+            let mut batch = WindowTaskNoticeBatch::default();
             for (team, member, placement) in seats {
                 let team = RunId(team);
                 let member = MemberId(member);
-                let history = tx.0.current_writer_history(&team).await?;
+                let Some(history) = readable_history(&team, tx.0.current_writer_history(&team).await)?
+                else {
+                    continue;
+                };
                 let Some(run) = history.run.as_deref() else {
                     continue;
                 };
@@ -167,7 +206,7 @@ impl Storage {
                         .fetch_optional(conn)
                     })?;
                     if let Some(existing) = existing {
-                        recipients.push(MessageEndpoint {
+                        batch.recipients.push(MessageEndpoint {
                             team,
                             member: MemberId(existing),
                         });
@@ -196,10 +235,10 @@ impl Storage {
                     .map_err(|_| MessageError::InvalidRecord)?,
                 };
                 if let Some(coordinator) = seated_coordinator(run) {
-                    if let Some(recipient) =
-                        address(&mut tx, run, coordinator, &notice, now, render).await?
-                    {
-                        recipients.push(recipient);
+                    match address(&mut tx, run, coordinator, &notice, now, render).await? {
+                        NoticeAddress::Addressed(recipient) => batch.recipients.push(recipient),
+                        NoticeAddress::AtCapacity => batch.retry_needed = true,
+                        NoticeAddress::Skipped => {}
                     }
                 } else {
                     let reason = if run.occupant(&run.start_facts().definition.coordinator).is_some() {
@@ -224,19 +263,19 @@ impl Storage {
                     })?;
                 }
             }
-            Ok(recipients)
+            Ok(batch)
         }
         .await;
-        let recipients = finish(tx, result, true).await?;
+        let batch = finish(tx, result, true).await?;
         #[cfg(feature = "test-fixtures")]
-        if !recipients.is_empty()
+        if !batch.recipients.is_empty()
             && self
                 .lose_prepared_commit_ack
                 .swap(false, std::sync::atomic::Ordering::AcqRel)
         {
             return Err(MessageError::CommitUnknown);
         }
-        Ok(recipients)
+        Ok(batch)
     }
 
     /// Resume pending notices for Teams seated at this observed placement.
@@ -269,11 +308,10 @@ impl Storage {
         // the writer. Ordinary Member seats on this Node do not prove eligibility.
         let mut ready = Vec::new();
         for team in teams.into_iter().map(RunId) {
-            if self
+            let eligible = self
                 .with_run_history(&team, |run, _| coordinator_at(run, node, pane).is_some())
-                .await?
-                == Some(true)
-            {
+                .await;
+            if readable_history(&team, eligible)?.flatten() == Some(true) {
                 ready.push(team);
             }
         }
@@ -285,14 +323,13 @@ impl Storage {
             let now = database_time_ms(&mut tx).await?;
             let mut recipients = Vec::new();
             for team in ready {
-                let Some(history) = self
-                    .writer_histories
-                    .snapshot(&mut tx.0, &team, None)
-                    .await?
-                else {
+                let history = self.writer_histories.snapshot(&mut tx.0, &team, None).await;
+                let Some(history) = readable_history(&team, history)?.flatten() else {
                     continue;
                 };
-                let run = history.projection()?;
+                let Some(run) = readable_history(&team, history.projection())? else {
+                    continue;
+                };
                 let Some(coordinator) = coordinator_at(run, node, pane) else {
                     continue;
                 };
@@ -308,7 +345,7 @@ impl Storage {
                 })?;
                 let mut addressed = None;
                 for notice in pending {
-                    if let Some(recipient) =
+                    if let NoticeAddress::Addressed(recipient) =
                         address(&mut tx, run, coordinator, &notice, now, render).await?
                     {
                         addressed = Some(recipient);

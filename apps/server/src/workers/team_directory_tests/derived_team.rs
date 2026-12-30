@@ -136,6 +136,8 @@ async fn derived_team_requires_current_node(fixture: &mut Fixture) {
         .unwrap();
     assert!(
         affected
+            .coordinator_teams
+            .unwrap()
             .iter()
             .any(|team| team.team_name.as_deref() == Some(original)
                 && team.run_id == run.0

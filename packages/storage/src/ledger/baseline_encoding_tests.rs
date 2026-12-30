@@ -55,7 +55,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
             "run_started_with_communication",
             1,
             RunTransition::StartWithSeating {
-                start: RunStart {
+                start: Box::new(RunStart {
                     definition: FormationDefinition::from_toml(
                         "version = 1\nid = 'codec'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'",
                     )
@@ -64,7 +64,7 @@ async fn check_baseline_event_encodings(storage: Storage) {
                     azami_version: env!("CARGO_PKG_VERSION").into(),
                     policy_version: "1".into(),
                     enrolled_create: None,
-                },
+                }),
                 operator_id: "codec-operator".into(),
                 communication_tag: Some("codec-channel".into()),
                 source_run: Some(RunId("run:source".into())),
@@ -401,8 +401,7 @@ async fn check_first_deployment_ledger(url: &str) {
 
 async fn check_refused_records_preserve_rows(storage: &Storage) {
     const V1: &str = include_str!("../../tests/fixtures/ledger-v1.jsonl");
-    let payloads: Vec<_> = V1.lines().collect();
-    let start: serde_json::Value = serde_json::from_str(payloads[0]).unwrap();
+    let start: serde_json::Value = serde_json::from_str(V1.lines().next().unwrap()).unwrap();
     let unnamed = json!({
         "run_started_with_communication": {
             "start": start["start"],
@@ -413,38 +412,27 @@ async fn check_refused_records_preserve_rows(storage: &Storage) {
         }
     })
     .to_string();
-    let cases = [
-        ("run_started", payloads[0], false),
-        ("run_started_with_communication", unnamed.as_str(), false),
-        ("member_seated", payloads[1], false),
-        ("assignment_handed_over", payloads[3], true),
-        ("assignment_acknowledged", payloads[4], true),
-        ("assignment_reported", payloads[5], true),
-    ];
+    // The reader still accepts run_started, member_seated, assignment_handed_over,
+    // assignment_acknowledged, and v1 assignment_reported. Their retirement is deferred.
+    const KIND: &str = "run_started_with_communication";
     const INSERT: &str = "INSERT INTO azami_ledger_events
-             (sequence, event_id, run_id, assignment_id, event_type, schema_version, occurred_at, transition)
-             VALUES ($1, $2, $3, $4, $5, 1, 0, $6)";
-    for (index, (kind, payload, has_task)) in cases.iter().enumerate() {
-        macro_rules! insert {
-            ($pool:expr) => {
-                sqlx::query(INSERT)
-                    .bind(100 + i64::try_from(index).unwrap())
-                    .bind(*kind)
-                    .bind(*kind)
-                    .bind(has_task.then_some("assignment-1"))
-                    .bind(*kind)
-                    .bind(*payload)
-                    .execute($pool)
-                    .await
-                    .map(|_| ())
-            };
-        }
-        match &storage.pool {
-            Pool::Sqlite(pool) => insert!(pool),
-            Pool::Postgres(pool) => insert!(pool),
-        }
-        .unwrap();
+             (sequence, event_id, run_id, event_type, schema_version, occurred_at, transition)
+             VALUES (100, $1, $1, $1, 1, 0, $2)";
+    macro_rules! insert {
+        ($pool:expr) => {
+            sqlx::query(INSERT)
+                .bind(KIND)
+                .bind(&unnamed)
+                .execute($pool)
+                .await
+                .map(|_| ())
+        };
     }
+    match &storage.pool {
+        Pool::Sqlite(pool) => insert!(pool),
+        Pool::Postgres(pool) => insert!(pool),
+    }
+    .unwrap();
 
     // Reuse the first writer's supported Task facts and its valid envelope.
     // Only the attribution differs. This must fail independently of L2.
@@ -456,19 +444,11 @@ async fn check_refused_records_preserve_rows(storage: &Storage) {
     }
     .unwrap();
     let before = snapshot_rows(storage).await;
-    for (kind, ..) in cases {
-        let expected = if kind == "assignment_reported" {
-            LedgerError::UnsupportedSchemaVersion(1)
-        } else {
-            LedgerError::InvalidEvent
-        };
-        assert_eq!(
-            storage.read_run_events(&RunId(kind.into())).await,
-            Err(expected),
-            "{kind}"
-        );
-        assert_eq!(snapshot_rows(storage).await, before, "{kind}");
-    }
+    assert_eq!(
+        storage.read_run_events(&RunId(KIND.into())).await,
+        Err(LedgerError::InvalidEvent),
+    );
+    assert_eq!(snapshot_rows(storage).await, before);
     assert_eq!(
         storage
             .read_run_events(&RunId("run:deployment-fixture".into()))

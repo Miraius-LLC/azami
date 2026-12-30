@@ -176,10 +176,20 @@ impl ResultLookup {
 
 struct PendingResult(Option<ResultLookup>);
 
+#[cfg(test)]
+pub(super) fn drop_test_pending_result() {
+    drop(PendingResult(Some(ResultLookup::new(
+        "run:result-fixture",
+        "task:result-fixture",
+        "report-fixture".into(),
+    ))));
+}
+
 impl Drop for PendingResult {
     fn drop(&mut self) {
         if let Some(lookup) = &self.0 {
             tracing::warn!(
+                target: crate::worker_output::OWNED_RESULT_DIAGNOSTIC,
                 command_id = %lookup.command_id,
                 report_id = %lookup.report_id,
                 next_command = %lookup.next_command,

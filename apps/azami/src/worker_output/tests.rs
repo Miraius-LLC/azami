@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn worker_run_routes_only_herdr_observation_warnings() {
+async fn worker_run_routes_only_selected_diagnostics() {
     const LOG: &str = "AZAMI_TEST_HERDR_WARNING_LOG";
     const WARNING: &str = "Herdr observation snapshot timed out; continuity lost";
     if std::env::var_os(LOG).is_some() {
@@ -18,6 +18,8 @@ async fn worker_run_routes_only_herdr_observation_warnings() {
                 tokio::spawn(async move {
                     assert_ne!(thread::current().id(), caller);
                     tracing::warn!(target: "azami_plugin_herdr::observation", "{WARNING}");
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    crate::owned_mcp::drop_test_pending_result();
                     tracing::warn!(target: "azami_plugin_herdr::observation_other", "other target");
                     tracing::error!(target: "azami_server", "other crate");
                     tracing::info!(target: "azami_plugin_herdr::observation", "below warning");
@@ -36,7 +38,7 @@ async fn worker_run_routes_only_herdr_observation_warnings() {
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "worker_output::tests::worker_run_routes_only_herdr_observation_warnings",
+            "worker_output::tests::worker_run_routes_only_selected_diagnostics",
             "--nocapture",
         ])
         .env(LOG, &log)
@@ -52,6 +54,14 @@ async fn worker_run_routes_only_herdr_observation_warnings() {
     #[cfg(not(windows))]
     let stderr = String::from_utf8(child.stderr).unwrap();
     let lines: Vec<_> = stderr.lines().collect();
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    {
+        assert_eq!(lines.len(), 2, "{stderr:?}");
+        assert!(lines[1].contains("report-fixture"), "{stderr:?}");
+        assert!(lines[1].contains("report:report-fixture"), "{stderr:?}");
+        assert!(lines[1].contains("azami task read"), "{stderr:?}");
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     assert_eq!(lines.len(), 1, "{stderr:?}");
     assert!(lines[0].ends_with(WARNING), "{stderr:?}");
     assert!(lines[0].as_bytes()[0].is_ascii_digit(), "{stderr:?}");
