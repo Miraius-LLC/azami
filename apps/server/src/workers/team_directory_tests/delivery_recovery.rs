@@ -219,6 +219,240 @@ async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_
     .await;
 }
 
+#[derive(Clone, Copy)]
+enum CapacityWake {
+    Reconnect,
+    Released,
+    RefusedDuringCheck,
+}
+
+#[tokio::test]
+async fn observation_gap_does_not_consume_the_reconnected_workers_capacity() {
+    Fixture::sqlite(async |fixture| {
+        verify_capacity_after_observation_gap(fixture, CapacityWake::Reconnect).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn observation_gap_preserves_a_same_connection_release() {
+    Fixture::sqlite(async |fixture| {
+        verify_capacity_after_observation_gap(fixture, CapacityWake::Released).await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_newer_capacity_refusal_supersedes_a_recovery_check() {
+    Fixture::sqlite(async |fixture| {
+        verify_capacity_after_observation_gap(fixture, CapacityWake::RefusedDuringCheck).await
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_observation_gap_preserves_capacity_notifications() {
+    for wake in [
+        CapacityWake::Reconnect,
+        CapacityWake::Released,
+        CapacityWake::RefusedDuringCheck,
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(async |fixture| {
+                verify_capacity_after_observation_gap(fixture, wake).await;
+            })
+            .await;
+    }
+}
+
+async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: CapacityWake) {
+    use azami_formation::DeliveryRecoveryOutcome as Outcome;
+
+    let original = "before-capacity-reconnect";
+    let replacement = "after-capacity-reconnect";
+    let recovery = [azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+    connect(fixture, original, &recovery).await;
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let digest = digest("directory-worker");
+    let credential = (fixture.origin.as_str(), &digest);
+    let observe = |sequence, panes: &[&str]| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: replacement.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: panes
+                                .iter()
+                                .map(|name| ObservedPane {
+                                    pane_id: (*name).into(),
+                                    window_id: Some(format!("window-{name}")),
+                                    session: ObservedSession {
+                                        session_id: (*name).into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    for name in ["a", "b"] {
+        fixture.seed(name, "owner").await;
+        let run = RunId(name.into());
+        let mut source = principal(&run);
+        if let RunPrincipal::Member { binding, .. } = &mut source {
+            binding.pane_id = name.into();
+            binding.session_id = name.into();
+        }
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: name,
+                    occurred_at: now_ms().unwrap(),
+                },
+                &source,
+                Task {
+                    id: TaskId(format!("task:{name}")),
+                    member: MemberId("leader".into()),
+                    summary: format!("Work in window {name}"),
+                    touching: vec![],
+                    acceptance: vec!["Receive one Task".into()],
+                },
+                |_, _| Err(DeliveryDeferralReason::WorkerAtCapacity),
+            )
+            .await
+            .unwrap();
+    }
+    // Start the replacement with two independent, persisted capacity refusals.
+    let (_, candidates) = transport
+        .storage
+        .deferred_delivery_candidates("node", original, None, 0, &mut Default::default())
+        .await
+        .unwrap();
+    assert_eq!(candidates.len(), 2);
+    for candidate in &candidates {
+        transport
+            .storage
+            .recover_deferred_delivery(
+                candidate,
+                Outcome::AtCapacity,
+                original,
+                credential,
+                None,
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+    }
+    let (_, refused) = transport
+        .storage
+        .deferred_delivery_candidates("node", original, None, 0, &mut Default::default())
+        .await
+        .unwrap();
+    assert_eq!(refused.len(), 2);
+    assert!(
+        refused
+            .iter()
+            .all(|candidate| candidate.last_outcome == Some(Outcome::AtCapacity))
+    );
+
+    connections.request_disconnect("node", original);
+    connect(fixture, replacement, &recovery).await;
+    let mut stream = transport
+        .subscribe_node_deliveries("node", replacement, (credential.0, digest), NORMAL_WAIT)
+        .unwrap();
+    observe(2, &["a", "b"]);
+    let other = DeliveryId("delivery:b".into());
+    if !matches!(wake, CapacityWake::Reconnect) {
+        connections.delivery_capacity_progress("node", replacement, &other, true);
+        connections.delivery_capacity_progress("node", replacement, &other, false);
+    }
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+
+    let first = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(first.pane_id, "a");
+    observe(3, &["b"]);
+    let refused_during_check = matches!(wake, CapacityWake::RefusedDuringCheck);
+    if refused_during_check {
+        connections.delivery_capacity_progress("node", replacement, &other, true);
+    }
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (replacement, &first.recovery_check_id, &first.delivery_id),
+            Outcome::ObservationUnavailable,
+            credential,
+        )
+        .await
+        .expect("the observation gap must leave the same Worker connected");
+
+    if refused_during_check {
+        let idle = connections.recovery_scan_idle.notified();
+        tokio::pin!(idle);
+        idle.as_mut().enable();
+        tokio::select! {
+            offer = stream.next() => panic!("the old release overrode a newer refusal: {offer:?}"),
+            result = timeout(NORMAL_WAIT, &mut idle) => result.unwrap(),
+        }
+        connections.delivery_capacity_progress("node", replacement, &other, false);
+    }
+
+    let second = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .expect("an unavailable observation must leave capacity for window b")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        second.action.as_known(),
+        Some(DeliveryAction::CheckRecovery)
+    );
+    assert_eq!(second.pane_id, "b");
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (replacement, &second.recovery_check_id, &second.delivery_id),
+            Outcome::Ready,
+            credential,
+        )
+        .await
+        .unwrap();
+    let handoff = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        handoff.action.as_known(),
+        Some(DeliveryAction::FencedHandOff)
+    );
+    assert_eq!(handoff.pane_id, "b");
+    assert_ne!(handoff.delivery_id, second.delivery_id);
+    assert_eq!(*connections.recovery_clock.lock().unwrap(), Some(clock));
+}
+
 #[tokio::test]
 async fn a_delayed_cancellation_recovers_the_next_task_on_the_same_stream() {
     cancellation_offer_order(true, true, true).await;

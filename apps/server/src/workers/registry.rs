@@ -226,6 +226,8 @@ enum WorkerCapacity {
     Idle,
     Waiting,
     Released,
+    CheckingIdle,
+    CheckingReleased,
 }
 
 struct Connection {
@@ -250,6 +252,17 @@ struct Connection {
 }
 
 impl Connection {
+    fn finish_capacity_check(&mut self, observation_unavailable: bool) {
+        self.worker_capacity = match self.worker_capacity {
+            WorkerCapacity::CheckingIdle if observation_unavailable => WorkerCapacity::Idle,
+            WorkerCapacity::CheckingReleased if observation_unavailable => WorkerCapacity::Released,
+            WorkerCapacity::CheckingIdle | WorkerCapacity::CheckingReleased => {
+                WorkerCapacity::Waiting
+            }
+            _ => return,
+        };
+    }
+
     fn scan_queued_tasks_after(&mut self, after: i64) {
         self.queued_task_scan_after = Some(
             self.queued_task_scan_after
@@ -861,6 +874,7 @@ impl WorkerConnections {
                 .is_some_and(|(id, _)| id == delivery)
         {
             connection.capacity_reoffer = None;
+            connection.finish_capacity_check(false);
         }
     }
 
@@ -896,10 +910,17 @@ impl WorkerConnections {
         if recovered {
             connection.capacity_reoffer = None;
         }
-        let released = !worker_queue_busy && connection.worker_capacity == WorkerCapacity::Waiting;
+        let checking = matches!(
+            connection.worker_capacity,
+            WorkerCapacity::CheckingIdle | WorkerCapacity::CheckingReleased
+        );
+        let released = !worker_queue_busy
+            && (checking || connection.worker_capacity == WorkerCapacity::Waiting);
         if released {
             connection.worker_capacity = WorkerCapacity::Released;
-        } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
+        } else if worker_queue_busy
+            && (checking || connection.worker_capacity == WorkerCapacity::Idle)
+        {
             connection.worker_capacity = WorkerCapacity::Waiting;
         }
         if recovered || released || connection.ordered_capacity_waiting {

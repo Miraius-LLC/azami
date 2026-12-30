@@ -221,6 +221,18 @@ impl WorkerConnections {
                 handoff_action(&capabilities, offer.owned_binding_revision.is_some()).into();
             offer
         });
+        if check.capacity_destination.is_some()
+            && let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && connection
+                .capacity_reoffer
+                .as_ref()
+                .is_some_and(|(delivery, _)| delivery == &check.candidate.delivery)
+        {
+            // A check can return the wake it used only while it still owns that
+            // capacity state. Any newer queue report already replaced the state.
+            connection
+                .finish_capacity_check(outcome == DeliveryRecoveryOutcome::ObservationUnavailable);
+        }
         if outcome == DeliveryRecoveryOutcome::AtCapacity {
             // A refused check still waits for Worker capacity at its original
             // position, even though the scan already passed its registration.
@@ -561,10 +573,6 @@ impl DeliveryRecovery {
                 due.0 = now + RECOVERY_RETRY_MAX;
                 continue;
             }
-            if check_worker_capacity {
-                current(&mut self.connections.nodes(), &self.node, &self.generation)?
-                    .worker_capacity = WorkerCapacity::Waiting;
-            }
             // The response settles one registration. Resume with the remaining page.
             next_cursor = next_cursor.min(candidate.registration_sequence);
             self.deferred.checks += 1;
@@ -592,8 +600,21 @@ impl DeliveryRecovery {
             due.2 = (!early).then(|| revision.clone());
             let capacity_destination = is_capacity_wait.then(|| candidate.destination.clone());
             if let Some(destination) = &capacity_destination {
-                current(&mut self.connections.nodes(), &self.node, &self.generation)?
-                    .capacity_reoffer = Some((candidate.delivery.clone(), destination.clone()));
+                let mut nodes = self.connections.nodes();
+                let connection = current(&mut nodes, &self.node, &self.generation)?;
+                if check_worker_capacity {
+                    match connection.worker_capacity {
+                        WorkerCapacity::Idle => {
+                            connection.worker_capacity = WorkerCapacity::CheckingIdle
+                        }
+                        WorkerCapacity::Released => {
+                            connection.worker_capacity = WorkerCapacity::CheckingReleased;
+                        }
+                        _ => {}
+                    }
+                }
+                connection.capacity_reoffer =
+                    Some((candidate.delivery.clone(), destination.clone()));
             }
             self.connections.recovery_checks.lock().unwrap().insert(
                 self.node.clone(),

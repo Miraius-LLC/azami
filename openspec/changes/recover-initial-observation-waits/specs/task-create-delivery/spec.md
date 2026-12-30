@@ -38,3 +38,10 @@ the existing recovery and input admission rules.
 - **WHEN** the seat has no saved window ID and the Worker again verifies its pane and conversation on the same subscription
 - **THEN** the Server can issue the first read-only check before the scheduled retry for that seat
 - **AND** the same existing input admission checks apply to the resulting offer
+
+#### Scenario: A capacity check ends with an unavailable observation
+
+- **WHEN** a read-only capacity check ends because its destination observation is unavailable
+- **AND** no newer capacity report has replaced the evidence that triggered the check
+- **THEN** the Server may reuse that evidence to check another waiting destination on the same subscription
+- **AND** any newer capacity report still controls whether another check can proceed
