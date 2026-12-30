@@ -353,7 +353,7 @@ async fn enrolled_directories_leave_capacity_for_foreground_history(url: &str) {
     seed(&seeded, "foreground", &binding, false).await;
     seed_scan_task(&seeded, "foreground", &binding, "foreground", false).await;
     drop(reader);
-    drop(seeded);
+    crate::test_fixtures::close_pool(&seeded).await;
 
     // A new Storage has an empty committed history cache, even for Teams
     // populated by the fixture writer.
@@ -403,6 +403,7 @@ async fn enrolled_directories_leave_capacity_for_foreground_history(url: &str) {
     let teams = list().await.unwrap();
     assert_eq!(teams.len(), 1);
     assert_eq!(teams[0].id(), &RunId("listed".into()));
+    crate::test_fixtures::close_pool(&storage).await;
 }
 
 async fn seed_enrolled_directory_team(
