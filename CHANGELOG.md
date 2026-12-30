@@ -53,7 +53,9 @@
 
 ### Setup and operations
 
-- Check the Ledger URL, PostgreSQL CA file, and enrollment socket path with `azami server show config` before stopping the live Server.
+- **Catch Server configuration errors before a replacement.**
+  `azami server show config` now checks the Ledger URL, PostgreSQL CA file,
+  and enrollment socket path without opening the Ledger.
 - **Set up local integrations safely.** `azami setup` preserves unrelated
   settings and configures the supported hooks, skills, and local services.
   On Linux and macOS, the managed Worker can recover its delivery process
