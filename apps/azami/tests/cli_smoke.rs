@@ -337,6 +337,42 @@ fn message_write_explains_a_command_id_conflicting_with_send_input() {
 }
 
 #[test]
+fn message_lookup_rejects_piped_body_without_consuming_it() {
+    use std::io::{Read as _, Write as _};
+
+    let fixture = ServerConfigFixture::new("message-lookup-pipe");
+    let (mut reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"unsent body").unwrap();
+    drop(writer);
+    let output = fixture
+        .azami()
+        .args([
+            "--lang",
+            "en",
+            "--json",
+            "message",
+            "write",
+            "--team=run:lookup-fixture",
+            "--command-id=original-command",
+        ])
+        .stdin(reader.try_clone().unwrap())
+        .output()
+        .unwrap();
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{diagnostic}");
+    assert_eq!(diagnostic["code"], "invalid_arguments");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("The Message was not sent.")),
+        "{diagnostic}"
+    );
+    let mut unread = Vec::new();
+    reader.read_to_end(&mut unread).unwrap();
+    assert_eq!(unread, b"unsent body");
+}
+
+#[test]
 fn invalid_stage_one_targets_stop_before_credentials() {
     let fixture = ServerConfigFixture::new("stage-one-targets");
     for (args, expected_code, option, next) in [
