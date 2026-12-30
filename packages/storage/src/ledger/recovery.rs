@@ -372,7 +372,7 @@ impl Storage {
                             },
                         )
                     {
-                        let mut offer = cancellation::cancellation_offer(&projection, notice.clone())?;
+                        let mut offer = cancellation::cancellation_offer(projection, notice.clone())?;
                         offer.following_task = Some(candidate.delivery.clone());
                         candidate.blocking_cancellation = Some(offer);
                     }

@@ -21,6 +21,9 @@ and issue four Tasks from the same coordinator without a pause between
 commands. Restore the observations after a 100 ms gap. In alternating
 bursts, cancel the first Task before restoration. Cancel the remaining
 Tasks individually after the Worker substitute records their handoffs.
+When the previous burst takes more than five seconds, finish observing
+it before starting another. The fixed wall-clock budget therefore
+yields different numbers of bursts when delivery stalls.
 
 Measure wall time from the start of each create call to its work offer,
 and from the matching observation returning to that offer. On receipt,
@@ -36,7 +39,7 @@ local development host.
 
 The fixture drives the Server command, observation, recovery, cancellation
 and subscription paths with a single Worker generation. It uses a
-disposable SQLite Ledger and the locked Rust debug test profile.
+disposable Ledger and the locked Rust debug test profile.
 The timed interval begins after seeding and seating. The
 [Server fixture](../../../apps/server/src/workers/team_directory_tests/delivery_soak.rs)
 uses the real Ledger and Server delivery subscription. Its Worker
@@ -49,6 +52,10 @@ failed runs alongside the ten-minute diagnostics.
 cargo test --locked -p azami-server --lib observation_gap_cancellation_soak \
   -- --ignored --nocapture
 ```
+
+With a disposable PostgreSQL 19 instance, set the test fixture's
+`AZAMI_TEST_POSTGRES_ADMIN_URL` and `AZAMI_TEST_POSTGRES_DISPOSABLE=1`,
+and select `postgres_observation_gap_cancellation_600s` in the same command.
 
 Set `AZAMI_RECOVERY_SOAK_SECONDS=10` for the fixture preflight. Leave it
 unset for the ten-minute run.
@@ -105,10 +112,23 @@ seconds. In PostgreSQL 19 the fixed-clock checks passed, including both
 observing the cancellation delay, so it does not count as a completed
 600-second run.
 
-The cancellation scan still restarts at the beginning after each
-notice. The next trial will check whether continuing from the notice
-that was sent keeps ready cancellations and their dependent Tasks moving
-while retaining earlier positions for later wakes.
+The ordinary cancellation scan still restarts at the beginning after
+each notice. The next candidate instead sends the specific earlier
+notice found in the recovery scan through the existing reservation and
+publication path. The writer verifies that the dependent Task still
+waits at the same destination and that the notice still precedes it.
+The candidate also retains observation positions when read-only
+checks time out and wakes ordered recovery when ordinary stream
+publication releases a window.
+
+At `9f7bca484`, SQLite completed 600.143 seconds with 120 bursts.
+Of 480 Tasks, 60 were cancelled before restoration and the remaining
+420 each had one offer and one Receipt. No Task exceeded the
+five-second checkpoint. From restored observation, the p50, p95,
+p99, and maximum were 0.262948, 0.781590, 0.974899, and 1.597255 seconds.
+The first PostgreSQL 19 run at that revision recorded 84 timely offers
+before the subscription ended with a recovery error during burst 25.
+That interrupted run did not pass the checkpoint for a completed soak.
 
 The [first attempt](fixtures/observation-recovery-soak/first-attempt.tsv)
 and the [diagnostic baseline](fixtures/observation-recovery-soak/baseline.tsv)

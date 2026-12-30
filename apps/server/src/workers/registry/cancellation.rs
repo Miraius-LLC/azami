@@ -98,14 +98,22 @@ impl DeliveryRecovery {
         {
             Ok(value) => value,
             Err(LedgerError::EventKindUnavailable) => return Ok(None),
-            Err(error) => return Err(recovery_error(error)),
+            Err(error) => {
+                #[cfg(test)]
+                eprintln!("Cancellation reservation: {}", candidate.delivery.0);
+                return Err(recovery_error(error));
+            }
         };
         if !reserved {
             #[cfg(test)]
             self.connections.pause_after_recovery_commit().await;
             return Ok(None);
         }
-        confirm().map_err(recovery_error)?;
+        confirm().map_err(|error| {
+            #[cfg(test)]
+            eprintln!("Cancellation publication: {}", candidate.delivery.0);
+            recovery_error(error)
+        })?;
         self.publication = publication.map(Arc::new);
         #[cfg(test)]
         self.connections.pause_after_recovery_commit().await;

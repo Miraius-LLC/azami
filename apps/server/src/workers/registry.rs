@@ -3344,6 +3344,8 @@ impl DeliveryRecovery {
 }
 
 fn recovery_error(error: LedgerError) -> ConnectError {
+    #[cfg(test)]
+    eprintln!("Recovery ledger error: {error:?}");
     match error {
         LedgerError::WorkerCredentialRejected => {
             delivery_receipt_error(DeliveryReceiptError::Ledger(error))

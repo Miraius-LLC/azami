@@ -323,6 +323,14 @@ impl DeliveryRecovery {
         {
             if check.result.is_none() {
                 if let Some(after) = check.observation_position {
+                    if check.candidate.deferral
+                        == Some(DeliveryDeferralReason::ObservationUnavailable)
+                        && !check.candidate.has_fenced_offer
+                    {
+                        // This read-only check supplied no outcome. The next
+                        // matching observation still earns an initial check.
+                        self.deferred.due.remove(&check.candidate.delivery);
+                    }
                     self.deferred.observation_scan_positions.insert(after);
                 }
                 // A missing read-only reply does not consume the capacity wake.
@@ -733,8 +741,9 @@ impl DeliveryRecovery {
             }
             self.deferred
                 .advance_cursor(scan, next_cursor, candidate.registration_sequence);
-            let observation_position = matches!(scan, DeferredScan::Observation(_))
-                .then(|| candidate.registration_sequence.saturating_sub(1));
+            let observation_position = (initial_observation_wait
+                || matches!(scan, DeferredScan::Observation(_)))
+            .then(|| candidate.registration_sequence.saturating_sub(1));
             self.connections.recovery_checks.lock().unwrap().insert(
                 self.node.clone(),
                 RecoveryCheck {

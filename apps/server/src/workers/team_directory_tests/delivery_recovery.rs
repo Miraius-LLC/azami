@@ -348,7 +348,7 @@ async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: Capacity
             .await
             .unwrap();
     }
-    // Start the replacement with two independent, persisted capacity refusals.
+    // Start the replacement with persisted capacity refusals.
     let (_, candidates) = transport
         .storage
         .deferred_delivery_candidates("node", original, None, 0, &mut Default::default())
@@ -415,6 +415,7 @@ async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: Capacity
             "losing the read-only response must not consume the reconnect's capacity check",
         );
         assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(retry.pane_id, "b");
         assert_ne!(retry.recovery_check_id, first.recovery_check_id);
         return;
     }
@@ -1775,6 +1776,20 @@ async fn a_cancelled_observation_wait_does_not_rewind_later_ready_tasks() {
 
 #[tokio::test]
 async fn unanswered_observation_recovery_check_keeps_its_registration_position() {
+    verify_unanswered_observation(1, false).await;
+}
+
+#[tokio::test]
+async fn repeated_unanswered_observation_checks_keep_their_registration_position() {
+    verify_unanswered_observation(3, false).await;
+}
+
+#[tokio::test]
+async fn unanswered_observation_check_keeps_waiting_when_the_window_disappears_again() {
+    verify_unanswered_observation(1, true).await;
+}
+
+async fn verify_unanswered_observation(attempts: u32, disappears: bool) {
     Fixture::sqlite(async |fixture| {
         seed_completed_registrations(fixture, 0, 96).await;
         let run = RunId("a".into());
@@ -1820,20 +1835,36 @@ async fn unanswered_observation_recovery_check_keeps_its_registration_position()
         );
         assert!(step().await.unwrap().is_none());
         fixture.observe_generation(generation, 3, "a", false).await;
-        let first = step()
+        let mut check = step()
             .await
             .unwrap()
             .expect("the observation wake must find the Task");
-        assert_eq!(first.action.as_known(), Some(DeliveryAction::CheckRecovery));
-        assert_eq!(first.delivery_id, "delivery:unanswered-observation");
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(check.delivery_id, "delivery:unanswered-observation");
         let before_expiry = transport
             .storage
             .read_run_events(&RunId("a".into()))
             .await
             .unwrap();
-        *connections.recovery_clock.lock().unwrap() =
-            Some(clock + NORMAL_WAIT + Duration::from_secs(1));
-        let retry = step().await.unwrap();
+        for attempt in 1..=attempts {
+            if disappears {
+                fixture.observe_generation(generation, 4, "a", true).await;
+            }
+            *connections.recovery_clock.lock().unwrap() =
+                Some(clock + (NORMAL_WAIT + Duration::from_secs(1)) * attempt);
+            if disappears {
+                assert!(step().await.unwrap().is_none());
+                fixture.observe_generation(generation, 5, "a", false).await;
+            }
+            let retry = step()
+                .await
+                .unwrap()
+                .expect("expiry must retry the original check without scanning unrelated history");
+            assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
+            assert_eq!(retry.delivery_id, check.delivery_id);
+            assert_ne!(retry.recovery_check_id, check.recovery_check_id);
+            check = retry;
+        }
         assert_eq!(
             transport
                 .storage
@@ -1843,11 +1874,6 @@ async fn unanswered_observation_recovery_check_keeps_its_registration_position()
             before_expiry,
             "expiring a read-only check must not write a successor"
         );
-        let retry =
-            retry.expect("expiry must retry the original check without scanning unrelated history");
-        assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
-        assert_eq!(retry.delivery_id, first.delivery_id);
-        assert_ne!(retry.recovery_check_id, first.recovery_check_id);
     })
     .await;
 }

@@ -140,7 +140,7 @@ impl Storage {
                     restore_delivery_scan_team(&mut teams, &mut tx.0, &run, skipped).await?
                 else { continue };
                 if projection.cancellation_offer_target(&delivery, generation).is_some() {
-                    candidates.push(cancellation_offer(&projection, delivery)?);
+                    candidates.push(cancellation_offer(projection, delivery)?);
                 }
             }
             Ok((cursor,candidates))
