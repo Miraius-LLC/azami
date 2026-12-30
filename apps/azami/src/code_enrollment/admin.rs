@@ -62,9 +62,15 @@ pub(crate) async fn run(
     let response = call(&config, request)
         .await
         .map_err(|error| error.failure(HELP.into()))?;
-    if let Response::NodeRevoked(teams) = response {
-        return write_revocation(output, json, language, origin, &teams)
-            .map_err(Failure::OutputFailed);
+    if let Response::NodeRevoked(revocation) = response {
+        return write_revocation(
+            output,
+            json,
+            language,
+            origin,
+            revocation.coordinator_teams.as_deref(),
+        )
+        .map_err(Failure::OutputFailed);
     }
     if !matches!(response, Response::Changed | Response::Attempt(_)) {
         return Err(Failure::OperatorConnection(
@@ -89,14 +95,14 @@ fn write_revocation(
     json: bool,
     language: Language,
     origin: &str,
-    teams: &[azami_storage::CoordinatorTeam],
+    teams: Option<&[azami_storage::CoordinatorTeam]>,
 ) -> io::Result<()> {
     if json {
         return write_json(
             output,
             &serde_json::json!({
                 "result": { "origin": origin, "status": "confirmed", "coordinator_teams": teams },
-                "next_commands": teams.iter().map(recovery_command).collect::<Vec<_>>(),
+                "next_commands": teams.unwrap_or_default().iter().map(recovery_command).collect::<Vec<_>>(),
             }),
         );
     }
@@ -105,10 +111,15 @@ fn write_revocation(
         "{}",
         azami_cli::service_message(language, "server-node-revoked"),
     )?;
-    if teams.is_empty() {
-        return Ok(());
+    match teams {
+        Some([]) => Ok(()),
+        Some(teams) => write_recovery_commands(output, language, teams),
+        None => writeln!(
+            output,
+            "{}",
+            azami_cli::service_message(language, "server-node-recovery-guidance-unavailable"),
+        ),
     }
-    write_recovery_commands(output, language, teams)
 }
 
 fn recovery_command(team: &azami_storage::CoordinatorTeam) -> String {
@@ -433,27 +444,70 @@ mod tests {
             (Language::Japanese, "同じ Server に登録した Node の新しい窓"),
         ] {
             let mut output = Vec::new();
-            write_revocation(&mut output, false, language, origin, &teams).unwrap();
+            write_revocation(&mut output, false, language, origin, Some(&teams)).unwrap();
             let human = String::from_utf8(output).unwrap();
             assert!(human.contains(guidance), "{human}");
-            assert!(human.contains("field-notes"), "{human}");
-            assert!(human.contains(command), "{human}");
+            let confirmed = azami_cli::service_message(language, "server-node-revoked");
+            let recovery = azami_cli::service_message(language, "server-node-recover-coordinators");
+            let coordinator = azami_cli::service_message(language, "server-node-coordinator");
+            assert_eq!(
+                human,
+                format!(
+                    "{confirmed}\n{recovery}\n  {coordinator} field-notes run:notes / -lead-member\n    {command}\n"
+                )
+            );
         }
         let mut output = Vec::new();
-        write_revocation(&mut output, true, Language::Japanese, origin, &teams).unwrap();
+        write_revocation(&mut output, true, Language::Japanese, origin, Some(&teams)).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(json["next_commands"], serde_json::json!([command]));
         assert_eq!(
-            json["result"]["coordinator_teams"][0]["team_name"],
-            "field-notes"
+            json,
+            serde_json::json!({
+                "result": {
+                    "origin": origin,
+                    "status": "confirmed",
+                    "coordinator_teams": [{
+                        "team_name": "field-notes",
+                        "run_id": "run:notes",
+                        "member_id": "-lead-member"
+                    }],
+                },
+                "next_commands": [command],
+            })
         );
-        assert_eq!(
-            json["result"]["coordinator_teams"][0]["run_id"],
-            "run:notes"
-        );
-        assert_eq!(
-            json["result"]["coordinator_teams"][0]["member_id"],
-            "-lead-member"
-        );
+    }
+
+    #[test]
+    fn node_revocation_output_distinguishes_unavailable_from_empty_guidance() {
+        let origin = "https://server.example";
+        for (teams, expected) in [
+            (None, serde_json::Value::Null),
+            (Some(&[][..]), serde_json::json!([])),
+        ] {
+            let mut output = Vec::new();
+            write_revocation(&mut output, true, Language::English, origin, teams).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(json["result"]["status"], "confirmed");
+            assert_eq!(json["result"]["coordinator_teams"], expected);
+            assert_eq!(json["next_commands"], serde_json::json!([]));
+        }
+        for language in [Language::English, Language::Japanese] {
+            let mut empty = Vec::new();
+            let mut unavailable = Vec::new();
+            write_revocation(&mut empty, false, language, origin, Some(&[])).unwrap();
+            write_revocation(&mut unavailable, false, language, origin, None).unwrap();
+            let confirmed = azami_cli::service_message(language, "server-node-revoked");
+            assert_eq!(empty, format!("{confirmed}\n").into_bytes());
+            let unavailable = String::from_utf8(unavailable).unwrap();
+            assert_eq!(unavailable.lines().count(), 2);
+            assert!(unavailable.starts_with(&format!("{confirmed}\n")));
+            assert!(
+                unavailable
+                    .lines()
+                    .nth(1)
+                    .unwrap()
+                    .contains("azami server node list")
+            );
+        }
     }
 }

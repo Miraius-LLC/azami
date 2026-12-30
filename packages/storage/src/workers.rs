@@ -135,6 +135,12 @@ pub struct CoordinatorTeam {
     pub member_id: String,
 }
 
+/// A committed Node revocation with any recovery guidance that could be read.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct NodeRevocation {
+    pub coordinator_teams: Option<Vec<CoordinatorTeam>>,
+}
+
 #[derive(sqlx::FromRow)]
 struct NodeInventoryRow {
     #[sqlx(flatten)]
@@ -443,13 +449,13 @@ impl Storage {
             .map_err(|_| WorkerRegistryError)
     }
 
-    /// Revoke a Node and return the Teams whose coordinator seats it held.
+    /// Revoke a Node and return its recovery guidance if the lookup succeeds.
     pub async fn revoke_worker_as_bootstrap(
         &self,
         node_id: &str,
         origin: &str,
         authority: &[u8; 32],
-    ) -> Result<Option<Vec<CoordinatorTeam>>, LedgerError> {
+    ) -> Result<Option<NodeRevocation>, LedgerError> {
         if !self
             .revoke_worker(node_id, Some(origin), Some(authority))
             .await?
@@ -463,14 +469,14 @@ impl Storage {
                 "CAST(started.transition AS jsonb)"
             ),
         };
-        let teams = query_worker_registry!(self, |pool| sqlx::query_as(sql)
+        let coordinator_teams = query_worker_registry!(self, |pool| sqlx::query_as(sql)
             .bind(node_id)
             .fetch_all(pool))
-        .unwrap_or_else(|_| {
+        .inspect_err(|_| {
             tracing::warn!(node_id, "Could not read Team recovery guidance");
-            Vec::new()
-        });
-        Ok(Some(teams))
+        })
+        .ok();
+        Ok(Some(NodeRevocation { coordinator_teams }))
     }
 
     async fn revoke_worker(

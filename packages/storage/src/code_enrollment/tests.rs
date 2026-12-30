@@ -485,7 +485,7 @@ async fn check_local_authority(storage: &Storage) {
         .await
         .unwrap()
         .unwrap();
-    let [affected_team] = affected.as_slice() else {
+    let Some([affected_team]) = affected.coordinator_teams.as_deref() else {
         panic!("expected only the affected coordinator");
     };
     assert_eq!(affected_team.team_name, listed_team.team_name);

@@ -815,6 +815,7 @@ cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しまし�
 cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。再登録するには、サーバーを選んで azami node add を実行してください。
     mise で入れた Azami を撤去するには、先に azami hooks uninstall と azami skills uninstall を実行し、その後 mise unuse --global github:Miraius-LLC/azami でグローバル設定の指定と未使用の版を削除してください。
 cli-service-server-node-revoked = Node の資格を失効させました。
+cli-service-server-node-recovery-guidance-unavailable = Team の復旧手順を取得できませんでした。azami server node list で確認してください。
 cli-service-server-node-coordinator = 司令塔
 cli-service-server-node-recovery-pending = 失効済み・復旧待ち
 cli-service-server-node-recover-coordinators = 司令塔の席を取り戻すには、同じ Server に登録した Node の新しい窓で、下のコマンドを実行してください。終了済みの Team には不要です。

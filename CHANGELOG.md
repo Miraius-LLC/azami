@@ -60,6 +60,8 @@
 
 ### Setup and operations
 
+- Keep Node revocation confirmed when Team recovery guidance cannot be read, and show where to check again.
+
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` now checks the Ledger URL, PostgreSQL CA file,
   and enrollment socket path without opening the Ledger.

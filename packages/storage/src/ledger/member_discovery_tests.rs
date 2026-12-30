@@ -1159,7 +1159,7 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding,
         .await
         .unwrap()
         .unwrap();
-    let [remaining] = remaining.as_slice() else {
+    let Some([remaining]) = remaining.coordinator_teams.as_deref() else {
         panic!("revocation must exclude the ended Team");
     };
     assert_eq!(
@@ -1199,6 +1199,8 @@ async fn revocation_survives_unreadable_team_guidance(url: &str) {
     let digest = [78; 32];
     let authority = [79; 32];
     register_directory_worker(&storage, node, origin, &digest).await;
+    let empty_node = "no-coordinator-seats";
+    register_directory_worker(&storage, empty_node, origin, &[81; 32]).await;
     storage
         .configure_enrollment_registry(Some(&authority), Some(&[80; 32]), false)
         .await
@@ -1230,7 +1232,20 @@ async fn revocation_survives_unreadable_team_guidance(url: &str) {
             .is_none(),
         "the credential must be revoked even when Team guidance is unreadable"
     );
-    assert!(changed.unwrap().unwrap().is_empty());
+    assert_eq!(
+        serde_json::to_value(changed.unwrap().unwrap()).unwrap(),
+        serde_json::json!({"coordinator_teams": null}),
+        "revocation must distinguish unavailable guidance from no affected Teams"
+    );
+    let empty = storage
+        .revoke_worker_as_bootstrap(empty_node, origin, &authority)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(empty).unwrap(),
+        serde_json::json!({"coordinator_teams": []})
+    );
     assert!(
         storage
             .revoke_worker_as_bootstrap(node, origin, &authority)

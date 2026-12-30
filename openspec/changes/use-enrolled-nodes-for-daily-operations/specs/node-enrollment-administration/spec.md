@@ -66,8 +66,15 @@ SHALL keep their requester-only proof and origin checks.
 
 #### Scenario: Recover a coordinator after losing its Node
 
-- **WHEN** the administrator deletes one Node
+- **WHEN** the administrator deletes one Node and its coordinator seats can be read
 - **THEN** the successful response lists the affected coordinator seats and the exact `azami member move --team RUN-ID -- MEMBER` commands to run from a new window on a Node registered with this Server
+
+#### Scenario: The recovery guidance cannot be read
+
+- **WHEN** the administrator deletes a Node and the Server cannot read the affected coordinator seats after committing the revocation
+- **THEN** the command still confirms the revocation
+- **AND** text output reports that guidance could not be read and directs the administrator to `azami server node list`
+- **AND** JSON sets `coordinator_teams` to `null`, reserving an empty list for a successful read that found no affected seats
 
 #### Scenario: Recover after losing a Node deletion response
 
