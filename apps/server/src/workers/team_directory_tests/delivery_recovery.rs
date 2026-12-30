@@ -2744,6 +2744,188 @@ async fn seed_terminal_cancellations(fixture: &Fixture) {
 }
 
 #[tokio::test]
+async fn pending_cancellations_pass_settled_history() {
+    Fixture::sqlite(verify_pending_cancellations_pass_settled_history).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_pending_cancellations_pass_settled_history() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(verify_pending_cancellations_pass_settled_history)
+        .await;
+}
+
+async fn verify_pending_cancellations_pass_settled_history(fixture: &mut Fixture) {
+    use azami_storage::{LedgerActor, NewLedgerEvent};
+
+    const SETTLED: usize = 480;
+    seed_completed_registrations(fixture, 0, SETTLED).await;
+    let transport = &fixture.transport;
+    let storage = &transport.storage;
+    let connections = &transport.connections;
+    for start in (0..SETTLED).step_by(32) {
+        let run = RunId(format!("completed-{start}"));
+        let mut entries = Vec::new();
+        for index in start..start + 32 {
+            let delivery = DeliveryId(format!("delivery:cancel:history-{index}"));
+            let member = MemberId("leader".into());
+            for (event_id, transition) in [
+                (
+                    delivery.0.clone(),
+                    RunTransition::RegisterCancellationNotice {
+                        delivery: delivery.clone(),
+                        task: TaskId(format!("task:history-{index}")),
+                        member,
+                        destination: Some(SeatBinding {
+                            node_id: "node".into(),
+                            pane_id: run.0.clone(),
+                            session_id: run.0.clone(),
+                            window_id: None,
+                        }),
+                    },
+                ),
+                (
+                    format!("notice-unsupported-{index}"),
+                    RunTransition::DeferDelivery {
+                        delivery,
+                        generation: None,
+                        reason:
+                            azami_formation::DeliveryDeferralReason::WorkerCancellationUnsupported,
+                    },
+                ),
+            ] {
+                entries.push(NewLedgerEvent {
+                    event_id,
+                    occurred_at: 3,
+                    source_at: None,
+                    actor: LedgerActor::default(),
+                    node_id: Some("node".into()),
+                    command_id: None,
+                    causation_id: None,
+                    event: azami_formation::RunEvent {
+                        run: run.clone(),
+                        transition,
+                    },
+                });
+            }
+        }
+        azami_storage::test_fixtures::seed_unkeyed_operator_history(storage, "owner", &entries)
+            .await
+            .unwrap();
+        let history = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(history.cancellation_notice_summaries().len(), 32);
+        assert!(
+            history
+                .cancellation_notice_summaries()
+                .iter()
+                .all(|notice| { notice.state == "worker_cancellation_unsupported" })
+        );
+    }
+
+    let run = RunId("a".into());
+    fixture.seed(&run.0, "owner").await;
+    let generation = "cancellation-history";
+    connect(
+        fixture,
+        generation,
+        &[azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY],
+    )
+    .await;
+    let _subscription = connections.subscribe("node", generation).unwrap();
+    for command in ["first-cancellation", "second-cancellation"] {
+        crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            connections,
+            principal(&run),
+            CreateAssignmentRequest {
+                run_id: run.0.clone(),
+                command_id: command.into(),
+                member_id: "leader".into(),
+                summary: command.into(),
+                acceptance_criteria: vec!["Receive the notice once".into()],
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap();
+        transport
+            .lifecycle
+            .cancel_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: &format!("cancel-{command}"),
+                    occurred_at: now_ms().unwrap(),
+                },
+                &principal(&run),
+                TaskId(format!("task:{command}")),
+                "The Task was canceled.".into(),
+            )
+            .await
+            .unwrap();
+    }
+    fixture.observe_generation(generation, 2, "a", false).await;
+    let mut recovery = connections.recover_deliveries(
+        Arc::clone(storage),
+        Arc::clone(&transport.lifecycle),
+        "node".into(),
+        generation.into(),
+        (fixture.origin.clone(), digest("directory-worker")),
+        NORMAL_WAIT,
+    );
+    let started = std::time::Instant::now();
+    timeout(NORMAL_WAIT, async {
+        for command in ["first-cancellation", "second-cancellation"] {
+            let reads_before = azami_storage::test_fixtures::ledger_read_count(storage);
+            let offer = recovery.next().await.unwrap().unwrap();
+            let reads = azami_storage::test_fixtures::ledger_read_count(storage) - reads_before;
+            if command == "second-cancellation" {
+                assert!(
+                    reads < 16,
+                    "publication must not restart the fifteen settled pages: {reads} reads"
+                );
+            }
+            assert_eq!(offer.assignment_id, format!("task:{command}"));
+            assert_eq!(
+                offer.purpose.as_known(),
+                Some(azami_protocol::azami::v1::DeliveryPurpose::TaskCancellation)
+            );
+            let delivery = DeliveryId(offer.delivery_id);
+            connections.finish_task_publication("node", generation, &delivery);
+            transport
+                .lifecycle
+                .record_delivery_receipt(
+                    "node",
+                    &DeliveryCommand {
+                        delivery: &delivery,
+                        command_id: &format!("receipt:{command}"),
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    None,
+                    DeliveryReceiptEvidence::PaneHandoff,
+                )
+                .await
+                .unwrap();
+            eprintln!(
+                "{command}: {:.3}s ({reads} Ledger reads)",
+                started.elapsed().as_secs_f64()
+            );
+        }
+    })
+    .await
+    .expect("both cancellations must arrive within five seconds");
+    assert!(
+        timeout(Duration::from_secs(2), recovery.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn observation_order_wakes_when_the_normal_offer_leaves_the_queue() {
     Fixture::sqlite(async |fixture| {
         seed_completed_registrations(fixture, 0, 160).await;

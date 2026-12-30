@@ -17,6 +17,16 @@ status = "On hold"
 reason = "Both Ledgers recovered Tasks within five seconds in the forced disconnect, Worker replacement, and Server replacement checks. Integration review is pending."
 anchor = "replacement-subscription"
 revisit_when = "Repeat the forced disconnect on both Ledgers with 4,762 completed registrations. Require each eligible Task to be offered once within five seconds of its observation returning."
+
+[[trials]]
+date = "2026-12-31"
+topic = "server"
+trial_kind = "latency"
+title = "Offer pending cancellations past settled history"
+status = "On hold"
+reason = "Both Ledgers offered two pending notices in order within 1.2 seconds past 480 settled registrations. The baseline missed five seconds on both Ledgers."
+anchor = "settled-cancellation-history"
+revisit_when = "Repeat the ten-minute cancellation soak with the bounded scan on both Ledgers."
 +++
 
 # Task recovery and cancellation soak
@@ -302,3 +312,59 @@ Repeat the forced disconnect on both Ledgers with the same history size
 and windows if a ready Task misses the five-second bound after a
 replacement subscription. Compare registration-page reads and history
 reads before attributing a delay to the first scan.
+
+## Settled cancellation history
+
+### Preregistration
+
+Use the locked Server fixture on SQLite and disposable PostgreSQL 19.
+Seed 480 cancellation registrations that have already reached the
+terminal unsupported outcome across 15 active Teams. Keep both pending
+notices for one other Team on the same Node and in the same verified
+window. Require both notices in registration order within five seconds
+and watch for a duplicate after recording each Receipt.
+
+### Baseline
+
+On `3d209cdd25d6467c78a5f96f41985bed08836c8b`, SQLite and PostgreSQL 19
+each reached the unchanged five-second deadline without offering either
+pending notice. Both tests exited 101. With a 32-registration page and a
+one-second interval, 480 settled registrations take 15 pages before the
+first pending notice is read. A successful offer also returned the old
+scan to the start.
+
+Three separate 600-second PostgreSQL 19 runs at
+`f6322b60ff24d3efd23f913ee8f55117bd9fc035` offered all 420 Tasks per
+run without a disconnect. Each run missed 11 cancellation notices at the
+final five-second checkpoint. These runs failed the cancellation
+checkpoint.
+
+### Results and decision
+
+The candidate advances the subscription's registration cursor and keeps
+pending notices in registration order. A temporarily unverified window
+can be checked again without rereading the settled pages. The writer
+still checks the current destination and outcome before reserving a
+notice. A new subscription starts discovery from the beginning. Each
+discovery pass reads up to 16 pages before yielding to other recovery work.
+
+| Ledger | First offer and Receipt | Second offer and Receipt | Reads to first / second offer | Missed / duplicate |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 0.038 s | 1.041 s | 16 / 2 | 0 / 0 |
+| PostgreSQL 19 | 0.179 s | 1.197 s | 16 / 2 | 0 / 0 |
+
+One focused run per Ledger used the macOS debug test host and isolated
+PostgreSQL setup described above. The related recovery tests also passed
+the observation-change and replacement-generation controls. Keep the
+forward scan pending integration. The candidate has yet to be measured
+in the ten-minute workload or with simultaneous cold subscriptions.
+
+| Original | SHA-256 |
+| --- | --- |
+| SQLite, settled history baseline | `3c11b704cd679145b6305b1c44e8ef360e6ae266a76d3d2069ab8df1276a4ced` |
+| PostgreSQL 19, settled history baseline | `093d606db474eb6f4b3544ad9c0118cbe75c4ebfc81b4c9da809e685ebcda324` |
+| SQLite, settled history candidate | `e1536e7d0c5ba463d41c1bd41d028328a37de7e3dc1c9c3781d6f2c3d9dd329f` |
+| PostgreSQL 19, settled history candidate and recovery controls | `9af2930d72dbf7a2de809d436da1c0559b4b0d72ba2045aae6fdfa72bb6e1445` |
+| PostgreSQL 19, ten-minute baseline run 1 | `0442d4d79ee446c1764429dcd554c0323b139edc834446c853db3f42d325308f` |
+| PostgreSQL 19, ten-minute baseline run 2 | `985819a25d26495d7fac92028544a1d57b7fcb4b65059d0fc6c18b4f1b642975` |
+| PostgreSQL 19, ten-minute baseline run 3 | `fe883721f393a7e4bcb7f919ee2782de9300dea07f593f96c8beef49f79b72fe` |

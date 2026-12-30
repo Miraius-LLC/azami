@@ -70,6 +70,7 @@
 - Delivery expiry checks for Teams with very long histories keep their progress after a timeout instead of starting over.
 - Restarting a managed Claude Code window reports its result without waiting for deliveries on other machines.
 - Send a cancellation notice before a newer Task in the same conversation without waiting for the notice's reply.
+  Pending notices advance without restarting at settled notices, and an unverified window is checked again when its observation returns.
 - Reopening a Claude Code conversation in another window wakes its waiting deliveries as soon as the session starts.
 - Member status stays fast in Teams with long histories.
 - Preserve unsent Messages and Reports when a Worker registers again while delivery is in progress.

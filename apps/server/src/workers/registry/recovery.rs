@@ -643,7 +643,7 @@ impl DeliveryRecovery {
                         // cancellation is published. The ordinary scan can stay put.
                         return Ok(Some(offer));
                     }
-                    Ok(None) => {}
+                    Ok(None) | Err((_, LedgerError::EventKindUnavailable)) => {}
                     Err((_, LedgerError::DeliveryObservationUnavailable)) => {
                         self.connections.remember_observation_task_wait(
                             &candidate.destination,

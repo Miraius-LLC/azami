@@ -786,6 +786,7 @@ impl WorkerConnections {
             publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
+            pending_cancellations: Vec::new(),
             next_cancellation_scan: Instant::now(),
             next_message_scan: Instant::now(),
         };
@@ -826,6 +827,7 @@ impl WorkerConnections {
             publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
+            pending_cancellations: Vec::new(),
             next_cancellation_scan: now,
             next_message_scan: now,
         };
@@ -3076,6 +3078,7 @@ struct DeliveryRecovery {
     publication: Option<Arc<TaskPublication>>,
     deferred: DeferredRecovery,
     cancellation_cursor: i64,
+    pending_cancellations: Vec<azami_storage::CancellationOffer>,
     next_cancellation_scan: Instant,
     next_message_scan: Instant,
 }
@@ -3534,6 +3537,7 @@ mod tests {
             publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
+            pending_cancellations: Vec::new(),
             next_cancellation_scan: now + Duration::from_secs(2),
             next_message_scan: now + Duration::from_secs(1),
         };

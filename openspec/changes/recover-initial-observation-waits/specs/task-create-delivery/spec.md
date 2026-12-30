@@ -67,6 +67,13 @@ the existing recovery and input admission rules.
 - **THEN** the Server can reserve that notice directly using the same generation, destination, and ordering checks
 - **AND** the Server waits for publication before offering the Task
 
+#### Scenario: Cancellation history precedes a pending notice
+
+- **WHEN** a subscription has a verified destination with pending cancellation notices
+- **THEN** settled cancellations do not delay those notices by a page interval
+- **AND** notices for the same window retain their order
+- **AND** a notice skipped while its window is unverified remains eligible when the window is verified again
+
 #### Scenario: A read-only recovery reply is lost
 
 - **WHEN** a recovery check expires without a Worker response
