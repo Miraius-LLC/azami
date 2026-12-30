@@ -29,6 +29,7 @@
 
 ### Setup and operations
 
+- Update the D-Bus dependencies used by the Linux credential store for security fixes.
 - **Recover managed Worker delivery.** Managed Workers retry interrupted connection admission. A live managed Worker on macOS or Linux can restart its delivery process once after a verified exit while preserving saved Receipts. Restart an already running managed Worker once after upgrading to v0.0.3, and use `azami node show` for current recovery guidance.
 - **Manage local integrations and installations.** `azami setup` configures language, Node identity, hooks, skills, and local services while preserving unrelated edits. On Linux and macOS, missing configuration and enrollment directories receive owner-only permissions. A failed Linux login service can be removed and installed again. Unregister the Worker and remove integrations before uninstalling a mise installation.
 - **Keep the Herdr Picker across Homebrew upgrades.** Run `azami plugin install herdr` to migrate a registration from a versioned keg. Herdr observation warnings are recorded in the Worker log.
