@@ -30,6 +30,7 @@
   cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
   window ID for an explicit move across Nodes and the original Command ID
   to look up an uncertain move. See [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+- Looking up a saved Member move also recovers the result when the move deferred a pending Task offer.
 - **Open Codex for seating on macOS and Linux.** Use
   `azami agent create codex` to open or resume a managed conversation.
   An eligible Herdr window can receive its first Task or Message. Open

@@ -977,15 +977,14 @@ pub(super) fn rebind_outcome(
     first: usize,
     last: i64,
 ) -> Result<RebindOutcome, LedgerError> {
-    let events: Vec<_> = rows
-        .iter()
-        .take_while(|row| row.sequence <= last)
-        .map(|row| row.entry.event.clone())
-        .collect();
+    let rows = &rows[..rows.partition_point(|row| row.sequence <= last)];
+    let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     let mut continued = Vec::new();
-    for event in &events[first + 1..] {
-        match &event.transition {
+    let command = rows[first].entry.command_id.as_deref();
+    let suffix = &rows[first + 1..];
+    for (index, row) in suffix.iter().enumerate() {
+        match &row.entry.event.transition {
             RunTransition::RegisterReboundDelivery { delivery, .. } => {
                 let (task, _) = projection
                     .delivery_binding(delivery)
@@ -993,6 +992,21 @@ pub(super) fn rebind_outcome(
                 continued.push((task.clone(), delivery.clone()));
             }
             RunTransition::RebindMessageNotice { .. } => {}
+            RunTransition::DeferDelivery {
+                delivery,
+                reason: DeliveryDeferralReason::BindingChanged,
+                ..
+            } if command.is_some()
+                && row.entry.command_id.as_deref() == command
+                && suffix.get(index + 1).is_some_and(|next| {
+                    next.entry.command_id.as_deref() == command
+                        && matches!(&next.entry.event.transition,
+                            RunTransition::RegisterReboundDelivery {
+                                predecessor,
+                                before_admission: true,
+                                ..
+                            } if predecessor == delivery)
+                }) => {}
             _ => return Err(LedgerError::InvalidEvent),
         }
     }
