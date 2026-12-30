@@ -19,11 +19,11 @@ use azami_client::{
 use azami_formation::{FormationDefinition, TeamName};
 use azami_i18n::MessageValue;
 use azami_plugin_herdr::picker::{
-    self, Activity, PickerAgent,
+    self, Activity,
     bundled::*,
-    panes::{Binding, LocalWindow, Pane},
+    panes::{self, Binding, ObservedPane, Pane},
     reads::{self, PaneReadFailure, READ_TIMEOUT, create_refusal},
-    terminal::{MemberActivity, PaneState},
+    terminal::MemberActivity,
 };
 use azami_worker::target_resolution::Target as Resolved;
 use tokio::{
@@ -676,70 +676,41 @@ fn status(value: &ReadRunStatusResponse) -> Status {
     }
 }
 fn observations(view: ReadPickerViewResponse) -> Vec<Pane> {
-    let enrolled_current_panes = view.enrolled_current_panes;
     view.panes
         .into_iter()
         .filter_map(|entry| {
-            let pane = entry.pane.as_option()?;
-            let current = entry.freshness == ObservationFreshness::Current;
-            // The enrolled view drops the revision for occupied windows.
-            // Current observations that were already ineligible carry a seating issue.
-            let seated = enrolled_current_panes
-                && current
-                && entry.binding_revision.is_none()
-                && !entry.seating_issue.is_set();
-            let session = pane
+            let pane = entry.pane.into_option()?;
+            let (session, activity, runtime) = pane
                 .session
-                .as_option()
-                .map(|session| session.session_id.clone())
-                .unwrap_or_default();
-            let revision = entry.binding_revision.unwrap_or_default();
-            let local = (session.is_empty() && !revision.is_empty())
-                .then(|| {
-                    pane.window_id.clone().map(|window| LocalWindow {
-                        source: pane.pane_id.clone(),
-                        window,
-                    })
-                })
-                .flatten();
-            let binding = (current && (!session.is_empty() || local.is_some())).then(|| Binding {
-                node: entry.node_id.clone(),
-                pane: pane.pane_id.clone(),
-                session,
-                revision,
-                local,
-            });
-            let mut row = Pane {
-                node: entry.node_id,
-                id: pane.pane_id.clone(),
-                window_id: pane.window_id.clone(),
-                session: binding
-                    .as_ref()
-                    .map_or_else(String::new, |binding| binding.session.clone()),
-                label: pane.label.clone().unwrap_or_default(),
-                binding,
-                activity: if entry.freshness == ObservationFreshness::Current {
-                    Activity::observed(
-                        pane.session
-                            .as_option()
-                            .and_then(|session| session.activity.as_deref()),
+                .into_option()
+                .map(|session| {
+                    (
+                        session.session_id,
+                        session.activity,
+                        session.agent_runtime_id,
                     )
-                } else {
-                    Activity::Unknown
-                },
-                agent: pane
-                    .session
-                    .as_option()
-                    .and_then(|session| session.agent_runtime_id.as_deref())
-                    .and_then(PickerAgent::from_runtime_id),
-                ..Pane::default()
+                })
+                .unwrap_or_default();
+            let freshness = match entry.freshness.as_known() {
+                Some(ObservationFreshness::Current) => panes::ObservationFreshness::Current,
+                Some(ObservationFreshness::Stale) => panes::ObservationFreshness::Stale,
+                _ => panes::ObservationFreshness::Unavailable,
             };
-            if seated {
-                row.state = PaneState::Seated;
-            } else {
-                row.classify_observation(entry.freshness == ObservationFreshness::Stale);
-            }
-            Some(row)
+            Some(
+                ObservedPane {
+                    node: entry.node_id,
+                    pane: pane.pane_id,
+                    window: pane.window_id,
+                    session,
+                    label: pane.label,
+                    activity,
+                    runtime,
+                    binding_revision: entry.binding_revision,
+                    freshness,
+                    has_seating_issue: entry.seating_issue.is_set(),
+                }
+                .into_row(view.enrolled_current_panes),
+            )
         })
         .collect()
 }
@@ -973,7 +944,7 @@ mod tests {
     use azami_protocol::azami::v1::{
         ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue, SeatingIssueReason,
     };
-    use picker::{PickerWindow, panes::place_windows};
+    use picker::{PickerAgent, PickerWindow, panes::place_windows, terminal::PaneState};
 
     #[test]
     fn node_picker_keeps_an_observed_occupied_window_distinct_from_missing_observations() {
