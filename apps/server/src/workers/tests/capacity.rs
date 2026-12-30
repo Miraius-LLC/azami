@@ -92,11 +92,25 @@ async fn postgres_reconnect_rechecks_tasks_left_waiting_for_capacity() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "manual batched Task creation timing"]
+async fn batched_task_creation_with_no_worker_handoffs() {
+    capacity_burst(28, true, false, false, BurstFault::Batched, None).await;
+}
+
+#[tokio::test]
+#[ignore = "manual batched Task creation timing"]
+async fn batched_task_creation_with_worker_reconnect() {
+    capacity_burst(28, true, false, false, BurstFault::BatchedReconnect, None).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BurstFault {
     None,
     CapacityRefusal,
     ReconnectAfterRefusal,
+    Batched,
+    BatchedReconnect,
 }
 
 async fn capacity_burst(
@@ -338,7 +352,63 @@ async fn capacity_burst(
     }
     let mut initial = Vec::new();
     let mut worker_queue = VecDeque::new();
-    for role in roles.iter().skip(1).take(if mixed {
+    let batched = matches!(fault, BurstFault::Batched | BurstFault::BatchedReconnect);
+    let mut expected_batch = std::collections::HashSet::new();
+    if batched {
+        let mut remaining = &roles[1..];
+        let mut offset = 0;
+        for (group, size) in [4, 4, 4, 4, 4, 2, 6].into_iter().enumerate() {
+            let (group_roles, rest) = remaining.split_at(size);
+            remaining = rest;
+            let group_start = std::time::Instant::now();
+            let replies = futures_util::future::join_all(group_roles.iter().enumerate().map(
+                |(index, role)| {
+                    let command = format!("assign-{:08x}{:024x}", offset + index + 1, 0);
+                    let expected = format!("task:{command}");
+                    assert!(expected_batch.insert(expected.clone()));
+                    let create = &create;
+                    let run = &run;
+                    async move {
+                        let start = std::time::Instant::now();
+                        let reply = create(run, role, command).await;
+                        assert_eq!(reply.assignment_id, expected);
+                        (reply, start.elapsed().as_micros())
+                    }
+                },
+            ));
+            for (reply, elapsed) in tokio::time::timeout(Duration::from_secs(5), replies)
+                .await
+                .expect("Task creation replies must finish without any handoff")
+            {
+                let status = reply.delivery_status.as_known();
+                println!(
+                    "create_reply\t{}\t{}\t{}\t{:?}\t{:?}",
+                    group + 1,
+                    reply.assignment_id,
+                    elapsed,
+                    status,
+                    reply.delivery_deferral_reason.as_known()
+                );
+                match status {
+                    Some(TaskCreateDeliveryStatus::Queued) => initial.push(reply.assignment_id),
+                    Some(TaskCreateDeliveryStatus::Deferred) => assert_eq!(
+                        reply.delivery_deferral_reason.as_known(),
+                        Some(azami_protocol::azami::v1::DeliveryDeferralReason::WorkerAtCapacity)
+                    ),
+                    _ => panic!("unexpected Task delivery status: {status:?}"),
+                }
+            }
+            println!(
+                "group_reply\t{}\t{}",
+                group + 1,
+                group_start.elapsed().as_micros()
+            );
+            offset += size;
+        }
+    }
+    for role in roles.iter().skip(1).take(if batched {
+        0
+    } else if mixed {
         count - 2
     } else if same_window {
         count - 1
@@ -406,12 +476,19 @@ async fn capacity_burst(
     let mut delivered = std::collections::HashSet::new();
     let mut scheduled = 0;
     let mut shared_window = Vec::new();
-    let mut next_fault = fault;
+    let mut next_fault = match fault {
+        BurstFault::Batched => BurstFault::None,
+        BurstFault::BatchedReconnect => BurstFault::ReconnectAfterRefusal,
+        other => other,
+    };
     let mut last_handoff = DeliveryId(String::new());
     let mut recheck_after_reconnect = None;
+    let mut logged_first_recheck = false;
     let event_only = matches!(
         fault,
-        BurstFault::CapacityRefusal | BurstFault::ReconnectAfterRefusal
+        BurstFault::CapacityRefusal
+            | BurstFault::ReconnectAfterRefusal
+            | BurstFault::BatchedReconnect
     );
     let wait = Duration::from_secs(if event_only { 3 } else { 15 });
     for index in 0..count {
@@ -422,7 +499,12 @@ async fn capacity_burst(
                 } else {
                     subscription.next().await.unwrap().unwrap()
                 };
-                assert_eq!(offer.assignment_id, initial[index]);
+                if batched {
+                    assert!(initial.contains(&offer.assignment_id));
+                    assert!(!offer.short_reference.is_empty());
+                } else {
+                    assert_eq!(offer.assignment_id, initial[index]);
+                }
                 return offer;
             }
             loop {
@@ -441,7 +523,20 @@ async fn capacity_burst(
                 if offer.action.as_known() != Some(DeliveryAction::CheckRecovery) {
                     return offer;
                 }
-                if let Some(delivery) = recheck_after_reconnect.take() {
+                if batched && let Some(delivery) = &recheck_after_reconnect {
+                    if !logged_first_recheck {
+                        println!("first_recheck\t{}\t{}", offer.delivery_id, delivery);
+                        logged_first_recheck = true;
+                    }
+                    if offer.delivery_id == *delivery {
+                        println!(
+                            "original_recheck\t{}\t{}",
+                            delivery,
+                            start.elapsed().as_micros()
+                        );
+                        recheck_after_reconnect = None;
+                    }
+                } else if let Some(delivery) = recheck_after_reconnect.take() {
                     assert_eq!(offer.delivery_id, delivery);
                 }
                 let fault = std::mem::replace(&mut next_fault, BurstFault::None);
@@ -450,6 +545,7 @@ async fn capacity_burst(
                     BurstFault::CapacityRefusal | BurstFault::ReconnectAfterRefusal => {
                         DeliveryRecoveryOutcome::AtCapacity
                     }
+                    _ => unreachable!("batch cases set a recovery fault before the loop"),
                 };
                 connections
                     .complete_recovery_check(
@@ -495,6 +591,7 @@ async fn capacity_burst(
                         connections.delivery_capacity_progress(node, old, &last_handoff, false);
                     }
                     BurstFault::None => {}
+                    _ => unreachable!("batch cases set a recovery fault before the loop"),
                 }
             }
         })
@@ -521,6 +618,13 @@ async fn capacity_burst(
             delivered.insert(offer.assignment_id.clone()),
             "duplicate offer"
         );
+        if batched {
+            println!(
+                "handoff\t{}\t{}",
+                offer.assignment_id,
+                start.elapsed().as_micros()
+            );
+        }
         let delivery = DeliveryId(offer.delivery_id);
         transport
             .lifecycle
@@ -541,14 +645,17 @@ async fn capacity_burst(
         }
         last_handoff = delivery;
     }
-    assert_eq!(
-        delivered,
+    let expected = if batched {
+        expected_batch
+    } else {
         roles
             .iter()
             .skip(1)
             .map(|role| format!("task:{role}"))
             .collect()
-    );
+    };
+    assert_eq!(delivered, expected);
+    assert!(recheck_after_reconnect.is_none());
     if mixed {
         assert_eq!(
             shared_window,
@@ -568,6 +675,35 @@ async fn capacity_burst(
     assert_eq!(initial.len(), 8);
     if no_scheduled_retry {
         assert_eq!(scheduled, 0);
+    }
+    if batched && fault == BurstFault::Batched {
+        let committed = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        *connections.recovery_commit_pause.lock().unwrap() =
+            Some((Arc::clone(&committed), Arc::clone(&proceed)));
+        let start = std::time::Instant::now();
+        let command = format!("assign-{:08x}{:024x}", count + 1, 0);
+        let expected = format!("task:{command}");
+        let mut request = Box::pin(create(&run, "member-1", command));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                () = committed.notified() => {},
+                result = &mut request => panic!("reply before injected disconnect: {result:?}"),
+            }
+        })
+        .await
+        .expect("Task should commit before disconnect");
+        connections.request_disconnect(node, generation);
+        proceed.notify_one();
+        let reply = tokio::time::timeout(Duration::from_secs(5), request)
+            .await
+            .expect("Task creation should reply before any replacement subscribes");
+        assert_eq!(reply.assignment_id, expected);
+        assert_eq!(
+            reply.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::WorkerConnectionEnded)
+        );
+        println!("cut_reply\t{}", start.elapsed().as_micros());
     }
 }
 
