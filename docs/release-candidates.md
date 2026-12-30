@@ -23,36 +23,46 @@ explicit path instead of `release <version>` (which can create a tag too early).
    [the candidate record template](release/candidate-template.md) into a
    version-specific record and fill the known evidence. Missing evidence remains
    explicitly unexecuted and blocks stable promotion.
-2. Edit only `[workspace.package].version` in Cargo.toml to the next numbered RC.
+2. Set `[workspace.package].version` in Cargo.toml to the next numbered RC
+   or to the stable version when preparing an approved RC's promotion.
    Run `cargo generate-lockfile --offline`. Review the lock diff: only local
    workspace versions may change. Reject unrelated dependency changes; do not
    publish a changed lock without review. Commit version, lock and notes before
    platform verification. Retain the full commit SHA as `release_commit`.
-3. Run `mise run check`, then `cargo xtask require-release-version v0.0.3-rc.1
-   "$release_commit"` and `dist plan --tag=v0.0.3-rc.1 --output-format=json > plan.json`.
-   Validate with `bash .config/release/check-plan.sh plan.json v0.0.3-rc.1`.
+3. Set `tag` to the planned tag, such as `v0.0.3-rc.1` or `v0.0.3`.
+   Run `mise run check`, then `cargo xtask require-release-version "$tag"
+   "$release_commit"` and `dist plan --tag="$tag" --output-format=json > plan.json`.
+   Validate with `bash .config/release/check-plan.sh plan.json "$tag"`.
    Planning creates no release or tag. Save plan evidence outside the source tree.
 4. Once authorized, make that commit available on a candidate branch and dispatch
    **platform check** on that branch with `expected_commit` equal to its full SHA.
-   Each job verifies its checkout against that SHA. Require successful macOS,
-   Windows MSVC, and Linux with PostgreSQL 19 in the same workflow attempt.
-   Save both the completed run and the jobs for that attempt:
+   Set `candidate_branch` to the published branch containing that commit. The
+   workflow must also exist on the repository's default branch for manual
+   dispatch. To qualify a Windows ZIP, set `package_version` to the committed
+   stable or numbered RC version without the leading `v`:
 
    ```sh
-   gh api repos/OWNER/REPO/actions/runs/RUN_ID > platform-run.json
-   attempt=$(jq -er '.run_attempt' platform-run.json)
-   gh api "repos/OWNER/REPO/actions/runs/RUN_ID/attempts/$attempt/jobs" > platform-jobs.json
+   gh workflow run platform-check.yml --ref "$candidate_branch" \
+     -f "expected_commit=$release_commit" -f "package_version=${tag#v}"
+   ```
+
+   Omit `package_version` for a checks-only dispatch. Record the run ID and
+   attempt from the selected run. Set `run_id` and `attempt` to those values
+   and save the completed attempt and its jobs:
+
+   ```sh
+   run_api="repos/OWNER/REPO/actions/runs/$run_id/attempts/$attempt"
+   gh api "$run_api" > platform-run.json
+   gh api "$run_api/jobs" > platform-jobs.json
    bash .config/release/check-evidence.sh "$release_commit" platform-run.json platform-jobs.json
    ```
 
-   A failed, skipped, or missing platform blocks tagging. After a failure,
-   start a new complete dispatch or rerun all jobs for the same commit.
-   For Windows package qualification, also set `package_version` to the
-   committed stable or numbered RC version, without a leading `v`. The
-   Windows candidate job runs on a branch in the source repository after
-   all three platform checks succeed. Leave the input blank for a
-   checks-only dispatch. Require the package job to succeed in the same
-   attempt when qualifying a Windows package.
+   The script checks the three platform jobs and permits an absent or skipped
+   ZIP job for checks-only runs. For ZIP qualification, require all four jobs
+   (Linux with PostgreSQL 19, macOS, Windows MSVC, and Windows candidate ZIP)
+   to finish with `completed` and `success` on the same SHA and attempt.
+   After a failure, start a new complete dispatch or rerun all jobs for the same
+   commit. A failed-jobs-only rerun cannot qualify the package.
 
    Download `windows-candidate-<run_id>-<run_attempt>` from that run. It
    contains `azami-x86_64-pc-windows-msvc.zip`, its `.sha256` sidecar, and
@@ -61,9 +71,12 @@ explicit path instead of `release <version>` (which can create a tag too early).
    contains `azami.exe`, `LICENSE`, and `THIRD-PARTY-NOTICES.txt` at its root.
    The v0.0.3 decision is to distribute the executable unsigned (2026-12-28).
    The candidate workflow checks that status before packaging. Verify the
-   retained ZIP's checksum and attestation against the candidate source SHA
-   before using it for local-manifest install and upgrade. Preserve the run
-   ID, attempt and final ZIP SHA-256 from the approved installation evidence.
+   retained ZIP's checksum against the sidecar and JSON and its attestation
+   against the source repository, platform-check workflow, and candidate
+   source SHA. In the verified JSON, match both the provenance invocation ID
+   and certificate run invocation URI to the selected run and attempt before
+   using the ZIP for local-manifest install and upgrade. Preserve the run ID,
+   attempt and final ZIP SHA-256 from the approved installation evidence.
    The package job verifies the ZIP. Record sign-in startup and manual Task
    pickup separately in the
    [interactive Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
