@@ -375,13 +375,13 @@ enrolled Worker.
    `configured` on `agy.title`. Check that the window appears in
    `azami --json pane list` before seating it. Open an attached window
    if the pane list reports that the shared server is disconnected.
-4. To stop using Azami with Antigravity only, close its windows and remove
-   the `azami-delivery-receipt` entry from `~/.gemini/config/hooks.json`.
-   In `~/.gemini/antigravity-cli/settings.json`, remove the Azami title
-   callback and the `sharedServer` entry if setup added it. Keep your
-   other hooks and settings. To remove all Azami
-   receipt hooks, including those for Claude Code and Codex, and unchanged
-   Azami-managed Antigravity settings, run `azami hooks uninstall`.
+4. To stop using Azami with Antigravity only, close its windows. Remove
+   Azami's `azami-delivery-receipt` entry from `~/.gemini/config/hooks.json`
+   if it is unchanged. In `~/.gemini/antigravity-cli/settings.json`, remove
+   the unchanged `title` and `sharedServer` entries that setup added.
+   To remove all Azami receipt hooks, including those for Claude Code
+   and Codex, and unchanged Azami-managed Antigravity settings, run
+   `azami hooks uninstall`.
 
 The Antigravity shared server can stay running after all its windows close.
 In local trials the server alone used about 775 MiB of resident memory
