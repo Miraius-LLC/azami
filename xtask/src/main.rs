@@ -461,14 +461,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "shared_entry_interoperates_with_preceding_binaries",
     ),
     (
-        "azami::shared_entry_compat",
-        "shared_entry_postgres_process_matrix_and_rollback",
-    ),
-    (
-        "azami::shared_entry_compat",
-        "shared_entry_sqlite_process_matrix_and_rollback",
-    ),
-    (
         "azami-storage",
         "ledger::messages::direct::waiting_tests::waiting_delivery_large_postgres_plan",
     ),
@@ -527,22 +519,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami::shared_entry_compat",
-        "cutover_restores_each_sqlite_backup_with_its_matching_build",
-    ),
-    (
-        "azami::shared_entry_compat",
-        "cutover_restores_each_postgres_backup_with_its_matching_build",
-    ),
-    (
-        "azami::shared_entry_compat",
-        "first_deployment_server_reopens_on_candidate_sqlite",
-    ),
-    (
-        "azami::shared_entry_compat",
-        "first_deployment_server_reopens_on_candidate_pg",
-    ),
-    (
-        "azami::shared_entry_compat",
         "previous_worker_delivers_messages_across_direct_delivery_upgrade",
     ),
     (
@@ -569,23 +545,11 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami-storage",
-        "ledger::member_discovery_tests::sqlite_discovery_rows_trial",
-    ),
-    (
-        "azami-storage",
-        "ledger::messages::tests::sqlite_prepared_write_replay_trial",
-    ),
-    (
-        "azami-storage",
         "ledger::report_content::tests::measure_report_decoders",
     ),
     (
         "azami-storage",
         "ledger::member_discovery_tests::directory_trial::sqlite_directory_trial",
-    ),
-    (
-        "azami-storage",
-        "ledger::member_discovery_tests::sqlite_discovery_rows_trial",
     ),
     (
         "azami-storage",

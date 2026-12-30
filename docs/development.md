@@ -314,21 +314,12 @@ the base before the changes that modify it. See the
 
 ## Rehearse restoring both sides of the Ledger cutover
 
-Set `AZAMI_TEST_PRE_BASELINE_BINARY` to the absolute path of a pinned
-Azami executable from before the baseline switch. Run these opt-in tests
-from the candidate checkout with the
-[required SQLite CLI](operations/upgrade-v0-0-3.md#create-the-backup-artifact)
-and PostgreSQL 19's `pg_dump` and `pg_restore` on PATH. For PostgreSQL, use
-the disposable cluster configuration from [Continuous integration](#continuous-integration)
-so each build gets separate source and restore databases.
-
-```sh
-cargo test --locked -p azami --test shared_entry_compat cutover_restores_each_ -- --ignored
-```
-
-Each build writes to its own Ledger and restarts on a separate restored
-copy. The test verifies the Result body, replay of the original Task and
-Result Command IDs, and unchanged Event history on the source and copy.
+Follow the [backup and restore rehearsal](operations/upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement)
+with separate Ledger copies and the build that wrote each copy.
+Current-baseline populated Event coverage lives in
+[`baseline_encoding_tests`](../packages/storage/src/ledger/baseline_encoding_tests.rs).
+The SQLite case runs in the default workspace check. The PostgreSQL case
+runs in [CI with a disposable database](#continuous-integration).
 
 ## Record an improvement
 

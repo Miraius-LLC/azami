@@ -152,6 +152,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-30 | check | Run disposable PTY tests in the macOS workspace check | Declined | One of 20 consecutive macOS runs failed when its PTY peer exited. | [Record](../check/macos-disposable-pty-tests.md) |
 | 2026-12-30 | worker | Reuse the macOS process table for foreground verification | Declined | At about 1,400 PIDs, retaining the table raised warm enumeration p95 from 16.07 to 17.65 ms and concurrent p95 from 20.22 to 38.52 ms. | [Record](../worker/macos-pid-enumeration.md) |
 | 2026-12-28 | storage | Measure terminal delivery page filtering on a long active Team | Declined | PostgreSQL median latency rose up to 3.00 times on pages with unresolved work, and a malformed Event could affect healthy Teams sharing a candidate page. | [Record](../storage/delivery-terminal-page-cost.md) |
 | 2026-12-27 | cli | Keep eager clap command construction | Declined | The debug build's whole parsing interval was 0.559 ms median and 0.604 ms p95. The release construction interval was not measured. | [Record](../decisions/clap-command-construction.md) |
@@ -420,6 +421,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
 - **Reuse the macOS process table for foreground verification** — Reopen after a PID-only enumeration is available through an approved safe API. Compare paired foreground behavior, including a stopped job in a different group on the same TTY. ([Record](../worker/macos-pid-enumeration.md))
 - **Measure Member Show through a managed Worker during delivery sweeps** — Use the same CLI and managed Worker with a connected generation, recording local lookup failures and each Prepare request when the ten-second deadline is reached. ([Record](../server/managed-member-show-dispatch-delay.md#managed-member-show))
 - **Measure end-to-end Member Show deadlines during delivery** — Repeat the same workload through the CLI and a managed Worker, recording both local lookups, published observation continuity and each HTTP attempt against the ten-second invocation deadline. ([Record](../server/worker-dispatch-admission.md#member-show))
