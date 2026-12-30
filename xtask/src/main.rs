@@ -403,6 +403,14 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "workers::tests::capacity::twelve_task_capacity_burst_trial",
     ),
     (
+        "azami-server",
+        "workers::tests::capacity::batched_task_creation_with_no_worker_handoffs",
+    ),
+    (
+        "azami-server",
+        "workers::tests::capacity::batched_task_creation_with_worker_reconnect",
+    ),
+    (
         "azami-storage",
         "ledger::delivery_scan_tests::shared_window_task_creation_read_trial",
     ),
