@@ -1,0 +1,47 @@
+diff --git a/apps/server/src/workers/tests.rs b/apps/server/src/workers/tests.rs
+index e99817a24..bc261675d 100644
+--- a/apps/server/src/workers/tests.rs
++++ b/apps/server/src/workers/tests.rs
+@@ -4015,17 +4015,31 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
+                 panic!("expected one pending admission");
+             };
+             assert_eq!(candidate.delivery(), &delivery);
+-            let (outcome, writes) = azami_storage::test_fixtures::count_writer_acquisitions(
+-                storage.expire_delivery_input(candidate, |_, _, _| {
+-                    panic!("the lease was checked before the persisted deadline")
+-                }),
+-            )
+-            .await;
+-            assert!(matches!(
+-                outcome.unwrap(),
+-                azami_storage::InputExpiryOutcome::Pending
+-            ));
+-            assert_eq!(writes, 0, "a future admission must not enter the writer");
++            let samples = if std::env::var_os("J28_EXPIRY_MEASURE").is_some() {
++                42
++            } else {
++                1
++            };
++            let mut total = 0;
++            for sample in 0..samples {
++                let start = std::time::Instant::now();
++                let (outcome, writes) = azami_storage::test_fixtures::count_writer_acquisitions(
++                    storage.expire_delivery_input(candidate, |_, _, _| {
++                        panic!("the lease was checked before the persisted deadline")
++                    }),
++                )
++                .await;
++                let elapsed = start.elapsed().as_nanos();
++                assert!(matches!(
++                    outcome.unwrap(),
++                    azami_storage::InputExpiryOutcome::Pending
++                ));
++                if samples == 42 {
++                    println!("J28_EXPIRY\t{sample}\t{writes}\t{elapsed}");
++                }
++                total += writes;
++            }
++            assert_eq!(total, 0, "a future admission must not enter the writer");
+             return;
+         }
+         let admit = async |delivery: &DeliveryId, bound: &str| {

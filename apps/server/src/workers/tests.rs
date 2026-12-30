@@ -3604,6 +3604,22 @@ async fn old_unresolved_input_after_server_uptime(retry: bool) {
 }
 
 #[tokio::test]
+async fn sqlite_input_expiry_before_deadline_uses_no_writer() {
+    sqlite_expiry(ExpiryProbe::BeforeDeadline).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_input_expiry_before_deadline_uses_no_writer() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::AutomaticExpiry(ExpiryProbe::BeforeDeadline),
+        database.url(),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_automatic_input_expiry_replays_both_event_versions_once() {
     sqlite_expiry(ExpiryProbe::Replay).await;
 }
@@ -3733,6 +3749,7 @@ async fn sqlite_expiry(probe: ExpiryProbe) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExpiryProbe {
+    BeforeDeadline,
     Replay,
     UnreadableAdmission,
     SlowCandidate,
@@ -3977,6 +3994,40 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let token_digest = if compact { digest(reference) } else { [7; 32] };
     let bind_event_id = prepare_delivery(&delivery, token_digest, compact).await;
     if let DeliveryWorkerRpcCase::AutomaticExpiry(probe) = case {
+        if probe == ExpiryProbe::BeforeDeadline {
+            storage
+                .append_delivery_input_admission(
+                    &delivery,
+                    &node,
+                    DeliveryInputBinding {
+                        generation: "before",
+                        expected_session_id: &binding.session_id,
+                        bind_event_id: &bind_event_id,
+                    },
+                    (60_000, 1_000),
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let (_, candidates) = storage.scan_delivery_input_expiries(0).await.unwrap();
+            let [candidate] = candidates.as_slice() else {
+                panic!("expected one pending admission");
+            };
+            assert_eq!(candidate.delivery(), &delivery);
+            let (outcome, writes) = azami_storage::test_fixtures::count_writer_acquisitions(
+                storage.expire_delivery_input(candidate, |_, _, _| {
+                    panic!("the lease was checked before the persisted deadline")
+                }),
+            )
+            .await;
+            assert!(matches!(
+                outcome.unwrap(),
+                azami_storage::InputExpiryOutcome::Pending
+            ));
+            assert_eq!(writes, 0, "a future admission must not enter the writer");
+            return;
+        }
         let admit = async |delivery: &DeliveryId, bound: &str| {
             let admission = storage
                 .append_delivery_input_admission(

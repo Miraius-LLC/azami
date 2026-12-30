@@ -166,7 +166,8 @@ impl Storage {
             deadline,
         } = candidate;
         // Checked again under the writer fence. Most admissions encountered
-        // after restart already have an outcome, so avoid a write for those.
+        // after restart already have an outcome. Unresolved admissions that
+        // are still within their deadline also need only a reader.
         let mut read = self.begin_ledger_read().await?;
         let unresolved = self
             .writer_histories
@@ -177,8 +178,16 @@ impl Storage {
                 let current = history.projection()?;
                 Ok(!current.is_ended() && current.has_unresolved_delivery_input(delivery))
             });
-        if !read.finish(unresolved).await? {
-            return Ok(InputExpiryOutcome::Finished(None));
+        let early_outcome = match unresolved {
+            Ok(false) => Ok(Some(InputExpiryOutcome::Finished(None))),
+            Ok(true) => read
+                .database_time_ms()
+                .await
+                .map(|now| (now < *deadline).then_some(InputExpiryOutcome::Pending)),
+            Err(error) => Err(error),
+        };
+        if let Some(outcome) = read.finish(early_outcome).await? {
+            return Ok(outcome);
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let outcome = async {

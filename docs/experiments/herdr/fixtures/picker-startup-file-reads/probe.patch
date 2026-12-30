@@ -1,0 +1,58 @@
+diff --git a/apps/azami/src/composition/seating.rs b/apps/azami/src/composition/seating.rs
+index f1a67d918..fd65e6bc6 100644
+--- a/apps/azami/src/composition/seating.rs
++++ b/apps/azami/src/composition/seating.rs
+@@ -1017,3 +1017,53 @@ mod tests {
+         );
+     }
+ }
++
++#[test]
++fn j28_picker_startup_samples() {
++    use std::{hint::black_box, time::Instant};
++    use picker::draft::Draft;
++
++    let directory = tempfile::tempdir().unwrap();
++    let source = directory.path().join("formation.toml");
++    let read = |skip: bool| {
++        if !skip {
++            assert!(black_box(picker::open_shortcuts()).is_some());
++            let mut draft = Draft::default();
++            draft.path = source.to_str().unwrap().into();
++            let result = draft.load_from(PopupBackend::parse);
++            black_box((draft, result)).1
++        } else {
++            Ok(())
++        }
++    };
++    for roles in [0, 2, 25] {
++        let mut formation =
++            "version = 1\nid = 'benchmark'\ncoordinator = 'role-0'\n".to_owned();
++        for role in 0..roles {
++            use std::fmt::Write;
++            writeln!(formation, "[[roles]]\nid = 'role-{role}'").unwrap();
++        }
++        if roles > 0 {
++            std::fs::write(&source, formation).unwrap();
++        }
++        for _ in 0..10 {
++            assert_eq!(read(false).is_ok(), roles > 0);
++        }
++        for comparison in ["aa", "ab"] {
++            for pair in 0..100 {
++                let sides = if pair % 2 == 0 { [0, 1] } else { [1, 0] };
++                for side in sides {
++                    let skip = comparison == "ab" && side == 1;
++                    let start = Instant::now();
++                    let outcome = read(skip);
++                    let elapsed = start.elapsed().as_nanos();
++                    assert_eq!(outcome.is_ok(), skip || roles > 0);
++                    if skip {
++                        assert_eq!(read(false).is_ok(), roles > 0);
++                    }
++                    println!("J28_PICKER\t{roles}\t{comparison}\t{pair}\t{side}\t{elapsed}");
++                }
++            }
++        }
++    }
++}
