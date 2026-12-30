@@ -234,10 +234,6 @@ pub enum Failure {
     InvalidTaskReportPageToken {
         restart: String,
     },
-    InboxRead {
-        error: ClientError,
-        command: String,
-    },
     SeatingWindowOccupied {
         member: String,
         move_command: String,
@@ -269,9 +265,6 @@ pub enum Failure {
         seats: String,
     },
     MissingFormationServerOrigin,
-    OperatorCreateOriginRequired {
-        command: String,
-    },
     InvalidConfiguration {
         diagnostic: String,
     },
@@ -437,12 +430,6 @@ pub enum Failure {
     },
     ReportRetry {
         error: ClientError,
-        retry_command: String,
-    },
-    ResultSeatBindingChanged {
-        error: ClientError,
-        command_id: String,
-        inspect_command: String,
         retry_command: String,
     },
     ReportTooLarge {
@@ -926,7 +913,6 @@ impl Failure {
             | Self::OperatorConnection(error)
             | Self::MemberConnection(error)
             | Self::Worker { error, .. }
-            | Self::InboxRead { error, .. }
             | Self::TaskReportsRead { error, .. }
             | Self::TaskWaitReportsRead { error, .. }
             | Self::ReportRetry { error, .. }
@@ -1097,9 +1083,6 @@ impl Failure {
             Self::MemberAddNoEligibleWindow => "cli-error-member-add-no-window".to_owned(),
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
-            }
-            Self::OperatorCreateOriginRequired { .. } => {
-                "cli-error-operator-create-origin-required".to_owned()
             }
             Self::CodexHookInstallFailedAfterClaude => "cli-error-hook-install-partial".to_owned(),
             Self::CodexHookUninstallFailedAfterClaude => {
@@ -1408,23 +1391,6 @@ impl Failure {
                 "cli-error-report-body-size",
                 &[("bytes", MessageValue::Text(&bytes))],
             ).unwrap_or_else(|| format!("Report is {bytes} bytes. The limit is 64 KiB. Shorten the text before retrying with the same Command ID."));
-        }
-        if let Self::ResultSeatBindingChanged {
-            command_id,
-            retry_command,
-            ..
-        } = self
-        {
-            let command = crate::formation::escape_terminal_text(command_id, false);
-            let retry = crate::formation::escape_terminal_text(retry_command, false);
-            return crate::diagnostics::render(
-                language,
-                "cli-error-result-seat-binding-changed",
-                &[
-                    ("command", MessageValue::Text(&command)),
-                    ("retry", MessageValue::Text(&retry)),
-                ],
-            );
         }
         if let Self::RecordedOutput {
             summary_key,

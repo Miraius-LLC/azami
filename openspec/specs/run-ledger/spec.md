@@ -305,9 +305,9 @@ An admission rejection SHALL leave the database journal mode unchanged.
 ### Requirement: Preserve current records and their write gates
 
 The v0.0.3 Server SHALL replay current records from its supported fresh
-Ledger baseline and reject retired row forms without rewriting them.
+Ledger baseline and SHALL NOT write retired row forms. It MAY decode them.
 Reader admission for a supported activation pair SHALL be independent of
-rejecting retired Event rows. Fenced offers and current deferrals SHALL
+decoding retired Event rows. Fenced offers and current deferrals SHALL
 retain Event Registry and Reader lease checks. Input permission SHALL
 follow committed evidence. A missing gate SHALL NOT enable an older
 write form or a weaker admission check.

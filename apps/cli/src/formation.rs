@@ -17,11 +17,10 @@ use azami_client::{
     DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
     DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, InboxEntryKind,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
-    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
-    ReadRunStatusResponse, ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat,
-    SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
-    SubmitReportResponse, TaskCompletionError, TaskCreateDeliveryStatus, WorkerCreateSource,
-    start_run_id,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
+    ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
+    SeatingChange, StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
+    TaskCreateDeliveryStatus, WorkerCreateSource, start_run_id,
 };
 use azami_config::ResolvedSettings;
 
@@ -368,18 +367,6 @@ fn status_command_with_format(run: &str, format: &str) -> String {
         "azami team show {format}{separator}{}",
         quote_command_word(run)
     )
-}
-
-/// Read and render the current state of one authorized Run.
-pub async fn write_run_status(
-    client: &Client,
-    run: String,
-    output: impl Write,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let command = status_command(&run);
-    write_status(client, run, None, command, output, json, language).await
 }
 
 pub async fn write_member_status(
@@ -2316,50 +2303,6 @@ impl InboxArgs {
             });
         }
         Ok(())
-    }
-
-    pub async fn execute(
-        self,
-        client: &Client,
-        output: impl Write,
-        json: bool,
-        language: Language,
-    ) -> Result<(), Failure> {
-        self.validate_continuation()?;
-        let restart = self.start_command();
-        let command = self.after.as_ref().map_or_else(
-            || restart.clone(),
-            |after| format!("{restart} --after={}", quote_command_word(after)),
-        );
-        let continuing = self.after.is_some();
-        let page = client
-            .read_inbox(ReadInboxRequest {
-                run_id: self.actor.run,
-                member_id: self.actor.as_member,
-                cursor: self.after,
-                open_only: !self.all,
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| {
-                if error.code() == "invalid_task_list_cursor" {
-                    Failure::InvalidTaskListCursor {
-                        restart: restart.clone(),
-                    }
-                } else {
-                    Failure::InboxRead {
-                        error,
-                        command: command.clone(),
-                    }
-                }
-            })?;
-        if !page.scoped_cursors && (continuing || page.next_after.is_some()) {
-            return Err(Failure::InboxRead {
-                error: ClientError::ProtocolIncompatible,
-                command,
-            });
-        }
-        Self::render_page(page, &restart, self.all, continuing, output, json, language)
     }
 
     /// Render the same inbox representation regardless of the entry route.

@@ -10,7 +10,7 @@
   routes and generated bindings remain identical and the current executable
   workflow still works. Record mixed Run start as outside cutover support.
 
-Evidence: [release fixture provenance and coverage](../../../packages/storage/tests/fixtures/v0.0.2/README.md).
+Evidence: [release fixture provenance and coverage](https://github.com/Miraius-LLC/azami/blob/730186a601228a74e57d21f193d3967e8f202ca0/packages/storage/tests/fixtures/v0.0.2/README.md).
 SQLite codec/replay/retry, protocol fixtures and regeneration, focused Clippy,
 and one workspace check passed. PostgreSQL was not run: no disposable service
 was configured. No public workflow or stored/wire vocabulary changed.

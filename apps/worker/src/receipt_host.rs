@@ -329,26 +329,16 @@ impl ReceiptHost {
     /// # Errors
     /// Fails for an inactive child or exhausted attempt counter.
     pub fn claim(&self, child: &ReceiptChild) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
-        self.claim_compatible(child, true)
+        self.claim_supported(child, true)
     }
 
-    /// Claim only evidence understood by the child protocol. Park newer
-    /// evidence while allowing the child to forward ordinary Receipts.
+    /// Claim a pending receipt while optionally parking owned evidence.
     ///
     /// # Errors
     /// Fails for an inactive child or exhausted attempt counter.
-    pub fn claim_compatible(
-        &self,
-        child: &ReceiptChild,
-        late_receipts: bool,
-    ) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
-        self.claim_supported(child, late_receipts, true)
-    }
-
     pub fn claim_supported(
         &self,
         child: &ReceiptChild,
-        late_receipts: bool,
         owned_receipts: bool,
     ) -> Result<Option<ReceiptClaim>, ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
@@ -364,7 +354,6 @@ impl ReceiptHost {
             .iter()
             .find(|item| {
                 item.retry_at <= now
-                    && (late_receipts || !item.request.require_input_admission)
                     && (owned_receipts || item.request.owned_evidence.as_option().is_none())
             })
             .map(|item| item.request.clone())

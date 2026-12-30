@@ -976,7 +976,6 @@ cli-error-team-name-ambiguous-candidates = More than one authorized Team matches
 cli-error-team-target-id-required = The write was not submitted. To recover an earlier attempt, use its original Team ID and Command ID. If the original Team is unknown, inspect the original records.
 cli-error-team-rename-authority-lost = The original coordinator placement is no longer authorized. Inspect the Team from the current coordinator window.
 cli-error-team-rename-unknown = The outcome of Command ID { $command } is unconfirmed. Use its original Team ID, Command ID, and new name to reconcile. The current Team name alone does not confirm this command committed.
-cli-error-operator-create-origin-required = No server address is set. To use the address saved for this machine's Worker, run the command below.
 cli-run-renamed = Team { $run } renamed (command { $command }).
 cli-named-team-recorded = Team { $name } ({ $run }) recorded with Command ID { $command }.
 cli-team-created = Created Team { $name }.
@@ -1323,12 +1322,6 @@ cli-member-observation-stage =
     }
 
 cli-error-command-outcome-unknown = Command ID "{ $command }". Check the outcome before resending.
-
-cli-error-result-seat-binding-changed =
-    The Server refused this Result because it could no longer verify the Member seat for the request.
-    Check all pages of the Task's Report history for report:{ $command }.
-    If you confirm it is absent, run { $retry } with the original Result body on standard input.
-    If you cannot confirm the outcome from history, ask the coordinator to check Command ID { $command } before resubmitting.
 
 
 cli-option-agent-create-team = Choose the Team by ID for this Codex conversation.
