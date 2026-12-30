@@ -10228,7 +10228,7 @@ pub(super) mod tests {
 
     // Obtaining a real Begin permit requires the native suspend-aware clock,
     // even though the selected adapter itself is a fake.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     #[tokio::test]
     async fn an_acknowledged_admission_calls_only_the_selected_adapter_once() {
         use std::sync::atomic::AtomicUsize;
@@ -10547,8 +10547,16 @@ native_routes = ["session-queue", "session-socket"]
 
     #[test]
     fn non_submission_reports_the_original_admission() {
+        check_non_submission(NativeRoute::SessionQueue, DeliveryNativeRoute::SessionQueue);
+        check_non_submission(
+            NativeRoute::SessionSocket,
+            DeliveryNativeRoute::SessionSocket,
+        );
+    }
+
+    fn check_non_submission(route: NativeRoute, wire_route: DeliveryNativeRoute) {
         let disposition = classify(
-            NativeRoute::SessionQueue,
+            route,
             SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput),
             "delivery",
             "admission",
@@ -10571,10 +10579,7 @@ native_routes = ["session-queue", "session-socket"]
         assert_eq!(request.delivery_id, "delivery");
         assert_eq!(request.admission_event_id, "admission");
         let details = request.non_submission.as_option().unwrap();
-        assert_eq!(
-            details.route.as_known(),
-            Some(DeliveryNativeRoute::SessionQueue)
-        );
+        assert_eq!(details.route.as_known(), Some(wire_route));
         assert_eq!(
             details.reason.as_known(),
             Some(DeliveryNonSubmissionReason::RejectedBeforeInput)
@@ -10587,11 +10592,94 @@ native_routes = ["session-queue", "session-socket"]
 
     #[test]
     fn possible_input_requires_reconciliation() {
-        let route = NativeRoute::SessionQueue;
-        assert_eq!(
-            classify(route, SubmissionOutcome::Uncertain, "delivery", "admission"),
-            DeliveryDisposition::Reconcile(route)
+        for route in [NativeRoute::SessionQueue, NativeRoute::SessionSocket] {
+            let disposition =
+                classify(route, SubmissionOutcome::Uncertain, "delivery", "admission");
+            assert_eq!(disposition, DeliveryDisposition::Reconcile(route));
+            assert!(disposition.receipt_request("uncertain").unwrap().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_socket_outcomes_keep_handoff_separate_from_start() {
+        use azami_client::{
+            DeliveryHookEvidence, DirectDeliveryRoute, DirectStart,
+            WORKER_DIRECT_DELIVERY_CAPABILITY,
+        };
+        use std::sync::Arc;
+
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([WORKER_DIRECT_DELIVERY_CAPABILITY, "worker.observations"])
+            .collect();
+        let ack = (
+            "/azami.v1.WorkerService/RecordDeliveryReceipt",
+            "200 OK",
+            "application/proto",
+            b"\x0a\x07receipt".to_vec(),
         );
+        let (worker, server) =
+            connect_fixture_worker_with_capabilities(vec![ack; 6], &capabilities).await;
+        let started = Arc::new(DirectStart::default());
+        let socket = DirectDeliveryRoute::SessionSocket;
+        let reference = "1234abcd";
+        let digest = [7; 32];
+        worker.watch_direct_start(reference, digest, "current", socket, &started);
+
+        let handoff = classify(
+            NativeRoute::SessionSocket,
+            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                socket_process: None,
+                receipt_id: None,
+                observed_at: None,
+            }),
+            reference,
+            "admission",
+        );
+        assert_eq!(
+            handoff
+                .persist_receipt(&worker, "handoff")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("receipt")
+        );
+        assert_eq!(started.route(), None);
+
+        let turn = ReceiptStage::TurnStarted;
+        let cases = [
+            (ReceiptStage::Sent, "current", digest, reference, None),
+            (turn, "previous", digest, reference, None),
+            (turn, "current", [8; 32], reference, None),
+            (turn, "current", digest, "1234abce", None),
+            (turn, "current", digest, reference, Some(socket)),
+        ];
+        for (index, (stage, session, token, delivery_id, expected)) in cases.into_iter().enumerate()
+        {
+            worker
+                .record_delivery_receipt(RecordDeliveryReceiptRequest {
+                    command_id: format!("hook-{index}"),
+                    receipt: DeliveryReceipt {
+                        delivery_id: delivery_id.into(),
+                        stage: stage.into(),
+                        source: ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    hook_evidence: DeliveryHookEvidence {
+                        session_id: session.into(),
+                        token_digest: token.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(started.route(), expected);
+        }
+        assert_eq!(server.await.unwrap().len(), 6);
     }
 }
 
