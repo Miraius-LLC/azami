@@ -19,6 +19,7 @@
 
 - Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.
 - Recover a Member at a new window address without moving its seat away from a live conversation.
+- Skip already seated windows when choosing the only available window for a Member addition.
 - Show retained Member observations as stale while the window cannot be checked.
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. Team status shows
@@ -41,6 +42,8 @@
 
 - Team status JSON includes Task start Receipts after a seat move, including Receipts recorded after the Team ends.
 - Find the original Result identifiers in the Worker log if an owned Codex connection closes before confirmation.
+- Retry a saved Result with its original Command ID after supplying the Task ID when seat verification failed.
+- Continue Task waits from the displayed cursor in both Windows PowerShell 5.1 and PowerShell 7.
 - An overlapping attempt to submit the same Task, Report, or Message no longer stalls other Team commands.
 - After a Server restart, resolved deliveries no longer hold up checks for pending Task and Message input.
 - `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
@@ -48,6 +51,7 @@
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
   Cancellation records a notice for the assignee. Task and Message reads
   show the latest item by default.
+- Quote Member IDs in PowerShell reply guidance and keep seating examples from selecting the wrong Member or using shell-specific escapes.
 - **Send a private Message to one recipient.** Address a Member or, as
   coordinator, another Team's coordinator. Use `message list` to check
   delivery and `message write -c` to look up an uncertain send.

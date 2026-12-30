@@ -1555,20 +1555,51 @@ pub struct ReportArgs {
 
 /// Format a Report retry for its original scope, identity, kind, and stdin.
 pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -> String {
-    report_write_command(team, task, kind, Some(command))
+    report_write_command(
+        "azami task write",
+        team,
+        report_retry_task(task),
+        kind,
+        Some(command),
+        quote_command_word,
+    )
 }
 
-fn report_write_command(team: &str, task: &str, kind: &str, command: Option<&str>) -> String {
-    let mut text = "azami task write".to_owned();
+/// Format the native argument string for a Windows retry that redirects saved input.
+#[cfg(any(test, windows))]
+pub fn windows_report_retry_arguments(team: &str, task: &str, kind: &str, command: &str) -> String {
+    report_write_command(
+        "task write",
+        team,
+        report_retry_task(task),
+        kind,
+        Some(command),
+        crate::quote_windows_argument,
+    )
+}
+
+fn report_retry_task(task: &str) -> &str {
+    if task.is_empty() { "TASK_ID" } else { task }
+}
+
+fn report_write_command(
+    prefix: &str,
+    team: &str,
+    task: &str,
+    kind: &str,
+    command: Option<&str>,
+    quote: fn(&str) -> String,
+) -> String {
+    let mut text = prefix.to_owned();
     if !task.is_empty() {
-        text.push_str(&format!(" {}", quote_command_word(task)));
+        text.push_str(&format!(" {}", quote(task)));
     }
     if !team.is_empty() {
-        text.push_str(&format!(" --team={}", quote_command_word(team)));
+        text.push_str(&format!(" --team={}", quote(team)));
     }
     text.push_str(&format!(" -k {kind}"));
     if let Some(command) = command {
-        text.push_str(&format!(" -c {}", quote_command_word(command)));
+        text.push_str(&format!(" -c {}", quote(command)));
     }
     text
 }
@@ -1589,10 +1620,12 @@ impl ReportArgs {
                 ReportType::Result => "result",
             };
             report_write_command(
+                "azami task write",
                 &self.actor.run,
                 &self.task,
                 kind,
                 self.command_id.as_deref(),
+                quote_command_word,
             )
         })
     }
@@ -4132,6 +4165,18 @@ fn read_report_input(input: impl Read, retry: impl FnOnce() -> String) -> Result
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unselected_report_retry_keeps_the_command_and_marks_the_missing_task() {
+        assert_eq!(
+            super::report_retry_command("run:example", "", "result", "report-id"),
+            "azami task write 'TASK_ID' --team='run:example' -k result -c 'report-id'"
+        );
+        assert_eq!(
+            super::windows_report_retry_arguments("run:example", "", "result", "report-id"),
+            r#"task write "TASK_ID" --team="run:example" -k result -c "report-id""#
+        );
+    }
+
     #[test]
     fn report_input_does_not_read_past_the_first_excess_byte() {
         use super::read_report_input;

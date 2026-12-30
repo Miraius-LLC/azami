@@ -726,8 +726,18 @@ The receipt reports the recorded count and each
 recipient's notice state. Include a reply address in the body if needed.
 
 If a write's outcome is uncertain, run the supplied lookup command with the
-original Command ID and standard input redirected from `/dev/null`. A lookup
-reports the recorded or pending outcome without resubmitting the body.
+original source Team and Command ID. A lookup reports the recorded or pending
+outcome without resubmitting the body. From a POSIX shell, redirect standard
+input from `/dev/null`. In PowerShell, use an empty pipeline.
+
+```sh
+azami message write --team=TEAM -c COMMAND </dev/null
+```
+
+```powershell
+@() | azami message write --team=TEAM -c COMMAND
+```
+
 After a recorded send, terminal output shows an eight-digit lookup when
 available. Use it from the sending seat. When the send selected a Team,
 the lookup includes that source Team. JSON keeps the full lookup command.

@@ -227,10 +227,6 @@ cli-example-task-create =
         --acceptance "指摘事項を報告する"
 cli-example-status = 例: azami team show
 
-picker-new-run = { $formation }を開始
-picker-active-run = { $formation } · { $time }
-picker-unassigned = 未割り当て
-picker-controls = ↑ ↓ ペインを選ぶ   ← → Role を選ぶ   Enter 確定   Esc 破棄
 
 cli-option-json = コマンドの結果と診断を JSON で出力します。
 cli-error-invalid-arguments = コマンドライン引数が無効です。
@@ -316,7 +312,7 @@ cli-error-client-ledger-reader-deadline-exceeded = サーバーは期限まで�
 cli-error-client-outcome-unknown = サーバーが操作を適用した可能性があります。記録された結果を確認してください。
 cli-error-retry-same-command = サーバーが書き込みを記録した可能性があります。確認用コマンドで記録を確認できます。再試行用コマンドは、同じサーバー、実行者、Command ID、入力で実行してください。二重には記録されません。
 cli-error-retry-same-command-stdin = サーバーが書き込みを記録した可能性があります。確認用コマンドで Task の履歴を確認できます。再試行用コマンドには標準入力で元の本文を渡し、同じサーバー、実行者、Command ID で実行してください。二重には記録されません。
-cli-error-report-retry-stdin = 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。
+cli-error-report-retry-stdin = 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。 コマンドに TASK_ID があれば、azami task list で出た ID に置き換えてください。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。 HTTPS のホスト名が証明書と一致し、このアカウントで発行元 CA が信頼されているか確認してください。使い捨てのローカル試行では、試行用 CA の PEM ファイルの絶対パスを SSL_CERT_FILE に設定します。
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
@@ -808,7 +804,6 @@ cli-option-new-role = Role を新設して最初の Member を着席させます
 cli-error-member-add-role-exists = その Role はすでにあります。新しい Role ID を選ぶか、既存の空き Role には --new-role なしで member add を使ってください。
 cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
-picker-role-added = （追加した Role）
 
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
@@ -868,8 +863,9 @@ cli-example-message-write =
     同じ Team の役名に新しい Message を送る: azami message write member lead < message.txt
     azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID < reply.txt
     ほかの宛先の役名と Member ID は azami member list で確認できます。
-    送信結果の照合: azami message write -c COMMAND </dev/null
-    PowerShell では @() | azami message write -c COMMAND
+    送信結果の照合には、元の送信元 Team と Command ID を使います。
+    POSIX: azami message write --team=TEAM -c COMMAND </dev/null
+    PowerShell: @() | azami message write --team=TEAM -c COMMAND
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team に返信できるのはコーディネーターだけです。左側に表示された送信元 Team ID を宛先に指定します。
@@ -887,7 +883,7 @@ cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
     本文を送るには --command-id を外してください。
         azami message write DESTINATION --team=TEAM < message.txt
-    照合には元の Team と Command ID を使ってください。
+    POSIX シェルで照合するには、元の Team と Command ID を使ってください。
         azami message write --team=TEAM --command-id=COMMAND </dev/null
     Windows PowerShell では空のパイプラインを使ってください。
         @() | azami message write --team=TEAM --command-id=COMMAND
