@@ -62,7 +62,9 @@
 - `azami task write` rejects Reports larger than 64 KiB without waiting for the rest of the input.
 - Windows owned Codex pages through Task lists with very long summaries instead of losing the whole reply.
 - Windows owned Codex can retry a Message after input was definitively refused, while keeping duplicate input blocked.
+- Codex history checks no longer delay new input to the same window.
 - A Report accepted into a running Codex turn stays pending during the turn. After it ends, Azami reports an unconfirmed result if the input cannot be verified by the deadline.
+- Repeated Worker reconnects no longer postpone an unconfirmed Message or Report notice.
 - A Report author is notified if the coordinator’s conversation accepted the Report but its process exited without a confirmed start.
 - **Follow Tasks from assignment to closure.** Add acceptance criteria,
   cancel with a reason, or follow open work with [Task wait](docs/task-wait.md).
