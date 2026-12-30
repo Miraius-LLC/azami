@@ -7903,8 +7903,22 @@ async fn confirm_message_handoff(fixture: &Fixture, offer: Delivery) {
 
 async fn message_write_without_a_live_destination(fixture: &mut Fixture) {
     let _offers = message_reply_nodes(fixture, false).await;
+    azami_storage::test_fixtures::place_direct_notice_sender(
+        &fixture.transport.storage,
+        MESSAGE_REPLY_RECIPIENT,
+        "leader",
+        &SeatBinding {
+            node_id: "offline-node".into(),
+            pane_id: MESSAGE_REPLY_RECIPIENT.into(),
+            session_id: MESSAGE_REPLY_RECIPIENT.into(),
+            window_id: Some("recipient-window".into()),
+        },
+    )
+    .await
+    .unwrap();
     let (command, request) = prepare_message_write(fixture, "Message for an offline Worker").await;
     let receipt = recorded_message_reply(request.send().await.unwrap()).await;
+    assert_eq!(receipt.notice_state, "pending");
     assert_eq!(receipt.delivery_stage.as_deref(), Some("waiting"));
     assert_eq!(receipt.notice_reason.as_deref(), Some("worker_offline"));
     let lookup = lookup_message_reply(fixture, &command).await;
@@ -7916,7 +7930,7 @@ async fn message_write_without_a_live_destination(fixture: &mut Fixture) {
         "offline-node",
         "recipient-generation",
         WorkerResources::default(),
-        Vec::new(),
+        vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
     );
     let connected = lookup_message_reply(fixture, &command).await;
     assert_eq!(connected.delivery_stage, receipt.delivery_stage);

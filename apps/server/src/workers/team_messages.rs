@@ -364,7 +364,6 @@ impl WorkerTransport {
             MessageOutcome::Recorded(receipt) => {
                 let node = match &receipt.notice {
                     MessageNotice::Direct { unoffered_node, .. } => unoffered_node.clone(),
-                    MessageNotice::Pending { destination, .. } => Some(destination.node_id.clone()),
                     _ => None,
                 };
                 WireResult::Recorded(Box::new(self.wire_write_receipt(*receipt, node.as_deref())))
