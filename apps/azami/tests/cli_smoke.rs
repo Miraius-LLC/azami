@@ -5358,7 +5358,13 @@ mod worker_connection {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         let unobserved = tokio::time::timeout_at(
             deadline,
-            invoke(&["--json"], "enrolled-team", "enrolled-start", false, &[]),
+            invoke(
+                &["--json"],
+                "enrolled-team",
+                "start-abcdabcd0123456789abcdef01234567",
+                false,
+                &[],
+            ),
         )
         .await
         .unwrap()
@@ -5398,7 +5404,11 @@ mod worker_connection {
             unavailable["diagnostic"]["reason"],
             "member_observation_unavailable"
         );
-        assert!(history("enrolled-start").await.is_empty());
+        assert!(
+            history("start-abcdabcd0123456789abcdef01234567")
+                .await
+                .is_empty()
+        );
         let remote_registration =
             super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
         let remote_client = Client::new(
@@ -5664,16 +5674,28 @@ mod worker_connection {
         let duplicate: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
         assert_eq!(duplicate["code"], "invalid_arguments");
         assert!(history("pending-initial-seat").await.is_empty());
-        let denied = invoke(&["--json"], "enrolled-team", "enrolled-start", true, &[])
-            .await
-            .unwrap();
+        let denied = invoke(
+            &["--json"],
+            "enrolled-team",
+            "start-abcdabcd0123456789abcdef01234567",
+            true,
+            &[],
+        )
+        .await
+        .unwrap();
         assert_eq!(denied.status.code(), Some(2), "{denied:?}");
         let error: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
         assert_eq!(error["diagnostic"]["reason"], "unknown_argument");
         sql.start("enrolled team create");
-        let created = invoke(&["--json"], "enrolled-team", "enrolled-start", false, &[])
-            .await
-            .unwrap();
+        let created = invoke(
+            &["--json"],
+            "enrolled-team",
+            "start-abcdabcd0123456789abcdef01234567",
+            false,
+            &[],
+        )
+        .await
+        .unwrap();
         assert!(created.status.success(), "{created:?}");
         if fixture.sqlite_fixture.is_none() {
             let counts = sql.0.lock().unwrap();
@@ -5689,9 +5711,15 @@ mod worker_connection {
                 creation.entry.successful_exchanges() + creation.body.successful_exchanges(),
             );
         }
-        let replay = invoke(&["--json"], "enrolled-team", "enrolled-start", false, &[])
-            .await
-            .unwrap();
+        let replay = invoke(
+            &["--json"],
+            "enrolled-team",
+            "start-abcdabcd0123456789abcdef01234567",
+            false,
+            &[],
+        )
+        .await
+        .unwrap();
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(created.stdout, replay.stdout);
         let created: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
@@ -5703,7 +5731,7 @@ mod worker_connection {
             let display = invoke(
                 &["--lang", language],
                 "enrolled-team",
-                "enrolled-start",
+                "start-abcdabcd0123456789abcdef01234567",
                 false,
                 &[],
             )
@@ -5714,8 +5742,8 @@ mod worker_connection {
             assert_eq!(text.trim_end(), expected);
         }
 
-        let run = azami_client::start_run_id("enrolled-start");
-        let before = history("enrolled-start").await;
+        let run = azami_client::start_run_id("start-abcdabcd0123456789abcdef01234567");
+        let before = history("start-abcdabcd0123456789abcdef01234567").await;
         assert!(
             worker_client
                 .read_run_status(azami_client::ReadRunStatusRequest {
@@ -5750,7 +5778,10 @@ mod worker_connection {
         let status = picker::coordinator_status(&fixture, &run).await;
         assert_eq!(status.team_name.as_deref(), Some("enrolled-team"));
         assert_eq!(status.seated_roles, 1);
-        assert_eq!(history("enrolled-start").await, before);
+        assert_eq!(
+            history("start-abcdabcd0123456789abcdef01234567").await,
+            before
+        );
         let retained = super::fixture_operator::seed_retained_team(
             &fixture.database_url,
             azami_client::StartRunRequest {
@@ -5844,7 +5875,10 @@ mod worker_connection {
         assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
         let duplicate: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
         assert_eq!(duplicate["code"], "invalid_arguments");
-        assert_eq!(history("enrolled-start").await, before);
+        assert_eq!(
+            history("start-abcdabcd0123456789abcdef01234567").await,
+            before
+        );
         report_panes(4, Some("verify-session"), false, "test-session").await;
         let mut own_directory = fixture.directory.azami();
         own_directory
@@ -5887,7 +5921,16 @@ mod worker_connection {
                 .iter()
                 .any(|pane| pane["target_id"] == "verify-pane" && pane["eligible"] == true)
         );
-        for selector in ["enrolled-team", status.run_id.as_str()] {
+        let short = azami_formation::ShortReference::from_team_id(&status.run_id)
+            .expect("generated Team ID")
+            .to_string();
+        let uppercase = short.to_uppercase();
+        for selector in [
+            "enrolled-team",
+            status.run_id.as_str(),
+            short.as_str(),
+            uppercase.as_str(),
+        ] {
             let mut show = fixture.directory.azami();
             show.env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
@@ -5907,12 +5950,20 @@ mod worker_connection {
         }
         for args in [
             vec!["member", "list", status.run_id.as_str()],
+            vec!["member", "list", uppercase.as_str()],
             vec![
                 "member",
                 "show",
                 "coordinator",
                 "--team",
                 status.run_id.as_str(),
+            ],
+            vec![
+                "member",
+                "show",
+                "coordinator",
+                "--team",
+                uppercase.as_str(),
             ],
         ] {
             let mut members = fixture.directory.azami();

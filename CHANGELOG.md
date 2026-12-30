@@ -17,6 +17,7 @@
 
 ### Teams and windows
 
+- `team show` accepts an eight-digit Team reference in any letter case before you take a seat.
 - Team closure notices still reach the original conversation if its pane number changes.
 - The next Worker heartbeat can recover a native window-closure notice without delaying other Workers while the seat is checked.
 - Restore the coordinator's seat when the same live conversation moves to a new window and the old address is gone.

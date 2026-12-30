@@ -656,7 +656,7 @@ async fn read_picker_view(
                 let name = status
                     .team_name
                     .as_deref()
-                    .map(azami_formation::TeamName::parse)
+                    .map(azami_formation::TeamName::parse_selector)
                     .transpose()
                     .map_err(|_| invalid())?;
                 let team = lifecycle
