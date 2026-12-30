@@ -538,10 +538,22 @@ impl DeliveryRecovery {
                 let capabilities = self
                     .connections
                     .capabilities(&self.node, &self.generation)?;
-                if let Some(offer) = self.offer_cancellation(notice, &capabilities, true).await? {
-                    // The parked Task still needs this scan position after the
-                    // cancellation is published. The ordinary scan can stay put.
-                    return Ok(Some(offer));
+                match self.offer_cancellation(notice, &capabilities, true).await {
+                    Ok(Some(offer)) => {
+                        // The parked Task still needs this scan position after the
+                        // cancellation is published. The ordinary scan can stay put.
+                        return Ok(Some(offer));
+                    }
+                    Ok(None) => {}
+                    Err(LedgerError::DeliveryObservationUnavailable) => {
+                        self.connections.remember_observation_task_wait(
+                            &candidate.destination,
+                            candidate.registration_sequence,
+                            Some(&self.generation),
+                        );
+                        continue;
+                    }
+                    Err(error) => return Err(recovery_error(error)),
                 }
             }
             let unchecked_on_connection = self

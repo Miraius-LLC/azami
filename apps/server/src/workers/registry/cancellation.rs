@@ -36,14 +36,18 @@ impl DeliveryRecovery {
             .iter()
             .any(|c| c == WORKER_CANCELLATION_NOTICE_CAPABILITY);
         for candidate in candidates {
-            if let Some(offer) = self
+            match self
                 .offer_cancellation(candidate, &capabilities, supported)
-                .await?
+                .await
             {
-                // Earlier rejected candidates and the unread remainder still get
-                // their usual bounded sweep.
-                self.cancellation_cursor = 0;
-                return Ok(Some(offer));
+                Ok(Some(offer)) => {
+                    // Earlier rejected candidates and the unread remainder still get
+                    // their usual bounded sweep.
+                    self.cancellation_cursor = 0;
+                    return Ok(Some(offer));
+                }
+                Ok(None) | Err(LedgerError::DeliveryObservationUnavailable) => {}
+                Err(error) => return Err(recovery_error(error)),
             }
         }
         Ok(None)
@@ -54,7 +58,7 @@ impl DeliveryRecovery {
         candidate: azami_storage::CancellationOffer,
         capabilities: &[String],
         supported: bool,
-    ) -> Result<Option<Delivery>, ConnectError> {
+    ) -> Result<Option<Delivery>, LedgerError> {
         let Some(revision) = self
             .connections
             .native_recovery_binding(&candidate.destination, &self.generation)
@@ -70,6 +74,19 @@ impl DeliveryRecovery {
             .then_some(())
             .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
         };
+        #[cfg(test)]
+        {
+            let pause = self
+                .connections
+                .cancellation_reservation_pause
+                .lock()
+                .unwrap()
+                .take();
+            if let Some((selected, resume)) = pause {
+                selected.notify_one();
+                resume.notified().await;
+            }
+        }
         let mut publication = None;
         let reserved = match self
             .storage
@@ -79,7 +96,11 @@ impl DeliveryRecovery {
                 (&self.credential.0, &self.credential.1),
                 supported,
                 || {
-                    confirm()?;
+                    if confirm().is_err() {
+                        self.connections
+                            .confirm_delivery_generation(&self.node, &self.generation)?;
+                        return Err(LedgerError::DeliveryObservationUnavailable);
+                    }
                     if supported {
                         publication = Some(
                             self.connections
@@ -98,25 +119,18 @@ impl DeliveryRecovery {
         {
             Ok(value) => value,
             Err(LedgerError::EventKindUnavailable) => return Ok(None),
-            Err(error) => {
-                #[cfg(test)]
-                eprintln!("Cancellation reservation: {}", candidate.delivery.0);
-                return Err(recovery_error(error));
-            }
+            Err(error) => return Err(error),
         };
         if !reserved {
             #[cfg(test)]
             self.connections.pause_after_recovery_commit().await;
             return Ok(None);
         }
-        confirm().map_err(|error| {
-            #[cfg(test)]
-            eprintln!("Cancellation publication: {}", candidate.delivery.0);
-            recovery_error(error)
-        })?;
-        self.publication = publication.map(Arc::new);
         #[cfg(test)]
         self.connections.pause_after_recovery_commit().await;
+        // The committed reservation cannot be issued again on this generation.
+        confirm()?;
+        self.publication = publication.map(Arc::new);
         // The next Task depends on publication, not on a reply to this notice.
         self.next_scan = Instant::now();
         Ok(Some(Delivery {

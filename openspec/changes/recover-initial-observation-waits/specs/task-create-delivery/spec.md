@@ -74,3 +74,10 @@ the existing recovery and input admission rules.
 - **AND** the expired check cannot authorize input
 - **AND** the remaining observation checks and the ordinary scan can advance before retrying the unanswered check
 - **AND** during recovery, a later Task for the same window cannot overtake an earlier Task awaiting its first offer after an observation gap
+
+#### Scenario: The window observation changes before a cancellation reservation commits
+
+- **WHEN** the Server detects changed window evidence while reserving an earlier Task cancellation
+- **AND** the Worker generation remains current
+- **THEN** the Server skips the stale reservation and preserves the restored Task's recovery position
+- **AND** the Server rechecks the pending cancellation and Task when usable evidence becomes available
