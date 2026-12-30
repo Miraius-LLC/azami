@@ -7151,3 +7151,191 @@ async fn enrolled_create_reports_pending_proof_for_the_listed_caller() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn sqlite_move_lookup_accepts_the_moves_fenced_offer_deferral() {
+    Fixture::sqlite(exercise_move_lookup_with_fenced_offer).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_move_lookup_accepts_the_moves_fenced_offer_deferral() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(exercise_move_lookup_with_fenced_offer)
+        .await;
+}
+
+async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture) {
+    use azami_formation::{DeliveryDeferralReason, DeliveryRecoveryProof, RunEvent, Task, TaskId};
+    use azami_protocol::azami::v1::{MemberRebindResult, MoveCoordinatorRequest};
+
+    let team = RunId("run:fenced-move".into());
+    let member = MemberId("leader".into());
+    let source = SeatBinding {
+        node_id: "node".into(),
+        pane_id: team.0.clone(),
+        session_id: "old-conversation".into(),
+        window_id: None,
+    };
+    fixture
+        .seed_at_session(&team.0, "operator", &source.session_id)
+        .await;
+    let task = TaskId("task:fenced-move".into());
+    let predecessor = DeliveryId("delivery:create-fenced-move-task".into());
+    let assigned = fixture
+        .transport
+        .storage
+        .append_task_fenced_delivery(
+            &azami_storage::NewLedgerEvent {
+                event_id: "create-fenced-move-task".into(),
+                command_id: Some("create-fenced-move-task".into()),
+                occurred_at: 2,
+                source_at: None,
+                actor: azami_storage::LedgerActor {
+                    member: Some(member.clone()),
+                    role: Some(RoleId("lead".into())),
+                    session_id: Some(source.session_id.clone()),
+                    ..Default::default()
+                },
+                node_id: None,
+                causation_id: None,
+                event: RunEvent {
+                    run: team.clone(),
+                    transition: RunTransition::IssueTask {
+                        by: member.clone(),
+                        task: Task {
+                            id: task.clone(),
+                            member: member.clone(),
+                            summary: "Retain this Task through the Move".into(),
+                            touching: vec![],
+                            acceptance: vec![],
+                        },
+                    },
+                },
+            },
+            &source,
+            |_, _| Ok(("generation".into(), true)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        assigned.projection.delivery_recovery_proof(&predecessor),
+        Some(DeliveryRecoveryProof::BeforeAdmission)
+    );
+    assert_eq!(
+        assigned.projection.delivery_deferral_reason(&predecessor),
+        None
+    );
+
+    fixture
+        .transport
+        .connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: "generation".into(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "replacement-pane".into(),
+                            window_id: Some("replacement-window".into()),
+                            session: ObservedSession {
+                                session_id: "replacement-conversation".into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let move_seat = async |lookup| {
+        fixture
+            .rpc("WorkerService/MoveCoordinator", "directory-worker")
+            .body(
+                encode_proto(&MoveCoordinatorRequest {
+                    team_id: team.0.clone(),
+                    member_id: member.0.clone(),
+                    pane_id: "replacement-pane".into(),
+                    session_id: "replacement-conversation".into(),
+                    command_id: "move-with-unadmitted-fence".into(),
+                    lookup,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+    let original = move_seat(false).await;
+    let status = original.status();
+    let body = original.bytes().await.unwrap();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::OK,
+        "the original Move must succeed: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let moved: MemberRebindResult = decode_proto(&body).unwrap();
+    assert_eq!(moved.restored.pane_id, "replacement-pane");
+    let [registered] = moved.registered_deliveries.as_slice() else {
+        panic!("the original Move must continue the fenced Task once");
+    };
+    assert_eq!(registered.task_id, task.0);
+    let rows = fixture
+        .transport
+        .storage
+        .read_run_events(&team)
+        .await
+        .unwrap();
+    let move_rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row.entry.command_id.as_deref() == Some("move-with-unadmitted-fence"))
+        .map(|row| &row.entry.event.transition)
+        .collect();
+    assert!(matches!(
+        move_rows.as_slice(),
+        [
+            RunTransition::MemberRebound { .. },
+            RunTransition::DeferDelivery {
+                delivery,
+                reason: DeliveryDeferralReason::BindingChanged,
+                ..
+            },
+            RunTransition::RegisterReboundDelivery {
+                predecessor: rebound_from,
+                before_admission: true,
+                ..
+            }
+        ] if delivery == &predecessor && rebound_from == &predecessor
+    ));
+
+    let recovered = move_seat(true).await;
+    let status = recovered.status();
+    let body = recovered.bytes().await.unwrap();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::OK,
+        "the existing Command must return the original Move: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(decode_proto::<MemberRebindResult>(&body).unwrap(), moved);
+    assert_eq!(
+        fixture
+            .transport
+            .storage
+            .read_run_events(&team)
+            .await
+            .unwrap(),
+        rows
+    );
+}
