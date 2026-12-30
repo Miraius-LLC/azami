@@ -2988,16 +2988,28 @@ fn antigravity_setup_round_trips_only_owned_settings() {
         "configured"
     );
     let installed = settings(&hooks);
-    for event in ["SessionStart", "PreInvocation", "Stop"] {
-        assert_eq!(
-            installed["azami-delivery-receipt"][event][0]["type"],
-            "command"
-        );
-        let command = installed["azami-delivery-receipt"][event][0]["command"]
+    let receipt_hook = &installed["azami-delivery-receipt"];
+    assert_eq!(receipt_hook.as_object().unwrap().len(), 1);
+    let command_line = &receipt_hook["PreInvocation"][0];
+    assert_eq!(command_line["type"], "command");
+    assert!(
+        command_line["command"]
             .as_str()
-            .unwrap();
-        assert!(command.contains("hook-receipt"), "{command}");
-    }
+            .unwrap()
+            .contains("hook-receipt")
+    );
+
+    // An earlier install owns the old group and can replace it in place.
+    let mut legacy = installed.clone();
+    legacy["azami-delivery-receipt"]["SessionStart"] = serde_json::json!([]);
+    legacy["azami-delivery-receipt"]["Stop"] = serde_json::json!([]);
+    let marker = root
+        .path()
+        .join("home/.gemini/.azami-configured-antigravity.json");
+    fs::write(&hooks, legacy.to_string()).unwrap();
+    fs::write(marker, legacy.to_string()).unwrap();
+    result(&command(&install));
+    assert_eq!(settings(&hooks), installed);
     result(&command(&uninstall));
 
     let report = result(&command(&setup));

@@ -1,4 +1,4 @@
-//! Ownership of the global Antigravity CLI settings and lifecycle hook.
+//! Ownership of the global Antigravity CLI settings and delivery hook.
 
 use serde::Serialize;
 
@@ -112,13 +112,6 @@ fn verify_hook_owner(
 
 fn hook(executable: &Path) -> Result<Value, Failure> {
     let executable = quote_path(executable)?;
-    let handler = json!({
-        "type":"command",
-        "command": format!(
-            "{executable} {HOOK_RECEIPT_COMMAND} >/dev/null 2>&1; printf '{{}}\\n'"
-        ),
-        "timeout":1,
-    });
     let pre_invocation = json!({
         "type":"command",
         "command": format!(
@@ -126,7 +119,7 @@ fn hook(executable: &Path) -> Result<Value, Failure> {
         ),
         "timeout":1,
     });
-    Ok(json!({"SessionStart":[handler], "PreInvocation":[pre_invocation], "Stop":[handler]}))
+    Ok(json!({"PreInvocation":[pre_invocation]}))
 }
 
 pub(super) fn hook_status(path: &Path) -> &'static str {
@@ -338,7 +331,6 @@ mod tests {
         assert_eq!(json["injectSteps"][0]["userMessage"], "fixture body");
         assert!(run("PreInvocation", "empty").is_empty());
         assert!(run("PreInvocation", "error").is_empty());
-        assert_eq!(run("SessionStart", "success"), b"{}\n");
-        assert_eq!(run("Stop", "success"), b"{}\n");
+        assert_eq!(hooks.as_object().unwrap().len(), 1);
     }
 }

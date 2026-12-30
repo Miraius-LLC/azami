@@ -7,7 +7,7 @@ window.
 ## Configuration and discovery
 
 Setup offers to write `sharedServer: "auto-start"` only if the key is absent.
-Setup offers a silent Antigravity `title` command with the delivery hooks
+Setup offers a silent Antigravity `title` command with the PreInvocation hook
 when the `title` key is absent. It preserves `statusLine` and any existing
 `title`. The callback receives the current conversation from the foreground
 CLI, including idle switches. A command without title output leaves the
@@ -20,9 +20,9 @@ either way. Azami never stops or replaces the receiving window or daemon.
 
 Verify the foreground receiver process and its live shared connection
 before using its title callback to bind the current conversation to that
-terminal. A shared daemon's lifecycle hooks and transcript updates can
-corroborate a conversation's activity. When evidence cannot establish
-the current conversation, keep pending work recorded and wait. Reuse the
+terminal. Transcript updates can corroborate a conversation's activity.
+When evidence cannot establish the current conversation, keep pending work
+recorded and wait. Reuse the
 existing window-first seat and first-conversation attachment. Guide a user
 whose newly connected window has no conversation to start a turn there.
 Publish its verified native terminal as eligible for a window-only seat.
