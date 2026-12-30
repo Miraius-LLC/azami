@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use azami_formation::{RunId, RunTransition, message::MessageEndpoint};
+use azami_formation::{REPORT_BODY_LIMIT, RunId, RunTransition, message::MessageEndpoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,7 +22,6 @@ mod tests;
 
 pub(super) const KIND: &str = "assignment_reported";
 pub(super) const VERSION: i64 = 2;
-pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
 pub(super) const REPORT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const REPORT_PURGE_BATCH_SIZE: i64 = 256;
 
@@ -40,7 +39,7 @@ pub(super) struct ReportContent<'a> {
 
 impl<'a> ReportContent<'a> {
     pub(super) fn new(entry: &NewLedgerEvent, body: &'a str) -> Result<Self, LedgerError> {
-        if body.len() > MAX_BODY_BYTES {
+        if body.len() > REPORT_BODY_LIMIT {
             return Err(LedgerError::ReportBodyTooLarge);
         }
         let encoded = serde_json::to_string(body).map_err(|_| LedgerError::Write)?;

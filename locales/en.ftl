@@ -287,6 +287,7 @@ cli-error-recorded-output = Result output failed. Use the command below to inspe
 cli-error-invalid-team-directory-cursor = This Team page token is invalid for the current selection or filters. Repeat the same team list command without --page-token to start from the first page.
 cli-error-report-body-too-large = The Report exceeds the 64 KiB limit. Shorten the text before submitting with the same Command ID.
 cli-error-report-body-size = The Report is { $bytes } bytes. The limit is 64 KiB. Shorten the text before submitting with the same Command ID.
+cli-error-report-input-over-limit = The Report exceeds 64 KiB. Shorten the text before submitting and reuse the Command ID if supplied.
 cli-error-ledger-invalid-command = The Ledger rejected this Command as invalid. Check the command arguments and input before submitting again.
 cli-error-ledger-invalid-event = The Ledger rejected an invalid Event. Inspect the current Team state and report the failure to the Operator before retrying.
 cli-error-check-failed = The check finished with a failing result.

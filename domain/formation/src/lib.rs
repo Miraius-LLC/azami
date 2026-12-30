@@ -31,6 +31,9 @@ pub use run::{
 };
 pub use team_name::{TeamName, TeamNameError};
 
+/// Maximum UTF-8 byte length of a Report body.
+pub const REPORT_BODY_LIMIT: usize = 64 * 1024;
+
 /// Whether the tag can be recorded as a Team's communication language.
 pub fn valid_communication_tag(tag: &str) -> bool {
     !tag.is_empty()
