@@ -94,7 +94,12 @@ pub(super) async fn ordinary_agy(
             Some((member, target.to_owned()))
         };
         let row = agy::published_window(&world, &mut lead.member, |row| {
-            row["label"] == "picker-c" && (embedded || row["eligible"] == true)
+            row["label"] == "picker-c"
+                && if embedded {
+                    row["seating"]["status"] == "shared_server_disconnected"
+                } else {
+                    row["eligible"] == true
+                }
         })
         .await?;
         let picker = open_picker(&world, &host, &source).await?;
