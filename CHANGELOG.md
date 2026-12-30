@@ -45,6 +45,7 @@
 
 ### Tasks and Messages
 
+- Delivery expiry checks for Teams with very long histories keep their progress after a timeout instead of starting over.
 - Show a hint when Enter is pressed while the Picker loads, and reject ambiguous short Team references when sending Messages.
 - When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
 - After a Worker reconnects, Azami gives Claude Code Messages time to confirm receipt before notifying the sender that delivery could not be confirmed.
