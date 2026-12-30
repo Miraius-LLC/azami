@@ -182,6 +182,7 @@ pub(crate) async fn start_ordinary<'a>(
     name: &str,
     launcher: Option<&'a crate::world::TerminalLauncher<'a>>,
     conversation: Option<&str>,
+    owns_daemon: bool,
 ) -> crate::Result<crate::Member> {
     let resume;
     let args = if let Some(conversation) = conversation {
@@ -190,12 +191,17 @@ pub(crate) async fn start_ordinary<'a>(
     } else {
         &[]
     };
+    let environment: &[(&str, &str)] = if owns_daemon {
+        &[("AZAMI_E2E_AGY_DAEMON_OWNER", "1")]
+    } else {
+        &[]
+    };
     world
         .member_in_terminal(
             name,
             &world.root().join("bin/agy"),
             args,
-            &[],
+            environment,
             launcher.map(crate::world::LaunchTerminal::External),
         )
         .await
@@ -422,6 +428,11 @@ async fn receive(
             }
             "window-status" => {
                 shared::request(socket, json!({"action":"window-status","window":window})).await
+            }
+            "turn-idle" => {
+                publish_hook(json!({"conversation_id":current,"agent_state":"idle"}), true)
+                    .await?;
+                Ok(Value::Null)
             }
             "lose-conversation-status" => {
                 publish_status(None).await?;

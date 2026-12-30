@@ -1,15 +1,16 @@
 //! Discover and seat Antigravity windows.
 
-use std::{io, path::Path};
+use std::{io, path::Path, time::Duration};
 
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::{
     Member, Result, World,
     providers::{Provider, agy as fixture},
-    scenarios::message::{await_message_input, has_message_input, input_once, list},
-    team::NoticeKind,
-    world::{TerminalLauncher, departure::confirm_delivery, formation::starts_team},
+    scenarios::message::{has_message_input, input_once, list},
+    team::{NoticeKind, wait_for_message_receipts},
+    world::{TerminalLauncher, formation::starts_team},
 };
 
 pub fn coordinator<'a>(providers: &[&'a Provider]) -> Result<&'a Provider> {
@@ -32,7 +33,16 @@ pub async fn start_ordinary<'a>(
     name: &str,
     launcher: Option<&'a TerminalLauncher<'a>>,
 ) -> Result<Member> {
-    fixture::start_ordinary(world, name, launcher, None).await
+    fixture::start_ordinary(world, name, launcher, None, false).await
+}
+
+pub async fn start_first_ordinary<'a>(
+    world: &mut World,
+    name: &str,
+    launcher: Option<&'a TerminalLauncher<'a>>,
+) -> Result<Member> {
+    world.stop_shared_agent_server().await?;
+    fixture::start_ordinary(world, name, launcher, None, true).await
 }
 
 pub async fn published_window(
@@ -181,18 +191,21 @@ pub async fn first_turn_delivery(
     assert!(!has_message_input(reviewer, waiting)?);
 
     let started = reviewer.provider_event("first-local-turn").await?;
-    assert!(started["conversation_id"].as_str().is_some(), "{started}");
+    let conversation = started["conversation_id"]
+        .as_str()
+        .ok_or("missing first conversation ID")?;
     assert_ne!(started["conversation_id"], peer["conversation_id"]);
-    await_message_input(reviewer, waiting).await?;
+    receive_message(world, reviewer, conversation, id, waiting).await?;
     assert_eq!(seated_member(reviewer, team, target, role).await?, member);
     input_once(waiting, reviewer, &[&neighbor])?;
-    confirm_delivery(lead, team, member, id).await?;
+    confirm_started(lead, team, member, id).await?;
+    reviewer.provider_event("turn-idle").await?;
 
     let after = "Receive the next Message in the same verified Antigravity window.";
     let id = lead.sends_to(&address, after).await?;
-    await_message_input(reviewer, after).await?;
+    receive_message(world, reviewer, conversation, &id, after).await?;
     input_once(after, reviewer, &[&neighbor])?;
-    confirm_delivery(lead, team, member, &id).await?;
+    confirm_started(lead, team, member, &id).await?;
     neighbor.stop().await?;
 
     let other = peer["conversation_id"]
@@ -211,6 +224,40 @@ pub async fn first_turn_delivery(
     );
     assert!(!has_message_input(reviewer, old_seat)?);
     assert_no_notice_for(world, &id)
+}
+
+async fn receive_message(
+    world: &World,
+    receiver: &Member,
+    conversation: &str,
+    message: &str,
+    body: &str,
+) -> Result<()> {
+    receiver
+        .await_input(
+            || receiver.has_delivery_notice(NoticeKind::Message, message),
+            message,
+        )
+        .await?;
+    let notice = receiver
+        .inputs()?
+        .into_iter()
+        .find(|input| fixture::notice::names_item(input, NoticeKind::Message, message))
+        .ok_or("missing notice in the selected window")?;
+    fixture::invoke_notice_hook(world, conversation, &notice, true).await?;
+    receiver
+        .await_input(|| has_message_input(receiver, body), body)
+        .await
+}
+
+async fn confirm_started(lead: &mut Member, team: &str, member: &str, id: &str) -> Result<()> {
+    let mut deadline = Instant::now() + Duration::from_secs(8);
+    wait_for_message_receipts(lead, team, &[id], &mut deadline, true, |row| {
+        assert_eq!(row["recipient_team_id"], team, "{row}");
+        assert_eq!(row["recipient_member_id"], member, "{row}");
+        Ok(())
+    })
+    .await
 }
 
 fn assert_no_notice_for(world: &World, message: &str) -> Result<()> {
@@ -299,7 +346,8 @@ async fn resume_ordinary(world: &World) -> Result<Member> {
         .ok_or("the first local turn did not select a conversation")?;
     original.stop().await?;
     let mut resumed =
-        fixture::start_ordinary(world, "agy-seat-reviewer", None, Some(conversation)).await?;
+        fixture::start_ordinary(world, "agy-seat-reviewer", None, Some(conversation), false)
+            .await?;
     assert_ne!(original_pid, resumed.provider_pid()?);
     let selection = resumed.provider_event("window-status").await?;
     assert_eq!(selection["conversation_id"], conversation, "{selection}");
@@ -322,9 +370,8 @@ pub async fn seat_via_cli(
         }
         let mut reviewer = match case {
             SeatCase::Resumed => resume_ordinary(&world).await?,
-            SeatCase::Fresh | SeatCase::Embedded => {
-                start_ordinary(&world, "agy-seat-reviewer", None).await?
-            }
+            SeatCase::Fresh => start_first_ordinary(&mut world, "agy-seat-reviewer", None).await?,
+            SeatCase::Embedded => start_ordinary(&world, "agy-seat-reviewer", None).await?,
         };
         let process = format!(" ({})", reviewer.provider_pid()?);
         let row = published_window(&world, &mut lead, |row| {

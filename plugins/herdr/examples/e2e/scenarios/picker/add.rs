@@ -69,7 +69,11 @@ pub(super) async fn ordinary_agy(
         if !embedded {
             agy::enable_auto_start(&world)?;
         }
-        let mut member = agy::start_ordinary(&world, "picker-c", Some(&launch)).await?;
+        let mut member = if embedded {
+            agy::start_ordinary(&world, "picker-c", Some(&launch)).await?
+        } else {
+            agy::start_first_ordinary(&mut world, "picker-c", Some(&launch)).await?
+        };
         let neighbor = if embedded {
             None
         } else {
