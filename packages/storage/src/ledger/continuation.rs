@@ -221,7 +221,7 @@ impl Storage {
             if &current != expected || !current.has_scope() {
                 return Err(LedgerError::SeatBindingChanged);
             }
-            let outcome = apply(
+            let (outcome, moved) = apply(
                 &mut tx,
                 use_event,
                 &current,
@@ -233,14 +233,22 @@ impl Storage {
             let result = async {
                 let window = checked?;
                 use_event.check_fresh()?;
-                // Without an observed window there is no evidence that this
+                // Without a verified window there is no evidence that this
                 // continuation left the original delivery window.
                 if let Some(window) = window.as_deref() {
-                    for team in outcome.teams.iter().filter(|team| team.moved) {
+                    for placement in moved {
+                        rebind::set_rebind_window(
+                            tx.connection(),
+                            &placement.team,
+                            &placement.member,
+                            &placement.event,
+                            window,
+                        )
+                        .await?;
                         super::messages::direct::record_moved_message_notices(
                             &mut tx,
-                            &RunId(team.team.clone()),
-                            Some(&MemberId(team.member.clone())),
+                            &RunId(placement.team),
+                            Some(&MemberId(placement.member)),
                             Some(window),
                         )
                         .await?;
@@ -471,7 +479,7 @@ async fn apply(
     plan: &ContinuationPlan,
     revision: &str,
     occurred_at: i64,
-) -> Result<ContinuationOutcome, LedgerError> {
+) -> Result<(ContinuationOutcome, Vec<Placement>), LedgerError> {
     let mut result = ContinuationOutcome { teams: Vec::new() };
     let mut carried = Vec::new();
     let destination = use_event.destination;
@@ -653,7 +661,7 @@ async fn apply(
         .map(|result| result.rows_affected())
     })
     .map_err(|_| LedgerError::Write)?;
-    Ok(result)
+    Ok((result, carried))
 }
 
 fn digest(value: &impl Serialize) -> Result<String, LedgerError> {

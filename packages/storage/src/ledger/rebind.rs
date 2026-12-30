@@ -5,7 +5,7 @@ use crate::MemberPlacement;
 use azami_formation::DeliveryRecoveryProof;
 use sha2::{Digest, Sha256};
 
-async fn set_rebind_window(
+pub(super) async fn set_rebind_window(
     connection: LedgerConnection<'_>,
     team: &str,
     member: &str,
