@@ -603,11 +603,6 @@ impl Failure {
             } => client_classification(*error, None, |action| {
                 run_guidance(*error, action, formation_write_help(subcommand))
             }),
-            Self::RunStatus { error, command } => {
-                client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami team show --help")
-                })
-            }
             Self::RunEnd {
                 error,
                 inspect_command,

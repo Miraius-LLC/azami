@@ -369,26 +369,6 @@ fn status_command_with_format(run: &str, format: &str) -> String {
     )
 }
 
-pub async fn write_member_status(
-    client: &Client,
-    actor: MemberArgs,
-    output: impl Write,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let command = actor.status_command();
-    write_status(
-        client,
-        actor.run,
-        Some(actor.as_member),
-        command,
-        output,
-        json,
-        language,
-    )
-    .await
-}
-
 #[derive(Serialize)]
 struct ReceiptTimestamp {
     seconds: i64,
@@ -960,49 +940,6 @@ impl NoticeOutput<'_> {
             .unwrap_or_else(|| format!("Cancellation notice for {task}: {state}."));
         writeln!(output, "{text}").map_err(Failure::OutputFailed)
     }
-}
-
-async fn write_status(
-    client: &Client,
-    run: String,
-    member: Option<String>,
-    command: String,
-    output: impl Write,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let team_name = member
-        .is_none()
-        .then(|| azami_formation::TeamName::parse_selector(&run).ok())
-        .flatten()
-        .map(Into::into);
-    let result = client
-        .read_run_status(ReadRunStatusRequest {
-            run_id: if team_name.is_some() {
-                String::new()
-            } else {
-                run
-            },
-            team_name,
-            ..Default::default()
-        })
-        .await
-        .map_err(|error| {
-            if error.code() == "team_name_not_found" {
-                Failure::TeamNameNotFound {
-                    operator: member.is_none(),
-                }
-            } else {
-                Failure::RunStatus { error, command }
-            }
-        })?;
-    let origin = client.origin().to_string();
-    let context = crate::run_member_status::Context {
-        run: &result.run_id.clone(),
-        member: member.as_deref(),
-        origin: &origin,
-    };
-    render_status(result, &context, output, json, language)
 }
 
 /// Render the authorized current Member view returned with shared admission.

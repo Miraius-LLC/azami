@@ -1174,21 +1174,12 @@ fn executable_rejects_missing_repeated_and_misplaced_language_flags() {
 #[test]
 fn json_diagnostics_remain_english_across_display_languages() {
     let fixture = ServerConfigFixture::new("json-diagnostics");
-    #[cfg(any(unix, windows))]
     let (status, code, english, japanese, next) = (
         12,
         "client_authentication_failed",
         "No saved Worker enrollment is available.",
         "保存済みの Worker 登録がありません。",
         "azami node add --help",
-    );
-    #[cfg(not(any(unix, windows)))]
-    let (status, code, english, japanese, next) = (
-        69,
-        "local_protected_state_unsupported",
-        "This operation requires protected local state. Use a Linux or macOS environment.",
-        "この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。",
-        "azami worker start --help",
     );
     let run = |language, json| {
         let mut command = fixture.azami();

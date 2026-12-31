@@ -441,10 +441,6 @@ pub enum Failure {
         command: String,
         original_stdin: bool,
     },
-    RunStatus {
-        error: ClientError,
-        command: String,
-    },
     RunEnd {
         error: Box<ClientError>,
         command_id: String,
@@ -903,8 +899,7 @@ impl Failure {
             | Self::TaskReportsRead { error, .. }
             | Self::TaskWaitReportsRead { error, .. }
             | Self::ReportRetry { error, .. }
-            | Self::RunWrite { error, .. }
-            | Self::RunStatus { error, .. } => Some(error),
+            | Self::RunWrite { error, .. } => Some(error),
             Self::RunEnd { error, .. } => Some(error.as_ref()),
             _ => None,
         }

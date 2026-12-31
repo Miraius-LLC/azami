@@ -58,77 +58,63 @@ pub(super) async fn run(
         }
         MessageCommand::Read(_) | MessageCommand::List(_) => None,
     };
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (body, json, language);
-        Err(message_failure(
-            MessageCallError::Source,
-            "azami member show",
-        ))
-    }
-    #[cfg(any(unix, windows))]
-    {
-        let args = match command {
-            MessageCommand::Write(args) if args.command_id.is_none() => args,
-            MessageCommand::Write(args) => {
-                let command_id = args.command_id.expect("lookup mode requires a Command ID");
-                let action = Action::Lookup(Box::new(LookupTeamMessage {
-                    command_id: command_id.clone(),
-                    ..Default::default()
-                }));
-                let (actor, result) = shared_read(action, args.team.as_deref()).await?;
-                let recovery = lookup_command(&actor.run, &command_id);
-                let result = result.map_err(|error| lookup_failure(error, &recovery))?;
-                return match result {
-                    WireResult::Recorded(receipt) => {
-                        let canonical =
-                            receipt.message_id.strip_prefix("message:").ok_or_else(|| {
-                                message_failure(
-                                    ClientError::ProtocolIncompatible.into(),
-                                    WRITE_HELP,
-                                )
-                            })?;
-                        let recovery = lookup_command(&actor.run, canonical);
-                        write_receipt(
-                            &receipt,
-                            json,
-                            language,
-                            canonical,
-                            recovery,
-                            args.team.as_deref(),
-                        )
-                    }
-                    WireResult::Pending(pending) => Err(lookup_failure(
-                        MessageCallError::Pending {
-                            remaining_ms: pending.remaining_ms,
-                        },
-                        &recovery,
-                    )),
-                    _ => Err(message_failure(
-                        ClientError::ProtocolIncompatible.into(),
-                        WRITE_HELP,
-                    )),
-                };
-            }
-            MessageCommand::Read(args) => return read_messages(args, json, language).await,
-            MessageCommand::List(args) => return list_sent(args, json, language).await,
-        };
-        send(
-            &args,
-            body.expect("fresh write has validated input"),
-            json,
-            language,
-        )
-        .await
-        .map_err(|mut error| {
-            if let (Some("member"), Some((id, true)), Failure::Message(failure)) =
-                (args.destination.as_deref(), args.recipient(), &mut error)
-            {
-                failure.advise_explicit_member_id(id);
-            }
-            error
-        })
-    }
+    let args = match command {
+        MessageCommand::Write(args) if args.command_id.is_none() => args,
+        MessageCommand::Write(args) => {
+            let command_id = args.command_id.expect("lookup mode requires a Command ID");
+            let action = Action::Lookup(Box::new(LookupTeamMessage {
+                command_id: command_id.clone(),
+                ..Default::default()
+            }));
+            let (actor, result) = shared_read(action, args.team.as_deref()).await?;
+            let recovery = lookup_command(&actor.run, &command_id);
+            let result = result.map_err(|error| lookup_failure(error, &recovery))?;
+            return match result {
+                WireResult::Recorded(receipt) => {
+                    let canonical =
+                        receipt.message_id.strip_prefix("message:").ok_or_else(|| {
+                            message_failure(ClientError::ProtocolIncompatible.into(), WRITE_HELP)
+                        })?;
+                    let recovery = lookup_command(&actor.run, canonical);
+                    write_receipt(
+                        &receipt,
+                        json,
+                        language,
+                        canonical,
+                        recovery,
+                        args.team.as_deref(),
+                    )
+                }
+                WireResult::Pending(pending) => Err(lookup_failure(
+                    MessageCallError::Pending {
+                        remaining_ms: pending.remaining_ms,
+                    },
+                    &recovery,
+                )),
+                _ => Err(message_failure(
+                    ClientError::ProtocolIncompatible.into(),
+                    WRITE_HELP,
+                )),
+            };
+        }
+        MessageCommand::Read(args) => return read_messages(args, json, language).await,
+        MessageCommand::List(args) => return list_sent(args, json, language).await,
+    };
+    send(
+        &args,
+        body.expect("fresh write has validated input"),
+        json,
+        language,
+    )
+    .await
+    .map_err(|mut error| {
+        if let (Some("member"), Some((id, true)), Failure::Message(failure)) =
+            (args.destination.as_deref(), args.recipient(), &mut error)
+        {
+            failure.advise_explicit_member_id(id);
+        }
+        error
+    })
 }
 
 #[cfg(any(unix, windows))]
@@ -553,11 +539,6 @@ fn stdin_is_lookup_safe() -> bool {
         .and_then(|mut file| Some(file.stream_position().ok()? >= file.metadata().ok()?.len()));
     // A pipe or the null device can also prove that no body was supplied.
     at_end.unwrap_or_else(|| matches!(input.read(&mut [0]), Ok(0)))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn stdin_is_lookup_safe() -> bool {
-    io::stdin().is_terminal()
 }
 
 fn read_body(input: impl io::Read) -> Result<String, Failure> {

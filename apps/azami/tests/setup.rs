@@ -35,8 +35,6 @@ fn setup_root() -> tempfile::TempDir {
         .unwrap();
     #[cfg(windows)]
     let root = azami_config::test_fixtures::windows_profile().unwrap();
-    #[cfg(not(any(unix, windows)))]
-    let root = tempfile::tempdir().unwrap();
     skill_discovery::isolate_skill_discovery(root.path());
     root
 }
