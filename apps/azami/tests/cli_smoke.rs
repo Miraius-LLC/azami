@@ -12207,35 +12207,36 @@ mod worker_connection {
         let lease = Duration::from_millis(u64::try_from(deadline - admitted_ms).unwrap());
         assert!(lease <= Duration::from_millis(6_001));
         let (_, candidates) = source_ledger.scan_delivery_input_expiries(0).await.unwrap();
-        let expiry = candidates
+        if let Some(expiry) = candidates
             .iter()
             .find(|candidate| candidate.delivery().0 == delivery)
-            .unwrap();
-        // Use elapsed time for the initial wait and let the database decide when
-        // the admission has expired. Server tests cover the in-memory lease check.
-        tokio::time::sleep_until(admitted_at + lease).await;
-        timeout(Duration::from_secs(1), async {
-            let mut retries = tokio::time::interval(Duration::from_millis(25));
-            loop {
-                retries.tick().await;
-                if let azami_storage::InputExpiryOutcome::Finished(_) = source_ledger
+        {
+            // Use elapsed time for the initial wait and let the database decide when
+            // the admission has expired. Server tests cover the in-memory lease check.
+            tokio::time::sleep_until(admitted_at + lease).await;
+            timeout(Duration::from_secs(1), async {
+                let mut retries = tokio::time::interval(Duration::from_millis(25));
+                loop {
+                    retries.tick().await;
+                    if let azami_storage::InputExpiryOutcome::Finished(_) = source_ledger
+                        .expire_delivery_input(expiry, |_, _, _| Ok(()))
+                        .await
+                        .unwrap()
+                    {
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("expected the expired admission to finish");
+            assert!(matches!(
+                source_ledger
                     .expire_delivery_input(expiry, |_, _, _| Ok(()))
                     .await
-                    .unwrap()
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("expected the expired admission to finish");
-        assert!(matches!(
-            source_ledger
-                .expire_delivery_input(expiry, |_, _, _| Ok(()))
-                .await
-                .unwrap(),
-            azami_storage::InputExpiryOutcome::Finished(None)
-        ));
+                    .unwrap(),
+                azami_storage::InputExpiryOutcome::Finished(None)
+            ));
+        }
         let after = source_history().await;
         // The maintenance sweep may have settled it before the fixture did.
         let settled = after

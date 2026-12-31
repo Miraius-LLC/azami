@@ -1440,11 +1440,59 @@ pub fn fail_next_moved_sender_read(storage: &crate::Storage) {
         .store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// Insert an unreadable input admission from a different Team.
+/// Copy a settled admission fixture, preserving its Event order and Delivery links.
+pub async fn repeat_fixture_input_settlement(storage: &Storage, count: i64) {
+    const SQL: &str = "WITH RECURSIVE
+        ordinal(n) AS (
+            SELECT CAST(1 AS BIGINT) UNION ALL SELECT n + 1 FROM ordinal WHERE n < $1
+        ),
+        source AS MATERIALIZED (
+            SELECT * FROM azami_ledger_events WHERE event_id IN (
+                'past-expiry-0', 'offer:past-expiry-0', 'delivery-command:bind:past-expiry-0',
+                'delivery-input:past-expiry-0', 'historic:past-expiry-0'
+            )
+        )
+        INSERT INTO azami_ledger_events
+            (event_id, run_id, assignment_id, event_type, schema_version, occurred_at,
+             source_at, actor_member_id, actor_role_id, actor_session_id, node_id,
+             command_id, causation_id, transition, actor_kind, actor_operator_id)
+        SELECT replace(event_id, 'past-expiry-0', 'repeat-expiry-' || n), run_id,
+               assignment_id, event_type, schema_version, occurred_at, source_at,
+               actor_member_id, actor_role_id, actor_session_id, node_id,
+               replace(command_id, 'past-expiry-0', 'repeat-expiry-' || n),
+               replace(causation_id, 'past-expiry-0', 'repeat-expiry-' || n),
+               replace(transition, 'past-expiry-0', 'repeat-expiry-' || n),
+               actor_kind, actor_operator_id
+        FROM ordinal CROSS JOIN source ORDER BY n, sequence";
+    let mut transaction = storage
+        .begin_named_ledger_write("repeat_fixture_input_settlement")
+        .await
+        .unwrap();
+    let inserted = match transaction.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(SQL)
+            .bind(count)
+            .execute(conn)
+            .await
+            .unwrap()
+            .rows_affected(),
+        LedgerConnection::Postgres(conn) => sqlx::query(SQL)
+            .bind(count)
+            .execute(conn)
+            .await
+            .unwrap()
+            .rows_affected(),
+    };
+    assert_eq!(inserted, u64::try_from(count * 5).unwrap());
+    transaction.finish(Ok(())).await.unwrap();
+}
+
+/// Insert unreadable input Events from a different Team.
 pub async fn seed_unreadable_input_admission(storage: &Storage) {
     const INSERT: &str = "INSERT INTO azami_ledger_events
         (event_id, run_id, event_type, schema_version, occurred_at, transition)
-        VALUES ('delivery-input:unreadable', 'unreadable', 'delivery_input_admitted', 1, 1, '{}')";
+        VALUES
+        ('delivery-input:unreadable', 'unreadable', 'delivery_input_admitted', 1, 1, '{}'),
+        ('unreadable-receipt', 'unreadable', 'delivery_receipt_recorded', 1, 2, 'invalid JSON')";
     let mut transaction = storage
         .begin_named_ledger_write("seed_unreadable_input_admission")
         .await

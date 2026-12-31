@@ -4115,13 +4115,21 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 .await;
         }
 
+        const HISTORICAL_SETTLEMENTS: usize = 64;
+        let extra_history = if probe == ExpiryProbe::Replay
+            && std::env::var_os("AZAMI_TEST_LARGE_INPUT_EXPIRY_HISTORY").is_some()
+        {
+            16_384
+        } else {
+            0
+        };
         if matches!(probe, ExpiryProbe::Replay | ExpiryProbe::EarlierPending) {
-            for index in 0..64 {
+            for index in 0..HISTORICAL_SETTLEMENTS {
                 let past = DeliveryId(format!("past-expiry-{index}"));
                 let bound = prepare_delivery(&past, [13; 32], false).await;
                 admit(&past, &bound).await;
                 let mut decided = historic.clone();
-                decided.event_id = format!("historic-expiry-{index}");
+                decided.event_id = format!("historic:{}", past.0);
                 decided.command_id = Some(decided.event_id.clone());
                 let RunTransition::AbandonDeliveryInput { delivery, .. } =
                     &mut decided.event.transition
@@ -4139,6 +4147,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     .await
                     .unwrap();
             }
+        }
+
+        if extra_history > 0 {
+            azami_storage::test_fixtures::repeat_fixture_input_settlement(&storage, extra_history)
+                .await;
         }
 
         let slow = DeliveryId("slow-expiry".into());
@@ -4408,7 +4421,25 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             );
             return;
         }
-        sweep.sweep(&restarted, first).await;
+        if extra_history > 0 {
+            let started = Instant::now();
+            let result =
+                tokio::time::timeout(crate::REPORT_PURGE_BUDGET, sweep.sweep(&restarted, first))
+                    .await;
+            eprintln!("first input settlement: {:?}", started.elapsed());
+            result.expect("the first settlement sweep must finish within the maintenance budget");
+        } else {
+            sweep.sweep(&restarted, first).await;
+        }
+        if probe == ExpiryProbe::Replay {
+            let (_, pending) = reopened.scan_delivery_input_expiries(0).await.unwrap();
+            assert_eq!(
+                pending.len(),
+                1,
+                "only the unresolved admission should be discovered after restart"
+            );
+            assert_eq!(pending[0].delivery(), &automatic);
+        }
         if probe == ExpiryProbe::EarlierPending {
             assert_eq!(
                 restarted
@@ -4650,6 +4681,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             return;
         }
         if probe == ExpiryProbe::Replay {
+            assert!(
+                reopened
+                    .scan_delivery_input_expiries(0)
+                    .await
+                    .unwrap()
+                    .1
+                    .is_empty()
+            );
             // Looking up present work does not prove that its original body entered the conversation.
             let assignee = RunPrincipal::Member {
                 placement_event: None,
@@ -4685,7 +4724,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .collect();
         assert_eq!(
             settlements.len(),
-            2 + if probe == ExpiryProbe::Replay { 64 } else { 0 }
+            2 + if probe == ExpiryProbe::Replay {
+                HISTORICAL_SETTLEMENTS + usize::try_from(extra_history).unwrap()
+            } else {
+                0
+            }
         );
         assert_eq!(settlements[0].schema_version, 1);
         assert!(matches!(

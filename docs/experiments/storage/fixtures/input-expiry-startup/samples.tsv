@@ -1,0 +1,6 @@
+engine	historical_copies	revision_arm	elapsed_ms	test_exit	outcome
+SQLite	0	baseline_1024_control	218.878500	101	discovered_settled_admissions
+SQLite	16384	baseline	2001.051292	101	deadline_elapsed
+PostgreSQL 19.0	16384	baseline	2000.935416	101	deadline_elapsed
+SQLite	16384	candidate	1063.753250	0	settled_once
+PostgreSQL 19.0	16384	candidate	1086.454541	0	settled_once
