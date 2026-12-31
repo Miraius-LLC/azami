@@ -36,9 +36,23 @@ row-by-row inventory and its partial results.
 
 ## Candidate workspace checks
 
-At `c9627e2ae`, 2,390 macOS, 237 PostgreSQL 19, and 2,323 Linux arm64
-tests passed. Windows and Linux x86-64 results were still pending at that
-checkpoint. Installed-platform and publication checks are tracked below.
+For `a459b6d30`, 2,390 macOS and 237 PostgreSQL 19 tests passed on
+`8464c99fc`, as did 1,444 Windows tests and native checks of Herdr
+detach, the seated CLI, and ConPTY.
+After a Linux-only build repair, 2,323 tests passed on both Linux arm64 and
+x86-64 at `c9627e2ae`. The remaining commits changed documentation only.
+Installed-platform and publication checks are tracked below.
+
+## Everyday rollout
+
+On December 31, `a459b6d30` replaced the everyday Server and the Workers on
+macOS, Linux, and Windows. The Server was ready again after 793 ms and all
+66 seats were unchanged. In the following nine hours, 616 Messages and 117
+Reports left no delivery waiting for a Worker, none with unknown input, and
+no false closure notice. The two macOS Workers disconnected only during the
+replacement. No write was observed during the outage, so this does not count
+as a passing cycle in the
+[replacement trial](../experiments/server/operational-replacement-acceptance.md#passing-a-cycle).
 
 ## Focused recovery checks
 
