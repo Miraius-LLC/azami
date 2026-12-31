@@ -172,13 +172,19 @@ pub(crate) fn setting_status(path: &Path) -> [(&'static str, &'static str, bool)
     ]
 }
 
-/// Whether reopening with plain `agy` will use the configured notice path.
-pub fn launch_ready() -> bool {
-    let (Some(settings), Some(hooks)) = (settings_path(), hook_path()) else {
-        return false;
-    };
+/// Select guidance supported by the saved settings after setup.
+pub fn setup_guidance() -> Option<&'static str> {
+    let settings = settings_path()?;
+    let hooks = hook_path()?;
     let [(_, shared, _), _, (_, title, _)] = setting_status(&settings);
-    shared == "auto-start" && title == "configured" && hook_status(&hooks) == "configured"
+    match (shared, title, hook_status(&hooks)) {
+        ("auto-start", "configured", "configured") => Some("agy-reopen"),
+        ("auto-start" | "attach", "not_configured", "not_configured" | "configured") => {
+            Some("agy-title-missing")
+        }
+        ("auto-start" | "attach", "configured", "not_configured") => Some("agy-hook-missing"),
+        _ => None,
+    }
 }
 
 pub fn install_setting(setting: AntigravitySetting) -> Result<bool, Failure> {

@@ -383,7 +383,9 @@ delivery flow.
    silent title callback, which includes the delivery hooks. Setup
    preserves your status line. To use delivery with an existing custom
    title, back up `~/.gemini/antigravity-cli/settings.json`, remove its
-   `title` key, and run setup again. To reinstall just the hooks, use
+   `title` key, and run setup again. If you saved only the shared server
+   setting, rerun setup and select the title callback and delivery hook
+   option. If only the delivery hook is missing, run
    `azami hooks install --agent agy`.
 2. Close the old Antigravity window and open `agy` again. Use `/resume`
    to select an existing conversation, or seat the new window before sending

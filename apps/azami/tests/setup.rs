@@ -3220,3 +3220,88 @@ fn antigravity_setup_reopens_only_after_both_settings_are_applied() {
         }
     }
 }
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn antigravity_setup_guides_missing_title_and_hook_repairs() {
+    let mut missing = Vec::new();
+    for (language, cancel, title_choice, title_hint, hook_hint) in [
+        (
+            "en",
+            "Esc Cancel",
+            "Add a silent Antigravity title callback and delivery hooks",
+            "To seat an agy window, you also need the title setting and the delivery hook. Run azami setup --agent agy again and select the option to add the title callback and delivery hook.",
+            "The delivery hook is missing. Run azami hooks install --agent agy to restore it.",
+        ),
+        (
+            "ja",
+            "Esc 中止",
+            "Antigravity の無出力タイトルコールバックと配送フックを追加する",
+            "agy の窓を席にするには、タイトルの設定と配送フックも必要です。`azami setup --agent agy` をもう一度実行し、タイトルと配送フックを追加する項目を選んでください。",
+            "配送フックがありません。`azami hooks install --agent agy` を実行すると戻ります。",
+        ),
+    ] {
+        let root = setup_root();
+        let command = || env(root.path(), &["agy", "claude", "codex"]);
+        let setup = |skip_title| {
+            let (mut terminal, mut child) =
+                spawn_setup(command().args(["--lang", language, "setup", "--agent", "agy"]));
+            terminal.wait_output(&mut child, cancel);
+            if skip_title {
+                terminal.send(b"\x1b[B ");
+                terminal.wait_output(&mut child, &format!("[ ] {title_choice}"));
+            }
+            let reviewed = review(&mut terminal, &mut child, language);
+            assert_eq!(reviewed.contains(title_choice), !skip_title, "{reviewed}");
+            terminal.send(b"\r");
+            terminal.finish(child)
+        };
+        let setup_again = |agent| {
+            command()
+                .args(["--lang", language, "setup", "--agent", agent, "--yes"])
+                .output()
+                .unwrap()
+        };
+        let stdout = |output: Output| {
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let check = |output: &str, title_count, hook_count| {
+            assert_eq!(output.matches(title_hint).count(), title_count, "{output}");
+            assert_eq!(output.matches(hook_hint).count(), hook_count, "{output}");
+        };
+        let shared_only = stdout(setup(true));
+        let complete = stdout(setup(false));
+        let hooks = root.path().join("home/.gemini/config/hooks.json");
+        let installed = fs::read(&hooks).unwrap();
+        fs::remove_file(&hooks).unwrap();
+        let hook_missing = stdout(setup_again("agy"));
+        assert!(!hooks.exists());
+        for agent in ["claude", "codex"] {
+            check(&stdout(setup_again(agent)), 0, 0);
+            assert!(!hooks.exists());
+        }
+        stdout(
+            command()
+                .args(["--lang", language, "hooks", "install", "--agent", "agy"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(fs::read(&hooks).unwrap(), installed);
+        check(&stdout(setup_again("agy")), 0, 0);
+        check(&complete, 0, 0);
+        for (output, hint, unexpected) in [
+            (shared_only, title_hint, hook_hint),
+            (hook_missing, hook_hint, title_hint),
+        ] {
+            assert!(!output.contains(unexpected), "{output}");
+            if output.matches(hint).count() != 1 {
+                missing.push((language, hint, output));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Missing or repeated guidance: {missing:#?}"
+    );
+}

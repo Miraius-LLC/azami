@@ -13,7 +13,18 @@ servers running under the user's control.
 #### Scenario: Use an ordinary terminal after setup
 
 - **WHEN** a user agrees to enable an absent shared server setting
-- **THEN** setup writes `sharedServer: "auto-start"` and explains how to reopen with `agy`
+- **THEN** setup writes `sharedServer: "auto-start"`
+- **AND** setup explains how to reopen with `agy` after an applied step completes the launch settings
+
+#### Scenario: The title callback is missing
+
+- **WHEN** the saved shared server mode is enabled and the title callback is absent
+- **THEN** setup directs the user to rerun Antigravity setup and select the title callback and delivery hook option
+
+#### Scenario: Only the delivery hook is missing
+
+- **WHEN** the saved shared server mode and title callback are configured but the delivery hook is absent
+- **THEN** setup directs the user to install the Antigravity delivery hook explicitly
 
 #### Scenario: Existing user settings
 

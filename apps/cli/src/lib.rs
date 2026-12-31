@@ -61,8 +61,8 @@ pub use formation::{
 };
 pub use hook_settings::antigravity::{
     AntigravitySetting, inspect as inspect_antigravity_settings,
-    install_setting as install_antigravity_setting, launch_ready as antigravity_launch_ready,
-    settings_path as antigravity_settings_path,
+    install_setting as install_antigravity_setting, settings_path as antigravity_settings_path,
+    setup_guidance as antigravity_setup_guidance,
 };
 pub use hook_settings::{
     CLAUDE_LAUNCH_START_MATCHER, HookSettingsResult, read_claude_launch_start,
