@@ -40,11 +40,11 @@ option names and generated invocation syntax.
 
 ### Requirement: Resolve the presentation language with client precedence
 
-A command SHALL select the first nonempty value from `--lang`, `AZAMI_LANG`,
-and the user display preference supplied by `azami-config`, in that order.
-If lookup completes without an explicit value, it SHALL choose the first
-supported locale in the OS preference list.
-The fallback language SHALL be English.
+CLI and picker clients SHALL select the first nonempty value from `--lang`,
+`AZAMI_LANG`, and the user display preference supplied by `azami-config`, in
+that order. Supported presentation languages SHALL be `en` and `ja`. If lookup
+completes without an explicit value, the client SHALL choose the first
+supported locale in the OS preference list, then fall back to English.
 
 #### Scenario: Override the environment and user configuration
 
@@ -86,6 +86,7 @@ failing the invocation. Commands SHALL retain their own configuration validation
 
 - **WHEN** no explicit language override is present, the user config is unreadable or invalid, and the user requests help or version
 - **THEN** output is English on standard output and the invocation exits with status 0
+- **AND** a command that requires operational configuration still reports the file error
 
 #### Scenario: Keep server configuration failures actionable
 

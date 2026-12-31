@@ -2,40 +2,41 @@
 
 ## Purpose
 
-Define how Operators pair and replace Worker enrollments, how foreground Workers communicate connection changes, and how running Workers handle diagnostic output.
+Define how administrators register, replace, and revoke Worker Nodes, how foreground Workers communicate connection changes, and how running Workers handle diagnostic output.
 
 ## Requirements
 
 ### Requirement: Authorize replacement of an existing Worker enrollment
 
-Approved-code join SHALL require explicit replacement when a Worker
-credential already exists at the same origin. It SHALL verify the
-existing Worker and Node without opening a connection generation before
-requesting replacement. It SHALL preserve the protected pending attempt
-across interrupted completion. Worker recovery SHALL verify the stored
-credential before repairing its saved origin.
+`azami node add` SHALL require explicit `--replace` when a Worker
+credential exists at the same origin, verify the existing Worker and Node
+without opening a connection generation, serialize local registration with
+an enrollment lock, and preserve the pending attempt across interruption.
+Reusing a stored Worker credential SHALL verify it before repairing a
+missing saved origin. Failure codes follow
+[`cli-failures`](../cli-failures/spec.md).
 
 #### Scenario: Require explicit replacement
 
 - **GIVEN** the account has a saved Worker enrollment at the requested origin
-- **WHEN** the requester starts approved-code join without explicit replacement
-- **THEN** Azami makes no enrollment change and guides the user to same-origin replacement or recovery
+- **WHEN** the requester runs `azami node add` without `--replace`
+- **THEN** Azami makes no enrollment change and reports the replacement refusal, or verifies the stored credential with the Server before repairing a missing saved origin
 
 #### Scenario: Wait for a concurrent local operation
 
-- **WHEN** another local join or recovery holds the enrollment lock
-- **THEN** the command returns the retry-safe `worker_enrollment_busy` failure before making enrollment changes
+- **WHEN** another local registration holds the enrollment lock
+- **THEN** the command stops before making enrollment changes and reports the retry-safe lock failure
 
 #### Scenario: Continue after explicit approval
 
-- **GIVEN** a verified Worker enrollment and an explicitly requested replacement at the same origin
+- **GIVEN** a verified Worker enrollment and an explicitly requested `--replace` at the same origin
 - **WHEN** the code request is approved
 - **THEN** the new credential is verified for the same Node before local promotion
 - **AND** an incomplete attempt keeps its recovery record and does not switch to a different origin
 
-#### Scenario: Join for the first time
+#### Scenario: Register for the first time
 
-- **WHEN** the requester has no existing enrollment at the accepted origin and completes approved-code join
+- **WHEN** the requester has no existing enrollment at the accepted origin and completes `azami node add`
 - **THEN** Azami confirms the new Node and origin after verifying saved state
 
 ### Requirement: Worker transport progress under diagnostic backpressure
@@ -216,7 +217,7 @@ or Node identifiers.
 
 #### Scenario: Enrollment and build identity remain independently owned
 
-- **WHEN** pairing, join, recover, or revoke runs, or startup build-identity logging is emitted
+- **WHEN** `node add`, `node delete`, or `server node delete` runs, or startup build-identity logging is emitted
 - **THEN** this presentation adds no lifecycle notices to enrollment commands and does not modify startup logging
 
 ### Requirement: Keep the enrolled Worker and its observations scoped to the current Node
@@ -303,16 +304,16 @@ SHALL keep its expiry, single use, and failed-attempt limits.
 
 ### Requirement: Acknowledge enrolled Worker administration
 
-Successful approved-code join SHALL acknowledge the Node ID and validated
-server origin after confirming saved state. Successful revoke SHALL
-acknowledge the requested Node ID and origin after the Server confirms
+Successful `azami node add` SHALL acknowledge the Node ID and validated
+server origin after confirming saved state. Successful `azami server node delete`
+SHALL acknowledge the requested Node ID and origin after the Server confirms
 revocation. Human acknowledgments SHALL be localized. When JSON success
 output is supported, its single result SHALL carry `node_id`,
 `server_url`, and `status` without a credential value.
 
 #### Scenario: Revoke an enrolled Worker
 
-- **WHEN** an authorized Operator revokes a specific Worker at the configured origin
+- **WHEN** a server-local administrator revokes a specific Worker Node with `azami server node delete`
 - **THEN** the CLI reports the confirmed revocation without reading or showing a bearer
 
 ### Requirement: Preserve Member exchange failure classification after pairing retirement

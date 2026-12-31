@@ -118,7 +118,7 @@ a typed reason, retry guidance and the corresponding next action.
 #### Scenario: The old observation is missing
 
 - **WHEN** the launch was never observed, was evicted, or was lost when the Worker process was replaced
-- **THEN** report the missing history and direct a Member to the current coordinator and a coordinator to the Team's owning Operator
+- **THEN** report the missing history and direct a Member to the current coordinator and a coordinator to restore the seat from a new enrolled window
 
 #### Scenario: The replacement is on a different pane or Herdr instance
 
@@ -139,7 +139,7 @@ a typed reason, retry guidance and the corresponding next action.
 #### Scenario: Team selection yields no unique placement
 
 - **WHEN** the selected Team has no eligible placement or still has more than one
-- **THEN** report the selection outcome and direct the caller to correct the Team or ask the current coordinator or owning Operator for recovery
+- **THEN** report the selection outcome and direct the caller to correct the Team or restore the seat through the current coordinator or a new enrolled coordinator window
 - **AND** do not select a Member automatically
 
 ### Requirement: Reconcile the original reconnect command without writing
@@ -154,7 +154,7 @@ history is gone. Lookup SHALL write no placement or Delivery.
 #### Scenario: The Worker-to-CLI response is lost after commit
 
 - **WHEN** the write commits but the CLI receives no confirmed result
-- **THEN** the CLI reports the original ID and shows `azami member reconnect --command-id COMMAND-ID`
+- **THEN** the CLI reports the original ID and shows `azami member move --command-id COMMAND-ID`
 - **AND** lookup by the current successor reports the recorded outcome, or that the outcome cannot be confirmed if no result is available
 
 #### Scenario: Another caller or intent uses the same Command ID

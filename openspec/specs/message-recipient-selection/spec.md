@@ -8,12 +8,18 @@ Resolve a seated recipient by Member ID or Role without widening the caller’s 
 
 ### Requirement: Select a same-Team Message recipient by Role
 
-The system SHALL accept an exact Member ID or exact Role ID in the existing same-Team Member recipient field. An exact current Member ID takes precedence over a Role ID. The system SHALL resolve the target only within the sender's authorized Team and keep the recipient placement fixed through submission. Selection SHALL respect the existing permission to send to the resolved Member.
+The system SHALL accept a bare Member ID or Role ID, or an explicit `id=MEMBER_ID` selector, in the same-Team Member recipient field. A bare selector SHALL match an exact current Member ID before falling back to an unambiguous occupied Role ID, while an explicit exact-ID selector SHALL match only an occupied Member ID. The system SHALL resolve the target only within the sender's authorized Team, keep the recipient placement fixed through submission, and respect send permissions.
 
 #### Scenario: Send to the Coordinator Role by name
 
 - **WHEN** a seated Member sends to the occupied Coordinator Role by its exact Role ID
 - **THEN** the Message is addressed to that Role's current Member in the selected Team
+
+#### Scenario: An ID and a Role share a spelling
+
+- **WHEN** the caller uses an explicit exact-ID selector
+- **THEN** it resolves only an occupied Member with that exact ID, and if that Member is absent a Role of the same spelling receives no Message
+- **AND** a bare selector still uses Member-ID-first resolution and unambiguous Role fallback
 
 #### Scenario: No eligible unique recipient
 

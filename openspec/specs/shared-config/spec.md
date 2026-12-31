@@ -2,58 +2,39 @@
 
 ## Purpose
 
-Record the Keychain write-failure contract for legacy enrolled Operator
-credentials. The current CLI retires that credential path under the
+Resolve shared configuration across declared layers and store Node
+credentials in their platform-designated protected stores. Former CLI
+Operator credentials remain retired under the
 [Operator credential contract](../operator-credential/spec.md).
 
 ## Requirements
 
-### Requirement: Handle a macOS Keychain save refusal
+### Requirement: Store Node credentials in platform-designated protected stores
 
-On macOS, Azami SHALL attempt to create an Operator credential in the user Keychain only after lookup reports the item absent. If creation is explicitly refused because user interaction is unavailable, Azami SHALL save the credential in the existing protected file for that origin. Other Keychain save failures SHALL report the stage and numeric OSStatus without revealing the credential. An uncertain write SHALL never cause a second save to the protected file.
+On macOS and Linux, Azami SHALL store and read Node (Worker) credentials
+only in the protected owner-only credential file and SHALL NOT use macOS
+Keychain or Linux Secret Service. On Windows, Azami SHALL store and read
+Node credentials in Windows Credential Manager.
 
-#### Scenario: The session cannot authorize creating an absent item
+#### Scenario: Store a Node credential on macOS or Linux
 
-- **WHEN** Keychain lookup reports no item and creation returns errSecInteractionNotAllowed
-- **THEN** save reports the protected file as the source if writing that file succeeds
-- **AND** the Operator can use and remove that credential through the existing commands
+- **WHEN** Azami saves or resolves a Node credential on macOS or Linux
+- **THEN** it uses only the protected owner-only file for that origin without accessing Keychain or Secret Service
 
-#### Scenario: Lookup fails for another reason
+#### Scenario: Store a Node credential on Windows
 
-- **WHEN** the existing item lookup fails with an error other than errSecItemNotFound
-- **THEN** Azami reports the lookup stage and numeric OSStatus without attempting to create an item or write a protected file
-
-#### Scenario: The write cannot be confirmed
-
-- **WHEN** creation or update fails outside the explicit fallback case
-- **THEN** Azami reports the stage and numeric OSStatus and leaves any existing protected file intact
-
-#### Scenario: Replace an existing Operator item
-
-- **WHEN** the Operator saves a credential for an existing item
-- **THEN** Azami looks up the item reference without requesting its saved secret and uses normal Keychain write authorization to update it
-
-#### Scenario: Keychain denies interaction or access
-
-- **WHEN** a Keychain save failure is returned to the Operator
-- **THEN** the JSON failure identifies the stage, numeric OSStatus, and classified reason
-- **AND** the terminal explains the relevant recovery, including checking the Keychain lock or login session when interaction is refused
-
-#### Scenario: Keychain write succeeds but the replacement cannot be selected
-
-- **WHEN** an Operator save writes to Keychain and a protected file already exists for that origin
-- **THEN** Azami removes the protected file only if normal interactive selection returns the new credential from Keychain
-- **AND** when selection cannot confirm the new value, Azami retains the protected file and reports cleanup as unconfirmed
+- **WHEN** Azami saves or resolves a Node credential on Windows
+- **THEN** it uses Windows Credential Manager for that origin
 
 ### Requirement: Resolve settings from declared layers
 
-For each registered setting, the resolver SHALL consider permitted layers
-from lowest to highest: built-in defaults, system TOML, user TOML,
-repository policy, an explicitly supplied typed Formation policy input,
-registered environment variables, and explicit command options. Each
-setting SHALL declare its permitted layers. System TOML SHALL use `/etc/azami/config.toml` and the user file
-SHALL use XDG discovery. Personal display and server deployment follow
-their scoped requirements.
+For each registered setting, the resolver SHALL order permitted layers from
+lowest to highest: built-in defaults, system TOML (`/etc/azami/config.toml`),
+user TOML (XDG discovery), repository policy, an explicit typed Formation
+policy input, registered environment variables, and command options. Each
+setting SHALL declare its permitted layers. Presentation language follows
+[`localized-messages`](../localized-messages/spec.md); server deployment
+follows its scoped requirements.
 
 #### Scenario: Select a value across layers
 
@@ -82,7 +63,7 @@ Unknown environment names SHALL be ignored.
 
 ### Requirement: Validate against the version 1 key registry
 
-The resolver SHALL use the [key registry](../../changes/archive/2026-12-30-add-shared-config/keys.md) for types,
+The resolver SHALL use the [configuration guide](../../../docs/configuration.md) key registry for types,
 defaults, sources, source identifiers, and lock applicability. Hosts
 SHALL supply resolved client and delivery settings to their consumers.
 The picker SHALL use registered shared keys.
@@ -179,15 +160,16 @@ no entry point exists, verification selection SHALL return a blocker.
 
 ### Requirement: Require a guaranteed Message Delivery route
 
-The Worker SHALL support verified native routes for Claude Code and
-Codex. The guarded host route through Herdr is deferred until after
-v0.0.2 and SHALL require a host-enforced expected-session precondition.
-A Message with no guaranteed route SHALL stay visibly deferred and SHALL
-notify the coordinator.
+The Worker SHALL deliver only through verified routes for Claude Code,
+Codex, Antigravity CLI, or verified window-first initial input under
+[`direct-delivery`](../direct-delivery/spec.md) and
+[`window-first-seating`](../window-first-seating/spec.md). A Delivery
+with no verified route SHALL stay visibly deferred and SHALL notify the
+coordinator.
 
 #### Scenario: Show a Delivery with no guaranteed route
 
-- **WHEN** no verified native route is usable in v0.0.2
+- **WHEN** no verified Delivery route is usable for the target seat
 - **THEN** the Delivery remains visibly deferred and the coordinator is notified
 
 ### Requirement: Keep configuration separate from Formation authorization
@@ -292,36 +274,6 @@ file.
 - **WHEN** valid TOML declares an unsupported integer version
 - **THEN** the resolver reports the version field position before checking the version 1 keys
 
-### Requirement: Resolve presentation language without blocking help
-
-CLI and picker clients SHALL use the first nonempty preference from
-`--lang`, `AZAMI_LANG`, user `lang`, and OS preferences, then English.
-With no explicit preference, an invalid or unreadable user file SHALL
-select English for display. Operational commands SHALL retain strict
-validation.
-
-#### Scenario: Print help with invalid configuration
-
-- **WHEN** no explicit language preference is supplied and the user file cannot be parsed
-- **THEN** help and version output use English on standard output and exit successfully
-- **AND** a command that requires operational configuration still reports the file error
-
-### Requirement: Normalize the winning presentation language
-
-The supported presentation languages SHALL be `en` and `ja`. The
-resolver SHALL normalize preferences to their primary language subtag.
-An unsupported explicit preference SHALL select English. In ordered OS preferences, skip unsupported values, `C`, and `POSIX`.
-
-#### Scenario: Normalize a Japanese locale
-
-- **WHEN** the winning preference is `ja_JP.UTF-8` or `ja-JP`
-- **THEN** the selected presentation language is `ja`
-
-#### Scenario: Fall back from an unsupported explicit preference
-
-- **WHEN** the highest-priority explicit preference is `fr-FR` and a lower source selects Japanese
-- **THEN** the selected presentation language is English
-
 ### Requirement: Resolve settings for each deployment process
 
 For server-side workflow policy, the explicit deployment file SHALL
@@ -363,12 +315,10 @@ secret values and excerpts that may contain them.
 
 ### Requirement: Store enrolled credentials separately
 
-The resolver SHALL select protected, enrolled credentials by origin and
-scope. Non-interactive Client commands SHALL use the same saved
-credential selection as interactive commands. The keyring and protected
-file fallback SHALL follow the local operating system and credential
-scope. Where owner-only files are used, writes SHALL be atomic with
-mode `0600` in an owner-only directory.
+The resolver SHALL select protected, enrolled Worker credentials by exact
+origin and scope using the platform store above. Where owner-only files
+are used, writes SHALL be atomic with mode `0600` in an owner-only
+directory.
 
 #### Scenario: Enroll a Worker and restart it
 
@@ -439,13 +389,13 @@ Explain SHALL include policy in a repository context.
 Explain SHALL identify global workflow defaults by system or user file,
 supplied deployment policy by its deployment source, and lock declarations
 by their deployment or local user source. Lock metadata SHALL preserve the
-winning value's origin. Explain MAY report the selected Client credential
+winning value's origin. Explain MAY report the selected Worker credential
 source kind. It SHALL omit credential values, storage locations, and
 credential identifiers.
 
 #### Scenario: Explain a saved credential without exposing it
 
-- **WHEN** a Client credential for the configured server origin uses the protected file and the user runs `azami config show --json`
+- **WHEN** a Worker credential for the configured server origin uses the protected file and the user runs `azami config show --json`
 - **THEN** the result reports `credential_source` as `protected_file`
 - **AND** it does not report the token, its storage path, or its credential identifier
 

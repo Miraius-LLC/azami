@@ -51,22 +51,12 @@ diagnostic and SHALL disclose no additional information about a Task.
 
 ### Requirement: Retire standalone seated command paths
 
-The Server SHALL accept seated pane listing, Task closure and cancellation, and Team rename and closure through shared Formation entry. It SHALL leave standalone cancellation, rename, and Team closure available to the Operator.
+The Server SHALL accept seated pane listing, Task closure and cancellation, and Team rename and closure through shared Formation entry.
 
 #### Scenario: CLI using shared entry
 
 - **WHEN** a current or preceding CLI prepares and executes one of the five seated operations
 - **THEN** the Server applies the existing shared-entry authorization and behavior
-
-#### Scenario: Retired standalone paths
-
-- **WHEN** an authenticated caller submits a standalone pane list or Task closure RPC while the Server admits API requests
-- **THEN** the Server returns Connect `unimplemented` (HTTP 501) without changing the ledger
-
-#### Scenario: Standalone Operator paths
-
-- **WHEN** a Member uses standalone cancellation, rename, or Team closure
-- **THEN** the Server refuses the request without changing the ledger
 
 ### Requirement: Run the seated CLI in a verified Windows conversation
 
@@ -102,16 +92,11 @@ Task creation SHALL use the Message Member selector syntax.
 
 ### Requirement: Resolve convenient write targets through verified entry
 
-The CLI SHALL select Team, Task, and window targets using the existing verified
-scope and SHALL keep the resolved identities fixed for the write and its
+The CLI SHALL select Task and window targets using the existing verified scope
+and SHALL keep the resolved identities fixed for the write and its
 reconciliation. It SHALL refuse empty or ambiguous selections before mutating
-the Ledger.
-
-#### Scenario: Close a named Team
-
-- **WHEN** a seated coordinator runs `team close NAME` and the name resolves to one Team through their verified seat
-- **THEN** the CLI closes that Team using its resolved Team ID and the normal closure conditions
-- **AND** a missing name or ID, or an ambiguous name, does not close a Team
+the Ledger. Team close and rename target selection and Command ID lookup follow
+[`team-names`](../team-names/spec.md).
 
 #### Scenario: Close the only Task ready for closure
 
@@ -119,10 +104,10 @@ the Ledger.
 - **THEN** the CLI closes that Task using its resolved Task ID
 - **AND** Progress and Results from earlier assignments do not count
 
-#### Scenario: Look up closure with a shorthand and a Command ID
+#### Scenario: Look up Task closure without a Task ID
 
-- **WHEN** the coordinator supplies a Command ID with `team close NAME` or with `task close` without a Task ID
-- **THEN** the CLI only looks up a matching recorded closure, without choosing a current Team by name or a new Task candidate
+- **WHEN** the coordinator supplies a Command ID with `task close` without a Task ID
+- **THEN** the CLI only looks up a matching recorded closure without choosing a new Task candidate
 - **AND** if no matching closure can be confirmed, it explains how to recover using the original immutable target ID
 
 #### Scenario: More than one Task is ready to close

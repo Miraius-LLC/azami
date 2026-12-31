@@ -9,14 +9,13 @@ Publish verified Azami binary archives and document direct installation.
 ### Requirement: Publish verified Azami binaries
 
 A GitHub Release for a version tag beginning with `v` SHALL provide Azami
-archives for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, with
-a matching SHA-256 checksum for each archive.
+archives for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, and
+`x86_64-pc-windows-msvc`, with a matching SHA-256 checksum for each archive.
 
 #### Scenario: Build the release assets
 
 - **WHEN** a version tag is pushed
-- **THEN** the release workflow builds the two named archives and attaches
-  them and their checksums to the GitHub Release
+- **THEN** the release workflow builds the Linux and macOS archives, verifies the approved Windows candidate ZIP for that commit and tag, and attaches all three archives and their checksums to the GitHub Release
 
 ### Requirement: Document direct installation from an archive
 
@@ -32,10 +31,12 @@ on `PATH`. The release workflow SHALL omit shell installer assets.
 
 ### Requirement: Attest public release archives
 
-The release workflow SHALL publish GitHub build provenance for both Azami
-archives on public release tag builds. Pull request runs SHALL skip attestation.
-The release guide SHALL show how to verify the expected repository, release
-workflow, and version tag against a downloaded archive.
+The release workflow SHALL publish GitHub build provenance for the Linux and
+macOS Azami archives on public release tag builds, and SHALL verify the
+platform-check build provenance of the Windows ZIP before publishing. Pull
+request runs SHALL skip attestation. The release guide SHALL show how to
+verify the expected repository, signer workflow, and version tag or source
+commit against a downloaded archive.
 
 #### Scenario: Verify a public release archive
 
@@ -101,7 +102,7 @@ Numbered RCs SHALL use MAJOR.MINOR.PATCH-rc.N with positive N and no leading zer
 #### Scenario: Publish an opted-in candidate
 
 - **WHEN** an approved numbered RC is published
-- **THEN** both supported platform archives, checksums and provenance identify that exact candidate
+- **THEN** all three supported platform archives, checksums, and provenance identify that exact candidate
 - **AND** GitHub marks it prerelease and not latest, the stable tap is unchanged, and no shell installer is produced
 - **AND** image workflows do not build or publish the RC; local builds remain possible
 

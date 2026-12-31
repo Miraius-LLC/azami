@@ -22,13 +22,7 @@ The CLI SHALL explain what confirmation is pending when unresolved Delivery inpu
 
 ### Requirement: Distinguish past deferral from current recovery
 
-Terminal Team status SHALL show unresolved delivery issues, including deferred deliveries and undelivered cancellation notices, without displaying settled delivery history. It SHALL distinguish awaiting input confirmation from an unknown input outcome. Team status JSON SHALL retain its existing fields and visibility.
-
-#### Scenario: A deferred attempt recovered
-
-- **WHEN** one attempt has a recorded Receipt and another still needs confirmation or recovery
-- **THEN** Team status shows the unresolved attempt and omits the recovered history from text
-- **AND** authorized Team status JSON still contains the delivery evidence
+Status reads SHALL prioritize unresolved deliveries and stopped deliveries for open Tasks ahead of settled recovery history, and follow-up Receipt guidance SHALL select the same Team in JSON. Terminal Team status layout and settled-history omission follow [`team-status-layout`](../team-status-layout/spec.md).
 
 #### Scenario: Historical recovery rows fill the first page
 
@@ -56,7 +50,8 @@ Repeated Worker installation SHALL distinguish an unchanged running Worker, a sw
 The CLI SHALL point to Message write help when the destination syntax is invalid.
 It SHALL recommend authorized Team inspection when a Team destination is unavailable
 or changed, and suggest relaying through the caller's coordinator only when
-cross-Team sending requires a coordinator.
+cross-Team sending requires a coordinator. Team close target resolution and
+immutable-ID retry guidance follow [`team-names`](../team-names/spec.md).
 
 #### Scenario: Address a displayed Team reference
 
@@ -69,9 +64,3 @@ cross-Team sending requires a coordinator.
 - **WHEN** a coordinator creates a Task with a Command ID and exactly one other Member is seated
 - **THEN** omitting the recipient uses that Member
 - **AND** a Report with a caller-supplied Command ID requires an explicit Task and explains that requirement before reading the body
-
-#### Scenario: Close a selected Team
-
-- **WHEN** a coordinator names a Team or supplies a short reference for a new close
-- **THEN** the CLI uses the resolved immutable Team ID under the existing closure checks
-- **AND** guidance for retrying an uncertain close uses the original immutable ID

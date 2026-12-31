@@ -9,24 +9,18 @@ stable identity for its work and history when its name changes.
 
 ### Requirement: Create a named Team
 
-Team creation SHALL require the positional new name in `team create NAME`.
-Names SHALL contain 1–63 bytes of lowercase ASCII letters and digits in
-nonempty segments separated by single hyphens. Names SHALL be unique among
-active Teams of the same stored Operator on the configured server. The server
-SHALL atomically reserve the name and record creation and its Command ID.
+Team creation SHALL require the positional new name in `team create NAME`
+(1–63 bytes of lowercase ASCII letters and digits in nonempty segments
+separated by single hyphens), unique among active Teams of the same stored
+Operator on the configured server. The server SHALL atomically reserve the
+name and record creation and its Command ID. Default coordinator seating
+follows [`formation-run-lifecycle`](../formation-run-lifecycle/spec.md).
 
 #### Scenario: Create two Teams from one Formation
 
 - **WHEN** an authorized caller creates two Teams from the same Formation with distinct valid names
 - **THEN** each result contains its requested name and immutable Team ID
 - **AND** authorized `team list` and `team show` output contain the current name and ID in terminal and JSON output
-
-#### Scenario: Create a Team from an ordinary terminal
-
-- **WHEN** an unseated caller in an ordinary agent terminal invokes `team create example`
-- **AND** the enrolled Worker's current observation confirms that terminal and conversation
-- **THEN** the caller can create the Team and take its coordinator seat
-- **AND** a caller whose terminal or conversation can no longer be verified is refused
 
 #### Scenario: Refuse missing and invalid names
 
@@ -40,13 +34,12 @@ SHALL atomically reserve the name and record creation and its Command ID.
 - **WHEN** a verified coordinator invokes `team create release-review --team liaison`
 - **THEN** `release-review` is the proposed new name and `liaison` selects the source Team under existing source authorization
 - **AND** an omitted source retains the existing own-seat rule
-- **AND** Operator creation has no source Team
 
 #### Scenario: Reserve a name within one Operator's active Teams
 
-- **WHEN** two otherwise valid commands for different Teams under the same Operator attempt to claim the same active name, including concurrently or on different Nodes
+- **WHEN** two otherwise valid commands for different Teams under the same stored Operator attempt to claim the same active name, including concurrently or on different Nodes
 - **THEN** at most one owns the name and any conflicting command fails atomically with `team_name_conflict`, exit 5 and `retry_safe: false`
-- **AND** a Team under a different Operator may independently use the spelling
+- **AND** a Team under a different stored Operator may independently use the spelling
 - **AND** a successful close or rename releases the former name for later use
 
 ### Requirement: Resolve exact names within existing authority
@@ -120,8 +113,9 @@ the Team by name and short reference where available.
 #### Scenario: Inspect an irreversible Team target by name
 
 - **WHEN** close or rename specifies a name or eight-character reference matching one authorized Team
-- **THEN** the operation uses that Team without asking for another identifier
+- **THEN** the operation uses that Team's resolved immutable Team ID under the existing close or rename checks without asking for another identifier
 - **AND** no write is submitted if the selector has no match or is ambiguous
+- **AND** guidance for retrying an uncertain close uses the resolved immutable Team ID
 
 #### Scenario: Re-enter a name-based rename after an uncommitted write
 
@@ -134,7 +128,8 @@ the Team by name and short reference where available.
 
 - **WHEN** closing Team A by its ID did not commit, A was renamed, and Team B took its former name
 - **AND** the caller re-enters a close using that name and the original Command ID
-- **THEN** the request only looks up the recorded closure and does not close Team B
+- **THEN** the request only looks up a matching recorded closure without choosing a current Team by name and does not close Team B
+- **AND** if no matching closure can be confirmed, it explains how to recover using the original immutable Team ID
 - **AND** retrying with the original Team ID and Command ID applies the existing close checks to A alone
 
 ### Requirement: Recover a rename by its original Team ID
@@ -148,7 +143,7 @@ replay SHALL require the original placement Event ID.
 #### Scenario: Replay a committed rename after close and name reuse
 
 - **WHEN** a rename committed, its Team closed, and another Team has taken the former name
-- **AND** the same owning Operator retries with the original Team ID, Command ID and intent
+- **AND** the authorized caller retries with the original Team ID, Command ID and intent
 - **THEN** the recorded result is returned without another rename or allocation
 - **AND** reuse of that Command ID with a different authorized target or intent fails with `ledger_command_conflict` and changes neither Team
 
@@ -156,7 +151,7 @@ replay SHALL require the original placement Event ID.
 
 - **WHEN** the first rename did not commit, its Team closed, and another Team has taken the original name
 - **THEN** the CLI's uncertain-outcome guidance uses the original ID and does not offer a name-based retry
-- **AND** an owning Operator's retry with that ID and no recorded receipt returns `team_ended` without changing either Team
+- **AND** an authorized retry with that ID and no recorded receipt returns `team_ended` without changing either Team
 - **AND** if the original ID cannot be verified, the guidance directs the caller to inspect records and leave the command unsent
 
 #### Scenario: Refuse to retry from a lost coordinator seat
@@ -189,7 +184,7 @@ choosing another name and offer the relevant create or rename help.
 
 #### Scenario: Reject a name held by another active Team
 
-- **WHEN** an otherwise authorized rename requests a name already held by another Team of the same Operator
+- **WHEN** an otherwise authorized rename requests a name already held by another Team of the same stored Operator
 - **THEN** the diagnostic explains that the active-name reservation failed and offers `azami team rename --help`
 - **AND** the old name, Team state and command ledger are unchanged
 

@@ -71,17 +71,18 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 ### Requirement: Stable Worker enrollment failure classification
 
-Worker enrollment failures SHALL use the following stable classifications.
+Worker enrollment failures under [`worker-connection`](../worker-connection/spec.md)
+SHALL use the following stable classifications.
 
 | Failure kind | Code | Exit status | Retry safe |
 | --- | --- | ---: | --- |
-| Replacement requires approval | `worker_replacement_required` | 78 | No |
+| Replacement requires approval | `enrollment_worker_replacement_required` | 5 | No |
 | Concurrent local enrollment or recovery | `worker_enrollment_busy` | 75 | Yes |
 
 #### Scenario: Require explicit approval to replace an enrollment
 
-- **WHEN** join stops because the existing enrollment has not been approved for replacement
-- **THEN** the CLI reports `worker_replacement_required` and offers both join and recovery help
+- **WHEN** `node add` stops because an existing Worker registration has not been approved for replacement
+- **THEN** the CLI reports `enrollment_worker_replacement_required`, exits with status 5, and points to `azami node add --help`
 
 #### Scenario: Wait for the enrollment lock
 
@@ -224,7 +225,7 @@ Parser failures SHALL put the nearest recognized command's help first in next_co
 
 #### Scenario: Offer help for definitive credential rejection
 
-- **WHEN** a definitive Operator authentication/actor or Member binding rejection is rendered
+- **WHEN** a definitive Worker authentication, actor, or Member binding rejection is rendered
 - **THEN** configuration or Worker help remains available and unsupported commands are omitted
 
 ### Requirement: Restart Team directory paging after an invalid token
@@ -234,7 +235,7 @@ A rejected Team directory cursor SHALL give a first-page command with the origin
 #### Scenario: Continue using a cursor from a different filter context
 
 - **WHEN** the Team directory rejects the supplied page token
-- **THEN** the next command omits the token and preserves the original machine and page-size filters
+- **THEN** the next command omits the token and preserves the original Node filter
 
 ### Requirement: Explain known ledger write rejections
 
@@ -269,7 +270,7 @@ If the server returns success for a Task write or Team creation and writing its 
 
 - **WHEN** a Team creation result cannot be written after a successful response
 - **THEN** the diagnostic identifies the new Team and its Command ID
-- **AND** the next command reads the new Team with explicit Operator authority
+- **AND** the next command inspects the new Team with `azami team show`
 
 ### Requirement: Identify receipt hook settings failures
 
@@ -291,7 +292,7 @@ fallback. Existing protected state SHALL remain intact.
 
 #### Scenario: Use protected state with approval codes and the foreground Worker
 
-- **WHEN** a standard Windows user starts or resumes approval-code enrollment for a Client, a Worker, or both
+- **WHEN** a standard Windows user starts or resumes approval-code enrollment for a Worker
 - **THEN** the CLI uses Credential Manager for active credentials and protected LocalAppData for pending registration
 - **AND** Worker recovery and foreground startup can use the saved Worker credential and origin
 
@@ -299,12 +300,6 @@ fallback. Existing protected state SHALL remain intact.
 
 - **WHEN** Clap rejects the arguments for an operation that would require protected local state
 - **THEN** the CLI reports the ordinary parser failure
-
-#### Scenario: Refuse legacy Worker join
-
-- **WHEN** a Windows invocation starts a legacy Worker join without an approval code
-- **THEN** the CLI reports the typed refusal before preparing local state, checking for a terminal, or sending a handshake, lookup, or mutation RPC
-- **AND** an existing attempt can still be recovered on its supported environment
 
 #### Scenario: Import private CA trust for the Worker
 
@@ -317,16 +312,6 @@ fallback. Existing protected state SHALL remain intact.
 - **WHEN** a Windows connection outside the supported Worker trust path finds a matching private trust slot that is present, broken, or unreadable
 - **THEN** the CLI reports the unsupported-state failure before opening the connection
 - **AND** the client uses public roots only when absence of the matching slot is established
-
-#### Scenario: Use explicit invocation credentials without local storage
-
-- **WHEN** a Windows Operator invocation accepts an explicit credential and its connection needs no protected local trust
-- **THEN** the client uses stdin and then the environment where accepted, ahead of saved credentials, and can make the RPC without creating local protected state
-
-#### Scenario: Preserve the noninteractive missing-credential diagnostic
-
-- **WHEN** a noninteractive Operator invocation has no explicit credential and skips saved credential lookup
-- **THEN** the CLI reports the existing missing-credential failure
 
 ### Requirement: Identify the stage of a temporary Member observation refusal
 
@@ -517,20 +502,20 @@ Diagnostics for supported operations SHALL retain established failure
 classifications and distinguish missing credentials, remote rejection, and
 unverified Member seats. They SHALL disclose no credential values.
 
-#### Scenario: No local Operator credential
+#### Scenario: No local Worker credential
 
-- **WHEN** an Operator invocation finds no enrolled credential at its resolved origin
-- **THEN** the CLI retains `client_authentication_failed` and exit 12 and guides the caller to code enrollment
+- **WHEN** an enrolled-Node invocation finds no saved Worker credential at its resolved origin
+- **THEN** the CLI retains `client_authentication_failed` and exit 12 and guides the caller to Node registration
 
 #### Scenario: Remote rejection
 
-- **WHEN** the Server rejects an enrolled credential
+- **WHEN** the Server rejects an enrolled Worker credential
 - **THEN** guidance identifies the remote rejection without displaying the credential or claiming it was absent locally
 
 #### Scenario: Lose the result of Worker revocation
 
 - **WHEN** revocation is interrupted while waiting for the Server or the response is lost
-- **THEN** guidance says revocation may have completed and directs the Operator to repeat it for the same origin and Node
+- **THEN** guidance says revocation may have completed and directs the administrator to repeat `azami server node delete` for the same origin and Node
 
 #### Scenario: Interrupt or lose the result of code enrollment
 
@@ -546,38 +531,9 @@ unverified Member seats. They SHALL disclose no credential values.
 #### Scenario: Read from a terminal without a seat
 
 - **WHEN** a Member read has no local pane context or discovery verifies no current seats for that pane
-- **THEN** Azami explains that the terminal has no verified Member seat
-- **AND** if the command supports an Operator form, it offers that form to an authorized Operator
-- **AND** own-seat `member show` directs the caller to a seated pane, while Operator guidance for inspecting another Member requires explicit Team and non-self Member targets
-- **AND** Operator guidance for `team show` and `member list` requires an explicit Team
-- **AND** for a Member-only read it directs the caller to a seated pane
+- **THEN** Azami explains that the terminal has no verified Member seat and directs the caller to a seated agent pane
 - **AND** observation failures and failures to match an explicit Team after discovery retain their own diagnostic scope
 - **AND** a verified unseated pane with an explicit Team still receives unseated guidance, while an observed seat on a different Team remains an ordinary selection miss
-
-### Requirement: Diagnose a retired Operator environment input
-
-An explicitly selected Operator invocation, credential-resolving
-`config show`, or enrollment invocation including Worker-only join
-SHALL reject a present `AZAMI_TOKEN` before credential selection, input,
-RPC dispatch, or protected-state changes. Help, version, and offline
-skills SHALL bypass the check. Text and JSON SHALL use
-`legacy_operator_token_configured`, exit 78 and `retry_safe: false`.
-
-#### Scenario: Protect the caller's choice of Operator credential
-
-- **GIVEN** an enrolled Client credential is stored and `AZAMI_TOKEN` is present, including an empty value
-- **WHEN** an affected invocation runs
-- **THEN** it returns the same diagnostic classification in human or JSON output and makes no request with either credential
-- **AND** it guides the user to unset the variable and use code enrollment or a saved account without showing the value
-- **AND** with the variable unset, an explicit Operator operation uses the saved Client, `config show` identifies the saved source, and Worker-only join can start approved-code enrollment
-- **AND** help, version, and offline skills remain available with a nonempty, empty, or unset variable
-
-#### Scenario: Lose the result of Client self-revocation
-
-- **WHEN** the connection is lost after dispatch and Client self-revocation cannot be confirmed
-- **THEN** text and JSON report an unknown outcome with the canonical origin and non-secret Client credential ID and guide the caller to the read-only status check on the protected local management entry
-- **AND** the result discloses no credential value
-- **AND** guidance does not direct the caller to retry using the possibly revoked Client credential
 
 ### Requirement: Distinguish enrollment administrator contention from unsafe permissions
 

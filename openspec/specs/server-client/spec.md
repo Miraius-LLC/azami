@@ -212,13 +212,13 @@ rejected authentication as follows.
 | --- | ---: | --- | --- |
 | `client_endpoint_rejected` | 10 | No | `azami config show` |
 | `client_tls_failed` | 11 | No | `azami config show` |
-| `client_authentication_failed` | 12 | No | `azami setup` |
+| `client_authentication_failed` | 12 | No | `azami node add --help` or `azami setup --help` |
 
-#### Scenario: Receive a rejected Client or Worker credential
+#### Scenario: Receive a rejected Worker credential
 
-- **WHEN** the server rejects a supplied Client or Worker credential as invalid or expired
+- **WHEN** the server rejects a saved Worker credential as invalid, expired, or revoked
 - **THEN** the client reports `client_authentication_failed` without echoing the credential
-- **AND** the CLI exits with status 12 and directs the caller to restore enrollment with `azami setup`
+- **AND** the CLI exits with status 12 and directs the caller to restore enrollment with `azami node add --help` or `azami setup --help`
 
 ### Requirement: Recover a rejected Member token through the Worker
 

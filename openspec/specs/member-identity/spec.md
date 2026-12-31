@@ -8,16 +8,15 @@ Describe safe diagnostic guidance for verification of the current Member seat.
 
 ### Requirement: Guide a missing Member observation
 
-When the CLI cannot find a verifiable pane and agent session in the
-selected observation, it SHALL explain how to compare the Worker socket
-with the intended Herdr session. A missing observation alone SHALL NOT
-be reported as proof of a different Herdr session.
+When the CLI cannot verify the intended execution target in the Worker
+observation, it SHALL direct the user to inspect the active Worker with
+`azami node show`. A missing observation alone SHALL NOT be reported as
+proof of another environment.
 
 #### Scenario: Member observation is missing
 
 - **WHEN** Member verification reports a missing observation
-- **THEN** the localized diagnostic directs the user to compare the socket shown by `azami node show` with the intended Herdr session
-- **AND** the getting-started guide explains how to proceed if the sockets differ or match
+- **THEN** the localized diagnostic directs the user to check the active Worker with `azami node show` and states that a missing observation alone does not identify another environment
 
 ### Requirement: Use the lookup budget for one selected window
 When verifying one selected window, Azami SHALL allow native conversation evidence to complete within the remaining lookup deadline. The regular inventory SHALL retain its per-window budgets.

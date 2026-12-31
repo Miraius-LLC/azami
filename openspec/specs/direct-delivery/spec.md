@@ -19,6 +19,7 @@ native route to that conversation.
   that thread has an active regular turn
 - **THEN** the Worker SHALL use the existing steer route and accept the
   resulting Receipt for the original Delivery
+- **AND** another window SHALL receive no copy
 
 #### Scenario: Launch evidence is missing, ambiguous or changed
 
@@ -62,12 +63,24 @@ native route to that conversation.
 - **AND** the Worker SHALL NOT use terminal input or the shared App Server
   for that delivery
 
+#### Scenario: A window uses existing delivery
+
+- **WHEN** the verified window uses no dedicated launcher
+- **THEN** the Worker SHALL keep its existing native route without requesting foreground process information for dedicated discovery
+
 #### Scenario: The dedicated conversation cannot be established
 
 - **WHEN** a dedicated window has a previous plugin report and the current
-  listener probe times out or cannot establish a unique conversation
-- **THEN** the Worker SHALL report the window without a verified conversation
-  so a pending seat cannot attach to the previous report
+  listener probe times out, is unavailable, belongs to another process or thread, or finds multiple selectable conversations
+- **THEN** the Worker SHALL report the window without a verified conversation so a pending seat cannot attach or fall back to unverified terminal first input, and SHALL report non-submission without submitting input through a different listener
+- **AND** if input may already have been sent, the Worker SHALL retain the uncertain outcome and reconcile that attempt without sending again
+
+#### Scenario: One of several loaded Codex conversations closes
+
+- **WHEN** a verified dedicated listener with multiple selectable conversations reports that a thread closed
+- **THEN** the Worker SHALL recheck the loaded conversation inventory and ignore late replies from earlier inventory requests so the current inventory determines readiness
+- **AND** the notification alone SHALL NOT authorize input
+- **AND** the Worker SHALL publish a verified conversation only when the existing window, listener, and sole-conversation checks pass
 
 ### Requirement: Publish a fresh managed Codex conversation before human input
 

@@ -2,59 +2,32 @@
 
 ## Purpose
 
-Route development, pull request, and platform checks through their designated workflows.
+Verify release candidates across Linux, macOS, and Windows through the manual platform workflow.
 
 ## Requirements
 
-### Requirement: Run development checks once per event
+### Requirement: Run platform checks on demand for an exact candidate commit
 
-The repository SHALL run documentation validation, a redacted Git history
-secret scan, and the existing Rust checks with their PostgreSQL service
-exactly once for each push to `develop` and each pull request targeting
-`develop` or `main`.
+Branch pushes and pull requests SHALL NOT start hosted check workflows. The `platform check` workflow SHALL start only on manual `workflow_dispatch` for an `expected_commit` SHA and verify that every job checked out that exact revision. It SHALL run tracked documentation validation, a redacted Git history secret scan, advisory, release-workflow, plugin-compatibility, and workspace checks across Linux (with PostgreSQL 19), macOS (with a disposable Keychain check), and Windows MSVC.
 
-#### Scenario: Direct push to develop
+#### Scenario: Dispatch platform checks for a candidate commit
 
-- **WHEN** a commit is pushed to `develop`
-- **THEN** CI checks tracked documentation, scans Git history, and invokes
-  the reusable Rust and PostgreSQL workflow once
+- **WHEN** a maintainer dispatches `platform check` with `expected_commit`
+- **THEN** Linux, macOS, and Windows verify the exact revision and run their platform workspace checks without starting any branch-push workflow
 
-#### Scenario: Pull request targeting develop or main
+### Requirement: Run platform check jobs with read-only permissions
 
-- **WHEN** a pull request targeting `develop` or `main` triggers CI
-- **THEN** CI checks documentation from the merge base through the pull
-  request head, scans Git history, and invokes the reusable Rust and
-  PostgreSQL workflow once
+The Linux and native matrix check jobs SHALL use read-only repository
+permissions and SHALL run without repository secrets.
 
-#### Scenario: Direct push to main
+#### Scenario: Execute check jobs without elevated permissions
 
-- **WHEN** a commit is pushed to `main`
-- **THEN** the Rust and PostgreSQL workflow starts directly once
-
-### Requirement: Support fork contributions with read-only permissions
-
-Pull request checks SHALL use read-only repository permissions and SHALL
-run without repository secrets.
-
-#### Scenario: Pull request from a fork
-
-- **WHEN** a contributor opens or updates a pull request from a fork and
-  GitHub allows the checks to start
-- **THEN** the jobs can obtain the public check tools and run the same
-  checks without repository secrets or write permissions
-
-### Requirement: Keep platform checks independently callable
-
-The platform workflow SHALL retain its own manual and reusable triggers.
-
-#### Scenario: Run platform checks on demand
-
-- **WHEN** the platform workflow is dispatched or called directly
-- **THEN** it runs on its own without starting the development workflow
+- **WHEN** `platform check` runs its Linux, macOS, and Windows verification jobs
+- **THEN** those check jobs obtain the pinned public check tools and complete with `contents: read` permissions and no repository secrets
 
 ### Requirement: Verify shared workspace contracts on native Windows
 
-The development workspace SHALL build with Windows MSVC and run the shared CLI, RPC, and SQLite contracts through the existing verification entry point. The Windows check SHALL use the same pinned strict OpenSpec validation as Linux and macOS. The disposable PostgreSQL 19 checks SHALL run on Linux and macOS with the existing target preflight and test-selection checks. Windows verification SHALL leave release distribution scoped to Linux and macOS.
+The development workspace SHALL build with Windows MSVC and run the shared CLI, RPC, and SQLite contracts through the existing verification entry point, using the same pinned strict OpenSpec validation as Linux and macOS. Disposable PostgreSQL 19 checks SHALL run on Linux and macOS with the existing target preflight and test-selection checks. With `package_version`, `platform check` SHALL verify third-party notices and build and attest the Windows candidate ZIP.
 
 #### Scenario: Check a candidate from a Windows verification seat
 
