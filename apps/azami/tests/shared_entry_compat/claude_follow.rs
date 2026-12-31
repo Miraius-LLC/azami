@@ -4,6 +4,9 @@ use azami_plugin::{ObservationChange, PaneObservation, WorkerHost as _};
 use azami_worker::claude::{ClaudeHost, ConversationBinding};
 use serde_json::{Value, json};
 
+#[path = "../support/agent_environment.rs"]
+mod agent_environment;
+
 type Windows = Vec<(&'static str, Option<FixtureClaudeProcess>)>;
 
 fn fake_herdr(
@@ -123,6 +126,13 @@ async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
     use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
     use azami_worker::claude::LocalClaudeStart;
 
+    if agent_environment::run_isolated(
+        "claude_follow::reopened_claude_seat_waits_for_an_unreadable_duplicate",
+    )
+    .await
+    {
+        return;
+    }
     let mut fixture = Fixture::start(Path::new(CURRENT), false).await;
     let executable = fixture.directory.path().join("claude");
     let test_binary = std::env::current_exe().unwrap();
@@ -222,12 +232,26 @@ async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
 
 #[tokio::test]
 async fn claude_seat_waits_for_the_unqualified_duplicate_window_to_close() {
+    if agent_environment::run_isolated(
+        "claude_follow::claude_seat_waits_for_the_unqualified_duplicate_window_to_close",
+    )
+    .await
+    {
+        return;
+    }
     verify_claude_follow(None).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the previous Server executable"]
 async fn previous_server_ignores_the_destination_alias() {
+    if agent_environment::run_isolated(
+        "claude_follow::previous_server_ignores_the_destination_alias",
+    )
+    .await
+    {
+        return;
+    }
     let previous = std::env::var_os("AZAMI_E2E_PREVIOUS_SERVER").expect("previous Server path");
     verify_claude_follow(Some(Path::new(&previous))).await;
 }

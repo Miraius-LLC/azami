@@ -230,11 +230,19 @@ fn parent_receiver(mut pid: u32, uid: u32) -> Option<shared::Process> {
     None
 }
 
+#[cfg(not(test))]
 fn scope() -> Option<PathBuf> {
     let socket = crate::hook_receipts::socket_path().ok()?;
     let mut name = socket.file_name()?.to_owned();
     name.push(".agy");
     Some(socket.with_file_name(name))
+}
+
+#[cfg(test)]
+fn scope() -> Option<PathBuf> {
+    // Unit tests have fixture processes and files, not an installed callback
+    // namespace. Integration tests exercise discovery in an isolated runtime.
+    None
 }
 
 fn private(metadata: &Metadata, uid: u32) -> bool {

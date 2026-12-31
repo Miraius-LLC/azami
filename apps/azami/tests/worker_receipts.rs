@@ -2,6 +2,10 @@
 #[path = "support/herdr_registration.rs"]
 mod herdr_registration;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "support/agent_environment.rs"]
+mod agent_environment;
+
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
 
@@ -141,27 +145,10 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     use azami_worker::{ActiveHost, ObservationPayload, WorkerObservations, claude::ClaudeHost};
     use tokio::sync::mpsc;
 
-    const CASE: &str = "mixed_claude_host_confirms_only_the_closed_windows";
-    const ISOLATED: &str = "AZAMI_TEST_MIXED_CLAUDE_HOME";
-    let root = tempfile::tempdir().unwrap();
-    if std::env::var_os(ISOLATED).is_none() {
-        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", CASE])
-            .env(ISOLATED, "1")
-            .env("HOME", root.path())
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .kill_on_drop(true)
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if agent_environment::run_isolated("mixed_claude_host_confirms_only_the_closed_windows").await {
         return;
     }
+    let root = tempfile::tempdir().unwrap();
 
     struct Terminal(std::sync::Mutex<Option<ObservationSubscription>>);
     impl WorkerHost for Terminal {
