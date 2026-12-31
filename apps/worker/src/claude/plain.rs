@@ -448,13 +448,6 @@ impl PlainClaude {
                 .into_values()
                 .filter(|id| !seen.insert(id.clone())),
         );
-        let mut current = self.current.lock().expect("Claude routes");
-        self.pending_routes.lock().unwrap().extend(
-            current
-                .drain()
-                .filter(|(target, route)| route.claude.is_some() && !verified.contains_key(target)),
-        );
-        current.clone_from(&verified);
         Ok((verified, duplicates))
     }
 
@@ -537,6 +530,7 @@ impl PlainClaude {
                 mixed,
             );
             self.retain_pending(&mut panes).await?;
+            self.publish_routes(&routes);
             self.report_rebind_blocks(duplicates);
             #[cfg(target_os = "linux")]
             let hangups = routes
@@ -569,7 +563,15 @@ impl PlainClaude {
         &self,
         panes: &mut HashMap<TargetId, PaneObservation>,
     ) -> Result<(), HostUnavailable> {
-        let saved = self.pending_routes.lock().unwrap().clone();
+        let mut saved = self.pending_routes.lock().unwrap().clone();
+        saved.extend(
+            self.current
+                .lock()
+                .expect("Claude routes")
+                .iter()
+                .filter(|(target, route)| route.claude.is_some() && !panes.contains_key(*target))
+                .map(|(target, route)| (target.clone(), route.clone())),
+        );
         let missing: Vec<_> = saved
             .into_iter()
             .filter(|(target, _)| !panes.contains_key(target))
@@ -595,6 +597,13 @@ impl PlainClaude {
         }
         *self.pending_routes.lock().unwrap() = hints;
         Ok(())
+    }
+
+    fn publish_routes(&self, routes: &HashMap<TargetId, Route>) {
+        self.current
+            .lock()
+            .expect("Claude routes")
+            .clone_from(routes);
     }
 
     pub(super) fn window_evidence(
@@ -815,6 +824,11 @@ fn terminal_hangup(route: &Route) -> Option<super::terminal::TerminalHangup> {
     super::terminal::TerminalHangup::open(*window, conversation.pid, uid)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static BEFORE_NATIVE_OBSERVATION_PUBLICATION: Arc<(Notify, Notify)>;
+}
+
 impl ObservationUpdates for Updates {
     fn refresh_has_pending_changes(&self) -> bool {
         !self.pending.is_empty()
@@ -888,7 +902,16 @@ impl ObservationUpdates for Updates {
                     .retain_pending(&mut current)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
+                #[cfg(test)]
+                if let Ok(gate) = BEFORE_NATIVE_OBSERVATION_PUBLICATION.try_with(Arc::clone) {
+                    gate.0.notify_one();
+                    gate.1.notified().await;
+                }
+                // A competing adapter update can cancel this read before it yields.
+                // Publish routing evidence only when the corresponding pane diff is ready.
+                self.host.publish_routes(&next);
                 self.host.report_rebind_blocks(duplicates);
+
                 let previous = std::mem::replace(&mut self.panes, current);
                 self.pending.extend(
                     previous
