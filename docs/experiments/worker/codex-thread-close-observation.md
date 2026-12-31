@@ -3,10 +3,9 @@ date = "2026-12-31"
 topic = "worker"
 trial_kind = "latency"
 title = "Advance Codex observation when a loaded thread closes"
-status = "On hold"
+status = "Adopted"
 experiment = "Compare the unchanged dedicated App Server observer with the same observer reacting to a verified peer's close notification."
-reason = "A real App Server emitted thread/closed and the focused guards passed. The quiet comparison awaits the scheduled measurement."
-revisit_when = "Compare the two builds with the same isolated resume operation and a quiet adjacent slot."
+reason = "In one quiet run per build, the close-triggered probe observed the restored conversation 1 ms after it became the sole eligible thread, with one exact delivery."
 +++
 
 # Codex observation after a loaded thread closes
@@ -55,16 +54,51 @@ qualification after an unrelated close left both roots loaded. The
 existing multi-root and different-window or different-process
 input guards also passed on the same candidate.
 
+### Quiet comparison on December 31, 2026
+
+The debug builds ran serially on an Apple M1 Max under the shared check
+runner with the companion slot idle. One-minute load ranged from 4.83 to
+8.32 at the sample boundaries. The three builds used the same local model,
+one pending Message, and the same return to the original conversation
+with the real Codex CLI. Timing instrumentation was applied to the
+builds. The observation trigger under test is in
+`apps/worker/src/delivery.rs:3359`.
+
+| Development build | Display to exact Message (ms) | First sole eligible thread to Worker observation (ms) | Total copies / original copies |
+| --- | ---: | ---: | ---: |
+| Before the fixes, `3922c4137` | 60,878 | 630 | 1 / 1 |
+| Intermediate, `147ae6eb5` | 5,262 | 3,030 | 1 / 1 |
+| With close-triggered observation, `1a0f29e7e` | 2,194 | 1 | 1 / 1 |
+
+Each row is one run. The first build delivered the body but failed
+the fixture's ten-second limit and exited 1. Both later builds exited 0.
+The first interval starts when the restored conversation is displayed.
+The second interval starts at the first inventory poll showing just one
+eligible thread. It describes the observation path separately from
+the roughly two seconds before the alternate thread closed.
+
+The restricted original logs are identified by SHA-256. Authorized
+readers can request access from the maintainers using this record and
+the log checksum.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| quiet-i83-old.log | `19473009de2a3ae97e3c55ad598c717aa17f8ef33e11658063ba30706e18730a` |
+| quiet-i83-head.log | `16df7f5106023c9b56a6bf814c3476ce5d826845befb8995437309de5820c240` |
+| quiet-i83-candidate.log | `04b3adc3592c270b1191f677d1bf394a8d763189820f70923f44ee3469931915` |
+
 ## Decision
 
-Use the close notification as a trigger for the existing read-only
-inventory check. The quiet comparison and the 500 ms target remain
-to be measured. No timing improvement or machine independence is
-inferred from the stand-in.
+Adopt the close notification as a trigger for the verified read-only
+inventory check. The quiet candidate met the 500 ms observation target
+in this fixture and delivered one exact body to the original conversation.
+There was no same-build timing control. The 60.878 s to 2.194 s change
+describes one run per development build across multiple fixes. Repeat
+alternating pairs to estimate ordinary variation or machine dependence.
 
 ## Revisit conditions
 
-Compare `3922c4137`, the integrated baseline at `147ae6eb5` with the
-record-only correction, and `1a0f29e7e` in the scheduled quiet window.
-Use the same local model, notification and input probes, and record
-load and companion-slot occupancy before and after each sample.
+Repeat the isolated resume operation with the same model, probes, and
+resource conditions. Require a sole eligible root and exactly one input
+to the original conversation in each run. Keep the 500 ms observation
+target and the display-to-body timing separate.
