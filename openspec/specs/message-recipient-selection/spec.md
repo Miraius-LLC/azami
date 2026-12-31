@@ -17,8 +17,9 @@ The system SHALL accept a bare Member ID or Role ID, or an explicit `id=MEMBER_I
 
 #### Scenario: An ID and a Role share a spelling
 
-- **WHEN** the caller uses an explicit exact-ID selector and that Member is absent
-- **THEN** a Role of the same spelling receives no Message, whereas a bare selector uses Member-ID-first resolution with unambiguous Role fallback
+- **WHEN** the caller uses an explicit exact-ID selector
+- **THEN** it resolves only an occupied Member with that exact ID, and if that Member is absent a Role of the same spelling receives no Message
+- **AND** a bare selector still uses Member-ID-first resolution and unambiguous Role fallback
 
 #### Scenario: No eligible unique recipient
 

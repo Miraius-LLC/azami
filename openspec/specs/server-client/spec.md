@@ -216,7 +216,7 @@ rejected authentication as follows.
 
 #### Scenario: Receive a rejected Worker credential
 
-- **WHEN** the server rejects a saved Worker credential as invalid or missing
+- **WHEN** the server rejects a saved Worker credential as invalid, expired, or revoked
 - **THEN** the client reports `client_authentication_failed` without echoing the credential
 - **AND** the CLI exits with status 12 and directs the caller to restore enrollment with `azami node add --help` or `azami setup --help`
 

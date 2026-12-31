@@ -15,4 +15,4 @@ Terminal Team status SHALL focus on current Member seats, observations, open Tas
 
 - **WHEN** an authorized caller views terminal Team status
 - **THEN** it displays seats, current observations, open Tasks, and unresolved Delivery attempts using names or existing short references where available
-- **AND** settled Receipt history and closed Task Reports are omitted from text and remain available in Team status JSON and detailed views
+- **AND** settled Receipt history, including a previously deferred attempt that now has a recorded Receipt, and closed Task Reports are omitted from text while remaining available in Team status JSON and detailed views

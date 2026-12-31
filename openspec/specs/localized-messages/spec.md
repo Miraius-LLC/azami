@@ -86,6 +86,7 @@ failing the invocation. Commands SHALL retain their own configuration validation
 
 - **WHEN** no explicit language override is present, the user config is unreadable or invalid, and the user requests help or version
 - **THEN** output is English on standard output and the invocation exits with status 0
+- **AND** a command that requires operational configuration still reports the file error
 
 #### Scenario: Keep server configuration failures actionable
 

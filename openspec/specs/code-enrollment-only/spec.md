@@ -20,7 +20,8 @@ or revocation.
 #### Scenario: Reject a non-Worker enrollment scope
 
 - **WHEN** an enrollment request or administrative action targets a non-Worker scope
-- **THEN** the Server refuses the operation without disclosing protected details or activating a credential
+- **THEN** the Server refuses the operation without disclosing protected details or changing the attempt
+- **AND** an earlier approval handle or a request that selects only the Worker effect grants no access
 
 #### Scenario: Record elapsed expiry before a later refusal
 
@@ -76,7 +77,7 @@ to that origin.
 #### Scenario: Reset after restoring a backup
 
 - **WHEN** the Server is in enrollment recovery mode after a backup restore
-- **THEN** only server-local administration (`azami server node delete --all`) on the selected deployment can reset the registry
+- **THEN** only server-local administration (`azami server node delete --all`) with the required fresh bootstrap authority on the selected deployment can reset the registry
 - **AND** the reset retains Ledger history and the existing lost-result retry behavior
 - **AND** the ordinary API remains unavailable until the deployment leaves recovery mode
 

@@ -8,7 +8,7 @@ Verify release candidates across Linux, macOS, and Windows through the manual pl
 
 ### Requirement: Run platform checks on demand for an exact candidate commit
 
-Branch pushes and pull requests SHALL NOT start hosted check workflows. The `platform check` workflow SHALL start only on manual `workflow_dispatch` for an `expected_commit` SHA and verify that every job checked out that exact revision. It SHALL run tracked documentation, secret-history, advisory, release-workflow, plugin-compatibility, and workspace checks across Linux (with PostgreSQL 19), macOS (with a disposable Keychain check), and Windows MSVC.
+Branch pushes and pull requests SHALL NOT start hosted check workflows. The `platform check` workflow SHALL start only on manual `workflow_dispatch` for an `expected_commit` SHA and verify that every job checked out that exact revision. It SHALL run tracked documentation validation, a redacted Git history secret scan, advisory, release-workflow, plugin-compatibility, and workspace checks across Linux (with PostgreSQL 19), macOS (with a disposable Keychain check), and Windows MSVC.
 
 #### Scenario: Dispatch platform checks for a candidate commit
 
@@ -27,7 +27,7 @@ permissions and SHALL run without repository secrets.
 
 ### Requirement: Verify shared workspace contracts on native Windows
 
-The development workspace SHALL build with Windows MSVC and run the shared CLI, RPC, and SQLite contracts with pinned strict OpenSpec validation. Disposable PostgreSQL 19 checks SHALL run on Linux and macOS with target preflight and test-selection checks. When `package_version` is supplied to `platform check`, the workflow SHALL verify third-party notices and build and attest the Windows candidate ZIP.
+The development workspace SHALL build with Windows MSVC and run the shared CLI, RPC, and SQLite contracts through the existing verification entry point, using the same pinned strict OpenSpec validation as Linux and macOS. Disposable PostgreSQL 19 checks SHALL run on Linux and macOS with the existing target preflight and test-selection checks. With `package_version`, `platform check` SHALL verify third-party notices and build and attest the Windows candidate ZIP.
 
 #### Scenario: Check a candidate from a Windows verification seat
 

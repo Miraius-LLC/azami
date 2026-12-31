@@ -70,11 +70,12 @@ original input admission.
 ### Requirement: Remove local delivery receipt hooks
 
 Azami SHALL provide `azami hooks uninstall` to remove its managed Claude
-Code, Codex, and Antigravity CLI delivery receipt hooks and companion hook
-settings. The command SHALL preserve every unrelated setting value and SHALL
-succeed without writing when no managed hook is installed. It SHALL prune hook
-containers emptied by the removal. Each changed file SHALL be updated
-atomically.
+Code, Codex, and Antigravity CLI delivery receipt hooks and companion
+settings. It SHALL validate both Claude Code and Codex settings before
+writing either file, and inspect Antigravity CLI only after those removals
+complete. It SHALL preserve unrelated settings, prune emptied hook
+containers, succeed without writing when absent, and update each changed
+file atomically.
 
 #### Scenario: Round trip on an existing provider configuration
 
@@ -91,10 +92,15 @@ atomically.
 - **WHEN** none of the supported providers has an installed Azami delivery receipt hook
 - **THEN** removal succeeds without creating or rewriting settings files
 
-#### Scenario: Reject malformed settings before writing
+#### Scenario: Reject malformed Claude Code or Codex settings before writing
 
-- **WHEN** a provider's configuration is invalid or a candidate hook's ownership is ambiguous
-- **THEN** Azami reports the failure before changing that provider's settings file
+- **WHEN** either Claude Code's or Codex's JSON is invalid or a candidate hook's ownership is ambiguous
+- **THEN** Azami reports the failure before changing either the Claude Code or Codex settings file, and does not touch Antigravity CLI settings
+
+#### Scenario: Remove Antigravity CLI hooks after Claude Code and Codex
+
+- **WHEN** `azami hooks uninstall` runs across all providers
+- **THEN** Azami validates and completes any Claude Code and Codex removals first and then inspects and removes managed Antigravity CLI hooks and companion settings
 
 ### Requirement: Serialize local delivery receipt hook writes
 

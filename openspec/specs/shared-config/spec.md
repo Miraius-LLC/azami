@@ -2,56 +2,37 @@
 
 ## Purpose
 
-Resolve shared configuration across declared layers and protect Node
-credential writes on macOS. Former CLI Operator credentials remain retired
-under the [Operator credential contract](../operator-credential/spec.md).
+Resolve shared configuration across declared layers and store Node
+credentials in their platform-designated protected stores. Former CLI
+Operator credentials remain retired under the
+[Operator credential contract](../operator-credential/spec.md).
 
 ## Requirements
 
-### Requirement: Handle a macOS Keychain save refusal
+### Requirement: Store Node credentials in platform-designated protected stores
 
-On macOS, Azami SHALL attempt to create a Worker credential in the user Keychain only after lookup reports the item absent. If creation is explicitly refused because user interaction is unavailable, Azami SHALL save the credential in the existing protected file for that origin. Other Keychain save failures SHALL report the stage and numeric OSStatus without revealing the credential. An uncertain write SHALL never cause a second save to the protected file.
+On macOS and Linux, Azami SHALL store and read Node (Worker) credentials
+only in the protected owner-only credential file and SHALL NOT use macOS
+Keychain or Linux Secret Service. On Windows, Azami SHALL store and read
+Node credentials in Windows Credential Manager.
 
-#### Scenario: The session cannot authorize creating an absent item
+#### Scenario: Store a Node credential on macOS or Linux
 
-- **WHEN** Keychain lookup reports no item and creation returns errSecInteractionNotAllowed
-- **THEN** save reports the protected file as the source if writing that file succeeds
-- **AND** the Node can use and remove that credential through the existing commands
+- **WHEN** Azami saves or resolves a Node credential on macOS or Linux
+- **THEN** it uses only the protected owner-only file for that origin without accessing Keychain or Secret Service
 
-#### Scenario: Lookup fails for another reason
+#### Scenario: Store a Node credential on Windows
 
-- **WHEN** the existing item lookup fails with an error other than errSecItemNotFound
-- **THEN** Azami reports the lookup stage and numeric OSStatus without attempting to create an item or write a protected file
-
-#### Scenario: The write cannot be confirmed
-
-- **WHEN** creation or update fails outside the explicit fallback case
-- **THEN** Azami reports the stage and numeric OSStatus and leaves any existing protected file intact
-
-#### Scenario: Replace an existing Worker item
-
-- **WHEN** `node add` saves a replacement credential for an existing item
-- **THEN** Azami looks up the item reference without requesting its saved secret and uses normal Keychain write authorization to update it
-
-#### Scenario: Keychain denies interaction or access
-
-- **WHEN** a Keychain save failure is returned during Node registration
-- **THEN** the JSON failure identifies the stage, numeric OSStatus, and classified reason
-- **AND** the terminal explains the relevant recovery, including checking the Keychain lock or login session when interaction is refused
-
-#### Scenario: Keychain write succeeds but the replacement cannot be selected
-
-- **WHEN** a Worker credential save writes to Keychain and a protected file already exists for that origin
-- **THEN** Azami removes the protected file only if normal interactive selection returns the new credential from Keychain
-- **AND** when selection cannot confirm the new value, Azami retains the protected file and reports cleanup as unconfirmed
+- **WHEN** Azami saves or resolves a Node credential on Windows
+- **THEN** it uses Windows Credential Manager for that origin
 
 ### Requirement: Resolve settings from declared layers
 
 For each registered setting, the resolver SHALL order permitted layers from
 lowest to highest: built-in defaults, system TOML (`/etc/azami/config.toml`),
 user TOML (XDG discovery), repository policy, an explicit typed Formation
-policy input, registered environment variables, and command options.
-Presentation language resolution follows
+policy input, registered environment variables, and command options. Each
+setting SHALL declare its permitted layers. Presentation language follows
 [`localized-messages`](../localized-messages/spec.md); server deployment
 follows its scoped requirements.
 
@@ -334,12 +315,10 @@ secret values and excerpts that may contain them.
 
 ### Requirement: Store enrolled credentials separately
 
-The resolver SHALL select protected, enrolled credentials by origin and
-scope. Non-interactive Client commands SHALL use the same saved
-credential selection as interactive commands. The keyring and protected
-file fallback SHALL follow the local operating system and credential
-scope. Where owner-only files are used, writes SHALL be atomic with
-mode `0600` in an owner-only directory.
+The resolver SHALL select protected, enrolled Worker credentials by exact
+origin and scope using the platform store above. Where owner-only files
+are used, writes SHALL be atomic with mode `0600` in an owner-only
+directory.
 
 #### Scenario: Enroll a Worker and restart it
 
