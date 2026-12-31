@@ -500,7 +500,7 @@ async fn recover_later_start(
         .into_iter()
         .map(|(receiver, _)| receiver)
         .find(|receiver| receiver.conversation.as_deref() == Some(conversation))?;
-    let daemon = receiver.connection?.daemon;
+    let daemon = receiver.connection.as_ref()?.daemon;
     if !hook_from_daemon(caller, daemon) {
         return None;
     }
@@ -509,17 +509,7 @@ async fn recover_later_start(
     if !proof.started || !hook_from_daemon(caller, daemon) {
         return None;
     }
-    save_start_receipt(conversation, reference, deadline).await
-}
-
-async fn save_start_receipt(
-    conversation: &str,
-    reference: &str,
-    deadline: tokio::time::Instant,
-) -> Option<()> {
-    let marker = azami_message::DeliveryFrame::append_reference("", reference);
-    let socket = crate::hook_receipts::socket_path().ok()?;
-    crate::hook_receipts::try_forward_until(&socket, conversation, &marker, deadline)
+    crate::hook_receipts::forward_shared_receipt(&receiver, reference, deadline)
         .await
         .ok()
 }
@@ -540,9 +530,8 @@ async fn original_notice_proof(
 }
 
 async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation: u64) {
-    let Some(conversation) = pending.receiver.conversation.as_deref() else {
-        return;
-    };
+    use crate::hook_receipts::{HookForwardFailure, forward_shared_receipt};
+
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
     while notice_live(pending.deadline, *pending.cancelled.borrow())
         && tokio::time::timeout_at(pending.deadline.into(), interval.tick())
@@ -583,16 +572,24 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
         if proof.started
             && for_window(&pending.receiver.target).await.as_ref() == Some(&pending.receiver)
             && !*pending.cancelled.borrow()
-            // The local acknowledgement means the Receipt survives a Worker
-            // replacement even if the provider never invokes another hook.
-            && save_start_receipt(conversation, &pending.reference, pending.deadline.into())
-                .await
-                .is_some()
         {
-            pending
-                .releasable_invocation
-                .store(invocation, Ordering::Release);
-            return;
+            // The acknowledgement means the Receipt survives delivery Worker replacement.
+            match forward_shared_receipt(
+                &pending.receiver,
+                &pending.reference,
+                pending.deadline.into(),
+            )
+            .await
+            {
+                Ok(()) => {
+                    pending
+                        .releasable_invocation
+                        .store(invocation, Ordering::Release);
+                    return;
+                }
+                Err(HookForwardFailure::SessionMismatch) => return,
+                Err(_) => {}
+            }
         }
     }
 }

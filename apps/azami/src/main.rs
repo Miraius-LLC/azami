@@ -4232,6 +4232,22 @@ async fn run_worker(
                                 return Ok(ReceiptIntake::from_peer(request, peer));
                             }
                         }
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        LocalHookReport::SharedReceipt(request, target) => {
+                            let mut peer = peer;
+                            if azami_worker::hook_receipts::validate_shared_intake(
+                                &request,
+                                &target,
+                                hook_deadline,
+                                &mut peer,
+                                Some(std::process::id()),
+                            )
+                            .await
+                            .is_ok()
+                            {
+                                return Ok(ReceiptIntake::from_peer(*request, peer));
+                            }
+                        }
                         LocalHookReport::OwnedReceipt(request) => {
                             if hook_listener.receipt_peer_pid(&peer) == Some(std::process::id()) {
                                 return Ok(ReceiptIntake::from_peer(*request, peer));

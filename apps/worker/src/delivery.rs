@@ -11375,6 +11375,66 @@ pub mod hook_receipts {
         })
     }
 
+    /// Validate a shared-conversation receipt from the active delivery process.
+    ///
+    /// # Errors
+    /// Rejects a different local sender or a session that no longer owns the target.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub async fn validate_shared_intake(
+        request: &RecordDeliveryReceiptRequest,
+        target: &azami_plugin::worker::TargetId,
+        budget: Duration,
+        peer: &mut UnixStream,
+        worker_pid: Option<u32>,
+    ) -> Result<(), super::native_input::HookReceiptValidationError> {
+        use super::native_input::HookReceiptValidationError as Error;
+
+        let checked = if worker_pid.is_none() || hook_peer_pid(peer) != worker_pid {
+            Err(Error::SessionMismatch)
+        } else {
+            timeout(budget, crate::antigravity::for_window(target))
+                .await
+                .ok()
+                .flatten()
+                .ok_or(Error::ObservationUnavailable)
+                .and_then(|receiver| {
+                    verify_shared_session(request, receiver.conversation.as_deref())
+                })
+        };
+        if let Err(error) = &checked {
+            let reason = if matches!(error, Error::SessionMismatch) {
+                let _ = timeout(
+                    Duration::from_millis(25),
+                    peer.write_all(SESSION_MISMATCH_ACK),
+                )
+                .await;
+                "session_mismatch"
+            } else {
+                "observation_unavailable"
+            };
+            log_intake_failure("verify_session", reason, receipt_delivery_id(request), None);
+        }
+        checked
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn verify_shared_session(
+        request: &RecordDeliveryReceiptRequest,
+        current: Option<&str>,
+    ) -> Result<(), super::native_input::HookReceiptValidationError> {
+        use super::native_input::HookReceiptValidationError as Error;
+
+        let expected = request
+            .hook_evidence
+            .as_option()
+            .ok_or(Error::EvidenceMissing)?;
+        let current = current.ok_or(Error::ObservationUnavailable)?;
+        if current != expected.session_id {
+            return Err(Error::SessionMismatch);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn acknowledge_intake(peer: &mut (impl tokio::io::AsyncWrite + Unpin)) {
         match timeout(Duration::from_millis(25), peer.write_all(DURABLE_ACK)).await {
             Ok(Ok(())) => {}
@@ -11583,12 +11643,30 @@ pub mod hook_receipts {
             antigravity_invocation: azami_agent_runtime::agy::NoticeInvocation,
             expires: Duration,
         },
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Shared {
+            shared_receipt: SharedHookReceipt,
+        },
         Owned {
             owned_receipt: ReceiptPayload,
         },
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct SharedHookReceipt {
+        target: String,
+        session_id: String,
+        reference: String,
+    }
+
     pub enum LocalHookReport {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        SharedReceipt(
+            Box<RecordDeliveryReceiptRequest>,
+            azami_plugin::worker::TargetId,
+        ),
         Receipt(Box<RecordDeliveryReceiptRequest>),
         Use(HookUseReport),
         Reconnect(crate::reconnect::Request),
@@ -11617,6 +11695,8 @@ pub mod hook_receipts {
         Acknowledge(io::ErrorKind),
         #[error("local acknowledgement timed out; the Worker may already have saved it")]
         AcknowledgeTimeout,
+        #[error("local receipt belongs to a different session")]
+        SessionMismatch,
     }
 
     impl HookForwardFailure {
@@ -11631,6 +11711,7 @@ pub mod hook_receipts {
                 Self::PermissionDenied => "peer_rejected",
                 Self::Acknowledge(_) => "acknowledgement_failed",
                 Self::AcknowledgeTimeout => "acknowledgement_timed_out",
+                Self::SessionMismatch => "session_mismatch",
             }
         }
     }
@@ -11813,6 +11894,36 @@ pub mod hook_receipts {
         .await
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) async fn forward_shared_receipt(
+        receiver: &crate::antigravity::SharedReceiver,
+        reference: &str,
+        deadline: Instant,
+    ) -> Result<(), HookForwardFailure> {
+        #[derive(Serialize)]
+        struct Shared {
+            shared_receipt: SharedHookReceipt,
+        }
+
+        let path = socket_path().map_err(|error| HookForwardFailure::Connect(error.kind()))?;
+        let session_id = receiver
+            .conversation
+            .clone()
+            .ok_or(HookForwardFailure::SessionMismatch)?;
+        let shared_receipt = SharedHookReceipt {
+            target: receiver.target.0.clone(),
+            session_id,
+            reference: reference.to_owned(),
+        };
+        forward_payload(
+            &Shared { shared_receipt },
+            deadline,
+            DURABLE_ACK,
+            async || connect_to_worker(&path).await,
+        )
+        .await
+    }
+
     async fn forward_payload(
         report: &impl Serialize,
         deadline: Instant,
@@ -11837,19 +11948,21 @@ pub mod hook_receipts {
             return Err(HookForwardFailure::ConnectTimeout);
         }
         // Once connected, a lost ACK leaves intake uncertain.
-        timeout_at(deadline, async {
+        let ack = timeout_at(deadline, async {
             stream.write_all(&bytes).await?;
             stream.shutdown().await?;
             let mut ack = [0; DURABLE_ACK.len()];
             stream.read_exact(&mut ack).await?;
-            if &ack != expected_ack {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
-            }
-            Ok(())
+            Ok::<_, io::Error>(ack)
         })
         .await
         .map_err(|_| HookForwardFailure::AcknowledgeTimeout)?
-        .map_err(|error| HookForwardFailure::Acknowledge(error.kind()))
+        .map_err(|error| HookForwardFailure::Acknowledge(error.kind()))?;
+        match &ack {
+            ack if ack == expected_ack => Ok(()),
+            SESSION_MISMATCH_ACK => Err(HookForwardFailure::SessionMismatch),
+            _ => Err(HookForwardFailure::Acknowledge(io::ErrorKind::InvalidData)),
+        }
     }
 
     async fn connect_to_worker(path: &Path) -> io::Result<UnixStream> {
@@ -11987,6 +12100,7 @@ pub mod hook_receipts {
     pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
 
     pub(crate) const DURABLE_ACK: &[u8; 6] = b"saved\n";
+    const SESSION_MISMATCH_ACK: &[u8; 6] = b"stale\n";
     const USE_ACK: &[u8; 6] = b"heard\n";
 
     /// Acknowledge a lifecycle report accepted for local discovery.
@@ -12774,6 +12888,14 @@ pub mod hook_receipts {
             HookWireReport::Use { seat_use } if seat_use.valid() => {
                 Ok(LocalHookReport::Use(seat_use))
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            HookWireReport::Shared { shared_receipt } if !shared_receipt.target.is_empty() => {
+                let request =
+                    antigravity_start(&shared_receipt.session_id, &shared_receipt.reference)
+                        .ok_or(ReportReadError::Malformed)?;
+                let target = azami_plugin::worker::TargetId(shared_receipt.target);
+                Ok(LocalHookReport::SharedReceipt(Box::new(request), target))
+            }
             HookWireReport::Owned { owned_receipt } if owned_receipt.owned.is_some() => {
                 let request = owned_receipt.into_request();
                 ReceiptPayload::from_request(&request).map_err(|_| ReportReadError::Malformed)?;
@@ -12856,6 +12978,46 @@ pub mod hook_receipts {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[test]
+        fn shared_receipt_rejects_another_conversation_in_the_same_window() {
+            use super::super::native_input::HookReceiptValidationError as Error;
+
+            let receipt = antigravity_start("original", "12345678").unwrap();
+            assert!(verify_shared_session(&receipt, Some("original")).is_ok());
+            assert!(matches!(
+                verify_shared_session(&receipt, Some("replacement")),
+                Err(Error::SessionMismatch)
+            ));
+            assert!(matches!(
+                verify_shared_session(&receipt, None),
+                Err(Error::ObservationUnavailable)
+            ));
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn shared_receipt_rejects_an_unregistered_sender_with_an_explicit_ack() {
+            let (mut sender, mut intake) = UnixStream::pair().unwrap();
+            let receipt = antigravity_start("original", "12345678").unwrap();
+            let target = azami_plugin::worker::TargetId("terminal".to_owned());
+            let result = validate_shared_intake(
+                &receipt,
+                &target,
+                Duration::from_secs(1),
+                &mut intake,
+                None,
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(super::super::native_input::HookReceiptValidationError::SessionMismatch)
+            ));
+            let mut ack = [0; 6];
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, SESSION_MISMATCH_ACK);
+        }
 
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         #[tokio::test]

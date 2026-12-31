@@ -233,6 +233,27 @@ impl ReceiptHost {
                 .map_err(ReceiptHostError::Listener)?;
             match report {
                 LocalHookReport::Receipt(request) => break (*request, peer),
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                LocalHookReport::SharedReceipt(request, target) => {
+                    let mut peer = peer;
+                    let (child, pid) = {
+                        let queue = self.queue.lock().expect("receipt host queue");
+                        (queue.child.clone(), queue.child_pid)
+                    };
+                    crate::hook_receipts::validate_shared_intake(
+                        &request, &target, budget, &mut peer, pid,
+                    )
+                    .await?;
+                    {
+                        let mut queue = self.queue.lock().expect("receipt host queue");
+                        if queue.child != child || queue.child_pid != pid {
+                            return Err(ReceiptHostError::StaleChild);
+                        }
+                        Self::persist(&mut queue, *request)?;
+                    }
+                    acknowledge_intake(&mut peer).await;
+                    return Ok(());
+                }
                 LocalHookReport::OwnedReceipt(request) => {
                     let mut peer = peer;
                     let pid = listener.receipt_peer_pid(&peer);
