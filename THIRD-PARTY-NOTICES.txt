@@ -5876,7 +5876,7 @@ limitations under the License.
 
 
 Apache License 2.0 (Apache-2.0)
-Applies to: arc-swap 1.9.5, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, blocking 1.7.0, cfg-if 1.0.5, concurrent-queue 2.5.0, core-foundation 0.10.1, core-foundation-sys 0.8.7, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fnv 1.0.7, form_urlencoded 1.2.3, fs-err 3.3.3, futures-lite 2.7.0, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, httparse 1.10.1, hyper-rustls 0.27.11, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, mime 0.3.18, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4, openssl-probe 0.2.2, ordered-stream 0.2.1, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, polling 3.12.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, ring 0.17.14, rustix 1.1.7, rustls 0.23.49, rustls-native-certs 0.8.5, scopeguard 1.2.0, secret-service 5.2.0, secret-service 6.0.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook 0.3.18, signal-hook-mio 0.2.5, signal-hook-registry 1.4.9, smallvec 1.16.7, socket2 0.6.7, stable_deref_trait 1.2.1, tempfile 3.27.0, thread_local 1.1.10, tungstenite 0.30.0, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicode-bidi 0.3.18, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-width 0.2.3, url 2.5.9, uuid 1.30.0
+Applies to: arc-swap 1.9.5, async-channel 2.5.0, async-executor 1.14.1, async-io 2.7.0, async-lock 3.5.0, async-process 2.6.0, async-signal 0.2.15, async-task 4.8.0, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.3, blocking 1.7.0, cfg-if 1.0.5, concurrent-queue 2.5.0, core-foundation 0.10.1, core-foundation-sys 0.8.7, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.15, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, fnv 1.0.7, form_urlencoded 1.2.3, fs-err 3.3.3, futures-lite 2.7.0, hashbrown 0.15.5, hashbrown 0.16.1, hashbrown 0.17.2, heck 0.5.0, httparse 1.10.1, hyper-rustls 0.27.11, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.15.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, lock_api 0.4.14, log 0.4.35, mime 0.3.18, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, once_cell 1.21.4, openssl-probe 0.2.2, ordered-stream 0.2.1, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, polling 3.12.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, ring 0.17.14, rustix 1.1.7, rustls 0.23.49, rustls-native-certs 0.8.5, scopeguard 1.2.0, secret-service 5.2.0, secret-service 6.0.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook 0.3.18, signal-hook-mio 0.2.5, signal-hook-registry 1.4.9, smallvec 1.16.7, socket2 0.6.7, stable_deref_trait 1.2.1, tempfile 3.27.0, thread_local 1.1.10, tungstenite 0.30.0, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicode-bidi 0.3.18, unicode-normalization 0.1.26, unicode-properties 0.1.5, unicode-width 0.2.3, url 2.5.9, uuid 1.30.1
 
                               Apache License
                         Version 2.0, January 2004
@@ -8477,7 +8477,7 @@ limitations under the License.
 
 
 Apache License 2.0 (Apache-2.0)
-Applies to: allocator-api2 0.2.22, async-trait 0.1.95, document-features 0.2.12, dtoa 1.0.11, etcetera 0.11.0, interprocess 2.4.11, itoa 1.0.19, libc 0.2.192, litrs 1.1.0, num-conv 0.2.2, objc2-core-foundation 0.3.2, objc2-io-kit 0.3.2, objc2-system-configuration 0.3.2, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, proc-macro2 1.0.113, proc_pidinfo 0.1.4, process-wrap 11.1.0, quote 1.0.47, rand 0.10.5, rustc-hash 2.1.5, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_urlencoded 0.7.1, simdutf8 0.1.5, syn 2.0.119, syn 3.0.12, sync_wrapper 1.0.3, thiserror 1.0.69, thiserror 2.0.27, thiserror-impl 1.0.69, thiserror-impl 2.0.27, time 0.3.55, time-core 0.1.9, unicode-ident 1.0.27, utf8parse 0.2.2, whoami 2.1.3, widestring 1.2.1
+Applies to: allocator-api2 0.2.22, async-trait 0.1.95, document-features 0.2.12, dtoa 1.0.11, etcetera 0.11.0, interprocess 2.4.11, itoa 1.0.19, libc 0.2.192, litrs 1.1.0, num-conv 0.2.2, objc2-core-foundation 0.3.2, objc2-io-kit 0.3.2, objc2-system-configuration 0.3.2, pin-project 1.2.0, pin-project-internal 1.2.0, pin-project-lite 0.2.19, proc-macro2 1.0.113, proc_pidinfo 0.1.4, process-wrap 11.1.0, quote 1.0.47, rand 0.10.5, rustc-hash 2.1.5, rustversion 1.0.23, ryu 1.0.23, semver 1.0.28, serde 1.0.230, serde_core 1.0.230, serde_derive 1.0.230, serde_json 1.0.158, serde_path_to_error 0.1.20, serde_repr 0.1.21, serde_urlencoded 0.7.1, simdutf8 0.1.5, syn 2.0.119, syn 3.0.14, sync_wrapper 1.0.3, thiserror 1.0.69, thiserror 2.0.28, thiserror-impl 1.0.69, thiserror-impl 2.0.28, time 0.3.55, time-core 0.1.9, unicode-ident 1.0.27, utf8parse 0.2.2, whoami 2.1.3, widestring 1.2.1
 
 Apache License
 Version 2.0, January 2004
@@ -9998,7 +9998,7 @@ THE SOFTWARE.
 
 
 MIT License (MIT)
-Applies to: zbus 5.19.2, zbus 6.10.0, zbus_macros 5.19.2, zbus_macros 6.10.0, zbus_names 4.3.5, zbus_utils 6.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
+Applies to: zbus 5.19.2, zbus 6.11.0, zbus_macros 5.19.2, zbus_macros 6.11.0, zbus_names 4.3.5, zbus_utils 6.2.1, zvariant 5.15.2, zvariant_derive 5.15.1
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -10058,7 +10058,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 MIT License (MIT)
-Applies to: zocket 0.2.2
+Applies to: zocket 0.3.0
 
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 
@@ -10124,7 +10124,7 @@ Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 
 
 MIT License (MIT)
-Applies to: zruntime 0.3.0
+Applies to: zruntime 0.3.1
 
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
 
@@ -10618,12 +10618,12 @@ SOFTWARE.
 
 
 MIT License (MIT)
-Applies to: data-encoding 2.11.1
+Applies to: data-encoding 2.12.0
 
 The MIT License (MIT)
 
-Copyright (c) 2015-2020 Julien Cretin
-Copyright (c) 2017-2020 Google Inc.
+Copyright (c) 2015 Julien Cretin
+Copyright (c) 2017 Google Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
