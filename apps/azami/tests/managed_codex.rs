@@ -554,8 +554,7 @@ async fn codex_fixture_supervisor() {
     let tty = io::stdin();
     let shell = setsid().unwrap();
     ioctl_tiocsctty(&tty).unwrap();
-    let modes = || {
-        let mode = tcgetattr(&tty).unwrap();
+    let mode_flags = |mode: rustix::termios::Termios| {
         (
             mode.local_modes - LocalModes::PENDIN,
             mode.input_modes,
@@ -563,6 +562,7 @@ async fn codex_fixture_supervisor() {
             mode.control_modes,
         )
     };
+    let modes = || mode_flags(tcgetattr(&tty).unwrap());
     let original = modes();
     let mut child_changes = signal(SignalKind::child()).unwrap();
     let mut command = Command::new("/bin/sh");
@@ -636,7 +636,21 @@ async fn codex_fixture_supervisor() {
     assert_eq!(tcgetpgrp(&tty).unwrap(), shell);
     set_foreground(shell, job.launcher);
     kill_process(job.launcher, Signal::CONT).unwrap();
-    wait_for("Codex foreground and raw mode after continue", || {
+    let phase = std::fmt::from_fn(|f| {
+        let foreground = tcgetpgrp(&tty);
+        let raw_restored = tcgetattr(&tty).map(|mode| mode_flags(mode) == raw);
+        let launcher = job.launcher;
+        write!(
+            f,
+            "Codex foreground and raw mode after continue\n\
+             last step: foreground assigned to launcher and foreground SIGCONT sent\n\
+             foreground={foreground:?}, raw_restored={raw_restored:?}\n\
+             launcher={launcher:?}, guardian/group={codex:?}, TUI={tui:?}\n\
+             processes before cleanup (PID, PGID, STAT; missing PID not observable):\n{}",
+            fixture_process_states(launcher, codex, tui),
+        )
+    });
+    wait_for(phase, || {
         (tcgetpgrp(&tty) == Ok(codex) && modes() == raw).then_some(())
     });
     println!("Fixture launcher resumed");
@@ -747,7 +761,30 @@ fn set_foreground(previous: Pid, next: Pid) {
     result.unwrap();
 }
 
-fn wait_for<T>(phase: &str, mut check: impl FnMut() -> Option<T>) -> T {
+fn fixture_process_states(launcher: Pid, group: Pid, tui: Pid) -> String {
+    let [launcher, group, tui] = [launcher, group, tui].map(|pid| pid.as_raw_pid().to_string());
+    match Command::new("/bin/ps")
+        .args(["-e", "-o", "pid=,pgid=,stat="])
+        .output()
+    {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| {
+                let mut fields = line.split_whitespace();
+                let pid = fields.next().unwrap_or_default();
+                pid == launcher
+                    || pid == group
+                    || pid == tui
+                    || fields.next() == Some(group.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Ok(output) => format!("ps exited with {}", output.status),
+        Err(error) => format!("could not inspect processes: {error}"),
+    }
+}
+
+fn wait_for<T>(phase: impl std::fmt::Display, mut check: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(result) = check() {
