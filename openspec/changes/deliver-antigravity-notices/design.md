@@ -54,6 +54,9 @@ IDs are supplied by the hook. If the provider response budget prevents
 returning the whole body, return the existing read guidance with the
 Delivery reference through that hook. Confirm the reference turn only
 after the matching conversation history records the correlated guidance.
+Save a verified start through the existing durable local Receipt intake.
+Its original identity survives a Worker stopping before the Server records it,
+even when the provider produces no later invocation.
 Uncertain injection retains start-unconfirmed status. Close and reap
 the sender after definite acceptance or refusal, or at its deadline when the
 result remains unknown. Reconcile possible input without replay.

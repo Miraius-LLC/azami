@@ -509,6 +509,14 @@ async fn recover_later_start(
     if !proof.started || !hook_from_daemon(caller, daemon) {
         return None;
     }
+    save_start_receipt(conversation, reference, deadline).await
+}
+
+async fn save_start_receipt(
+    conversation: &str,
+    reference: &str,
+    deadline: tokio::time::Instant,
+) -> Option<()> {
     let marker = azami_message::DeliveryFrame::append_reference("", reference);
     let socket = crate::hook_receipts::socket_path().ok()?;
     crate::hook_receipts::try_forward_until(&socket, conversation, &marker, deadline)
@@ -535,24 +543,20 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
     let Some(conversation) = pending.receiver.conversation.as_deref() else {
         return;
     };
-    let Some(request) = crate::hook_receipts::antigravity_start(conversation, &pending.reference)
-    else {
-        return;
-    };
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
     while notice_live(pending.deadline, *pending.cancelled.borrow())
         && tokio::time::timeout_at(pending.deadline.into(), interval.tick())
             .await
             .is_ok()
     {
-        let Some(worker) = pending
+        if pending
             .worker
             .lock()
             .expect("pending notice Worker")
-            .clone()
-        else {
+            .is_none()
+        {
             return;
-        };
+        }
         let observation = Arc::clone(&pending);
         let body = body.clone();
         let proof = tokio::task::spawn_blocking(move || {
@@ -579,10 +583,11 @@ async fn confirm_history(pending: Arc<PendingNotice>, body: Arc<str>, invocation
         if proof.started
             && for_window(&pending.receiver.target).await.as_ref() == Some(&pending.receiver)
             && !*pending.cancelled.borrow()
-            && worker
-                .record_delivery_receipt(request.clone())
+            // The local acknowledgement means the Receipt survives a Worker
+            // replacement even if the provider never invokes another hook.
+            && save_start_receipt(conversation, &pending.reference, pending.deadline.into())
                 .await
-                .is_ok()
+                .is_some()
         {
             pending
                 .releasable_invocation

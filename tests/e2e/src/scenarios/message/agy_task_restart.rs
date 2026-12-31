@@ -12,7 +12,7 @@ use crate::{
     world::{
         AgentMode,
         formation::starts_team,
-        rpc_fault::{Boundary, PERMIT, RECEIPT, SUBSCRIPTION},
+        rpc_fault::{Boundary, PERMIT, SUBSCRIPTION},
     },
 };
 
@@ -68,32 +68,26 @@ pub async fn run(
             let prefix = "Azami Task (delivery ";
             let notice = super::agy_work_notice(&receiver, prefix, ").").await?;
 
-            let mut receipt = world
-                .rpc_relay()?
-                .arm(RECEIPT, Boundary::BeforeWriter, None)?;
-            let response = fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
-            if reference_only {
+            // Hold the provider response outside its history until after
+            // replacement. A verified start would already be saved locally.
+            let response = fixture::invoke_notice_hook(&world, &session, &notice, false).await?;
+            let expected = if reference_only {
                 let guide = response["response"]["injectSteps"][1]["userMessage"]
                     .as_str()
                     .ok_or_else(|| io::Error::other("missing Task read guidance"))?;
                 let arguments =
                     json!({"kind":"Task","id":task,"args":["task","list","--json"]}).to_string();
-                assert!(guide.lines().any(|line| line == arguments));
                 assert!(!guide.contains(body));
+                arguments
             } else {
-                receiver
-                    .await_input(
-                        || crate::providers::has_task_input(&receiver, &task, body),
-                        body,
-                    )
-                    .await?;
-            }
+                body.to_owned()
+            };
+            let transcript = super::agy_restart::history(&notice, &response, &expected)?;
             let reference = notice
                 .strip_prefix(prefix)
                 .unwrap()
                 .strip_suffix(").")
                 .unwrap();
-            receipt.arrived(world.deadline.at(), reference).await?;
             let ordinary =
                 fixture::invoke_later_notice_hook(&world, &session, &notice, false).await?;
             assert!(ordinary["response"].is_null());
@@ -103,7 +97,6 @@ pub async fn run(
                 json!([]),
                 "the original observer owns the turn"
             );
-            // Drop the first start Receipt after the provider has recorded the body.
             if let Some((gate, generation)) = subscription {
                 let mut current =
                     world
@@ -121,22 +114,23 @@ pub async fn run(
             } else {
                 replace_delivery_worker(&mut world, launcher.is_some()).await?;
             }
-            let _receipt = reconnect.then_some(receipt);
             let path = world
                 .root()
                 .join("home/.gemini/antigravity-cli/brain")
                 .join(&session)
                 .join(".system_generated/logs/transcript.jsonl");
-            let history = std::fs::read_to_string(&path)?;
-            let no_body = history.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
+            std::fs::create_dir_all(
+                path.parent()
+                    .ok_or_else(|| io::Error::other("missing transcript directory"))?,
+            )?;
+            let no_body = transcript.lines().take(2).collect::<Vec<_>>().join("\n") + "\n";
             std::fs::write(&path, no_body)?;
             let empty = fixture::invoke_later_notice_hook(&world, &session, &notice, false).await?;
             assert!(empty["response"].is_null());
             let pending = team::task_delivery_status(&mut lead, &team, &task).await?;
             assert_eq!(pending["delivery_receipts"], json!([]));
             // Start depends on the recorded input, even without the optional identity.
-            let history = history.lines().take(3).collect::<Vec<_>>().join("\n") + "\n";
-            std::fs::write(&path, &history)?;
+            std::fs::write(&path, &transcript)?;
 
             let mut foreign = fixture::start_foreign_daemon(&world).await?;
             let foreign_result =
@@ -190,7 +184,7 @@ pub async fn run(
                     .count(),
                 1
             );
-            assert_eq!(std::fs::read_to_string(&path)?, history);
+            assert_eq!(std::fs::read_to_string(&path)?, transcript);
             let attempts = std::fs::read_to_string(world.root().join(fixture::STARTUP_ATTEMPTS))?;
             assert_eq!(
                 attempts

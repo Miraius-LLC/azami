@@ -105,6 +105,12 @@ command ID, belongs in the matching hook response.
 - **AND** correlated read guidance can establish start for a reference-only Task or Report
 - **AND** Azami returns no body and reuses the original receipt identity
 
+#### Scenario: The Worker stops before recording a verified start
+
+- **WHEN** the Worker has verified the correlated start in conversation history and saved its Receipt locally, then stops before the Server records it
+- **THEN** the replacement Worker submits the saved Receipt for the original Delivery
+- **AND** recovery requires no further invocation or input to that conversation
+
 #### Scenario: Only the reference fits
 
 - **WHEN** the body is too large for the provider's hook response

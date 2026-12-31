@@ -15,5 +15,5 @@
 - [ ] 3.1 Reopen a detached receiver and submit the original waiting Message notice once. Exercise approval, drafts and sender exit.
 - [ ] 3.2 Measure the hook result size, timing, invocation order and coexistence with user hooks. Preserve existing read guidance for an oversized body.
 - [ ] 3.3 Return the original Message, Task or Report body once for the exact first invocation and verify the matching conversation history before recording a Receipt.
-- [ ] 3.4 Verify restart, switch and lost-result reconciliation, including zero sends on unknown evidence and no replay after possible submission.
+- [ ] 3.4 Verify restart, switch and lost-result reconciliation, including replay of a saved start without another hook, zero sends on unknown evidence, and no replay after possible submission.
 - [ ] 3.5 Run installed-provider scenarios and count started notice turns, matching injected bodies and inconclusive trials. Run the related Codex and Claude scenes.
