@@ -47,13 +47,13 @@ On macOS, Azami SHALL attempt to create a Worker credential in the user Keychain
 
 ### Requirement: Resolve settings from declared layers
 
-For each registered setting, the resolver SHALL consider permitted layers
-from lowest to highest: built-in defaults, system TOML, user TOML,
-repository policy, an explicitly supplied typed Formation policy input,
-registered environment variables, and explicit command options. Each
-setting SHALL declare its permitted layers. System TOML SHALL use `/etc/azami/config.toml` and the user file
-SHALL use XDG discovery. Personal display and server deployment follow
-their scoped requirements.
+For each registered setting, the resolver SHALL order permitted layers from
+lowest to highest: built-in defaults, system TOML (`/etc/azami/config.toml`),
+user TOML (XDG discovery), repository policy, an explicit typed Formation
+policy input, registered environment variables, and command options.
+Presentation language resolution follows
+[`localized-messages`](../localized-messages/spec.md); server deployment
+follows its scoped requirements.
 
 #### Scenario: Select a value across layers
 
@@ -292,36 +292,6 @@ file.
 
 - **WHEN** valid TOML declares an unsupported integer version
 - **THEN** the resolver reports the version field position before checking the version 1 keys
-
-### Requirement: Resolve presentation language without blocking help
-
-CLI and picker clients SHALL use the first nonempty preference from
-`--lang`, `AZAMI_LANG`, user `lang`, and OS preferences, then English.
-With no explicit preference, an invalid or unreadable user file SHALL
-select English for display. Operational commands SHALL retain strict
-validation.
-
-#### Scenario: Print help with invalid configuration
-
-- **WHEN** no explicit language preference is supplied and the user file cannot be parsed
-- **THEN** help and version output use English on standard output and exit successfully
-- **AND** a command that requires operational configuration still reports the file error
-
-### Requirement: Normalize the winning presentation language
-
-The supported presentation languages SHALL be `en` and `ja`. The
-resolver SHALL normalize preferences to their primary language subtag.
-An unsupported explicit preference SHALL select English. In ordered OS preferences, skip unsupported values, `C`, and `POSIX`.
-
-#### Scenario: Normalize a Japanese locale
-
-- **WHEN** the winning preference is `ja_JP.UTF-8` or `ja-JP`
-- **THEN** the selected presentation language is `ja`
-
-#### Scenario: Fall back from an unsupported explicit preference
-
-- **WHEN** the highest-priority explicit preference is `fr-FR` and a lower source selects Japanese
-- **THEN** the selected presentation language is English
 
 ### Requirement: Resolve settings for each deployment process
 

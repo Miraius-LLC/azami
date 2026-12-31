@@ -9,10 +9,10 @@ status. Keep settled Delivery Receipts available in detailed views.
 
 ### Requirement: Show current seats before Receipt history
 
-Terminal Team status SHALL focus on current Member seats, observation, open Tasks, and Delivery issues. Team status JSON SHALL retain its existing fields and visibility.
+Terminal Team status SHALL focus on current Member seats, observations, open Tasks, and unresolved Delivery issues, including deferred deliveries and undelivered cancellation notices. It SHALL distinguish awaiting input confirmation from an unknown input outcome and omit settled Delivery history and closed Task Reports from text. Team status JSON SHALL retain its existing fields and visibility.
 
-#### Scenario: A Team has seats and Receipts
+#### Scenario: A Team has seats, unresolved issues, and settled Receipts
 
 - **WHEN** an authorized caller views terminal Team status
-- **THEN** it displays seats, current observations, and open Tasks using names or existing short references where available
-- **AND** settled Receipt history and closed Task Reports are omitted from text and remain available in the authorized detailed views
+- **THEN** it displays seats, current observations, open Tasks, and unresolved Delivery attempts using names or existing short references where available
+- **AND** settled Receipt history and closed Task Reports are omitted from text and remain available in Team status JSON and detailed views

@@ -196,19 +196,11 @@ available to that caller, including the identity of its own launch.
 
 ### Requirement: Address a Message with one positional destination
 
-The CLI SHALL accept Message recipients through a positional destination.
-Within the existing Team scope, a bare Member selector SHALL retain
-Member-ID-first resolution and the unambiguous Role fallback. A
-positional exact-ID selector SHALL resolve only to an occupied Member ID.
-Neither selector SHALL grant authority to enter a different seat. A Team
+The CLI SHALL accept Message recipients through a positional destination and
+SHALL NOT grant authority to enter a different seat. Same-Team Member
+selector resolution follows
+[`message-recipient-selection`](../message-recipient-selection/spec.md). A Team
 destination SHALL address that Team's coordinator.
-
-#### Scenario: An ID and a Role share a spelling
-
-- **WHEN** the caller uses the positional exact-ID selector
-- **THEN** it resolves only the exact Member
-- **AND** if that Member is absent, a Role of the same spelling receives no Message
-- **AND** a bare selector still uses the established Member-first selection and unique Role fallback
 
 #### Scenario: Address a Team whose name resembles an announcement
 

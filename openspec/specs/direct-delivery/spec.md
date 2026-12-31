@@ -65,9 +65,14 @@ native route to that conversation.
 #### Scenario: The dedicated conversation cannot be established
 
 - **WHEN** a dedicated window has a previous plugin report and the current
-  listener probe times out or cannot establish a unique conversation
-- **THEN** the Worker SHALL report the window without a verified conversation
-  so a pending seat cannot attach to the previous report
+  listener probe times out, is unavailable, or finds multiple selectable conversations
+- **THEN** the Worker SHALL report the window without a verified conversation so a pending seat cannot attach or fall back to unverified terminal first input
+- **AND** if input may already have been sent, the Worker SHALL retain the uncertain outcome and reconcile that attempt without sending again
+
+#### Scenario: One of several loaded Codex conversations closes
+
+- **WHEN** a verified dedicated listener with multiple selectable conversations reports that a thread closed
+- **THEN** the Worker SHALL recheck the loaded conversation inventory and ignore late replies from earlier inventory requests before publishing readiness
 
 ### Requirement: Publish a fresh managed Codex conversation before human input
 

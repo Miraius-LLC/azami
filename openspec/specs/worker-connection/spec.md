@@ -11,19 +11,21 @@ Define how administrators register, replace, and revoke Worker Nodes, how foregr
 `azami node add` SHALL require explicit `--replace` when a Worker
 credential already exists at the same origin. It SHALL verify the
 existing Worker and Node without opening a connection generation before
-requesting replacement. It SHALL preserve the protected pending attempt
-across interrupted completion.
+requesting replacement, serialize local registration with an enrollment
+lock, and preserve the protected pending attempt across interrupted
+completion. Failure codes and exit statuses follow
+[`cli-failures`](../cli-failures/spec.md).
 
 #### Scenario: Require explicit replacement
 
 - **GIVEN** the account has a saved Worker enrollment at the requested origin
 - **WHEN** the requester runs `azami node add` without `--replace`
-- **THEN** Azami makes no enrollment change and guides the user to `azami node add --help`
+- **THEN** Azami makes no enrollment change and reports the replacement refusal
 
 #### Scenario: Wait for a concurrent local operation
 
 - **WHEN** another local registration holds the enrollment lock
-- **THEN** the command returns the retry-safe `worker_enrollment_busy` failure before making enrollment changes
+- **THEN** the command stops before making enrollment changes and reports the retry-safe lock failure
 
 #### Scenario: Continue after explicit approval
 

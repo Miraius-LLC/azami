@@ -9,24 +9,18 @@ stable identity for its work and history when its name changes.
 
 ### Requirement: Create a named Team
 
-Team creation SHALL require the positional new name in `team create NAME`.
-Names SHALL contain 1–63 bytes of lowercase ASCII letters and digits in
-nonempty segments separated by single hyphens. Names SHALL be unique among
-active Teams within the same deployment scope on the configured server. The
-server SHALL atomically reserve the name and record creation and its Command ID.
+Team creation SHALL require the positional name in `team create NAME` (1–63
+bytes of lowercase ASCII letters and digits in nonempty hyphen-separated
+segments), unique among active Teams in the same deployment scope. The server
+SHALL atomically reserve the name and record creation and its Command ID.
+Default coordinator seating follows
+[`formation-run-lifecycle`](../formation-run-lifecycle/spec.md).
 
 #### Scenario: Create two Teams from one Formation
 
 - **WHEN** an authorized caller creates two Teams from the same Formation with distinct valid names
 - **THEN** each result contains its requested name and immutable Team ID
 - **AND** authorized `team list` and `team show` output contain the current name and ID in terminal and JSON output
-
-#### Scenario: Create a Team from an ordinary terminal
-
-- **WHEN** an unseated caller in an ordinary agent terminal invokes `team create example`
-- **AND** the enrolled Worker's current observation confirms that terminal and conversation
-- **THEN** the caller can create the Team and take its coordinator seat
-- **AND** a caller whose terminal or conversation can no longer be verified is refused
 
 #### Scenario: Refuse missing and invalid names
 
@@ -133,7 +127,7 @@ the Team by name and short reference where available.
 - **WHEN** closing Team A by its ID did not commit, A was renamed, and Team B took its former name
 - **AND** the caller re-enters a close using that name and the original Command ID
 - **THEN** the request only looks up the recorded closure and does not close Team B
-- **AND** retrying with the original Team ID and Command ID applies the existing close checks to A alone
+- **AND** if no matching closure is confirmed, guidance directs recovery using the original immutable Team ID so retrying applies close checks to A alone
 
 ### Requirement: Recover a rename by its original Team ID
 

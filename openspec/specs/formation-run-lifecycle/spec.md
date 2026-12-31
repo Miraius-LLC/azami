@@ -73,7 +73,7 @@ The Server SHALL return a committed Team close or seating plan without waiting f
 
 ### Requirement: Create a Team by name from a verified window
 
-The CLI SHALL accept `azami team create NAME` from a verified vacant window on an enrolled Node. The CLI SHALL supply a Formation whose ID is NAME and whose sole Role and coordinator is `lead`, with Member ID `lead`.
+The CLI SHALL accept `azami team create NAME` from a verified vacant window on an enrolled Node, supplying a Formation whose ID is `NAME` and whose sole Role and coordinator is `lead` with Member ID `lead`. A caller whose window or conversation cannot be verified SHALL be refused. Team name grammar and active-name uniqueness follow [`team-names`](../team-names/spec.md).
 
 #### Scenario: Create without a pane label
 

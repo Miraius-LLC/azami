@@ -71,7 +71,8 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 ### Requirement: Stable Worker enrollment failure classification
 
-Worker enrollment failures SHALL use the following stable classifications.
+Worker enrollment failures under [`worker-connection`](../worker-connection/spec.md)
+SHALL use the following stable classifications.
 
 | Failure kind | Code | Exit status | Retry safe |
 | --- | --- | ---: | --- |
