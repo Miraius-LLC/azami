@@ -25,7 +25,8 @@ The CLI reports seating eligibility for observed windows. In JSON, use each
 row's `target_id`. A seated read groups windows under
 `result.contexts[].result.targets`. An unseated read uses `result.targets`.
 A verified unseated window can list through its enrolled Worker. This view
-covers its own Node and marks its target `is_self: true` when present.
+covers its own Node. On Windows, it marks the window's own target
+`is_self: true` when present.
 The Member inventory excludes raw sessions, binding revisions, activity, credentials,
 other Teams' seating and Task contents. Eligibility is observation
 readiness, not permission to seat a pane.
@@ -90,6 +91,8 @@ before enrolling, then sign in to Codex in that Windows account.
 
 1. Open PowerShell in a dedicated Herdr pane and follow
    [Windows Worker setup](../getting-started.md#start-the-worker-at-sign-in-on-windows).
+   Run `azami plugin install herdr`, then `azami worker restart` if the Worker
+   is already running.
 2. Check the managed Worker with `azami node show`. To use a foreground
    Worker instead, stop the managed Worker with `azami worker stop` before
    running `azami worker start` in the Herdr session.
@@ -158,12 +161,13 @@ notice or requests withdrawal of an outstanding notice offer.
 
 ## Delivery receipt hooks
 
-Run `azami hooks install` on the Worker node to register the prompt
-submission handler for Claude Code and Codex on macOS and Linux. Windows
+Run `azami hooks install` on the Worker node to register receipt handlers for
+Claude Code, Codex, and Antigravity CLI on macOS and Linux. Windows
 setup shows receipt hooks as unavailable. Existing hooks can still be removed.
-Use `azami hooks install --agent codex` or `--agent claude` to select one
-provider. The default files are `~/.codex/hooks.json` and
-`~/.claude/settings.json`. With an absolute `CODEX_HOME` or
+Use `--agent codex`, `--agent claude`, or `--agent agy` to select one
+provider. The default files are `~/.codex/hooks.json`,
+`~/.claude/settings.json`, and `~/.gemini/config/hooks.json`. Antigravity also
+uses `~/.gemini/antigravity-cli/settings.json`. With an absolute `CODEX_HOME` or
 `CLAUDE_CONFIG_DIR`, Azami uses the corresponding file in that directory.
 Installation preserves existing user settings and other handlers. Run it with the current Azami
 after replacing or moving the executable. It updates verified Azami handlers
@@ -199,8 +203,9 @@ review the Codex hook.
 
 For skill updates and local edits, see [bundled role skills](#bundled-role-skills).
 
-Run `azami hooks uninstall` to remove the Azami receipt handlers. Removal preserves
-other hooks and setting values, including edits made after installation.
+Run `azami hooks uninstall` to remove the Azami receipt handlers and unchanged
+Azami-managed Antigravity settings. Removal preserves other hooks and setting
+values, including edits made after installation.
 The JSON formatting and key order may change. Both commands validate the
 selected files before writing any of them. They reject malformed
 settings and commands whose ownership is ambiguous.

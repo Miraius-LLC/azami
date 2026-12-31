@@ -272,8 +272,9 @@ Worker configuration, and launch environment for rollback.
    or inside its container, use `azami server node add --config server-v0.0.3.toml`
    to approve each
    request through the [registration procedure](../getting-started.md#register-with-a-live-approval-code).
-3. Run `azami setup` to install the local agent integrations. Registration
-   sets up login startup. For a foreground Worker, use `azami worker stop`
+3. Run `azami setup` to install the local agent integrations. On Windows, also
+   run `azami plugin install herdr`, then `azami worker restart` if the Worker
+   is already running. Registration sets up login startup. For a foreground Worker, use `azami worker stop`
    before running `azami worker start`. Carry forward the required deployment file,
    working directory, and terminal adapter socket. Keep old Workers stopped
    and preserve their credentials until the rollback window closes.
@@ -292,7 +293,8 @@ configuration. Remove or update any `AZAMI_SERVER_URL` override in the
 Worker launch context, management service or wrapper, requesting terminal,
 and agent panes. The environment overrides shared files. An explicit
 setting takes precedence over the saved Worker origin, even after a
-successful `azami node add SERVER`.
+successful `azami node add SERVER`. The managed Worker on Windows is the
+exception. It uses its registered origin until you register it again.
 [Configuration precedence](../configuration.md)
 
 Use the intended binary and the actual user, HOME, and XDG context on each

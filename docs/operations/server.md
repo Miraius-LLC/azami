@@ -386,7 +386,7 @@ A non-loopback API listener requires an explicit database URL, TLS, and
 [local enrollment administration](#local-enrollment-administration). Use a
 full PEM certificate chain and its matching private key. The certificate
 must cover the DNS name in the client's HTTPS origin. Keep the API and
-loopback health listeners on separate ports. Client credentials are issued
+loopback health listeners on separate ports. Worker credentials are issued
 through enrollment.
 
 ### Connect a Worker on another machine
@@ -413,7 +413,9 @@ that will request or approve enrollment or connect to the Server.
    azami --json pane list
    ```
 
-   Match the pane's Node ID to the one reported during enrollment. Check
+   On macOS or Linux, match the pane's Node ID to the one reported during
+   enrollment. On Windows, check the Node ID with `azami node show` and look
+   for the pane marked `"is_self": true`. Check
    [Worker logs](#read-worker-logs) if the expected pane does not appear.
 
 For TLS failures, check the DNS name, certificate validity, certificate
