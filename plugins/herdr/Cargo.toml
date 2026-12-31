@@ -29,7 +29,6 @@ unicode-width = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 proc_pidinfo = "0.1.4"
-sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 serde.workspace = true
