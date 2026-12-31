@@ -19,8 +19,6 @@ use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
 
-use crate::diagnostics::{Priority, emit};
-
 pub(crate) enum DirectInput {
     Unobserved,
     #[cfg(unix)]
@@ -305,15 +303,6 @@ pub(crate) fn admission_refused(error: ClientError) -> bool {
         && error.code() != "worker_delivery_connection_expired"
 }
 
-fn owned_admission_refused(offer: &Delivery, error: ClientError) -> bool {
-    let refused = admission_refused(error);
-    if refused {
-        let detail = (&offer.delivery_id, offer.purpose, error.code());
-        emit(Priority::Cause, format_args!("Rejected {detail:?}"));
-    }
-    refused
-}
-
 /// Reasons a Worker may report before requesting input admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OfferDeferralReason {
@@ -489,104 +478,6 @@ impl DeliveryInputGate {
                 .await,
         )
     }
-}
-
-/// The owned relay either proves that it did not write, or retains the original attempt.
-pub enum OwnedTaskSubmission {
-    NotSubmitted,
-    Retained,
-}
-
-/// Run an owned Task through the same offer, recovery and one-use permit as native input.
-///
-/// # Errors
-/// Rejects an incompatible offer or returns an error from the existing Delivery RPCs.
-pub async fn handle_owned_task_offer(
-    worker: &ConnectedWorker,
-    gate: &DeliveryInputGate,
-    offer: Delivery,
-    ready: impl AsyncFnOnce(&Delivery) -> bool,
-    submit: impl AsyncFnOnce(&Delivery, String, DeliveryInputPermit) -> OwnedTaskSubmission,
-) -> Result<(), ClientError> {
-    validate_received_offer(&offer).map_err(|_| ClientError::ProtocolIncompatible)?;
-    let Some(revision) = offer.owned_binding_revision.clone() else {
-        return Err(ClientError::ProtocolIncompatible);
-    };
-    if !worker.supports_owned_task_delivery() {
-        return Err(ClientError::ProtocolIncompatible);
-    }
-    let idle = ready(&offer).await;
-    if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
-        let outcome = if idle {
-            RecoveryOutcome::Ready
-        } else {
-            RecoveryOutcome::AtCapacity
-        };
-        return report_recovery(worker, offer, outcome).await;
-    }
-    if !idle {
-        return OfferDeferralReason::AtCapacity.report(worker, offer).await;
-    }
-    if !gate.is_open() {
-        return Ok(());
-    }
-    let bind = worker
-        .bind_delivery_session(azami_client::BindDeliverySessionRequest {
-            command_id: format!("worker-bind:{}:{}", offer.delivery_id, worker.generation()),
-            delivery_id: offer.delivery_id.clone(),
-            session_id: offer.expected_session_id.clone(),
-            owned_binding_revision: Some(revision),
-            ..Default::default()
-        })
-        .await;
-    let bind = match bind {
-        Err(error) if owned_admission_refused(&offer, error) => return Ok(()),
-        reply => reply?,
-    };
-    if gate.admission_started.swap(true, Ordering::AcqRel) || !gate.is_open() {
-        return Ok(());
-    }
-    let permit = worker
-        .begin_delivery_input(&offer.delivery_id, &offer.expected_session_id, &bind)
-        .await;
-    let permit = match permit {
-        Err(error) if owned_admission_refused(&offer, error) => return Ok(()),
-        reply => reply?,
-    };
-    let admission_event_id = permit.admission_event_id().to_owned();
-    let not_submitted = match permit.deadline_for(
-        &offer.delivery_id,
-        &offer.expected_session_id,
-        worker.generation(),
-    ) {
-        Some(deadline) if gate.start(deadline, Instant::now()) => {
-            matches!(
-                submit(&offer, bind, permit).await,
-                OwnedTaskSubmission::NotSubmitted
-            )
-        }
-        _ => true,
-    };
-    if not_submitted {
-        report_offer_deferral(
-            worker,
-            ReportDeliveryDeferralRequest {
-                command_id: format!("worker-not-submitted:{}", offer.delivery_id),
-                delivery_id: offer.delivery_id,
-                reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
-                admission_event_id,
-                non_submission: DeliveryNonSubmission {
-                    route: DeliveryNativeRoute::OwnedCodex.into(),
-                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput.into(),
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            },
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 /// The live session adapter for a route declared in an agent definition.
@@ -11547,13 +11438,6 @@ pub mod hook_receipts {
             Self::from_clear(session, HookClear::Observed)
         }
 
-        /// The initial or replacement session named by this report.
-        #[must_use]
-        pub fn observed_session(&self) -> Option<&str> {
-            matches!(self.clear, Some(HookClear::Start | HookClear::Observed))
-                .then_some(&self.session_id)
-        }
-
         /// Whether only the discovery source needs this report.
         #[must_use]
         pub fn observation_only(&self) -> bool {
@@ -11651,9 +11535,6 @@ pub mod hook_receipts {
         Shared {
             shared_receipt: SharedHookReceipt,
         },
-        Owned {
-            owned_receipt: ReceiptPayload,
-        },
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -11677,7 +11558,6 @@ pub mod hook_receipts {
         ResolveTargets(crate::target_resolution::Request),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Antigravity(azami_agent_runtime::agy::NoticeInvocation, Duration),
-        OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
     }
 
     /// Why a framed receipt did not receive a durable acknowledgement.
@@ -11875,26 +11755,6 @@ pub mod hook_receipts {
         forward_payload(&Use { seat_use: report }, deadline, USE_ACK, async || {
             connect_to_worker(path).await
         })
-        .await
-    }
-
-    /// Save an owned Receipt through the existing same-machine durable intake.
-    pub async fn forward_owned_receipt(
-        path: &Path,
-        request: &RecordDeliveryReceiptRequest,
-    ) -> Result<(), HookForwardFailure> {
-        #[derive(Serialize)]
-        struct Owned {
-            owned_receipt: ReceiptPayload,
-        }
-        let owned_receipt =
-            ReceiptPayload::from_request(request).map_err(|_| HookForwardFailure::Encode)?;
-        forward_payload(
-            &Owned { owned_receipt },
-            Instant::now() + HOOK_RECEIPT_BUDGET,
-            DURABLE_ACK,
-            async || connect_to_worker(path).await,
-        )
         .await
     }
 
@@ -12700,12 +12560,6 @@ pub mod hook_receipts {
     }
 
     impl Listener {
-        /// The caller PID from a socket accepted by this same-user listener.
-        pub fn receipt_peer_pid(&self, peer: &UnixStream) -> Option<u32> {
-            is_same_user(peer, self.uid)
-                .then(|| hook_peer_pid(peer))
-                .flatten()
-        }
         pub fn bind(path: &Path) -> io::Result<Self> {
             let uid = local_uid();
             let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -12899,11 +12753,6 @@ pub mod hook_receipts {
                         .ok_or(ReportReadError::Malformed)?;
                 let target = azami_plugin::worker::TargetId(shared_receipt.target);
                 Ok(LocalHookReport::SharedReceipt(Box::new(request), target))
-            }
-            HookWireReport::Owned { owned_receipt } if owned_receipt.owned.is_some() => {
-                let request = owned_receipt.into_request();
-                ReceiptPayload::from_request(&request).map_err(|_| ReportReadError::Malformed)?;
-                Ok(LocalHookReport::OwnedReceipt(Box::new(request)))
             }
             HookWireReport::Reconnect { reconnect } if reconnect.valid() => {
                 Ok(LocalHookReport::Reconnect(reconnect))

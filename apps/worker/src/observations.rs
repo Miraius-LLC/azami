@@ -156,16 +156,6 @@ pub async fn verify_local_binding(
     }
 }
 
-/// Select a unique usable session from the local provider snapshot.
-pub fn observed_member_session<'a>(
-    panes: &'a [PaneObservation],
-    target: &TargetId,
-) -> Option<&'a SessionId> {
-    let mut matches = panes.iter().filter(|pane| &pane.target == target);
-    let session = &matches.next()?.session.as_ref()?.id;
-    (!session.0.is_empty() && matches.next().is_none()).then_some(session)
-}
-
 /// Verify a fresh local binding and distinguish an absent observation from a replaced session.
 pub async fn check_local_member_binding(
     host: &dyn WorkerHost,

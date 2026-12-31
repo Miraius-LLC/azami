@@ -4162,11 +4162,6 @@ async fn run_worker(
                                 return Ok(ReceiptIntake::from_peer(*request, peer));
                             }
                         }
-                        LocalHookReport::OwnedReceipt(request) => {
-                            if hook_listener.receipt_peer_pid(&peer) == Some(std::process::id()) {
-                                return Ok(ReceiptIntake::from_peer(*request, peer));
-                            }
-                        }
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::ResolveTargets(request) => {
                             let provider = local_host.clone();

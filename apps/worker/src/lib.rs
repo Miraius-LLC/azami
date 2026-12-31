@@ -35,8 +35,7 @@ pub use connection::{
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,
-    OwnedTaskSubmission, codex_steer_refusal, defer_unroutable_offer, handle_owned_task_offer,
-    route_delivery, select_native_route,
+    codex_steer_refusal, defer_unroutable_offer, route_delivery, select_native_route,
 };
 #[cfg(unix)]
 pub use delivery::{hook_receipts, native_input};
@@ -50,9 +49,7 @@ pub use member_credentials::{
     MemberCredentialExchangeError, discover_member_seats, exchange_member_credential,
     request_member_credential,
 };
-pub use observations::{
-    WorkerObservations, check_local_member_binding, observed_member_session, verify_local_binding,
-};
+pub use observations::{WorkerObservations, check_local_member_binding, verify_local_binding};
 
 /// Shared server failure classification for this surface.
 pub use azami_client::ClientError as ServerFailure;
