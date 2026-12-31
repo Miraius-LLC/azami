@@ -27,7 +27,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 tempfile = "3"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-rustix = { version = "1", features = ["event", "fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process", "pty", "termios", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.32", features = ["socket", "user"] }

@@ -39,6 +39,8 @@ pub(crate) enum DirectInput {
     CodexRecheckOnReconnect,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     SocketInputUnconfirmed,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    SharedReceiverBusy,
     #[cfg(unix)]
     CodexEndpointUnavailable,
 }
@@ -388,6 +390,8 @@ pub struct DeliveryInputGate {
     open: AtomicBool,
     closed: tokio::sync::Notify,
     admission_started: AtomicBool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    cancelled: tokio::sync::watch::Sender<bool>,
     #[cfg(unix)]
     pub(crate) worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
 }
@@ -426,6 +430,8 @@ impl DeliveryInputGate {
             )),
             closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            cancelled: tokio::sync::watch::channel(false).0,
             #[cfg(unix)]
             worker_receipt,
         }
@@ -433,6 +439,8 @@ impl DeliveryInputGate {
 
     pub(crate) fn close(&self) {
         self.open.store(false, Ordering::Release);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.cancelled.send_replace(true);
         self.closed.notify_one();
     }
 
@@ -914,6 +922,13 @@ pub mod native_input {
 
     mod codex;
     mod input_write;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod startup_notice;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) use startup_notice::SENDER as STARTUP_NOTICE_SENDER;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub use startup_notice::startup_notice_child;
 
     use input_write::{InputDeadline, InputWriteOutcome, InputWriter};
 
@@ -972,6 +987,12 @@ pub mod native_input {
         Codex(CodexQueue),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Claude(NativeSocket),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Antigravity {
+            receiver: crate::antigravity::SharedReceiver,
+            worker: Box<ConnectedWorker>,
+            cancelled: tokio::sync::watch::Receiver<bool>,
+        },
     }
 
     struct SelectedInput<'a> {
@@ -1304,6 +1325,11 @@ pub mod native_input {
         handle_offer_with(host, catalog, worker, gate, offer, budget, codex_executable).await
     }
 
+    type DirectStartWatch<'a> = (
+        tokio::sync::watch::Receiver<bool>,
+        &'a azami_client::DirectStart,
+    );
+
     /// Submit the body to the route of the agent currently at the target.
     pub(crate) async fn try_direct_input<
         F: Future<Output = Result<(), DirectWindowError>> + Send,
@@ -1313,12 +1339,13 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, history_scans, worker): (
+        (deadline, reconciliation, codex_unconfirmed, history_scans, worker, cancellation): (
             Instant,
             CodexReconciliation,
             bool,
             &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
+            Option<DirectStartWatch<'_>>,
         ),
         (watch, check_receipt): (
             impl Fn(&str, azami_client::DirectDeliveryRoute) -> bool,
@@ -1337,6 +1364,7 @@ pub mod native_input {
                 codex_unconfirmed,
                 history_scans,
                 worker,
+                cancellation,
             ),
             (codex_queue, watch, check_receipt),
         )
@@ -1350,12 +1378,13 @@ pub mod native_input {
         offer: &Delivery,
         target: &TargetId,
         text: &str,
-        (deadline, reconciliation, codex_unconfirmed, history_scans, worker): (
+        (deadline, reconciliation, codex_unconfirmed, history_scans, worker, cancellation): (
             Instant,
             CodexReconciliation,
             bool,
             &CodexDeliveryProbe,
             Option<&ConnectedWorker>,
+            Option<DirectStartWatch<'_>>,
         ),
         (find_queue, watch, check_receipt): (
             impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
@@ -1397,9 +1426,85 @@ pub mod native_input {
         if identity.agent_label.is_empty() {
             return Ok(unobserved());
         }
-        let route = agents
-            .resolve(&identity.agent_label)
-            .and_then(|agent| agent.native_routes.first());
+        let agent = agents.resolve(&identity.agent_label);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = cancellation;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if agent.is_some_and(|agent| agent.shared_server_conversations) {
+            use crate::antigravity::ExistingNotice;
+
+            let Some(copy) = startup_notice::notice_text(offer, &offer.short_reference) else {
+                return Ok(DirectInput::Unobserved);
+            };
+            if target.0 != expected_window || offer.expected_session_id != identity.binding.0 {
+                return Err(DirectWindowError::Changed);
+            }
+            check_receipt().await?;
+            let Some(receiver) = until(deadline, crate::antigravity::for_window(target))
+                .await
+                .flatten()
+                .filter(|receiver| receiver.conversation.as_deref() == Some(identity.id.as_str()))
+            else {
+                return Ok(DirectInput::Unobserved);
+            };
+            let Some(((cancelled, started), worker)) = cancellation.zip(worker) else {
+                return Ok(DirectInput::Native(
+                    Route::SessionSocket,
+                    SubmissionOutcome::Unavailable,
+                ));
+            };
+            match crate::antigravity::reconcile_original_notice(
+                &receiver,
+                copy.notice,
+                &offer.short_reference,
+                deadline,
+                worker,
+                &cancelled,
+            )
+            .await
+            {
+                ExistingNotice::Started => {
+                    return Ok(DirectInput::Native(
+                        Route::SessionSocket,
+                        confirmed_handoff(),
+                    ));
+                }
+                ExistingNotice::Unconfirmed => return Ok(DirectInput::SocketInputUnconfirmed),
+                ExistingNotice::NotObserved => {}
+            }
+            if reconciliation != CodexReconciliation::None || notice_recheck || codex_unconfirmed {
+                return Ok(DirectInput::SocketInputUnconfirmed);
+            }
+            let outcome = match submit_shared_notice(
+                receiver,
+                offer,
+                Submission {
+                    target,
+                    expected_session: &identity.binding,
+                    text,
+                    deadline,
+                },
+                (worker, cancelled),
+                || watch(&identity.id, Route::SessionSocket),
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(crate::antigravity::NoticeReservationError::ReceiverBusy) => {
+                    return Ok(DirectInput::SharedReceiverBusy);
+                }
+                Err(crate::antigravity::NoticeReservationError::Unavailable) => {
+                    SubmissionOutcome::Unavailable
+                }
+            };
+            if outcome == SubmissionOutcome::Uncertain {
+                // Preserve the offer while its hook and history can still arrive.
+                let _ = until(deadline, started.wait_for_start()).await;
+                return Ok(DirectInput::SocketInputUnconfirmed);
+            }
+            return Ok(DirectInput::Native(Route::SessionSocket, outcome));
+        }
+        let route = agent.and_then(|agent| agent.native_routes.first());
         if !offer.recovery_check_id.is_empty() && !matches!(route, Some(NativeRoute::SessionQueue))
         {
             return Err(DirectWindowError::Changed);
@@ -1961,6 +2066,77 @@ pub mod native_input {
         })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn submit_shared_notice(
+        receiver: crate::antigravity::SharedReceiver,
+        offer: &Delivery,
+        request: Submission<'_>,
+        (worker, cancelled): (&ConnectedWorker, tokio::sync::watch::Receiver<bool>),
+        allow_submit: impl FnOnce() -> bool,
+    ) -> Result<SubmissionOutcome, crate::antigravity::NoticeReservationError> {
+        use crate::antigravity::NoticeReservationError::Unavailable;
+
+        let Some(reference) = DeliveryFrame::reference(request.text)
+            .filter(|reference| azami_formation::ShortReference::parse(reference).is_some())
+        else {
+            return Err(Unavailable);
+        };
+        let Some(copy) = startup_notice::notice_text(offer, reference) else {
+            return Err(Unavailable);
+        };
+        let Some(conversation) = receiver.conversation.clone() else {
+            return Err(Unavailable);
+        };
+        let Some((executable, directory)) = until(request.deadline, receiver.sender_location())
+            .await
+            .flatten()
+        else {
+            return Err(Unavailable);
+        };
+        let Some(expected_server) = receiver.sender_server() else {
+            return Err(Unavailable);
+        };
+        if until(
+            request.deadline,
+            startup_notice::verify_server(&executable, &directory, expected_server),
+        )
+        .await
+            != Some(true)
+        {
+            return Err(Unavailable);
+        }
+        if until(
+            request.deadline,
+            crate::antigravity::for_window(request.target),
+        )
+        .await
+        .flatten()
+        .as_ref()
+            != Some(&receiver)
+            || Instant::now() >= request.deadline
+            || *cancelled.borrow()
+            || !allow_submit()
+        {
+            return Err(Unavailable);
+        }
+        let reservation = crate::antigravity::reserve_notice(
+            receiver,
+            copy.notice,
+            (request.text, &copy.guidance, copy.identity.as_deref()),
+            reference,
+            request.deadline,
+            cancelled,
+            worker,
+        )?;
+        match startup_notice::launch(&executable, &directory, &conversation, reservation.notice()) {
+            Ok(()) => Ok(SubmissionOutcome::Uncertain),
+            Err(_) => {
+                reservation.abort();
+                Err(Unavailable)
+            }
+        }
+    }
+
     async fn handle_offer_with(
         host: &dyn WorkerHost,
         catalog: &RuntimeCatalog,
@@ -2046,60 +2222,87 @@ pub mod native_input {
         let mut reobservation = None;
         #[cfg(not(target_os = "macos"))]
         let reobservation: Option<ForegroundReobservation> = None;
-        let route = select_native_route(agent, async |route| {
-            last_route = Some(route);
-            endpoint = match route {
-                #[cfg(target_os = "linux")]
-                NativeRoute::SessionSocket => {
-                    match probe_native_socket(
-                        deadline.into(),
-                        host.native_socket_diagnostic(&target),
-                    )
+        let shared = cfg!(any(target_os = "linux", target_os = "macos"))
+            && agent.shared_server_conversations;
+        let route = if shared {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                endpoint = until(deadline, crate::antigravity::for_window(&target))
                     .await
-                    {
-                        Ok(socket) => Some(Endpoint::Claude(socket)),
-                        Err(reason) => {
-                            rejection = reason;
-                            None
-                        }
-                    }
-                }
-                #[cfg(target_os = "macos")]
-                NativeRoute::SessionSocket => {
-                    match select_macos_claude_socket(deadline.into(), async || {
-                        host.native_socket_diagnostic(&target).await
+                    .flatten()
+                    .filter(|receiver| {
+                        receiver.conversation.as_deref() == Some(identity.id.as_str())
                     })
-                    .await
-                    {
-                        Ok(socket) => match compare_native_identity(&identity, &socket.identity) {
-                            Ok(()) => Some(Endpoint::Claude(socket)),
+                    .map(|receiver| Endpoint::Antigravity {
+                        receiver,
+                        worker: Box::new(worker.clone()),
+                        cancelled: gate.cancelled.subscribe(),
+                    });
+            }
+            if endpoint.is_none() {
+                rejection = NativeRouteRejection::ObservationUnavailable;
+            }
+            endpoint.as_ref().map(|_| NativeRoute::SessionSocket)
+        } else {
+            select_native_route(agent, async |route| {
+                last_route = Some(route);
+                endpoint = match route {
+                    #[cfg(target_os = "linux")]
+                    NativeRoute::SessionSocket => {
+                        match probe_native_socket(
+                            deadline.into(),
+                            host.native_socket_diagnostic(&target),
+                        )
+                        .await
+                        {
+                            Ok(socket) => Some(Endpoint::Claude(socket)),
                             Err(reason) => {
                                 rejection = reason;
                                 None
                             }
-                        },
-                        Err(failure) => {
-                            rejection = failure.reason;
-                            reobservation = failure.reobservation;
-                            None
                         }
                     }
-                }
-                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                NativeRoute::SessionSocket => None,
-                NativeRoute::SessionQueue => {
-                    match legacy_codex_queue(host, &offer, &identity, deadline, &find_codex).await {
-                        Ok(endpoint) => Some(Endpoint::Codex(endpoint)),
-                        Err(reason) => {
-                            rejection = reason;
-                            None
+                    #[cfg(target_os = "macos")]
+                    NativeRoute::SessionSocket => {
+                        match select_macos_claude_socket(deadline.into(), async || {
+                            host.native_socket_diagnostic(&target).await
+                        })
+                        .await
+                        {
+                            Ok(socket) => {
+                                match compare_native_identity(&identity, &socket.identity) {
+                                    Ok(()) => Some(Endpoint::Claude(socket)),
+                                    Err(reason) => {
+                                        rejection = reason;
+                                        None
+                                    }
+                                }
+                            }
+                            Err(failure) => {
+                                rejection = failure.reason;
+                                reobservation = failure.reobservation;
+                                None
+                            }
                         }
                     }
-                }
-            };
-            endpoint.is_some()
-        })
-        .await;
+                    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                    NativeRoute::SessionSocket => None,
+                    NativeRoute::SessionQueue => {
+                        match legacy_codex_queue(host, &offer, &identity, deadline, &find_codex)
+                            .await
+                        {
+                            Ok(endpoint) => Some(Endpoint::Codex(endpoint)),
+                            Err(reason) => {
+                                rejection = reason;
+                                None
+                            }
+                        }
+                    }
+                };
+                endpoint.is_some()
+            })
+            .await
+        };
         let (Some(route), Some(endpoint)) = (route, endpoint) else {
             if rejection == NativeRouteRejection::DeadlineExpired
                 && Instant::now() >= deadline
@@ -3263,6 +3466,30 @@ pub mod native_input {
                             &mut stage,
                         )
                         .await
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    (
+                        Endpoint::Antigravity {
+                            receiver,
+                            worker,
+                            cancelled,
+                        },
+                        NativeRoute::SessionSocket,
+                    ) => {
+                        if input_deadline.expired() {
+                            return SubmissionOutcome::DefinitiveNonSubmission(
+                                NonSubmissionReason::DeadlineExpired,
+                            );
+                        }
+                        submit_shared_notice(
+                            receiver.clone(),
+                            self.offer,
+                            request,
+                            (worker, cancelled.clone()),
+                            || !input_deadline.expired(),
+                        )
+                        .await
+                        .unwrap_or(SubmissionOutcome::Unavailable)
                     }
                     _ => SubmissionOutcome::Unavailable,
                 };
@@ -5293,6 +5520,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         already_possible,
                         &CodexDeliveryProbe::default(),
                         None,
+                        None,
                     ),
                     (
                         async |session: &str, _| {
@@ -5347,6 +5575,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         CodexReconciliation::None,
                         false,
                         &CodexDeliveryProbe::default(),
+                        None,
                         None,
                     ),
                     (
@@ -5404,6 +5633,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                     CodexReconciliation::None,
                     false,
                     &CodexDeliveryProbe::default(),
+                    None,
                     None,
                 ),
                 (
@@ -5598,6 +5828,7 @@ done
                             CodexReconciliation::None,
                             false,
                             &CodexDeliveryProbe::default(),
+                            None,
                             None,
                         ),
                         (
@@ -6844,6 +7075,7 @@ done
                         true,
                         &history_scans,
                         None,
+                        None,
                     ),
                     (
                         |_, _| panic!("a Claude reoffer must not mark another input"),
@@ -6922,6 +7154,7 @@ done
                         reconciliation,
                         false,
                         &CodexDeliveryProbe::default(),
+                        None,
                         None,
                     ),
                     (|_, _| true, || std::future::ready(Ok(()))),
@@ -7050,6 +7283,7 @@ done
                     false,
                     &CodexDeliveryProbe::default(),
                     None,
+                    None,
                 ),
                 (
                     |_, _| panic!("confirmation must not attempt input"),
@@ -7116,6 +7350,7 @@ done
                             false,
                             &history_scans,
                             None,
+                            None,
                         ),
                         (
                             |session: &str, route| {
@@ -7161,6 +7396,7 @@ done
                     false,
                     &history_scans,
                     None,
+                    None,
                 ),
                 (
                     |_: &str, _| panic!("an uncertain Task notice must not start another input"),
@@ -7191,6 +7427,7 @@ done
                             CodexReconciliation::None,
                             false,
                             &history_scans,
+                            None,
                             None,
                         ),
                         (|_: &str, _| true, || std::future::ready(Ok(()))),
@@ -11138,6 +11375,66 @@ pub mod hook_receipts {
         })
     }
 
+    /// Validate a shared-conversation receipt from the active delivery process.
+    ///
+    /// # Errors
+    /// Rejects a different local sender or a session that no longer owns the target.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub async fn validate_shared_intake(
+        request: &RecordDeliveryReceiptRequest,
+        target: &azami_plugin::worker::TargetId,
+        budget: Duration,
+        peer: &mut UnixStream,
+        worker_pid: Option<u32>,
+    ) -> Result<(), super::native_input::HookReceiptValidationError> {
+        use super::native_input::HookReceiptValidationError as Error;
+
+        let checked = if worker_pid.is_none() || hook_peer_pid(peer) != worker_pid {
+            Err(Error::SessionMismatch)
+        } else {
+            timeout(budget, crate::antigravity::for_window(target))
+                .await
+                .ok()
+                .flatten()
+                .ok_or(Error::ObservationUnavailable)
+                .and_then(|receiver| {
+                    verify_shared_session(request, receiver.conversation.as_deref())
+                })
+        };
+        if let Err(error) = &checked {
+            let reason = if matches!(error, Error::SessionMismatch) {
+                let _ = timeout(
+                    Duration::from_millis(25),
+                    peer.write_all(SESSION_MISMATCH_ACK),
+                )
+                .await;
+                "session_mismatch"
+            } else {
+                "observation_unavailable"
+            };
+            log_intake_failure("verify_session", reason, receipt_delivery_id(request), None);
+        }
+        checked
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn verify_shared_session(
+        request: &RecordDeliveryReceiptRequest,
+        current: Option<&str>,
+    ) -> Result<(), super::native_input::HookReceiptValidationError> {
+        use super::native_input::HookReceiptValidationError as Error;
+
+        let expected = request
+            .hook_evidence
+            .as_option()
+            .ok_or(Error::EvidenceMissing)?;
+        let current = current.ok_or(Error::ObservationUnavailable)?;
+        if current != expected.session_id {
+            return Err(Error::SessionMismatch);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn acknowledge_intake(peer: &mut (impl tokio::io::AsyncWrite + Unpin)) {
         match timeout(Duration::from_millis(25), peer.write_all(DURABLE_ACK)).await {
             Ok(Ok(())) => {}
@@ -11341,16 +11638,41 @@ pub mod hook_receipts {
         ResolveTargets {
             resolve_targets: crate::target_resolution::Request,
         },
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Antigravity {
+            antigravity_invocation: azami_agent_runtime::agy::NoticeInvocation,
+            expires: Duration,
+        },
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Shared {
+            shared_receipt: SharedHookReceipt,
+        },
         Owned {
             owned_receipt: ReceiptPayload,
         },
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct SharedHookReceipt {
+        target: String,
+        session_id: String,
+        reference: String,
+    }
+
     pub enum LocalHookReport {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        SharedReceipt(
+            Box<RecordDeliveryReceiptRequest>,
+            azami_plugin::worker::TargetId,
+        ),
         Receipt(Box<RecordDeliveryReceiptRequest>),
         Use(HookUseReport),
         Reconnect(crate::reconnect::Request),
         ResolveTargets(crate::target_resolution::Request),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Antigravity(azami_agent_runtime::agy::NoticeInvocation, Duration),
         OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
     }
 
@@ -11373,6 +11695,8 @@ pub mod hook_receipts {
         Acknowledge(io::ErrorKind),
         #[error("local acknowledgement timed out; the Worker may already have saved it")]
         AcknowledgeTimeout,
+        #[error("local receipt belongs to a different session")]
+        SessionMismatch,
     }
 
     impl HookForwardFailure {
@@ -11387,6 +11711,7 @@ pub mod hook_receipts {
                 Self::PermissionDenied => "peer_rejected",
                 Self::Acknowledge(_) => "acknowledgement_failed",
                 Self::AcknowledgeTimeout => "acknowledgement_timed_out",
+                Self::SessionMismatch => "session_mismatch",
             }
         }
     }
@@ -11425,6 +11750,62 @@ pub mod hook_receipts {
             connect_to_worker(path).await
         })
         .await
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub const ANTIGRAVITY_HOOK_RESPONSE_LIMIT: usize = 127 * 1024;
+
+    /// Translate a same-boot monotonic deadline into the local runtime clock.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn antigravity_hook_deadline(expires: Duration) -> Option<Instant> {
+        let now = Instant::now();
+        let remaining = expires.checked_sub(azami_client::suspend_aware_now()?)?;
+        (!remaining.is_zero() && remaining <= HOOK_RECEIPT_BUDGET).then(|| now + remaining)
+    }
+
+    /// Ask the local Worker about this exact Antigravity invocation.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub async fn antigravity_response(
+        invocation: azami_agent_runtime::agy::NoticeInvocation,
+        deadline: Instant,
+    ) -> Option<Vec<u8>> {
+        if invocation.is_later()
+            && crate::antigravity::recovery_notice(invocation.notice()).is_none()
+        {
+            return None;
+        }
+        let now = azami_client::suspend_aware_now()?;
+        let expires = now.checked_add(deadline.checked_duration_since(Instant::now())?)?;
+        let report = serde_json::to_vec(&serde_json::json!({
+            "antigravity_invocation": invocation,
+            "expires": expires,
+        }))
+        .ok()?;
+        if report.len() > MAX_REPORT_BYTES {
+            return None;
+        }
+        let socket = socket_path().ok()?;
+        timeout_at(deadline, async {
+            let mut peer = connect_to_worker(&socket).await.ok()?;
+            if !is_same_user(&peer, local_uid()) {
+                return None;
+            }
+            peer.write_all(&report).await.ok()?;
+            peer.shutdown().await.ok()?;
+            let mut bytes = Vec::new();
+            peer.take((ANTIGRAVITY_HOOK_RESPONSE_LIMIT + 1) as u64)
+                .read_to_end(&mut bytes)
+                .await
+                .ok()?;
+            if bytes.is_empty() || bytes.len() > ANTIGRAVITY_HOOK_RESPONSE_LIMIT {
+                return None;
+            }
+            serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+            Some(bytes)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     async fn forward_with_connector(
@@ -11513,6 +11894,36 @@ pub mod hook_receipts {
         .await
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) async fn forward_shared_receipt(
+        receiver: &crate::antigravity::SharedReceiver,
+        reference: &str,
+        deadline: Instant,
+    ) -> Result<(), HookForwardFailure> {
+        #[derive(Serialize)]
+        struct Shared {
+            shared_receipt: SharedHookReceipt,
+        }
+
+        let path = socket_path().map_err(|error| HookForwardFailure::Connect(error.kind()))?;
+        let session_id = receiver
+            .conversation
+            .clone()
+            .ok_or(HookForwardFailure::SessionMismatch)?;
+        let shared_receipt = SharedHookReceipt {
+            target: receiver.target.0.clone(),
+            session_id,
+            reference: reference.to_owned(),
+        };
+        forward_payload(
+            &Shared { shared_receipt },
+            deadline,
+            DURABLE_ACK,
+            async || connect_to_worker(&path).await,
+        )
+        .await
+    }
+
     async fn forward_payload(
         report: &impl Serialize,
         deadline: Instant,
@@ -11537,19 +11948,21 @@ pub mod hook_receipts {
             return Err(HookForwardFailure::ConnectTimeout);
         }
         // Once connected, a lost ACK leaves intake uncertain.
-        timeout_at(deadline, async {
+        let ack = timeout_at(deadline, async {
             stream.write_all(&bytes).await?;
             stream.shutdown().await?;
             let mut ack = [0; DURABLE_ACK.len()];
             stream.read_exact(&mut ack).await?;
-            if &ack != expected_ack {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
-            }
-            Ok(())
+            Ok::<_, io::Error>(ack)
         })
         .await
         .map_err(|_| HookForwardFailure::AcknowledgeTimeout)?
-        .map_err(|error| HookForwardFailure::Acknowledge(error.kind()))
+        .map_err(|error| HookForwardFailure::Acknowledge(error.kind()))?;
+        match &ack {
+            ack if ack == expected_ack => Ok(()),
+            SESSION_MISMATCH_ACK => Err(HookForwardFailure::SessionMismatch),
+            _ => Err(HookForwardFailure::Acknowledge(io::ErrorKind::InvalidData)),
+        }
     }
 
     async fn connect_to_worker(path: &Path) -> io::Result<UnixStream> {
@@ -11687,6 +12100,7 @@ pub mod hook_receipts {
     pub(crate) const MAX_PENDING_RECEIPTS: usize = 64;
 
     pub(crate) const DURABLE_ACK: &[u8; 6] = b"saved\n";
+    const SESSION_MISMATCH_ACK: &[u8; 6] = b"stale\n";
     const USE_ACK: &[u8; 6] = b"heard\n";
 
     /// Acknowledge a lifecycle report accepted for local discovery.
@@ -12439,7 +12853,8 @@ pub mod hook_receipts {
         }
     }
 
-    pub(crate) fn local_caller_pid(stream: &UnixStream) -> Option<u32> {
+    /// Identify the same-user peer from the local socket, independent of its request.
+    pub fn local_caller_pid(stream: &UnixStream) -> Option<u32> {
         is_same_user(stream, local_uid())
             .then(|| hook_peer_pid(stream))
             .flatten()
@@ -12473,6 +12888,14 @@ pub mod hook_receipts {
             HookWireReport::Use { seat_use } if seat_use.valid() => {
                 Ok(LocalHookReport::Use(seat_use))
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            HookWireReport::Shared { shared_receipt } if !shared_receipt.target.is_empty() => {
+                let request =
+                    antigravity_start(&shared_receipt.session_id, &shared_receipt.reference)
+                        .ok_or(ReportReadError::Malformed)?;
+                let target = azami_plugin::worker::TargetId(shared_receipt.target);
+                Ok(LocalHookReport::SharedReceipt(Box::new(request), target))
+            }
             HookWireReport::Owned { owned_receipt } if owned_receipt.owned.is_some() => {
                 let request = owned_receipt.into_request();
                 ReceiptPayload::from_request(&request).map_err(|_| ReportReadError::Malformed)?;
@@ -12484,6 +12907,14 @@ pub mod hook_receipts {
             HookWireReport::ResolveTargets { resolve_targets } if resolve_targets.valid() => {
                 Ok(LocalHookReport::ResolveTargets(resolve_targets))
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            HookWireReport::Antigravity {
+                antigravity_invocation,
+                expires,
+            } => Ok(LocalHookReport::Antigravity(
+                antigravity_invocation,
+                expires,
+            )),
             _ => Err(ReportReadError::Malformed),
         }
     }
@@ -12531,9 +12962,89 @@ pub mod hook_receipts {
         })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn antigravity_start(
+        conversation: &str,
+        reference: &str,
+    ) -> Option<RecordDeliveryReceiptRequest> {
+        azami_formation::ShortReference::parse(reference)?;
+        request_from_report(HookReport {
+            delivery_id: Cow::Borrowed(reference),
+            session_id: Cow::Borrowed(conversation),
+            correlation_token: Cow::Borrowed(reference),
+        })
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[test]
+        fn shared_receipt_rejects_another_conversation_in_the_same_window() {
+            use super::super::native_input::HookReceiptValidationError as Error;
+
+            let receipt = antigravity_start("original", "12345678").unwrap();
+            assert!(verify_shared_session(&receipt, Some("original")).is_ok());
+            assert!(matches!(
+                verify_shared_session(&receipt, Some("replacement")),
+                Err(Error::SessionMismatch)
+            ));
+            assert!(matches!(
+                verify_shared_session(&receipt, None),
+                Err(Error::ObservationUnavailable)
+            ));
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn shared_receipt_rejects_an_unregistered_sender_with_an_explicit_ack() {
+            let (mut sender, mut intake) = UnixStream::pair().unwrap();
+            let receipt = antigravity_start("original", "12345678").unwrap();
+            let target = azami_plugin::worker::TargetId("terminal".to_owned());
+            let result = validate_shared_intake(
+                &receipt,
+                &target,
+                Duration::from_secs(1),
+                &mut intake,
+                None,
+            )
+            .await;
+            assert!(matches!(
+                result,
+                Err(super::super::native_input::HookReceiptValidationError::SessionMismatch)
+            ));
+            let mut ack = [0; 6];
+            sender.read_exact(&mut ack).await.unwrap();
+            assert_eq!(&ack, SESSION_MISMATCH_ACK);
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[tokio::test]
+        async fn antigravity_hook_deadline_does_not_renew_an_expired_request() {
+            let elapsed = azami_client::suspend_aware_now().unwrap();
+            let frame = serde_json::to_vec(&serde_json::json!({
+                "antigravity_invocation": {
+                    "conversation_id": "00000000-0000-0000-0000-000000000001",
+                    "notice": "Azami test notice.",
+                },
+                "expires": elapsed,
+            }))
+            .unwrap();
+            let LocalHookReport::Antigravity(_, expires) =
+                read_hook_report(&mut frame.as_slice()).await.unwrap()
+            else {
+                panic!("expected a delivery hook");
+            };
+            assert_eq!(expires, elapsed);
+            assert!(antigravity_hook_deadline(expires).is_none());
+            assert!(antigravity_hook_deadline(elapsed + Duration::from_secs(60)).is_none());
+            let expires = elapsed + HOOK_RECEIPT_BUDGET;
+            let before = Instant::now();
+            let deadline = antigravity_hook_deadline(expires).unwrap();
+            assert!(deadline > before);
+            assert!(deadline <= before + HOOK_RECEIPT_BUDGET);
+        }
 
         #[test]
         fn separates_unmarked_use_from_unreadable_and_valid_delivery_markers() {

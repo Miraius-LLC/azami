@@ -83,6 +83,8 @@ pub struct Provider {
     pub(crate) first_task_route: Option<fn(&serde_json::Value, &str) -> bool>,
     substitute: &'static str,
     fixture_only: bool,
+    tool_approval: bool,
+    reads_notices: bool,
     hosted_substitute_resumes: bool,
     launch: Launch,
     real: Option<Launch>,
@@ -101,6 +103,12 @@ pub struct Provider {
     receipt_gate: Option<ReceiptGate>,
     held_message_stage: Option<&'static str>,
     input_body: fn(&str) -> &str,
+}
+
+impl Provider {
+    pub(crate) fn reads_notices(&self) -> bool {
+        self.reads_notices
+    }
 }
 
 impl Provider {
@@ -145,6 +153,21 @@ impl Provider {
 
     pub(crate) fn holds_turn(&self) -> bool {
         self.held_launch.is_some()
+    }
+
+    pub(crate) async fn arm_tool_approval(
+        &self,
+        member: &mut Member,
+    ) -> Result<Option<UnixListener>> {
+        if !self.tool_approval {
+            return Ok(None);
+        }
+        let status = member.provider_event("approval-pending").await?;
+        let signal = status["approval_signal"].as_str().ok_or_else(invalid)?;
+        if status["confirmation_pending"] != true || status["queued_inputs"] != 0 {
+            return Err(io::Error::other("expected an unanswered approval before delivery").into());
+        }
+        Ok(Some(UnixListener::bind(signal)?))
     }
 
     pub fn defers_receipts(&self) -> bool {
@@ -490,17 +513,17 @@ pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
         .collect()
 }
 
-pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<Option<agy::Server>> {
+pub(crate) async fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<Option<agy::Server>> {
     let team = env::var("AZAMI_E2E_TEAM").unwrap_or_default();
     let mut server = None;
     for provider in PROVIDERS {
-        if provider.fixture_only {
-            if !team.split(',').any(|id| id == provider.id) {
-                continue;
-            }
-            server = Some(agy::Server::start(root)?);
+        if provider.fixture_only && !team.split(',').any(|id| id == provider.id) {
+            continue;
         }
         rustix::fs::link(peer, root.join("bin").join(provider.substitute))?;
+        if provider.fixture_only {
+            server = Some(agy::Server::start(root).await?);
+        }
     }
     Ok(server)
 }
@@ -512,20 +535,40 @@ pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
     }
 }
 
+pub(crate) fn reads_notices(member: &Member) -> bool {
+    PROVIDERS
+        .iter()
+        .any(|provider| Some(provider.id) == member.provider() && provider.reads_notices)
+}
+
 pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Result<bool> {
     crate::team::one_input(task_input_count(member, task, summary)?)
 }
 
 pub(crate) fn task_input_count(member: &Member, task: &str, summary: &str) -> Result<usize> {
-    Ok(member
+    let read = member
+        .has_notice_body(Some(crate::team::NoticeKind::Task), Some(task), summary)?
+        .unwrap_or(false);
+    let inline = member
         .inputs()?
         .iter()
         .filter(|input| task_input_matches(member, input, task, summary))
-        .count())
+        .count();
+    Ok(inline + usize::from(read))
 }
 
 pub(crate) fn task_input_matches(member: &Member, input: &str, task: &str, summary: &str) -> bool {
-    task_payload_matches(input_body(member, input), task, summary)
+    let body = input_body(member, input);
+    task_payload_matches(body, task, summary)
+        || (reads_notices(member)
+            && body
+                .rsplit_once("\n\n[azami-delivery:v3 ")
+                .and_then(|(_, frame)| frame.strip_suffix(']'))
+                .is_some_and(|reference| {
+                    reference.len() == 8
+                        && reference.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && task_payload_matches(body, reference, summary)
+                }))
 }
 
 fn task_payload_matches(body: &str, task: &str, summary: &str) -> bool {

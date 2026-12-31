@@ -2265,6 +2265,7 @@ fn managed_worker_probe_requires_the_current_hello_contract() {
         Some("10"),
         Some("11"),
         Some("12"),
+        Some("13"),
     ] {
         let mut probe = std::process::Command::new(receipt_server_binary());
         probe.arg("__azami-managed-worker-protocol").env_clear();
@@ -2273,8 +2274,8 @@ fn managed_worker_probe_requires_the_current_hello_contract() {
         }
         let output = probe.output().unwrap();
         assert!(output.status.success());
-        if requested == Some("11") {
-            assert_eq!(output.stdout, b"azami-managed-worker:11\n");
+        if requested == Some("13") {
+            assert_eq!(output.stdout, b"azami-managed-worker:13\n");
         } else {
             assert!(output.stdout.is_empty(), "{requested:?}");
         }

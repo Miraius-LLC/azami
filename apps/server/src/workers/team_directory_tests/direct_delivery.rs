@@ -6769,6 +6769,7 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         assert!(storage.claim_direct_offer_with_body(
             &delivery, "node", (Some("lead"), "lead-window", "lead"),
             (&MemberId("lead".into()), DirectWindowKind::Adapter), "start-fixture",
+            false,
         ).await.unwrap().is_some());
         let process = format!("41:1:{}", "a".repeat(64));
         let worker = digest("directory-worker");
@@ -6803,6 +6804,7 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
             let claim = storage.claim_direct_offer_with_body(
                 &notice, "node", (Some("author"), "author-window", "author"),
                 (&member, DirectWindowKind::Adapter), "abcdef12",
+                false,
             ).await.unwrap().unwrap();
             assert!(!claim.1, "a recovered claim still owes its first offer");
             assert!(!storage.lose_prepared_commit_ack_for_fixture(), "socket notice claim must run the commit recovery");

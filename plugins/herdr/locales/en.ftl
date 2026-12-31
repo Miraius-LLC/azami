@@ -33,6 +33,7 @@ herdr-picker-coordinator = Coordinator
 herdr-picker-member = Member
 herdr-picker-stale = Stale
 herdr-picker-unavailable = Unavailable
+herdr-picker-shared-server-disconnected = Reopen with agy
 herdr-picker-seated-window = Already seated
 herdr-picker-seated-window-help = This window is already seated. To add Members, open Picker from the Team coordinator’s window.
 herdr-picker-no-agent = No agent found

@@ -52,8 +52,8 @@ const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
-// Version 11 lets either side decline an unopened generation.
-const CHILD_VERSION: u32 = 11;
+// Version 13 carries the original hook deadline to the delivery child.
+const CHILD_VERSION: u32 = 13;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -174,6 +174,13 @@ enum ToChild {
         generation: String,
         request: target_resolution::Request,
     },
+    AntigravityInvocation {
+        attempt: u64,
+        generation: String,
+        pid: u32,
+        expires: Duration,
+        invocation: azami_agent_runtime::agy::NoticeInvocation,
+    },
     Stop,
 }
 
@@ -216,6 +223,11 @@ enum FromChild {
         attempt: u64,
         generation: String,
         targets: Option<Vec<target_resolution::Target>>,
+    },
+    AntigravityResponse {
+        attempt: u64,
+        generation: String,
+        response: Option<serde_json::Value>,
     },
     Reconnected {
         attempt: u64,
@@ -835,6 +847,7 @@ pub(crate) struct HostPlan {
 enum LocalReply {
     Reconnect(oneshot::Sender<ReconnectReply>),
     Targets(oneshot::Sender<Option<Vec<target_resolution::Target>>>),
+    Antigravity(oneshot::Sender<Option<serde_json::Value>>),
 }
 
 impl LocalReply {
@@ -842,6 +855,7 @@ impl LocalReply {
         match self {
             Self::Reconnect(reply) => !reply.is_closed(),
             Self::Targets(reply) => !reply.is_closed(),
+            Self::Antigravity(reply) => !reply.is_closed(),
         }
     }
 }
@@ -970,6 +984,20 @@ fn host_child_link(
                 .remove(&(generation, attempt))
             {
                 let _ = reply.send(targets);
+            }
+            None
+        }
+        FromChild::AntigravityResponse {
+            attempt,
+            generation,
+            response,
+        } => {
+            if let Some(LocalReply::Antigravity(reply)) = incoming_reconnects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&(generation, attempt))
+            {
+                let _ = reply.send(response);
             }
             None
         }
@@ -1839,6 +1867,13 @@ struct SessionStartHint {
 enum LocalSeatRequest {
     Continuation(VerifiedContinuationUse),
     Reconnect(VerifiedReconnect, oneshot::Sender<ReconnectReply>),
+    Antigravity {
+        generation: String,
+        pid: u32,
+        expires: Duration,
+        invocation: azami_agent_runtime::agy::NoticeInvocation,
+        reply: oneshot::Sender<Option<serde_json::Value>>,
+    },
 }
 
 struct TargetLookup {
@@ -2022,6 +2057,42 @@ pub(crate) async fn run_host(
                             (LocalHookReport::ResolveTargets(request), _) => {
                                 lookups.enqueue(child.generation, request, peer);
                             }
+                            (LocalHookReport::Antigravity(invocation, expires), _) => {
+                                if let Some(pid) =
+                                    azami_worker::hook_receipts::local_caller_pid(&peer)
+                                    && let Some(deadline) =
+                                        azami_worker::hook_receipts::antigravity_hook_deadline(
+                                            expires,
+                                        )
+                                {
+                                    let (reply, receive) = oneshot::channel();
+                                    if uses
+                                        .try_send(LocalSeatRequest::Antigravity {
+                                            generation: child.generation,
+                                            pid,
+                                            expires,
+                                            invocation,
+                                            reply,
+                                        })
+                                        .is_ok()
+                                    {
+                                        tokio::spawn(async move {
+                                            if let Ok(Ok(Some(response))) =
+                                                tokio::time::timeout_at(deadline, receive).await
+                                            {
+                                                let mut peer = peer;
+                                                let _ = tokio::time::timeout_at(
+                                                    deadline,
+                                                    azami_worker::antigravity::write_response(
+                                                        &mut peer, response,
+                                                    ),
+                                                )
+                                                .await;
+                                            }
+                                        });
+                                    }
+                                }
+                            }
                             (LocalHookReport::Reconnect(_), None) => {
                                 tokio::spawn(reconnect_reply(peer, ReconnectReply::Unsupported));
                             }
@@ -2078,6 +2149,7 @@ pub(crate) async fn run_host(
             LocalSeatRequest::Reconnect(_, reply) => {
                 let _ = reply.send(ReconnectReply::WorkerUnavailable);
             }
+            LocalSeatRequest::Antigravity { .. } => {}
         }
     }
     receipt_task.abort();
@@ -2312,6 +2384,7 @@ async fn serve_host(
                 let generation = match &request {
                     LocalSeatRequest::Continuation(evidence) => &evidence.generation,
                     LocalSeatRequest::Reconnect(evidence, _) => &evidence.generation,
+                    LocalSeatRequest::Antigravity { generation, .. } => generation,
                 };
                 let current = child.as_mut().filter(|current| {
                     current.owns_generation(generation)
@@ -2338,6 +2411,23 @@ async fn serve_host(
                     (LocalSeatRequest::Reconnect(_, reply), None) => {
                         let _ = reply.send(ReconnectReply::WorkerUnavailable);
                     }
+                    (LocalSeatRequest::Antigravity { generation, pid, expires, invocation, reply }, Some(current))
+                        if !reply.is_closed() =>
+                    {
+                        reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
+                        let attempt = reconnect_attempt;
+                        let key = (generation.clone(), attempt);
+                        {
+                            let mut replies = current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            replies.retain(|_, waiting| waiting.pending());
+                            replies.insert(key.clone(), LocalReply::Antigravity(reply));
+                        }
+                        let frame = ToChild::AntigravityInvocation { generation, attempt, pid, expires, invocation };
+                        if current.link.send(&frame).await.is_err() {
+                            current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
+                        }
+                    }
+                    (LocalSeatRequest::Antigravity { .. }, _) => {}
                     (LocalSeatRequest::Continuation(_), None) => {}
                 }
             }
@@ -2656,6 +2746,18 @@ async fn child_bridge(
                         link.send(&FromChild::Reconnected {
                             generation, attempt, reply: ReconnectReply::WorkerUnavailable,
                         }).await?;
+                    }
+                }
+                Some(ToChild::AntigravityInvocation { attempt, generation, pid, expires, invocation }) => {
+                    if worker.as_ref().is_some_and(|current| current.generation() == generation)
+                        && azami_worker::hook_receipts::antigravity_hook_deadline(expires).is_some()
+                    {
+                        resolutions.spawn(async move {
+                            let response = azami_worker::antigravity::take_response(invocation, pid, expires).await;
+                            FromChild::AntigravityResponse { attempt, generation, response }
+                        });
+                    } else {
+                        link.send(&FromChild::AntigravityResponse { attempt, generation, response: None }).await?;
                     }
                 }
                 Some(ToChild::Prepare { transition, generation }) => {

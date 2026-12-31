@@ -11,6 +11,10 @@ const SCENARIOS: &[&str] = &[
     "task/write",
     "task/write-while-closed",
     "member/add",
+    "member/add-ordinary-agy",
+    "member/add-resumed-agy",
+    "member/add-embedded-agy",
+    "member/agy-hook-ancestry",
     "member/delete",
     "member/move",
     "member/show",
@@ -20,6 +24,23 @@ const SCENARIOS: &[&str] = &[
     "message/list",
     "message/read",
     "message/write",
+    "message/write-agy-hook-loss",
+    "message/write-agy-notifies-sender",
+    "message/write-agy-hook-absent-review",
+    "message/write-agy-hook",
+    "message/write-agy-daemon-replaced",
+    "message/write-agy-hook-restart",
+    "message/write-agy-hook-no-trace",
+    "message/write-agy-hook-no-transcript",
+    "message/write-agy-hook-replaced-transcript",
+    "message/write-agy-hook-resumed-elsewhere",
+    "task/create-agy-hook",
+    "task/create-agy-hook-restart",
+    "task/create-agy-hook-reconnect",
+    "task/create-agy-reference-restart",
+    "task/write-agy-hook",
+    "task/write-agy-reference",
+    "task/write-agy-reference-restart",
     "message/write-steer-receipt",
     "message/write-reconnect-before-commit",
     "message/write-reconnect-after-commit",
@@ -60,7 +81,42 @@ fn main() -> ExitCode {
             ) {
                 print!("\t@fixture");
             }
-            if scenario.starts_with("task/") && *scenario != "task/create-conversation-changed" {
+            if matches!(
+                *scenario,
+                "member/add-ordinary-agy"
+                    | "member/add-resumed-agy"
+                    | "member/add-embedded-agy"
+                    | "member/agy-hook-ancestry"
+                    | "message/write-agy-hook-loss"
+                    | "message/write-agy-notifies-sender"
+                    | "message/write-agy-hook-absent-review"
+                    | "message/write-agy-hook"
+                    | "message/write-agy-daemon-replaced"
+                    | "message/write-agy-hook-restart"
+                    | "message/write-agy-hook-no-trace"
+                    | "message/write-agy-hook-no-transcript"
+                    | "message/write-agy-hook-replaced-transcript"
+                    | "message/write-agy-hook-resumed-elsewhere"
+                    | "task/create-agy-hook"
+                    | "task/create-agy-hook-restart"
+                    | "task/create-agy-hook-reconnect"
+                    | "task/create-agy-reference-restart"
+                    | "task/write-agy-hook"
+                    | "task/write-agy-reference"
+                    | "task/write-agy-reference-restart"
+            ) {
+                print!("\t@fixture\t@fixture-recipient\t@substitute");
+            }
+            if scenario.starts_with("task/")
+                && !matches!(
+                    *scenario,
+                    "task/create-conversation-changed"
+                        | "task/create-agy-hook"
+                        | "task/write-agy-hook"
+                        | "task/write-agy-reference"
+                        | "task/write-agy-reference-restart"
+                )
+            {
                 print!("\t@members");
             }
             if matches!(
@@ -79,7 +135,31 @@ fn main() -> ExitCode {
             if *scenario == "task/write-while-closed" {
                 print!("\t@real");
             }
-            if *scenario == "member/move" {
+            if matches!(
+                *scenario,
+                "member/move"
+                    | "member/add-ordinary-agy"
+                    | "member/add-resumed-agy"
+                    | "member/add-embedded-agy"
+                    | "member/agy-hook-ancestry"
+                    | "message/write-agy-hook-loss"
+                    | "message/write-agy-notifies-sender"
+                    | "message/write-agy-hook-absent-review"
+                    | "message/write-agy-hook"
+                    | "message/write-agy-daemon-replaced"
+                    | "message/write-agy-hook-restart"
+                    | "message/write-agy-hook-no-trace"
+                    | "message/write-agy-hook-no-transcript"
+                    | "message/write-agy-hook-replaced-transcript"
+                    | "message/write-agy-hook-resumed-elsewhere"
+                    | "task/create-agy-hook"
+                    | "task/create-agy-hook-restart"
+                    | "task/create-agy-hook-reconnect"
+                    | "task/create-agy-reference-restart"
+                    | "task/write-agy-hook"
+                    | "task/write-agy-reference"
+                    | "task/write-agy-reference-restart"
+            ) {
                 print!("\t@distinct");
             }
             if matches!(*scenario, "message/list" | "message/write") {
@@ -128,6 +208,76 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
+                if selection == "member/agy-hook-ancestry" {
+                    use azami_e2e::scenarios::agy;
+                    agy::preserve_seats_across_daemon_hook(binary, &peer, agy::coordinator(&available)?).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection == "message/write-agy-daemon-replaced" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_notice_daemon_replaced(binary, &peer, coordinator).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "message/write-agy-hook" | "message/write-agy-hook-loss" | "message/write-agy-notifies-sender" | "message/write-agy-hook-absent-review") {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    let case = match selection {
+                        "message/write-agy-hook-loss" => message::AgyHookCase::Dropped,
+                        "message/write-agy-notifies-sender" => message::AgyHookCase::NotifyAgySender,
+                        "message/write-agy-hook-absent-review" => message::AgyHookCase::Missing,
+                        _ => message::AgyHookCase::Recorded,
+                    };
+                    message::agy_hook_response(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "message/write-agy-hook-no-trace" | "message/write-agy-hook-no-transcript" | "message/write-agy-hook-replaced-transcript" | "message/write-agy-hook-resumed-elsewhere") {
+                    use message::agy_missing_trace::History;
+                    let history = match selection {
+                        "message/write-agy-hook-no-transcript" => History::Missing,
+                        "message/write-agy-hook-replaced-transcript" => History::Replaced,
+                        "message/write-agy-hook-resumed-elsewhere" => History::ResumedElsewhere,
+                        _ => History::Unchanged,
+                    };
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_missing_trace::run(binary, &peer, coordinator, history).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection == "message/write-agy-hook-restart" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_restart::run(binary, &peer, coordinator).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "task/create-agy-hook-restart" | "task/create-agy-reference-restart" | "task/create-agy-hook-reconnect") {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_restart::run(
+                        binary, &peer, coordinator, selection == "task/create-agy-reference-restart", selection == "task/create-agy-hook-reconnect",
+                    ).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "task/create-agy-hook" | "task/write-agy-hook" | "task/write-agy-reference" | "task/write-agy-reference-restart") {
+                    let peer_provider = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    if selection == "task/create-agy-hook" {
+                        message::agy_work_response(binary, &peer, peer_provider, message::AgyWorkCase::FirstTurnTask).await?;
+                    }
+                    let case = match selection {
+                        "task/create-agy-hook" => message::AgyWorkCase::Task,
+                        "task/write-agy-reference" => message::AgyWorkCase::LargeReport,
+                        "task/write-agy-reference-restart" => message::AgyWorkCase::LargeReportRestart,
+                        _ => message::AgyWorkCase::Report,
+                    };
+                    message::agy_work_response(binary, &peer, peer_provider, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "member/add-ordinary-agy" | "member/add-resumed-agy" | "member/add-embedded-agy") {
+                    use azami_e2e::scenarios::agy;
+                    let coordinator = agy::coordinator(&available)?;
+                    let case = match selection {
+                        "member/add-embedded-agy" => agy::SeatCase::Embedded,
+                        "member/add-resumed-agy" => agy::SeatCase::Resumed,
+                        _ => agy::SeatCase::Fresh,
+                    };
+                    agy::seat_via_cli(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if selection == "worker/reconnect-admission" {
                     if mode != AgentMode::Substitute {
                         println!("SKIP {selection}: this scene uses substitute providers");

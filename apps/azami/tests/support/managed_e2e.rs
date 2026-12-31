@@ -46,7 +46,7 @@ async fn managed_worker_e2e_process() {
     }
     let state = root.join("managed");
     std::fs::create_dir(&state).unwrap();
-    let environment: BTreeMap<_, _> = [
+    let mut environment: BTreeMap<_, _> = [
         "HOME",
         "PATH",
         "TMPDIR",
@@ -60,6 +60,10 @@ async fn managed_worker_e2e_process() {
     .into_iter()
     .map(|name| (name.into(), std::env::var(name).unwrap()))
     .collect();
+    if let Ok(endpoint) = std::env::var("AZAMI_E2E_AGY_SERVER") {
+        assert_eq!(PathBuf::from(&endpoint), root.join("agy.sock"));
+        environment.insert("AZAMI_E2E_AGY_SERVER".into(), endpoint);
+    }
     let listener = Listener::bind(&receipt).unwrap();
     let data = root.join("data/azami");
     let store = ReceiptStore::open(&data, &origin).unwrap();

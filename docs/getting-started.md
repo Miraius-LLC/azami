@@ -308,7 +308,22 @@ for your agent. If setup rejects skills because
 `CLAUDE_CONFIG_DIR` is set or `CODEX_HOME` points to a missing directory,
 fix the override or unset it to use the disposable account’s default location.
 
-Stop the managed Worker before starting the foreground Worker, which inherits the trial CA:
+For an Antigravity trial, make a bundle with both the system certificates
+and the trial CA. The foreground Worker passes this environment to the
+Antigravity delivery process. Use your distribution's PEM CA bundle on
+other Linux distributions.
+
+```sh
+system_ca=/etc/ssl/cert.pem                    # macOS
+# system_ca=/etc/ssl/certs/ca-certificates.crt  # Debian and Ubuntu
+{ cat "$system_ca" && printf '\n' && cat "$PWD/ca.pem"; } > "$PWD/agy-ca.pem" &&
+  export SSL_CERT_FILE="$PWD/agy-ca.pem"
+```
+
+Repeat the export in both the foreground Worker and Antigravity terminals
+before starting them. For other agents, keep the trial CA setting above.
+
+Stop the managed Worker before starting the foreground Worker:
 
 ```sh
 azami worker stop
@@ -318,8 +333,7 @@ azami worker start
 Leave it running. Carry the same profile and trust variables into the
 agent terminals. If registration reports a TLS error, compare the URL in
 `origin` with the certificate's hostname and check that `SSL_CERT_FILE`
-points to this trial's `ca.pem`. The login service uses the OS trust store.
-For the local trial, use the foreground Worker with the trial CA.
+includes this trial's CA. The login service uses the OS trust store.
 
 ## Open Codex for seating
 
@@ -355,6 +369,46 @@ To return to an earlier seated Codex conversation on macOS or Linux, see
 For Windows manual Task pickup, follow the
 [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
 It uses an enrolled Windows Worker and a coordinator window on macOS or Linux.
+
+## Open Antigravity CLI for seating
+
+On macOS or Linux, use a signed-in Antigravity CLI (`agy`) and a connected,
+enrolled Worker.
+
+Trust the working folder in Antigravity before seating its window. A window
+whose workspace trust is supplied only through `--settings` is outside this
+delivery flow.
+
+1. Run `azami setup --agent agy`. Approve the shared server and the
+   silent title callback, which includes the delivery hooks. Setup
+   preserves your status line. To use delivery with an existing custom
+   title, back up `~/.gemini/antigravity-cli/settings.json`, remove its
+   `title` key, and run setup again. To reinstall just the hooks, use
+   `azami hooks install --agent agy`.
+2. Close the old Antigravity window and open `agy` again. Use `/resume`
+   to select an existing conversation, or seat the new window before sending
+   your first prompt. Azami waits for the first conversation before trying
+   to deliver work to the seat.
+3. Use `azami config show` to check `agy.shared_server` and look for
+   `configured` on `agy.title`. Check that the window appears in
+   `azami --json pane list` before seating it. Open an attached window
+   if the pane list reports that the shared server is disconnected.
+4. To stop using Azami with Antigravity only, close its windows. Remove
+   Azami's `azami-delivery-receipt` entry from `~/.gemini/config/hooks.json`
+   if it is unchanged. In `~/.gemini/antigravity-cli/settings.json`, remove
+   the unchanged `title` and `sharedServer` entries that setup added.
+   To remove all Azami receipt hooks, including those for Claude Code
+   and Codex, and unchanged Azami-managed Antigravity settings, run
+   `azami hooks uninstall`.
+
+The Antigravity shared server can stay running after all its windows close.
+In local trials the server alone used about 775 MiB of resident memory
+after notice traffic. Run `agy server stop` when you no longer need it.
+With more windows, sharing can use less total memory than running the same
+number independently. In one four-window trial, the server and receivers
+used 2,386 MiB of summed resident memory, compared with 3,161–3,814 MiB
+for standalone windows. The two- and three-window totals fell within the
+standalone range.
 
 ## Create a Team and finish a Task
 

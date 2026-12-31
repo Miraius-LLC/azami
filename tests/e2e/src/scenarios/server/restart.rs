@@ -9,7 +9,9 @@ use tokio::{
 use crate::{
     Member, Result, World,
     providers::{Provider, input_body, task_input_matches},
-    team::{Conversation, TaskReceipt, wait_for_message_receipts, wait_for_task_receipt},
+    team::{
+        Conversation, NoticeKind, TaskReceipt, wait_for_message_receipts, wait_for_task_receipt,
+    },
     trace::Signal,
     world::{AgentMode, departure::ready_target, formation::SeatedTeam},
 };
@@ -220,7 +222,13 @@ async fn exercise(
             &pending_message,
             &pending_task,
         );
-        expect_held_inputs(reviewer, &[first, second], &pending_message, &pending_task)
+        expect_held_inputs(
+            reviewer,
+            &[first, second],
+            pending_message_id,
+            &pending_message,
+            &pending_task,
+        )
     })
     .await
     .map_err(|_| {
@@ -265,7 +273,7 @@ async fn exercise(
     let pending = timeout_at(delivery_deadline, async {
         let release = Signal::begin("hold gate released the pre-shutdown Message and Task");
         let released = gate.release().await.inspect_err(|_| release.missing())?;
-        expect_held_inputs(reviewer, &released, &pending_message, &pending_task)
+        expect_held_inputs(reviewer, &released, pending_message_id, &pending_message, &pending_task)
             .inspect_err(|_| release.missing())?;
         release.seen(&format!(
             "Message {pending_message_id} and Task {pending_task} released"
@@ -323,9 +331,10 @@ async fn exercise(
     println!("PASS refused inputs stayed absent until manually submitted");
     if pending.is_ok() {
         let received = reviewer
-            .invoke(
+            .read_delivered(
                 &["message", "read", pending_message_id, "--team", &team.id],
-                None,
+                NoticeKind::Message,
+                pending_message_id,
             )
             .await?;
         assert!(
@@ -405,9 +414,7 @@ async fn check_inputs(
     summary: &str,
 ) -> Result<()> {
     reviewer.await_input_line(body).await?;
-    reviewer
-        .await_input(|| reviewer.has_task_input(task, summary), summary)
-        .await?;
+    reviewer.await_task_input(task, summary).await?;
     for other in [lead, verifier] {
         assert!(
             !other.has_input_line(body)? && !other.has_task_input(task, summary)?,
@@ -417,31 +424,45 @@ async fn check_inputs(
     Ok(())
 }
 
-fn is_pending_message(member: &Member, input: &str, message: &str) -> bool {
-    input_body(member, input)
-        .lines()
-        .any(|line| line == message)
+fn is_pending_message(member: &Member, input: &str, message_id: &str, message: &str) -> bool {
+    (crate::providers::reads_notices(member)
+        && crate::providers::agy::notice::names_item(input, NoticeKind::Message, message_id))
+        || input_body(member, input)
+            .lines()
+            .any(|line| line == message)
 }
 
 fn record_held_input(member: &Member, input: &str, message_id: &str, message: &str, task: &str) {
     let signal = Signal::begin("pre-shutdown input at the hold gate");
-    if is_pending_message(member, input, message) {
+    if is_pending_message(member, input, message_id, message) {
         signal.seen(&format!("Message {message_id} accepted"));
-    } else if task_input_matches(member, input, task, PENDING_TASK) {
+    } else if is_pending_task(member, input, task) {
         signal.seen(&format!("Task {task} accepted"));
     } else {
         signal.missing();
     }
 }
 
-fn expect_held_inputs(member: &Member, inputs: &[String], message: &str, task: &str) -> Result<()> {
+fn is_pending_task(member: &Member, input: &str, task: &str) -> bool {
+    (crate::providers::reads_notices(member)
+        && crate::providers::agy::notice::is_task_notice(input))
+        || task_input_matches(member, input, task, PENDING_TASK)
+}
+
+fn expect_held_inputs(
+    member: &Member,
+    inputs: &[String],
+    message_id: &str,
+    message: &str,
+    task: &str,
+) -> Result<()> {
     let messages = inputs
         .iter()
-        .filter(|input| is_pending_message(member, input, message))
+        .filter(|input| is_pending_message(member, input, message_id, message))
         .count();
     let tasks = inputs
         .iter()
-        .filter(|input| task_input_matches(member, input, task, PENDING_TASK))
+        .filter(|input| is_pending_task(member, input, task))
         .count();
     if inputs.len() != 2 || messages != 1 || tasks != 1 {
         return Err(io::Error::other(format!("hold gate reported {messages} matching Messages and {tasks} matching inputs for Task {task}")).into());

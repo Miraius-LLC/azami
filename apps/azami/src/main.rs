@@ -115,7 +115,25 @@ fn main() -> ExitCode {
     if managed_worker::probe_invocation() {
         return ExitCode::SUCCESS;
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(code) = azami_worker::native_input::startup_notice_child() {
+        return code;
+    }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(_hook, azami_cli::HookReceiptInvocation::Environment)
+            && std::env::var_os("AZAMI_AGY_STATUS_LINE").is_some_and(|value| value == "1")
+        {
+            let _ = azami_worker::antigravity::record_status(io::stdin().lock());
+            return ExitCode::SUCCESS;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(_hook, azami_cli::HookReceiptInvocation::Environment)
+            && std::env::var_os("AZAMI_AGY_PRE_INVOCATION").is_some_and(|value| value == "1")
+        {
+            run_antigravity_invocation();
+            return ExitCode::SUCCESS;
+        }
         #[cfg(unix)]
         run_hook_receipt(_hook, composition::hook_target);
         return ExitCode::SUCCESS;
@@ -128,6 +146,31 @@ fn main() -> ExitCode {
         return code;
     }
     ExitCode::from(run_parsed(azami_cli::parse()))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn run_antigravity_invocation() {
+    use azami_agent_runtime::agy::NoticeInvocation;
+    use azami_worker::hook_receipts::{HOOK_RECEIPT_BUDGET, antigravity_response};
+    use std::io::Write as _;
+    use tokio::time::{Instant, timeout_at};
+
+    let deadline = Instant::now() + HOOK_RECEIPT_BUDGET;
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let response = runtime.block_on(async {
+        let input = tokio::task::spawn_blocking(|| NoticeInvocation::read(io::stdin().lock()));
+        let invocation = timeout_at(deadline, input).await.ok()?.ok()?.ok()?;
+        antigravity_response(invocation, deadline).await
+    });
+    runtime.shutdown_background();
+    if let Some(response) = response {
+        let _ = io::stdout().lock().write_all(&response);
+    }
 }
 
 fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
@@ -1767,9 +1810,12 @@ async fn run_command(
     }
 }
 
-fn install_hooks(agent: Option<azami_cli::skills::Agent>) -> Result<HookSettingsResult, Failure> {
+fn install_hooks(agent: Option<azami_cli::HookAgent>) -> Result<HookSettingsResult, Failure> {
     if cfg!(windows) {
         return Err(Failure::HookInstallUnsupported);
+    }
+    if agent == Some(azami_cli::HookAgent::Agy) {
+        return azami_cli::install_agent_hooks_for(azami_cli::HookAgent::Agy, None);
     }
     #[cfg(unix)]
     let socket = Some(validated_receipt_socket_path(Failure::HookInstallFailed)?);
@@ -2234,7 +2280,7 @@ fn relabel_target_inventory(
         pane["freshness"] == "current"
             && matches!(
                 pane["seating"]["status"].as_str(),
-                Some("ready" | "identity_pending")
+                Some("ready" | "identity_pending" | "shared_server_disconnected")
             )
     });
     for pane in targets {
@@ -2244,15 +2290,22 @@ fn relabel_target_inventory(
             .remove("pane_id");
         if !json {
             let id = id.as_str().unwrap_or_default();
-            if pane["seating"]["status"] == "identity_pending" {
+            let copy = match pane["seating"]["status"].as_str() {
+                Some("identity_pending") => Some((
+                    "cli-pane-waiting-for-conversation",
+                    "Waiting for conversation",
+                )),
+                Some("shared_server_disconnected") => Some((
+                    "cli-pane-shared-server-disconnected",
+                    "Shared server disconnected. Reopen agy.",
+                )),
+                _ => None,
+            };
+            if let Some((key, fallback)) = copy {
                 let status = azami_cli::product_catalog(language)
                     .ok()
-                    .and_then(|catalog| {
-                        catalog
-                            .render("cli-pane-waiting-for-conversation", &[])
-                            .ok()
-                    })
-                    .unwrap_or_else(|| "Waiting for conversation".into());
+                    .and_then(|catalog| catalog.render(key, &[]).ok())
+                    .unwrap_or_else(|| fallback.into());
                 writeln!(
                     output,
                     "{}\t{}\t{status}",
@@ -2333,6 +2386,25 @@ fn target_inventory_lists_waiting_and_ready_operator_and_member_panes() {
         );
         assert!(targets.iter().all(|target| target.get("pane_id").is_none()));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn target_inventory_keeps_shared_receivers_with_reopen_guidance() {
+    let inventory = serde_json::json!({"result":{"panes":[
+        {"pane_id":"agy-pane","label":"Agent window","freshness":"current","eligible":false,
+         "seating":{"status":"shared_server_disconnected","next_commands":["agy"]}}
+    ]}});
+    let mut text = Vec::new();
+    write_target_inventory(inventory.clone(), &mut text, false, Language::Japanese).unwrap();
+    assert!(String::from_utf8(text).unwrap().contains("agy を開き直し"));
+    let mut json = Vec::new();
+    write_target_inventory(inventory, &mut json, true, Language::English).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+    let target = &json["result"]["targets"][0];
+    assert_eq!(target["target_id"], "agy-pane");
+    assert_eq!(target["eligible"], false);
+    assert_eq!(target["seating"]["next_commands"][0], "agy");
 }
 
 /// Buffer every authorized context before exposing any inventory.
@@ -3051,6 +3123,14 @@ impl MemberConfiguration {
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         #[cfg(all(unix, feature = "bundled-herdr"))]
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
+            // The terminal adapter supplies a label for this receiver's native seat.
+            // Its live shared connection and conversation still belong to the receiver.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(receiver) = local_antigravity_caller().await
+                && receiver.attached()
+            {
+                return Self::new(receiver.target, MemberCaller::Native, None);
+            }
             return Self::new(
                 TargetId(pane),
                 MemberCaller::Adapter { adopted: false },
@@ -3069,6 +3149,11 @@ impl MemberConfiguration {
                 });
             if let Some(pane) = pane {
                 return Self::new(pane, MemberCaller::Native, claude_session);
+            }
+            if let Some(receiver) = local_antigravity_caller().await
+                && receiver.attached()
+            {
+                return Self::new(receiver.target, MemberCaller::Native, None);
             }
         }
         Err(Failure::MemberConnection(ClientError::MemberBinding(
@@ -3129,6 +3214,13 @@ impl LocalWorkerConfiguration {
         apply_saved_worker_origin(&mut settings, self.origin_path.as_deref())?;
         Ok(settings)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn local_antigravity_caller() -> Option<azami_worker::antigravity::SharedReceiver> {
+    tokio::task::spawn_blocking(azami_worker::antigravity::caller)
+        .await
+        .ok()?
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3330,12 +3422,18 @@ async fn observe_member_connection(
                             origin.value.as_str(),
                         )
                     });
-                    let session = match root {
+                    let mut session = match root {
                         Some(root) => {
                             azami_worker::claude::native_codex_caller_session(root, pane).await
                         }
                         None => None,
                     };
+                    if session.is_none()
+                        && let Some(receiver) = local_antigravity_caller().await
+                        && &receiver.target == pane
+                    {
+                        session = receiver.conversation.map(SessionId);
+                    }
                     Ok((host, session, String::new()))
                 }
                 #[cfg(unix)]
@@ -4111,6 +4209,17 @@ async fn run_worker(
                         .await
                         .map_err(hook_accept_error)?;
                     match report {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        LocalHookReport::Antigravity(invocation, expires) => {
+                            if generation.borrow().is_some()
+                                && azami_worker::hook_receipts::antigravity_hook_deadline(expires)
+                                    .is_some()
+                            {
+                                tokio::spawn(azami_worker::antigravity::reply_to_invocation(
+                                    invocation, peer, expires,
+                                ));
+                            }
+                        }
                         LocalHookReport::Receipt(request) => {
                             if let Ok(request) = validate_intake(
                                 host.as_deref().map(|host| host as &dyn WorkerHost),
@@ -4121,6 +4230,22 @@ async fn run_worker(
                             .await
                             {
                                 return Ok(ReceiptIntake::from_peer(request, peer));
+                            }
+                        }
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        LocalHookReport::SharedReceipt(request, target) => {
+                            let mut peer = peer;
+                            if azami_worker::hook_receipts::validate_shared_intake(
+                                &request,
+                                &target,
+                                hook_deadline,
+                                &mut peer,
+                                Some(std::process::id()),
+                            )
+                            .await
+                            .is_ok()
+                            {
+                                return Ok(ReceiptIntake::from_peer(*request, peer));
                             }
                         }
                         LocalHookReport::OwnedReceipt(request) => {

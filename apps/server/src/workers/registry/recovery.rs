@@ -794,7 +794,11 @@ impl DeliveryRecovery {
                     None
                 } else {
                     self.connections
-                        .input_binding(binding, &self.generation, true, window)
+                        .input_binding(
+                            binding,
+                            &self.generation,
+                            super::InputBinding::TaskOffer { window },
+                        )
                         .ok()
                         .filter(|revision| !early || Some(revision) != due.early_revision.as_ref())
                 };

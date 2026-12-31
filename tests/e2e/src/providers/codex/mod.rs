@@ -39,6 +39,8 @@ pub(super) const PROVIDER: Provider = Provider {
     }),
     substitute: "codex",
     fixture_only: false,
+    tool_approval: false,
+    reads_notices: false,
     hosted_substitute_resumes: true,
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))

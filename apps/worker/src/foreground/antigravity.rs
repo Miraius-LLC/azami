@@ -1,0 +1,684 @@
+//! Bind receiver-side Antigravity status to locally verified process facts.
+
+mod notice;
+
+pub(crate) use notice::{
+    ExistingNotice, NoticeReservationError, reconcile_original_notice, recovery_notice,
+    reserve_notice, retire_notice_worker,
+};
+pub use notice::{reply_to_invocation, take_response, write_response};
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{DirBuilder, File, Metadata, OpenOptions},
+    io::{self, Write as _},
+    net::SocketAddrV4,
+    num::NonZeroU64,
+    os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::Duration,
+};
+
+use azami_agent_runtime::{AgentDefinition, agy::StatusObservation, bundled_definitions};
+use azami_plugin::{
+    PaneObservation, SessionId, SessionObservation, TargetId,
+    claude_process::{process_arguments, process_ids},
+    unix_process::{LaunchState, launch_state, process_info, worker_effective_uid},
+    worker::{NativeSessionIdentity, TargetKind, TerminalHost},
+};
+use rustix::fs::{self as unix, AtFlags, Dir, FileType, Mode, OFlags};
+use tokio::time::{Instant, timeout_at};
+
+use super::{process_terminal, shared};
+
+fn shared_runtime() -> Option<&'static AgentDefinition> {
+    static RUNTIME: LazyLock<Option<AgentDefinition>> = LazyLock::new(|| {
+        let mut definitions = bundled_definitions()
+            .ok()?
+            .into_iter()
+            .filter(|definition| definition.shared_server_conversations);
+        let runtime = definitions.next()?;
+        definitions.next().is_none().then_some(runtime)
+    });
+    RUNTIME.as_ref()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SharedReceiver {
+    pub target: TargetId,
+    pub conversation: Option<String>,
+    receiver: shared::Process,
+    connection: Option<SharedAttachment>,
+    fresh_window: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SharedAttachment {
+    daemon: shared::Process,
+    peer: SocketAddrV4,
+}
+
+impl SharedReceiver {
+    pub fn attached(&self) -> bool {
+        self.connection.is_some()
+    }
+
+    fn observation(&self, runtime: &AgentDefinition, idle: bool) -> PaneObservation {
+        PaneObservation {
+            alternate_target_id: None,
+            kind: if !self.attached() {
+                TargetKind::DisconnectedSharedTerminal
+            } else if self.conversation.is_some() || self.fresh_window {
+                TargetKind::AttachedSharedTerminal
+            } else {
+                TargetKind::NativeTerminal
+            },
+            window_id: Some(self.target.0.clone()),
+            target: self.target.clone(),
+            workspace_id: None,
+            label: Some(format!("{} ({})", runtime.display_name, self.receiver.pid)),
+            session: self
+                .conversation
+                .as_ref()
+                .map(|session| SessionObservation {
+                    id: SessionId(session.clone()),
+                    agent_label: Some(runtime.id.as_str().into()),
+                    activity: Some(if idle { "idle" } else { "working" }.into()),
+                    window_rebind_verified: false,
+                    ended_predecessor: None,
+                }),
+        }
+    }
+
+    pub(crate) fn into_delivery_identity(self) -> Option<NativeSessionIdentity> {
+        self.connection?;
+        let id = self.conversation?;
+        Some(NativeSessionIdentity {
+            target: self.target,
+            binding: SessionId(id.clone()),
+            agent_label: shared_runtime()?.id.as_str().into(),
+            id,
+        })
+    }
+
+    pub(crate) async fn sender_location(&self) -> Option<(PathBuf, PathBuf)> {
+        let receiver = self.receiver;
+        tokio::task::spawn_blocking(move || {
+            let uid = worker_effective_uid()?;
+            if shared::Process::read(receiver.pid, uid) != Some(receiver) {
+                return None;
+            }
+            let program = process_arguments(receiver.pid)?.into_iter().next()?;
+            let program = PathBuf::from(program);
+            let executable = if program.is_absolute() && program.is_file() {
+                program
+            } else {
+                let path = std::env::var_os("PATH")?;
+                let runtime = shared_runtime()?.id.as_str();
+                std::env::split_paths(&path)
+                    .filter(|path| path.is_absolute())
+                    .map(|path| path.join(runtime))
+                    .find(|path| path.is_file())?
+            };
+            let directory = receiver_directory(receiver.pid)?;
+            Some((executable, directory))
+        })
+        .await
+        .ok()?
+    }
+
+    pub(crate) fn sender_server(&self) -> Option<(u32, SocketAddrV4)> {
+        let attachment = self.connection.as_ref()?;
+        let uid = worker_effective_uid()?;
+        (shared::Process::read(attachment.daemon.pid, uid) == Some(attachment.daemon))
+            .then_some((attachment.daemon.pid, attachment.peer))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn receiver_directory(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn receiver_directory(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let output = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-b", "-w", "-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"n"))?;
+    let path = PathBuf::from(std::ffi::OsStr::from_bytes(path));
+    path.is_absolute().then_some(path)
+}
+
+fn role(pid: u32) -> Option<bool> {
+    role_arguments(&process_arguments(pid)?)
+}
+
+fn role_arguments(arguments: &[std::ffi::OsString]) -> Option<bool> {
+    let (command, rest) = arguments.split_first()?;
+    if Path::new(command).file_name()? != shared_runtime()?.id.as_str() {
+        return None;
+    }
+    Some(
+        rest.windows(2)
+            .any(|pair| matches!(pair, [server, run] if server == "server" && run == "run")),
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn possible_daemon(pid: u32) -> bool {
+    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
+
+    let Some(runtime) = shared_runtime() else {
+        return false;
+    };
+    proc_pidinfo::<ProcBSDInfo>(Pid(pid))
+        .ok()
+        .flatten()
+        .is_some_and(|info| {
+            info.pbi_comm
+                .iter()
+                .take_while(|unit| **unit != 0)
+                .map(|unit| unit.to_ne_bytes()[0])
+                .eq(runtime.id.as_str().bytes())
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn possible_daemon(pid: u32) -> bool {
+    shared_runtime().is_some_and(|runtime| {
+        fs::read_to_string(format!("/proc/{pid}/comm"))
+            .is_ok_and(|name| name.trim_end() == runtime.id.as_str())
+    })
+}
+
+fn foreground(pid: u32, uid: u32) -> bool {
+    process_terminal(pid, uid).is_some_and(|(_, group, foreground, stopped)| {
+        group != 0 && group == foreground && !stopped
+    })
+}
+
+fn parent_receiver(mut pid: u32, uid: u32) -> Option<shared::Process> {
+    for _ in 0..8 {
+        let process = process_info(pid)?;
+        if pid <= 1 || process.uid != uid || process.exited {
+            return None;
+        }
+        match role(pid) {
+            Some(false) if foreground(pid, uid) => {
+                return Some(shared::Process {
+                    pid,
+                    generation: process.generation,
+                });
+            }
+            // A daemon hook may be descended from the first window even when
+            // its invocation belongs to a different window.
+            Some(_) => return None,
+            None => pid = process.parent,
+        }
+    }
+    None
+}
+
+fn scope() -> Option<PathBuf> {
+    let socket = crate::hook_receipts::socket_path().ok()?;
+    let mut name = socket.file_name()?.to_owned();
+    name.push(".agy");
+    Some(socket.with_file_name(name))
+}
+
+fn private(metadata: &Metadata, uid: u32) -> bool {
+    metadata.uid() == uid && metadata.mode() & 0o077 == 0
+}
+
+fn status_name(process: shared::Process) -> String {
+    format!("{}-{}.json", process.pid, process.generation)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct StoredStatus {
+    callback_started: NonZeroU64,
+    #[serde(default)]
+    observed_at: Option<Duration>,
+    conversation_id: Option<String>,
+    #[serde(default)]
+    idle: bool,
+    // A valid empty callback proves a fresh window only until this receiver
+    // has reported a conversation. Invalid callbacks cannot prove either.
+    #[serde(default)]
+    fresh_window: Option<bool>,
+}
+
+fn observation_time() -> Option<Duration> {
+    use rustix::time::{ClockId, clock_gettime};
+
+    clock_gettime(ClockId::Monotonic).try_into().ok()
+}
+
+fn read_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option<StoredStatus> {
+    let directory_metadata = directory.symlink_metadata().ok()?;
+    if !directory_metadata.is_dir() || !private(&directory_metadata, uid) {
+        return None;
+    }
+    let path = directory.join(status_name(receiver));
+    let info = path.symlink_metadata().ok()?;
+    if !info.is_file() || !private(&info, uid) || info.len() > 2048 {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if (info.dev(), info.ino()) != (opened.dev(), opened.ino()) {
+        return None;
+    }
+    serde_json::from_reader(file).ok()
+}
+
+/// Record only the conversation from a status callback invoked by the receiver.
+/// An observation is not a seating or delivery authorization.
+pub fn record_status(input: impl io::Read) -> Option<()> {
+    if std::env::var_os(crate::native_input::STARTUP_NOTICE_SENDER).is_some() {
+        return None;
+    }
+    let uid = worker_effective_uid()?;
+    let callback = shared::Process::read(std::process::id(), uid)?;
+    let receiver = parent_receiver(callback.pid, uid)?;
+    let observed_at = observation_time();
+    let observation = StatusObservation::read(input).ok();
+    let directory = scope()?;
+    if let Err(error) = DirBuilder::new().mode(0o700).create(&directory)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return None;
+    }
+    let info = directory.symlink_metadata().ok()?;
+    if !info.is_dir() || !private(&info, uid) {
+        return None;
+    }
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(directory.join("publish.lock"))
+        .ok()?;
+    let lock_metadata = lock.metadata().ok()?;
+    if !lock_metadata.is_file() || !private(&lock_metadata, uid) {
+        return None;
+    }
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).ok()?;
+    let mut idle = observation.as_ref().is_some_and(|status| status.idle);
+    let mut fresh_window = observation
+        .as_ref()
+        .map(|status| status.conversation_id.is_none());
+    let mut conversation_id = observation.and_then(|status| status.conversation_id);
+    if let Some(previous) = read_status(&directory, receiver, uid) {
+        if previous.callback_started > callback.generation {
+            return Some(());
+        }
+        if previous.conversation_id.is_some() || previous.fresh_window == Some(false) {
+            fresh_window = Some(false);
+        }
+        // On Linux two different callbacks can start in the same clock tick.
+        // A conflict at that granularity does not prove the current selection.
+        if previous.callback_started == callback.generation
+            && previous.conversation_id != conversation_id
+        {
+            conversation_id = None;
+            idle = false;
+            fresh_window = Some(false);
+        }
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(&directory).ok()?;
+    serde_json::to_writer(
+        &mut temporary,
+        &StoredStatus {
+            callback_started: callback.generation,
+            observed_at,
+            conversation_id,
+            idle,
+            fresh_window,
+        },
+    )
+    .ok()?;
+    temporary.flush().ok()?;
+    (shared::Process::read(receiver.pid, uid) == Some(receiver)).then_some(())?;
+    temporary
+        .persist(directory.join(status_name(receiver)))
+        .ok()?;
+    Some(())
+}
+
+fn daemons(uid: u32) -> Vec<shared::Process> {
+    process_ids()
+        .into_iter()
+        .filter(|pid| possible_daemon(*pid) && role(*pid) == Some(true))
+        .filter_map(|pid| shared::Process::read(pid, uid))
+        .collect()
+}
+
+fn attachment(
+    receiver: shared::Process,
+    daemons: &[shared::Process],
+    uid: u32,
+) -> Option<SharedAttachment> {
+    let mut attachments = daemons.iter().copied().filter_map(|daemon| {
+        let peer = shared::live_peer(receiver, daemon, uid)?;
+        Some(SharedAttachment { daemon, peer })
+    });
+    let only = attachments.next()?;
+    attachments.next().is_none().then_some(only)
+}
+
+fn observed(
+    receiver: shared::Process,
+    directory: &Path,
+    daemons: &[shared::Process],
+    uid: u32,
+) -> Option<(SharedReceiver, bool)> {
+    let status = read_status(directory, receiver, uid)?;
+    let (target, _) = crate::claude::native_foreground(receiver.pid)?;
+    let connection = attachment(receiver, daemons, uid);
+    let current = read_status(directory, receiver, uid)?;
+    if shared::Process::read(receiver.pid, uid) != Some(receiver)
+        || !foreground(receiver.pid, uid)
+        || current.conversation_id != status.conversation_id
+        || current.fresh_window != status.fresh_window
+    {
+        return None;
+    }
+    Some((
+        SharedReceiver {
+            target,
+            conversation: connection.as_ref().and(status.conversation_id),
+            receiver,
+            connection,
+            fresh_window: status.fresh_window == Some(true),
+        },
+        current.idle,
+    ))
+}
+
+/// Verify the current Antigravity conversation for a selected foreground PID.
+pub(crate) fn conversation(pid: u32) -> Option<String> {
+    let uid = worker_effective_uid()?;
+    if role(pid) != Some(false) {
+        return None;
+    }
+    observed(
+        shared::Process::read(pid, uid)?,
+        &scope()?,
+        &daemons(uid),
+        uid,
+    )?
+    .0
+    .conversation
+}
+
+/// Verify an ordinary terminal's caller and its current shared receiver.
+pub fn caller() -> Option<SharedReceiver> {
+    let uid = worker_effective_uid()?;
+    let receiver = parent_receiver(std::process::id(), uid)?;
+    observed(receiver, &scope()?, &daemons(uid), uid).map(|(receiver, _)| receiver)
+}
+
+fn status_directory() -> Option<PathBuf> {
+    scope().filter(|directory| directory.is_dir())
+}
+
+async fn receivers() -> Vec<(SharedReceiver, bool)> {
+    let Some(directory) = status_directory() else {
+        return Vec::new();
+    };
+    scan_receivers(directory).await
+}
+
+async fn scan_receivers(directory: PathBuf) -> Vec<(SharedReceiver, bool)> {
+    tokio::task::spawn_blocking(move || {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let Some((cache, uid)) = unix::open(&directory, flags, Mode::empty())
+            .ok()
+            .map(File::from)
+            .zip(worker_effective_uid())
+        else {
+            return Vec::new();
+        };
+        if !cache.metadata().is_ok_and(|info| private(&info, uid)) {
+            return Vec::new();
+        }
+        let Ok(entries) = Dir::read_from(&cache) else {
+            return Vec::new();
+        };
+        let live: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let (pid, generation) =
+                    name.to_str().ok()?.strip_suffix(".json")?.split_once('-')?;
+                let pid = pid.parse().ok()?;
+                let generation = generation.parse().ok()?;
+                match launch_state((pid, generation), uid) {
+                    LaunchState::Alive if role(pid) == Some(false) => {
+                        Some(shared::Process { pid, generation })
+                    }
+                    LaunchState::Ended => {
+                        if unix::statat(&cache, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|info| {
+                            FileType::from_raw_mode(info.st_mode) == FileType::RegularFile
+                                && info.st_uid == uid
+                                && info.st_mode & 0o077 == 0
+                        }) {
+                            let _ = unix::unlinkat(&cache, name, AtFlags::empty());
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if live.is_empty() {
+            return Vec::new();
+        }
+        let daemons = daemons(uid);
+        let mut receivers: Vec<_> = live
+            .into_iter()
+            .filter_map(|receiver| observed(receiver, &directory, &daemons, uid))
+            .collect();
+        let mut windows = HashMap::new();
+        for (receiver, _) in &receivers {
+            *windows.entry(receiver.target.clone()).or_insert(0) += 1;
+        }
+        receivers.retain(|(receiver, _)| windows.get(&receiver.target) == Some(&1));
+        let mut counts = HashMap::new();
+        for (receiver, _) in &receivers {
+            if let Some(session) = &receiver.conversation {
+                *counts.entry(session.clone()).or_insert(0) += 1;
+            }
+        }
+        for (receiver, _) in &mut receivers {
+            if receiver
+                .conversation
+                .as_ref()
+                .is_some_and(|id| counts.get(id) != Some(&1))
+            {
+                receiver.conversation = None;
+                receiver.fresh_window = false;
+            }
+        }
+        receivers
+    })
+    .await
+    .unwrap_or_default()
+}
+
+pub(crate) fn for_window(
+    target: &TargetId,
+) -> impl Future<Output = Option<SharedReceiver>> + Send + use<> {
+    let target = target.clone();
+    async move {
+        let mut matches = receivers()
+            .await
+            .into_iter()
+            .filter(|(receiver, _)| receiver.target == target);
+        let (first, _) = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+}
+
+/// Publish verified terminal identities alongside the other native windows.
+pub(crate) async fn panes() -> Vec<PaneObservation> {
+    let receivers = receivers().await;
+    if receivers.is_empty() {
+        return Vec::new();
+    }
+    let Some(runtime) = shared_runtime() else {
+        return Vec::new();
+    };
+    receivers
+        .iter()
+        .map(|(receiver, idle)| receiver.observation(runtime, *idle))
+        .collect()
+}
+
+fn is_adapter_candidate(pane: &PaneObservation) -> bool {
+    pane.window_id.is_some()
+        && pane.session.as_ref().is_none_or(|session| {
+            !matches!(
+                session.agent_label.as_deref(),
+                Some("codex" | "claude-code")
+            )
+        })
+}
+
+/// Pair an adapter pane with the same independently verified native receiver.
+pub(crate) async fn qualify_adapter_panes(
+    terminal: &dyn TerminalHost,
+    panes: &mut BTreeMap<String, PaneObservation>,
+    deadline: Instant,
+) {
+    let Some(directory) = status_directory() else {
+        return;
+    };
+    if !panes.values().any(is_adapter_candidate) {
+        return;
+    }
+    let Ok(receivers) = timeout_at(deadline, scan_receivers(directory)).await else {
+        return;
+    };
+    if receivers.is_empty() {
+        return;
+    }
+    let Some((runtime, uid)) = shared_runtime().zip(worker_effective_uid()) else {
+        return;
+    };
+    for pane in panes.values_mut() {
+        if !is_adapter_candidate(pane) {
+            continue;
+        }
+        let Ok(Ok((processes, Some(_peer)))) =
+            timeout_at(deadline, terminal.stamped_foreground(&pane.target, uid)).await
+        else {
+            continue;
+        };
+        let mut matches = receivers.iter().filter(|(receiver, _)| {
+            processes
+                .iter()
+                .any(|process| process.pid == receiver.receiver.pid)
+                && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
+        });
+        let (Some((receiver, idle)), None) = (matches.next(), matches.next()) else {
+            continue;
+        };
+        let Ok(Ok(Some(current))) = timeout_at(deadline, terminal.pane_at(&pane.target)).await
+        else {
+            continue;
+        };
+        if current.window_id != pane.window_id
+            || shared::Process::read(receiver.receiver.pid, uid) != Some(receiver.receiver)
+            || !foreground(receiver.receiver.pid, uid)
+        {
+            continue;
+        }
+        let observed = receiver.observation(runtime, *idle);
+        if !observed.kind.is_shared_terminal() {
+            continue;
+        }
+        pane.alternate_target_id = Some(observed.target.0);
+        pane.kind = observed.kind;
+        pane.session = observed.session;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_role_accepts_server_run_after_launch_options() {
+        for (arguments, expected) in [
+            (&["agy", "--settings", "example"][..], Some(false)),
+            (&["agy", "server", "run"][..], Some(true)),
+            (
+                &["/bin/agy", "--log-file=example", "server", "run"][..],
+                Some(true),
+            ),
+            (&["agy", "--example", "server", "status"][..], Some(false)),
+            (&["agy", "server", "--example", "run"][..], Some(false)),
+            (&["other", "server", "run"][..], None),
+        ] {
+            let args: Vec<_> = arguments.iter().map(std::ffi::OsString::from).collect();
+            assert_eq!(role_arguments(&args), expected, "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn delivery_identity_requires_the_reopened_shared_conversation() {
+        let process = |pid, generation| shared::Process {
+            pid,
+            generation: NonZeroU64::new(generation).unwrap(),
+        };
+        let receiver = |attached: bool, conversation: Option<&str>| SharedReceiver {
+            target: TargetId("same-window".into()),
+            conversation: conversation.map(str::to_owned),
+            receiver: process(10, 200),
+            connection: attached.then(|| SharedAttachment {
+                daemon: process(11, 201),
+                peer: "127.0.0.1:1234".parse().unwrap(),
+            }),
+            fresh_window: conversation.is_none(),
+        };
+
+        assert!(
+            receiver(false, Some("previous-conversation"))
+                .into_delivery_identity()
+                .is_none()
+        );
+        assert!(receiver(true, None).into_delivery_identity().is_none());
+        let runtime = shared_runtime().unwrap();
+        let mut fresh = receiver(true, None);
+        assert_eq!(
+            fresh.observation(runtime, true).kind,
+            TargetKind::AttachedSharedTerminal,
+        );
+        fresh.fresh_window = false;
+        assert_eq!(
+            fresh.observation(runtime, true).kind,
+            TargetKind::NativeTerminal
+        );
+        let reopened = receiver(true, Some("previous-conversation"))
+            .into_delivery_identity()
+            .unwrap();
+        assert_eq!(reopened.target, TargetId("same-window".into()));
+        assert_eq!(reopened.binding, SessionId("previous-conversation".into()));
+        assert_eq!(reopened.id, "previous-conversation");
+    }
+}

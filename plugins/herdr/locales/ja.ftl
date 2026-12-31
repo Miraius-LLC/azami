@@ -33,6 +33,7 @@ herdr-picker-coordinator = 司令塔
 herdr-picker-member = メンバー
 herdr-picker-stale = 観測が古い
 herdr-picker-unavailable = 観測なし
+herdr-picker-shared-server-disconnected = agy で開き直す
 herdr-picker-seated-window = 着席済み
 herdr-picker-seated-window-help = この窓は着席済みです。そのチームにメンバーを追加するには、司令塔の窓からピッカーを開いてください。
 herdr-picker-no-agent = エージェント未検出

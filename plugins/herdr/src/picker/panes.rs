@@ -75,6 +75,7 @@ pub struct ObservedPane {
     pub binding_revision: Option<String>,
     pub freshness: ObservationFreshness,
     pub has_seating_issue: bool,
+    pub shared_server_disconnected: bool,
 }
 
 impl ObservedPane {
@@ -121,7 +122,10 @@ impl ObservedPane {
                 .and_then(PickerAgent::from_runtime_id),
             ..Pane::default()
         };
-        if seated {
+        if current && self.shared_server_disconnected {
+            row.binding = None;
+            row.state = PaneState::SharedServerDisconnected;
+        } else if seated {
             row.state = PaneState::Seated;
         } else {
             row.classify_observation(self.freshness == ObservationFreshness::Stale);
@@ -217,6 +221,24 @@ pub struct PaneData {
     pub node: Option<String>,
 }
 
+#[cfg(test)]
+#[test]
+fn antigravity_window_display_does_not_grant_seating_authority() {
+    let observed = ObservedPane {
+        node: "node".into(),
+        pane: "pane".into(),
+        window: Some("window".into()),
+        runtime: Some("agy".into()),
+        freshness: ObservationFreshness::Current,
+        has_seating_issue: true,
+        ..Default::default()
+    };
+    let row = observed.into_row(true);
+    assert!(matches!(row.agent, Some(PickerAgent::Antigravity)));
+    assert!(matches!(row.state, PaneState::Unavailable));
+    assert!(row.vacancy().is_none());
+}
+
 pub struct UnobservedSeat<'a, Details> {
     pub member: &'a str,
     pub node: &'a str,
@@ -298,29 +320,27 @@ pub fn place_windows(
 ) -> Vec<Pane> {
     let mut result = Vec::new();
     for window in windows {
+        let (adopted_id, adopted_session) = window
+            .adopted
+            .as_ref()
+            .map_or((None, None), |(id, session)| {
+                (Some(id.as_str()), session.as_deref())
+            });
         let index = observed.iter().position(|pane| {
             Some(pane.node.as_str()) == local_node
-                && (window
-                    .adopted
-                    .as_ref()
-                    .is_some_and(|(id, _)| id == &pane.id)
+                && (adopted_id == Some(pane.id.as_str())
                     || (pane.id == window.id
-                        && pane
+                        && (pane
                             .binding
                             .as_ref()
                             .and_then(Binding::pending_window)
-                            .is_some()))
+                            .is_some()
+                            || (pane.state == PaneState::SharedServerDisconnected
+                                && pane.window_id.is_some()
+                                && pane.window_id == window.window_id))))
         });
-        let is_source = window
-            .adopted
-            .as_ref()
-            .map_or(window.id.as_str(), |(id, _)| id.as_str())
-            == source.unwrap_or_default();
-        let no_agent = !window.agent_reported
-            && !window
-                .adopted
-                .as_ref()
-                .is_some_and(|(_, session)| session.is_some());
+        let is_source = adopted_id.unwrap_or(&window.id) == source.unwrap_or_default();
+        let no_agent = !window.agent_reported && adopted_session.is_none();
         let mut pane = if let Some(index) = index {
             observed.swap_remove(index)
         } else {
@@ -331,37 +351,46 @@ pub fn place_windows(
             }
         };
         if pane.binding.as_ref().is_some_and(|binding| {
-            binding.session.is_empty()
-                && (!matches!(window.agent, Some(PickerAgent::Codex))
-                    || binding.pending_window() != window.window_id.as_deref())
+            let native_alias = window.id != binding.pane
+                && adopted_id == Some(binding.pane.as_str())
+                && adopted_session.is_none();
+            let adapter_window = matches!(window.agent, Some(PickerAgent::Codex))
+                && binding.pending_window() == window.window_id.as_deref();
+            binding.session.is_empty() && !native_alias && !adapter_window
         }) {
             pane.binding = None;
             pane.state = PaneState::Unavailable;
         }
-        if no_agent && pane.binding.is_none() && pane.agent.is_none() {
+        if no_agent
+            && pane.binding.is_none()
+            && pane.agent.is_none()
+            && pane.state != PaneState::SharedServerDisconnected
+        {
             pane.state = PaneState::NoAgent;
         }
-        let local_session = window.adopted.and_then(|(_, session)| session);
-        if let Some(binding) = &pane.binding
-            && !binding.session.is_empty()
-            && local_session.as_deref() != Some(binding.session.as_str())
-        {
+        if pane.binding.as_ref().is_some_and(|binding| {
+            !binding.session.is_empty() && adopted_session != Some(binding.session.as_str())
+        }) {
             pane.binding = None;
-            pane.state = if local_session.is_some() {
+            pane.state = if adopted_session.is_some() {
                 PaneState::SessionChanged
             } else {
                 PaneState::Unavailable
             };
         }
-        pane.session = local_session.unwrap_or_default();
+        pane.session = window
+            .adopted
+            .and_then(|(_, session)| session)
+            .unwrap_or_default();
         if window.repo_unverified && !is_source {
             pane.binding = None;
             pane.state = PaneState::RepoUnverified;
         }
+        let adapter_address = pane.id == window.id;
         if let Some(binding) = &mut pane.binding {
-            binding.local = window.window_id.clone().map(|id| LocalWindow {
+            binding.local = window.window_id.as_deref().map(|id| LocalWindow {
                 source: window.id,
-                window: id,
+                window: binding.pending_window().unwrap_or(id).to_owned(),
             });
             if binding.local.is_none() {
                 pane.binding = None;
@@ -369,7 +398,9 @@ pub fn place_windows(
             }
         }
         pane.source = is_source;
-        pane.window_id = window.window_id;
+        if adapter_address {
+            pane.window_id = window.window_id;
+        }
         pane.activity = window.activity;
         pane.agent = pane.agent.or(window.agent);
         pane.group = Some((window.group_id, window.group));
@@ -636,6 +667,27 @@ mod initial_window_tests {
 #[cfg(test)]
 mod observation_projection_tests {
     use super::*;
+
+    #[test]
+    fn disconnected_shared_window_has_reopen_guidance_and_no_vacancy() {
+        let pane = ObservedPane {
+            node: "node".into(),
+            pane: "pane".into(),
+            window: Some("window".into()),
+            binding_revision: Some("revision".into()),
+            freshness: ObservationFreshness::Current,
+            has_seating_issue: true,
+            shared_server_disconnected: true,
+            ..ObservedPane::default()
+        }
+        .into_row(true);
+        assert!(matches!(pane.state, PaneState::SharedServerDisconnected));
+        assert_eq!(
+            pane.state.selection_help(),
+            Some("cli-pane-shared-server-disconnected")
+        );
+        assert!(pane.vacancy().is_none());
+    }
 
     #[test]
     fn only_current_observations_can_keep_a_revision_for_selection() {

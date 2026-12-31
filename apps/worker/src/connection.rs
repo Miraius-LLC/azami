@@ -708,6 +708,8 @@ async fn run_connections(
                     ),
                 )
                 .await;
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                crate::antigravity::retire_notice_worker(&worker);
                 if renewed {
                     delay = timing.reconnect_initial_delay;
                 }

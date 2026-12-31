@@ -1430,7 +1430,8 @@ impl ConnectedWorker {
             ..Default::default()
         };
         // The projection returns the same outcome for an identical replay.
-        let result = with_one_retry(self.unary_budget, async |deadline| {
+        let request = &request;
+        let result = with_one_retry(self.unary_budget, |deadline| async move {
             timeout_at(
                 deadline,
                 self.client.report_observations_with_options(
@@ -1640,13 +1641,31 @@ impl ConnectedWorker {
             return Err(ClientError::ProtocolIncompatible);
         }
         request.connection_generation = Some(self.generation.clone());
-        self.delivery_command(async |client, options| {
-            client
-                .record_delivery_receipt_with_options(request.clone(), options)
-                .await
-                .map(|response| response.into_owned().event_id)
+        let event_id = with_one_retry(self.unary_budget, |deadline| {
+            self.record_receipt_before(request.clone(), deadline)
         })
+        .await?;
+        if event_id.is_empty() {
+            return Err(ClientError::ProtocolIncompatible);
+        }
+        Ok(event_id)
+    }
+
+    async fn record_receipt_before(
+        &self,
+        request: RecordDeliveryReceiptRequest,
+        deadline: Instant,
+    ) -> Result<String, ClientError> {
+        let options = call_options(&self.bearer, deadline)?;
+        timeout_at(
+            deadline,
+            self.client
+                .record_delivery_receipt_with_options(request, options),
+        )
         .await
+        .map_err(|_| ClientError::DeadlineExceeded)?
+        .map(|response| response.into_owned().event_id)
+        .map_err(delivery_rpc_error)
     }
 
     async fn delivery_command(
@@ -1670,7 +1689,8 @@ impl ConnectedWorker {
             CallOptions,
         ) -> Result<T, ConnectError>,
     ) -> Result<T, ClientError> {
-        with_one_retry(self.unary_budget, async |deadline| {
+        let send = &send;
+        with_one_retry(self.unary_budget, |deadline| async move {
             timeout_at(
                 deadline,
                 send(&self.client, call_options(&self.bearer, deadline)?),
@@ -3020,9 +3040,9 @@ async fn retry_unavailable_with_backoff<T>(
     }
 }
 
-async fn with_one_retry<T>(
+async fn with_one_retry<T, F: Future<Output = Result<T, ClientError>>>(
     budget: Duration,
-    attempt: impl AsyncFn(Instant) -> Result<T, ClientError>,
+    attempt: impl Fn(Instant) -> F,
 ) -> Result<T, ClientError> {
     let deadline = deadline_after(budget)?;
     let result = attempt(deadline).await;

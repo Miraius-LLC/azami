@@ -359,6 +359,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
                 ),
                 (&f.lead, DirectWindowKind::Adapter),
                 "3a303120",
+                false,
             )
             .await
             .unwrap()
@@ -680,6 +681,7 @@ async fn task_deferral_notice(fixture: Fixture) {
                     azami_storage::messages::DirectWindowKind::Adapter,
                 ),
                 "3a303120",
+                false,
             )
             .await
             .unwrap()

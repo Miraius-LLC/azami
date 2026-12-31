@@ -59,6 +59,11 @@ pub use formation::{
     write_task_create_result, write_task_report_result, write_task_reports,
     write_team_rename_result,
 };
+pub use hook_settings::antigravity::{
+    AntigravitySetting, inspect as inspect_antigravity_settings,
+    install_setting as install_antigravity_setting, launch_ready as antigravity_launch_ready,
+    settings_path as antigravity_settings_path,
+};
 pub use hook_settings::{
     CLAUDE_LAUNCH_START_MATCHER, HookSettingsResult, read_claude_launch_start,
 };
@@ -166,9 +171,9 @@ pub enum Command {
         /// Apply the selected local setup plan without prompting.
         #[arg(short = 'y', long)]
         yes: bool,
-        /// Limit setup to this agent's skills and hooks.
+        /// Limit setup to this agent.
         #[arg(long, value_enum)]
-        agent: Option<skills::Agent>,
+        agent: Option<HookAgent>,
     },
     /// Install, inspect, remove, or read bundled agent skills.
     #[command(display_order = 105)]
@@ -280,15 +285,39 @@ pub enum TaskCommand {
     Reports(TaskReportsArgs),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookAgent {
+    Codex,
+    Claude,
+    Agy,
+}
+
+impl HookAgent {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Agy];
+
+    pub const fn skill_agent(self) -> Option<skills::Agent> {
+        match self {
+            Self::Claude => Some(skills::Agent::Claude),
+            Self::Codex => Some(skills::Agent::Codex),
+            Self::Agy => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        self.skill_agent().map_or("agy", skills::Agent::name)
+    }
+}
+
 #[derive(Subcommand)]
 pub enum HooksCommand {
-    /// Install delivery receipt hooks for Claude Code and Codex.
+    /// Install delivery receipt hooks for local agents.
     Install {
         /// Limit installation to this agent.
         #[arg(long, value_enum)]
-        agent: Option<skills::Agent>,
+        agent: Option<HookAgent>,
     },
-    /// Remove Azami delivery receipt hooks for Claude Code and Codex.
+    /// Remove Azami-managed receipt hooks and Antigravity settings.
     Uninstall,
 }
 
@@ -1814,18 +1843,18 @@ pub fn install_agent_hooks(
 }
 
 /// Return the selected provider's settings path using the hook installer's rules.
-pub fn agent_hook_settings_path(agent: skills::Agent) -> Option<PathBuf> {
+pub fn agent_hook_settings_path(agent: HookAgent) -> Option<PathBuf> {
     hook_settings::provider_path(agent)
 }
 
 /// Check the provider's hook settings without editing them.
-pub fn inspect_agent_hook_settings(agent: skills::Agent) -> Result<(), Failure> {
+pub fn inspect_agent_hook_settings(agent: HookAgent) -> Result<(), Failure> {
     hook_settings::inspect_agent_settings(agent)
 }
 
 /// Register the same receipt hooks for only the selected provider.
 pub fn install_agent_hooks_for(
-    agent: skills::Agent,
+    agent: HookAgent,
     codex_socket: Option<&std::path::Path>,
 ) -> Result<HookSettingsResult, Failure> {
     hook_settings::apply_agent_hooks(codex_socket, true, Some(agent))

@@ -89,6 +89,9 @@ pub(super) enum DirectFailure {
     WindowUnavailable,
     #[error("{}", azami_formation::message::DIRECT_AGENT_UNAVAILABLE)]
     AgentUnavailable,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[error("{}", azami_formation::message::DIRECT_AGENT_UNAVAILABLE)]
+    SharedReceiverBusy,
     #[cfg(unix)]
     #[error("The agent could not accept input through its native route.")]
     NativeUnavailable,
@@ -146,6 +149,9 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         }
         Err(DirectFailure::OwnedUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         Err(DirectFailure::AgentUnavailable) => AttemptOutcome::Retry,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        // The server already waits for this receiver's next idle observation.
+        Err(DirectFailure::SharedReceiverBusy) => AttemptOutcome::Complete,
         #[cfg(unix)]
         Err(
             DirectFailure::WindowUnavailable
@@ -752,6 +758,7 @@ async fn submit_body(
                             || offer.delivery_id.starts_with("delivery:report:"))),
                 &tracking.history_scans,
                 Some(worker),
+                Some((tracking.cancelled.subscribe(), tracking.started.as_ref())),
             ),
             (
                 |session: &str, route| {
@@ -909,6 +916,11 @@ async fn submit_current(
         DirectInput::SocketInputUnconfirmed => (
             DirectDeliveryRoute::SessionSocket,
             Err(DirectFailure::Uncertain),
+        ),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        DirectInput::SharedReceiverBusy => (
+            DirectDeliveryRoute::SessionSocket,
+            Err(DirectFailure::SharedReceiverBusy),
         ),
         #[cfg(unix)]
         DirectInput::CodexRecheckOnReconnect => (
@@ -2760,6 +2772,47 @@ mod tests {
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].starts_with(&prefix));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_busy_shared_receiver_returns_the_report_to_the_server() {
+        let offer = Delivery {
+            delivery_id: "delivery:report:fixture".into(),
+            window_id: Some("window".into()),
+            ..Default::default()
+        };
+        let end_report = Arc::new(Mutex::new(unconfirmed_end(&offer)));
+        let tracking = DirectTracking {
+            end_report: Some(Arc::clone(&end_report)),
+            ..Default::default()
+        };
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker(Vec::new()).await;
+        let outcome = submit_current(std::future::ready(DirectInput::SharedReceiverBusy), async {
+            panic!("a busy shared receiver must not fall back to its terminal")
+        })
+        .await;
+        assert_eq!(
+            report_attempt(&worker, offer, false, &tracking, outcome)
+                .await
+                .unwrap(),
+            AttemptOutcome::Complete
+        );
+        let report = end_report.lock().unwrap().clone();
+        assert_eq!(
+            report.outcome.as_known(),
+            Some(DirectDeliveryOutcome::NotHandedOff)
+        );
+        assert_eq!(
+            report.route.as_known(),
+            Some(DirectDeliveryRoute::SessionSocket)
+        );
+        assert_eq!(
+            report.reason,
+            azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+        );
+        assert_eq!(report.reconciliation_pending, Some(false));
+        assert!(server.await.unwrap().is_empty());
     }
 
     #[cfg(unix)]

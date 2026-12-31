@@ -7,13 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod antigravity;
+
 use azami_i18n::MessageValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Failure, HOOK_RECEIPT_COMMAND, Language, SuccessReport, catalog, quote_shell_word,
-    skills::Agent, write_json,
+    Failure, HOOK_RECEIPT_COMMAND, HookAgent as Agent, Language, SuccessReport, catalog,
+    quote_shell_word, write_json,
 };
 
 /// Hook sources that can confirm an owned conversation at launch.
@@ -348,6 +350,7 @@ impl Action<'_> {
             provider: match agent {
                 Agent::Claude => "Claude Code settings.json",
                 Agent::Codex => "Codex hooks.json",
+                Agent::Agy => "Antigravity CLI",
             },
             cause,
             partial,
@@ -559,6 +562,7 @@ pub struct HookSettingsResult {
     unverified_legacy: Vec<PathBuf>,
     installed: Vec<(PathBuf, bool)>,
     uninstalled: Vec<(&'static str, PathBuf, bool)>,
+    agy_settings_removed: bool,
 }
 
 impl HookSettingsResult {
@@ -637,6 +641,13 @@ impl HookSettingsResult {
                 }
             }
         }
+        if self.agy_settings_removed {
+            writeln!(
+                output,
+                "{}",
+                crate::diagnostics::render(language, "cli-hook-agy-settings-removed", &[])
+            )?;
+        }
         Ok(())
     }
 }
@@ -678,6 +689,9 @@ fn load_settings(
 }
 
 pub(super) fn inspect_agent_settings(agent: Agent) -> Result<(), Failure> {
+    if agent == Agent::Agy {
+        return antigravity::inspect_hooks();
+    }
     let path = provider_path(agent).ok_or(Failure::HookInstallFailed)?;
     let failure = |cause| Action::Install("").settings_failure(agent, cause, false);
     let (_, settings) = load_settings(&path, failure)?;
@@ -778,7 +792,13 @@ fn persist(path: &Path, change: &Change) -> Result<(), PublishError> {
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     std::fs::create_dir_all(parent)?;
     let _lock = lock_settings(path)?;
+    persist_locked(path, change)
+}
 
+fn persist_locked(path: &Path, change: &Change) -> Result<(), PublishError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let mut pending = tempfile::NamedTempFile::new_in(parent)?;
     pending.write_all(&change.replacement)?;
     if change.original.is_some() {
@@ -857,6 +877,7 @@ pub(super) fn provider_path(agent: Agent) -> Option<PathBuf> {
     let (variable, directory, file) = match agent {
         Agent::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
         Agent::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
+        Agent::Agy => return antigravity::hook_path(),
     };
     std::env::var_os(variable)
         .filter(|path| !path.is_empty())
@@ -883,6 +904,9 @@ pub(super) fn provider_hook_status(
     path: &Path,
     codex_socket: Option<&Path>,
 ) -> &'static str {
+    if agent == Agent::Agy {
+        return antigravity::hook_status(path);
+    }
     let probe = || {
         let Some(bytes) = read_settings(path).ok()? else {
             return Some("not_configured");
@@ -940,11 +964,15 @@ pub(super) fn apply_agent_hooks(
     } else {
         Action::Uninstall
     };
+    if agent == Some(Agent::Agy) {
+        return antigravity::install_hooks();
+    }
     if let Some(agent) = agent {
         let path = provider_path(agent).ok_or_else(failure)?;
         let hook = match agent {
             Agent::Claude => command,
             Agent::Codex => codex_command(&path)?,
+            Agent::Agy => unreachable!("Antigravity uses its own hook file"),
         };
         let action = action(&hook);
         let mut result = HookSettingsResult::default();
@@ -965,13 +993,18 @@ pub(super) fn apply_agent_hooks(
     let claude = provider_path(Agent::Claude).ok_or_else(failure)?;
     let codex = provider_path(Agent::Codex).ok_or_else(failure)?;
     let codex_command = codex_command(&codex)?;
-    apply_to_files(
+    let mut result = apply_to_files(
         &claude,
         &codex,
         [action(&command), action(&codex_command)],
         legacy_executable.as_deref(),
         persist,
-    )
+    )?;
+    // Complete the Claude and Codex removals before inspecting Antigravity ownership.
+    if !install {
+        antigravity::uninstall(&mut result)?;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

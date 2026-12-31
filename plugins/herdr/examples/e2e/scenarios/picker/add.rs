@@ -5,6 +5,7 @@ use std::{io, path::Path, time::Duration};
 use azami_e2e::{
     Member, Result, World,
     providers::Provider,
+    scenarios::agy,
     team::{Seat, TeamCheck, assert_team_alive},
     trace::Signal,
     world::formation::starts_team,
@@ -40,6 +41,124 @@ pub(super) async fn run(
         }
     }
     Ok(())
+}
+
+pub(super) async fn ordinary_agy(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    coordinator: &Provider,
+    embedded: bool,
+) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    init_repository(&world).await?;
+    let host = Session::start(herdr, &world).await?;
+    let outcome = async {
+        host.enable_worker(&world)?;
+        world.start_worker().await?;
+        let source = host.workspace_pane(world.root()).await?;
+        let mut lead = Window::start(&world, &host, coordinator, "picker-a", &source).await?;
+        let team = starts_team(&mut lead.member, TEAM).await?;
+        let candidate = split(&host, &source).await?;
+        host.invoke(&["pane", "rename", &candidate, "picker-c"])
+            .await?;
+        let launch =
+            |command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+                Box::pin(host.launch_substitute(&candidate, command))
+            };
+        if !embedded {
+            agy::enable_auto_start(&world)?;
+        }
+        let mut member = if embedded {
+            agy::start_ordinary(&world, "picker-c", Some(&launch)).await?
+        } else {
+            agy::start_first_ordinary(&mut world, "picker-c", Some(&launch)).await?
+        };
+        let neighbor = if embedded {
+            None
+        } else {
+            let pane = split(&host, &source).await?;
+            host.invoke(&["pane", "rename", &pane, "picker-neighbor"])
+                .await?;
+            let launch = |command| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<()>> + '_>,
+            > { Box::pin(host.launch_substitute(&pane, command)) };
+            let member = agy::start_ordinary(&world, "agy-neighbor", Some(&launch)).await?;
+            let row = agy::published_window(&world, &mut lead.member, |row| {
+                row["label"] == "picker-neighbor" && row["eligible"] == true
+            })
+            .await?;
+            let target = row["target_id"]
+                .as_str()
+                .ok_or("missing neighboring agy target ID")?;
+            Some((member, target.to_owned()))
+        };
+        let row = agy::published_window(&world, &mut lead.member, |row| {
+            row["label"] == "picker-c"
+                && if embedded {
+                    row["seating"]["status"] == "shared_server_disconnected"
+                } else {
+                    row["eligible"] == true
+                }
+        })
+        .await?;
+        let picker = open_picker(&world, &host, &source).await?;
+        visible(&host, &picker, "--match", TEAM).await?;
+        if embedded {
+            assert_eq!(row["seating"]["status"], "shared_server_disconnected");
+            select_candidate(&host, &picker, "picker-c").await?;
+            host.invoke(&["pane", "send-keys", &picker, "space"])
+                .await?;
+            let frame = matched_screen(
+                &host,
+                &picker,
+                "--match",
+                "no verified shared server connection",
+            )
+            .await?;
+            agy::assert_embedded_guidance(&frame)?;
+            return agy::assert_only_coordinator(&mut lead.member, &team).await;
+        }
+        let target = row["target_id"]
+            .as_str()
+            .ok_or("missing verified agy target ID")?;
+        review_second_seat(&host, &picker, &candidate, &mut lead.member).await?;
+        host.invoke(&["pane", "send-keys", &picker, "enter"])
+            .await?;
+        visible(
+            &host,
+            &picker,
+            "--match",
+            copy("herdr-picker-add-committed")?,
+        )
+        .await?;
+        let (neighbor, neighbor_target) =
+            neighbor.ok_or("missing neighboring Antigravity window")?;
+        agy::first_turn_delivery(
+            &world,
+            &mut lead.member,
+            &mut member,
+            neighbor,
+            agy::FreshSeat {
+                team: &team,
+                target,
+                role: ROLE,
+                neighbor_target: &neighbor_target,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+    .await;
+    let no_send = if embedded {
+        agy::assert_no_send(&world)
+    } else {
+        Ok(())
+    };
+    no_send
+        .and(outcome)
+        .and(host.stop().await.map_err(Into::into))
+        .and(world.finish().await)
 }
 
 async fn run_one(
@@ -293,17 +412,33 @@ async fn review_second_seat(
     candidate: &str,
     coordinator: &mut Member,
 ) -> Result<()> {
-    select_candidate(host, pane, "picker-c").await?;
+    const LABEL: &str = "picker-c";
     let ready = copy("herdr-picker-unselected")?;
+    let frame = matched_screen(
+        host,
+        pane,
+        "--regex",
+        &format!(r"#\d+[^\n]*{LABEL}[^\n]*{ready}"),
+    )
+    .await?;
+    move_focus(host, pane, &frame, LABEL).await?;
     visible(
         host,
         pane,
         "--regex",
-        &format!("❯[^\\n]*picker-c[^\\n]*{ready}"),
+        &format!("❯[^\\n]*{LABEL}[^\\n]*{ready}"),
     )
     .await?;
     host.invoke(&["pane", "send-keys", pane, "space"]).await?;
-    if let Err(error) = visible(host, pane, "--match", copy("herdr-picker-mark-member")?).await {
+    let marked = copy("herdr-picker-mark-member")?;
+    if let Err(error) = visible(
+        host,
+        pane,
+        "--regex",
+        &format!("❯[^\\n]*{LABEL}[^\\n]*{marked}"),
+    )
+    .await
+    {
         capture_candidate(host, pane, candidate, coordinator, "seat draft").await;
         return Err(error);
     }
@@ -395,14 +530,19 @@ async fn picker_selection_uses_the_complete_frame() {
 
 async fn select_candidate(host: &Session, pane: &str, label: &str) -> Result<()> {
     let frame = completed_screen(host, pane, "--match", label).await?;
-    let (current, target) = selection_positions(&frame, label)?;
+    move_focus(host, pane, &frame, label).await?;
+    visible(host, pane, "--regex", &format!("❯[^\\n]*{label}")).await
+}
+
+async fn move_focus(host: &Session, pane: &str, frame: &str, label: &str) -> Result<()> {
+    let (current, target) = selection_positions(frame, label)?;
     if current != target {
         let direction = if current < target { "down" } else { "up" };
         let mut keys = vec!["pane", "send-keys", pane];
         keys.extend(std::iter::repeat_n(direction, current.abs_diff(target)));
         host.invoke(&keys).await?;
     }
-    visible(host, pane, "--regex", &format!("❯[^\\n]*{label}")).await
+    Ok(())
 }
 
 pub(super) async fn screen(host: &Session, pane: &str) -> Result<String> {

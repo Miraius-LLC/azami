@@ -412,6 +412,9 @@ async fn verify_window_rebinds(
         }
     }
     for (id, pane) in panes {
+        if pane.kind.is_shared_terminal() {
+            continue;
+        }
         let now = Instant::now();
         let limit = if single_selection {
             deadline

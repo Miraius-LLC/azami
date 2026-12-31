@@ -2914,3 +2914,309 @@ fn claude_setup_rejects_an_overlong_receipt_socket_without_changing_hooks() {
 #[cfg(unix)]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn unqualified_hook_commands_keep_claude_and_codex_independent_of_antigravity() {
+    let root = setup_root();
+    let home = root.path().join("home");
+    let hooks = home.join(".gemini/config/hooks.json");
+    let marker = home.join(".gemini/.azami-configured-antigravity.json");
+    let command = |args: &[&str]| {
+        env(root.path(), &["agy", "claude", "codex"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let install = ["hooks", "install", "--json"];
+    let config = ["config", "show", "--json"];
+
+    result(&command(&install));
+    assert!(!hooks.exists());
+    assert!(!marker.exists());
+
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "{broken").unwrap();
+    result(&command(&install));
+    let settings = result(&command(&config));
+    for key in ["hooks.claude.user_settings", "hooks.codex.user_settings"] {
+        assert_eq!(settings["settings"][key]["value"], "configured", "{key}");
+    }
+
+    let failure = command(&["hooks", "uninstall", "--json"]);
+    assert!(!failure.status.success(), "{failure:?}");
+    assert!(
+        String::from_utf8_lossy(&failure.stderr).contains("Antigravity CLI"),
+        "{failure:?}"
+    );
+    let settings = result(&command(&config));
+    for key in ["hooks.claude.user_settings", "hooks.codex.user_settings"] {
+        assert_eq!(
+            settings["settings"][key]["value"], "not_configured",
+            "{key}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "{broken");
+    assert!(!hooks.exists());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn antigravity_setup_round_trips_only_owned_settings() {
+    let root = setup_root();
+    let profile = root
+        .path()
+        .join("home/.gemini/antigravity-cli/settings.json");
+    let hooks = root.path().join("home/.gemini/config/hooks.json");
+    let command = |args: &[&str]| env(root.path(), &["agy"]).args(args).output().unwrap();
+    let settings = |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+    let setup = ["setup", "--yes", "--agent", "agy", "--json"];
+    let install = ["hooks", "install", "--agent", "agy", "--json"];
+    let uninstall = ["hooks", "uninstall", "--json"];
+    let config = ["config", "show", "--json"];
+    let hook_status = "hooks.agy.user_settings";
+    assert_eq!(
+        result(&command(&config))["settings"][hook_status]["value"],
+        "not_configured"
+    );
+    assert!(!profile.exists() && !hooks.exists());
+
+    result(&command(&install));
+    assert!(!profile.exists());
+    assert_eq!(
+        result(&command(&config))["settings"][hook_status]["value"],
+        "configured"
+    );
+    let installed = settings(&hooks);
+    let receipt_hook = &installed["azami-delivery-receipt"];
+    assert_eq!(receipt_hook.as_object().unwrap().len(), 1);
+    let command_line = &receipt_hook["PreInvocation"][0];
+    assert_eq!(command_line["type"], "command");
+    assert!(
+        command_line["command"]
+            .as_str()
+            .unwrap()
+            .contains("hook-receipt")
+    );
+
+    // An earlier install owns the old group and can replace it in place.
+    let mut legacy = installed.clone();
+    legacy["azami-delivery-receipt"]["SessionStart"] = serde_json::json!([]);
+    legacy["azami-delivery-receipt"]["Stop"] = serde_json::json!([]);
+    let marker = root
+        .path()
+        .join("home/.gemini/.azami-configured-antigravity.json");
+    fs::write(&hooks, legacy.to_string()).unwrap();
+    fs::write(marker, legacy.to_string()).unwrap();
+    result(&command(&install));
+    assert_eq!(settings(&hooks), installed);
+    result(&command(&uninstall));
+
+    let report = result(&command(&setup));
+    assert_eq!(report["steps"].as_array().unwrap().len(), 2);
+    let public = result(&command(&config));
+    assert_eq!(
+        public["settings"]["agy.shared_server"]["value"],
+        "auto-start"
+    );
+    assert_eq!(
+        public["settings"]["agy.shared_server"]["source"]["kind"],
+        "file"
+    );
+    assert_eq!(public["settings"]["agy.title"]["value"], "configured");
+    assert_eq!(
+        public["settings"]["agy.status_line"]["value"],
+        "not_configured"
+    );
+    let configured = settings(&profile);
+    assert_eq!(configured["sharedServer"], "auto-start");
+    assert!(configured.get("statusLine").is_none());
+    assert_eq!(configured["title"]["type"], "command");
+    assert!(
+        configured["title"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("AZAMI_AGY_STATUS_LINE=1")
+    );
+    result(&command(&setup));
+    assert_eq!(settings(&profile), configured);
+    assert_eq!(settings(&hooks), installed);
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), serde_json::json!({}));
+    assert_eq!(settings(&hooks), serde_json::json!({}));
+    let public = result(&command(&config));
+    assert_eq!(public["settings"]["agy.shared_server"]["value"], "off");
+    assert_eq!(
+        public["settings"]["agy.shared_server"]["source"]["kind"],
+        "default"
+    );
+
+    let customized = serde_json::json!({
+        "sharedServer": "auto-start",
+        "statusLine": {"type":"command","command":"private status command"},
+        "unrelated": true
+    });
+    fs::write(&profile, customized.to_string()).unwrap();
+    let user_hooks = serde_json::json!({"user": {"Stop": [{"command":"private user hook"}]}});
+    fs::write(&hooks, user_hooks.to_string()).unwrap();
+    result(&command(&setup));
+    let mut with_title = settings(&profile);
+    let title = with_title.as_object_mut().unwrap().remove("title").unwrap();
+    assert_eq!(with_title, customized);
+    assert_eq!(title["type"], "command");
+    assert!(
+        title["command"]
+            .as_str()
+            .unwrap()
+            .contains("AZAMI_AGY_STATUS_LINE=1")
+    );
+    with_title["title"] = title;
+    result(&command(&setup));
+    assert_eq!(settings(&profile), with_title);
+    let public = result(&command(&config));
+    assert_eq!(public["settings"]["agy.status_line"]["value"], "custom");
+    assert_eq!(public["settings"]["agy.title"]["value"], "configured");
+    let shown = public.to_string();
+    assert!(!shown.contains("private status command") && !shown.contains("private user hook"));
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), customized);
+    assert_eq!(settings(&hooks), user_hooks);
+
+    result(&command(&setup));
+    let user_title = serde_json::json!({"type":"command","command":"private title command"});
+    with_title["title"] = user_title;
+    fs::write(&profile, with_title.to_string()).unwrap();
+    result(&command(&setup));
+    assert_eq!(settings(&profile), with_title);
+    let public = result(&command(&config));
+    assert_eq!(public["settings"]["agy.title"]["value"], "custom");
+    assert!(!public.to_string().contains("private title command"));
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), with_title);
+
+    let title_only = serde_json::json!({
+        "sharedServer": "auto-start",
+        "title": with_title["title"].clone()
+    });
+    fs::write(&profile, title_only.to_string()).unwrap();
+    result(&command(&setup));
+    assert_eq!(settings(&profile), title_only);
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), title_only);
+
+    fs::write(&profile, "{}").unwrap();
+    result(&command(&setup));
+    let mut changed = settings(&profile);
+    changed["sharedServer"] = "off".into();
+    changed["title"]["command"] = "local replacement".into();
+    fs::write(&profile, changed.to_string()).unwrap();
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), changed);
+
+    let legacy_marker = root
+        .path()
+        .join("home/.gemini/.azami-configured-antigravity.json");
+    let legacy = serde_json::json!({"statusLine": configured["title"].clone()});
+    fs::write(&legacy_marker, legacy.to_string()).unwrap();
+    fs::write(&profile, legacy.to_string()).unwrap();
+    result(&command(&uninstall));
+    assert_eq!(settings(&profile), serde_json::json!({}));
+
+    fs::write(&profile, "{broken private setting").unwrap();
+    let failure = command(&setup);
+    assert!(!failure.status.success(), "{failure:?}");
+    assert_eq!(
+        fs::read_to_string(profile).unwrap(),
+        "{broken private setting"
+    );
+    assert_eq!(settings(&hooks), user_hooks);
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn antigravity_setup_cancels_before_touching_provider_settings() {
+    let root = setup_root();
+    let (mut terminal, mut child) =
+        spawn_setup(env(root.path(), &["agy"]).args(["--lang", "en", "setup", "--agent", "agy"]));
+    terminal.wait_output(&mut child, "Esc Cancel");
+    review(&mut terminal, &mut child, "en");
+    terminal.send(b"\x1b");
+    let outcome = terminal.finish(child);
+    assert!(outcome.status.success(), "{outcome:?}");
+    assert!(!root.path().join("home/.gemini").exists());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn antigravity_setup_reopens_only_after_both_settings_are_applied() {
+    for (skip_title, fail_install) in [(true, false), (false, true), (false, false)] {
+        let root = setup_root();
+        let (mut terminal, mut child) = spawn_setup(
+            env(root.path(), &["agy"]).args(["--lang", "en", "setup", "--agent", "agy"]),
+        );
+        terminal.wait_output(&mut child, "Esc Cancel");
+        if skip_title {
+            terminal.send(b"\x1b[B ");
+            terminal.wait_output(&mut child, "[ ] Add a silent Antigravity title");
+        }
+        review(&mut terminal, &mut child, "en");
+        let hooks = root.path().join("home/.gemini/config/hooks.json");
+        if fail_install {
+            fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+            fs::write(&hooks, r#"{"azami-delivery-receipt":{"Stop":[]}}"#).unwrap();
+        }
+        terminal.send(b"\r");
+        let output = terminal.finish(child);
+        assert_eq!(output.status.success(), !fail_install, "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let profile = root
+            .path()
+            .join("home/.gemini/antigravity-cli/settings.json");
+        let settings: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+        let ready = !skip_title && !fail_install;
+        assert_eq!(settings["sharedServer"], "auto-start");
+        assert_eq!(settings.get("title").is_some(), ready);
+        assert!(
+            stdout.contains(
+                "Enable the shared server on next agy launch (allows notice delivery): ready"
+            ),
+            "{stdout}"
+        );
+        assert_eq!(
+            stdout.matches("Reopen Antigravity").count(),
+            usize::from(ready),
+            "{stdout}"
+        );
+        assert_eq!(
+            stdout.matches("Next command: agy").count(),
+            usize::from(ready),
+            "{stdout}"
+        );
+        if skip_title {
+            let (mut terminal, mut child) = spawn_setup(
+                env(root.path(), &["agy"]).args(["--lang", "en", "setup", "--agent", "agy"]),
+            );
+            terminal.wait_output(&mut child, "Esc Cancel");
+            review(&mut terminal, &mut child, "en");
+            terminal.send(b"\r");
+            let output = terminal.finish(child);
+            assert!(output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let settings: Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+            assert_eq!(settings["sharedServer"], "auto-start");
+            assert_eq!(settings["title"]["type"], "command");
+            assert!(hooks.is_file());
+            assert_eq!(
+                stdout.matches("Reopen Antigravity").count(),
+                1,
+                "second setup must guide the completed profile: {stdout}"
+            );
+            assert_eq!(stdout.matches("Next command: agy").count(), 1, "{stdout}");
+            assert!(
+                stdout
+                    .contains("Add a silent Antigravity title callback and delivery hooks: ready"),
+                "{stdout}"
+            );
+        }
+    }
+}

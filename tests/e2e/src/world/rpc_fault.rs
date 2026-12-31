@@ -19,6 +19,7 @@ use buffa::{
     DecodeContext, UnknownFieldData,
     encoding::{Tag, decode_unknown_field, skip_field},
 };
+use futures_util::StreamExt as _;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
@@ -34,6 +35,7 @@ use tokio::{
 use super::Result;
 
 pub const OUTCOME: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+pub const SUBSCRIPTION: &str = "/azami.v1.WorkerService/SubscribeDeliveries";
 pub const RECEIPT: &str = "/azami.v1.WorkerService/RecordDeliveryReceipt";
 pub const PREPARE: &str = "/azami.v1.WorkerService/PrepareFormationEntry";
 pub const PERMIT: &str = "/azami.v1.WorkerService/BeginDeliveryInput";
@@ -45,6 +47,7 @@ pub const WORKER_HANDSHAKE: &str = "/azami.v1.HandshakeService/Handshake";
 pub enum Boundary {
     BeforeWriter,
     AfterCommit,
+    Streaming,
 }
 
 pub struct Relay {
@@ -268,7 +271,25 @@ async fn forward(state: &RelayState, front: Request) -> Result<Response<Body>> {
         .into_parts();
     response.headers.remove(header::TRANSFER_ENCODING);
     let upstream = Body::new(incoming);
-    let response_body = if let Some(fault) = after_commit {
+    let response_body = if let Some(Fault {
+        boundary: Boundary::Streaming,
+        observed,
+        forward,
+        ..
+    }) = after_commit
+    {
+        if !response.status.is_success() {
+            return Err(io::Error::other("subscription did not open").into());
+        }
+        let generation = body.get(5..).and_then(|message| bytes(message, 1));
+        let _ = observed.send(generation.and_then(|id| String::from_utf8(id).ok()));
+        let stop = async {
+            if forward.await == Ok(true) {
+                std::future::pending::<()>().await;
+            }
+        };
+        Body::from_stream(upstream.into_data_stream().take_until(stop))
+    } else if let Some(fault) = after_commit {
         if !response.status.is_success() {
             return Err(io::Error::other(format!("held RPC returned {}", response.status)).into());
         }

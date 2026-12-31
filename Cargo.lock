@@ -562,6 +562,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
@@ -678,6 +679,7 @@ version = "0.0.3-dev"
 dependencies = [
  "axum",
  "axum-server",
+ "azami-agent-runtime",
  "azami-application",
  "azami-config",
  "azami-core",
