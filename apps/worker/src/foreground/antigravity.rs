@@ -208,7 +208,12 @@ fn foreground(pid: u32, uid: u32) -> bool {
     })
 }
 
-fn parent_receiver(mut pid: u32, uid: u32) -> Option<shared::Process> {
+enum CallerAncestor {
+    Receiver(shared::Process),
+    Unverified,
+}
+
+fn caller_ancestor(mut pid: u32, uid: u32) -> Option<CallerAncestor> {
     for _ in 0..8 {
         let process = process_info(pid)?;
         if pid <= 1 || process.uid != uid || process.exited {
@@ -216,14 +221,14 @@ fn parent_receiver(mut pid: u32, uid: u32) -> Option<shared::Process> {
         }
         match role(pid) {
             Some(false) if foreground(pid, uid) => {
-                return Some(shared::Process {
+                return Some(CallerAncestor::Receiver(shared::Process {
                     pid,
                     generation: process.generation,
-                });
+                }));
             }
             // A daemon hook may be descended from the first window even when
             // its invocation belongs to a different window.
-            Some(_) => return None,
+            Some(_) => return Some(CallerAncestor::Unverified),
             None => pid = process.parent,
         }
     }
@@ -299,7 +304,9 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
     }
     let uid = worker_effective_uid()?;
     let callback = shared::Process::read(std::process::id(), uid)?;
-    let receiver = parent_receiver(callback.pid, uid)?;
+    let CallerAncestor::Receiver(receiver) = caller_ancestor(callback.pid, uid)? else {
+        return None;
+    };
     let observed_at = observation_time();
     let observation = StatusObservation::read(input).ok();
     let directory = scope()?;
@@ -433,11 +440,22 @@ pub(crate) fn conversation(pid: u32) -> Option<String> {
     .conversation
 }
 
-/// Verify an ordinary terminal's caller and its current shared receiver.
-pub fn caller() -> Option<SharedReceiver> {
+/// The shared runtime's verified receiver, or a caller without a receiver.
+pub enum SharedCaller {
+    Receiver(SharedReceiver),
+    Unverified,
+}
+
+/// Verify the caller's receiver without treating the shared daemon as a window.
+pub fn caller() -> Option<SharedCaller> {
     let uid = worker_effective_uid()?;
-    let receiver = parent_receiver(std::process::id(), uid)?;
-    observed(receiver, &scope()?, &daemons(uid), uid).map(|(receiver, _)| receiver)
+    let CallerAncestor::Receiver(receiver) = caller_ancestor(std::process::id(), uid)? else {
+        return Some(SharedCaller::Unverified);
+    };
+    let observed = scope().and_then(|scope| observed(receiver, &scope, &daemons(uid), uid));
+    Some(observed.map_or(SharedCaller::Unverified, |(receiver, _)| {
+        SharedCaller::Receiver(receiver)
+    }))
 }
 
 fn status_directory() -> Option<PathBuf> {

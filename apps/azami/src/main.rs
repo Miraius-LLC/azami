@@ -483,16 +483,30 @@ async fn run_invocation(
     }
 }
 
+fn antigravity_tool_conversation() -> Option<OsString> {
+    std::env::var_os("ANTIGRAVITY_CONVERSATION_ID").filter(|id| !id.is_empty())
+}
+
 fn report_failure(failure: Failure, json: bool, language: Language) -> u8 {
-    if json {
-        let report = failure.report();
-        let _ = write_json(io::stderr().lock(), &report);
-        report.exit_code
-    } else {
-        let report = failure.terminal_report(language);
-        let _ = writeln!(io::stderr().lock(), "{report}");
-        report.exit_code
+    let language = if json { Language::English } else { language };
+    let mut report = failure.terminal_report(language);
+    if report.diagnostic.as_ref().is_some_and(|diagnostic| {
+        matches!(
+            diagnostic.reason,
+            azami_cli::DiagnosticReason::MemberPaneContextMissing
+        )
+    }) && antigravity_tool_conversation().is_some()
+        && let Ok(message) = azami_cli::product_catalog(language)
+            .and_then(|catalog| catalog.render("cli-member-no-pane-agy", &[]))
+    {
+        report.message = message;
     }
+    if json {
+        let _ = write_json(io::stderr().lock(), &report);
+    } else {
+        let _ = writeln!(io::stderr().lock(), "{report}");
+    }
+    report.exit_code
 }
 
 async fn resolve_member_selection(
@@ -3100,6 +3114,8 @@ enum MemberCaller {
     Observed(std::sync::Arc<dyn WorkerHost>),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Native,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Shared(azami_worker::antigravity::SharedReceiver),
     #[cfg(windows)]
     Owned(String),
 }
@@ -3119,18 +3135,35 @@ impl MemberConfiguration {
             return Self::new(TargetId(pane), MemberCaller::Owned(generation), None);
         }
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use azami_worker::antigravity::SharedCaller;
+            let conversation = antigravity_tool_conversation();
+            match local_antigravity_caller().await {
+                Some(SharedCaller::Receiver(receiver))
+                    if receiver.attached()
+                        && conversation.as_deref().is_none_or(|reported| {
+                            receiver.conversation.as_deref().map(std::ffi::OsStr::new)
+                                == Some(reported)
+                        }) =>
+                {
+                    return Self::new(
+                        receiver.target.clone(),
+                        MemberCaller::Shared(receiver),
+                        None,
+                    );
+                }
+                // A shared daemon can inherit the first receiver's terminal metadata.
+                Some(_) => return Err(no_member_pane_context()),
+                None if conversation.is_some() => return Err(no_member_pane_context()),
+                None => {}
+            }
+        }
+
         #[cfg(unix)]
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         #[cfg(all(unix, feature = "bundled-herdr"))]
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
-            // The terminal adapter supplies a label for this receiver's native seat.
-            // Its live shared connection and conversation still belong to the receiver.
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if let Some(receiver) = local_antigravity_caller().await
-                && receiver.attached()
-            {
-                return Self::new(receiver.target, MemberCaller::Native, None);
-            }
             return Self::new(
                 TargetId(pane),
                 MemberCaller::Adapter { adopted: false },
@@ -3150,15 +3183,8 @@ impl MemberConfiguration {
             if let Some(pane) = pane {
                 return Self::new(pane, MemberCaller::Native, claude_session);
             }
-            if let Some(receiver) = local_antigravity_caller().await
-                && receiver.attached()
-            {
-                return Self::new(receiver.target, MemberCaller::Native, None);
-            }
         }
-        Err(Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::NoPaneContext,
-        )))
+        Err(no_member_pane_context())
     }
 
     #[cfg(unix)]
@@ -3216,8 +3242,15 @@ impl LocalWorkerConfiguration {
     }
 }
 
+#[cfg(any(unix, windows))]
+fn no_member_pane_context() -> Failure {
+    Failure::MemberConnection(ClientError::MemberBinding(
+        MemberBindingFailure::NoPaneContext,
+    ))
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn local_antigravity_caller() -> Option<azami_worker::antigravity::SharedReceiver> {
+async fn local_antigravity_caller() -> Option<azami_worker::antigravity::SharedCaller> {
     tokio::task::spawn_blocking(azami_worker::antigravity::caller)
         .await
         .ok()?
@@ -3422,19 +3455,29 @@ async fn observe_member_connection(
                             origin.value.as_str(),
                         )
                     });
-                    let mut session = match root {
+                    let session = match root {
                         Some(root) => {
                             azami_worker::claude::native_codex_caller_session(root, pane).await
                         }
                         None => None,
                     };
-                    if session.is_none()
-                        && let Some(receiver) = local_antigravity_caller().await
-                        && &receiver.target == pane
-                    {
-                        session = receiver.conversation.map(SessionId);
-                    }
                     Ok((host, session, String::new()))
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                MemberCaller::Shared(expected) => {
+                    use azami_worker::antigravity::SharedCaller;
+                    let Some(SharedCaller::Receiver(current)) = local_antigravity_caller().await
+                    else {
+                        return Err(no_member_pane_context());
+                    };
+                    if &current != expected {
+                        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                            MemberBindingFailure::CallerSessionMismatch,
+                        )));
+                    }
+                    let host: Arc<dyn WorkerHost> =
+                        Arc::new(azami_worker::claude::ClaudeHost::new(None));
+                    Ok((host, current.conversation.map(SessionId), String::new()))
                 }
                 #[cfg(unix)]
                 MemberCaller::Adapter { adopted } => {

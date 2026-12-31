@@ -64,6 +64,18 @@ conversation and the admitted placement and offer.
 - **THEN** Azami shows the window and explains why it cannot receive work and how to reopen the same conversation
 - **AND** the window is ineligible for a new seat and causes no notice sender to launch
 
+#### Scenario: A shared daemon starts a command for a seated conversation
+
+- **WHEN** a Member command originates from the shared Antigravity daemon without a verified receiver window
+- **THEN** Azami refuses the command with its existing missing-window diagnostic
+- **AND** inherited terminal adapter metadata or a conversation ID supplied by the command does not authorize a seat
+
+#### Scenario: An Antigravity delivery asks the receiver to run Azami
+
+- **WHEN** Azami delivers a body or read instructions to the receiving conversation
+- **THEN** the guidance tells the receiver to use Antigravity's normal approval process for commands outside its terminal sandbox
+- **AND** the receiver waits if Antigravity requests approval, while Azami setup leaves the user's permission rules alone
+
 ### Requirement: Deliver a reference without terminal keys
 
 Azami SHALL use a reference-only startup notice for the matched

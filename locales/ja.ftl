@@ -298,6 +298,7 @@ cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。
 cli-member-no-pane = このコマンドを実行したエージェントの窓を特定できませんでした。すでに席がある場合は、着席している会話から実行し直してください。Codex 内なら、シェルに窓を識別する情報が渡っているか確認してください。新しく着席する Codex は azami agent create codex で開いてください。{ -cli-codex-seating-terminal }既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
+cli-member-no-pane-agy = Azami は Antigravity の席を確かめられませんでした。端末の sandbox 内で実行した場合は、Antigravity の通常の許可手順で sandbox の外での実行を求め、確認が出たら利用者の返事を待ってください。すでに sandbox の外で実行した場合は、着席している窓を確かめてからやり直してください。
 cli-read-unseated-window = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓から実行してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
 cli-member-observation-missing = Worker の観測では、目的の実行先を確認できませんでした。azami node show で稼働中の Worker を確認し、席の会話からやり直してください。この Codex の窓の会話が席の会話と違う場合は、Codex を終了し、azami agent create codex -- resume SESSION-ID で席の会話を開き直してください。

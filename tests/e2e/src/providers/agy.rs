@@ -235,7 +235,20 @@ pub(crate) async fn emit_daemon_hook(world: &crate::World, session: &str) -> cra
     .await?)
 }
 
+pub(crate) async fn daemon_member_show(
+    world: &crate::World,
+    session: &str,
+    team: &str,
+) -> crate::Result<Value> {
+    Ok(shared::request(
+        &world.root().join(shared::SOCKET).with_extension("hk"),
+        json!({"conversationId":session, "member_show_team":team}),
+    )
+    .await?)
+}
+
 pub(crate) async fn invoke_notice_hook(
+
     world: &crate::World,
     session: &str,
     notice: &str,

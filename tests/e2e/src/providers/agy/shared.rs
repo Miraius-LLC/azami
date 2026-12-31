@@ -155,6 +155,19 @@ async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<
     let request: Value = serde_json::from_str(&line)?;
     let id = request["conversationId"].as_str().ok_or_else(invalid)?;
     let notice = request["lastUserInput"].as_str();
+    if let Some(team) = request["member_show_team"].as_str() {
+        let command = json!({"args":["member", "show", "--team", team]});
+        let output = crate::peer::invoke_cli(&command, None, &|cli| {
+            cli.env("ANTIGRAVITY_CONVERSATION_ID", id)
+                .env("ANTIGRAVITY_ROOT_CONVERSATION_ID", id);
+        })
+        .await?;
+        socket
+            .get_mut()
+            .write_all(format!("{output}\n").as_bytes())
+            .await?;
+        return Ok(());
+    }
     let invocation = request["invocationNum"].as_u64().unwrap_or(0);
     let payload = json!({"hookEventName":"PreInvocation", "conversationId":id,
         "rootConversationId":id,"invocationNum":invocation,"lastUserInput":notice.unwrap_or("Fixture hook input")});

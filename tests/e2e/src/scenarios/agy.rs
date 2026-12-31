@@ -260,6 +260,74 @@ pub async fn first_turn_delivery(
         body_elapsed.as_secs_f64(),
         idle_at.elapsed().as_secs_f64()
     );
+    check_teams(async {
+        assert_eq!(seated_member(reviewer, team, target, role).await?, member);
+        assert_eq!(
+            seated_member(&mut neighbor, team, neighbor_target, "neighbor").await?,
+            neighbor_member
+        );
+        let unbound = fixture::daemon_member_show(world, neighbor_conversation, team).await?;
+        assert_eq!(
+            unbound["status"], 15,
+            "the shared daemon ran a tool for the second conversation without its window: {unbound}"
+        );
+        let error: Value = serde_json::from_str(
+            unbound["stderr"]
+                .as_str()
+                .ok_or("missing daemon command error")?,
+        )?;
+        assert_eq!(
+            error["diagnostic"]["reason"], "member_pane_context_missing",
+            "{error}"
+        );
+        assert_eq!(error["code"], "client_member_credential_rejected");
+        let message = error["message"]
+            .as_str()
+            .ok_or("missing Antigravity guidance")?;
+        assert!(
+            message.contains("Antigravity") && message.contains("approval"),
+            "{error}"
+        );
+
+        let assignee = format!("id={neighbor_member}");
+        let assigned = lead
+            .invoke(
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    team,
+                    &assignee,
+                    "--summary",
+                    "Report from the second window.",
+                ],
+                None,
+            )
+            .await?;
+        let task = assigned["result"]["task_id"]
+            .as_str()
+            .ok_or("missing second window Task")?;
+        let body = "The second window recorded this Result.";
+        let reported = neighbor
+            .invoke(
+                &["task", "write", task, "--team", team, "-k", "result"],
+                Some(body),
+            )
+            .await?;
+        let report = reported["result"]["report_id"]
+            .as_str()
+            .ok_or("missing second window Result")?;
+        let history = lead
+            .invoke(&["task", "read", task, "--team", team, "--history"], None)
+            .await?
+            .to_string();
+        assert!(
+            history.contains(report) && history.contains(body),
+            "{history}"
+        );
+        Ok(())
+    })
+    .await?;
     neighbor.stop().await?;
 
     let other = peer["conversation_id"]

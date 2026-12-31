@@ -403,6 +403,12 @@ delivery flow.
    and Codex, and unchanged Azami-managed Antigravity settings, run
    `azami hooks uninstall`.
 
+Review Azami commands in Antigravity's approval prompt. To reduce repeated
+prompts, use Antigravity's `/permissions` to allow only the specific
+commands you intend to approve. Antigravity applies Deny and Ask before
+Allow, and Azami verifies your seat separately. Manage these rules in
+[Antigravity's permission settings](https://antigravity.google/docs/permissions/?tab=cli#cli-fine-grained-permissions).
+
 The Antigravity shared server can stay running after all its windows close.
 In local trials the server alone used about 775 MiB of resident memory
 after notice traffic. Run `agy server stop` when you no longer need it.
