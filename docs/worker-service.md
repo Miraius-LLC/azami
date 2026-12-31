@@ -252,6 +252,11 @@ registration the service preview goes to stderr and the final result goes
 to stdout. See [replacement](#replace-a-development-build) for interpreting
 build identity and [logs and removal](#logs-and-removal) for retained files.
 
+On Windows, `scheduler.active: true` with `runtime: null` means Task
+Scheduler reports an active task but this logon could not verify its
+runtime. To check the Worker PID and Server connection, run
+`azami node show` in the interactive Windows logon that started the Worker.
+
 <a id="manual-loginreboot-acceptance"></a>
 
 ## Verify Worker startup after login or reboot
