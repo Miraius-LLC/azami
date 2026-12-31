@@ -1661,42 +1661,6 @@ mod tests {
     }
 
     #[test]
-    fn introductory_examples_follow_setup_order_and_parse_without_dispatch() {
-        for language in [Language::English, Language::Japanese] {
-            let text = crate::catalog::cached_product_catalog(language)
-                .unwrap()
-                .render("cli-example", &[])
-                .unwrap();
-            let commands: Vec<_> = text
-                .lines()
-                .map(str::trim)
-                .filter(|line| line.starts_with("azami "))
-                .collect();
-            assert_eq!(
-                commands,
-                [
-                    "azami server start --help",
-                    "azami setup --help",
-                    "azami worker start --help",
-                    "azami pane list --help",
-                    "azami team create --help",
-                    "azami task create --help",
-                ]
-            );
-            for command in commands {
-                let error = Cli::try_parse_from(command.split_whitespace())
-                    .err()
-                    .unwrap();
-                assert_eq!(
-                    error.kind(),
-                    clap::error::ErrorKind::DisplayHelp,
-                    "{command}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn obsolete_assignment_commands_and_option_are_rejected() {
         for action in ["create", "close", "cancel", "read"] {
             assert!(Cli::try_parse_from(["azami", "assign", action]).is_err());

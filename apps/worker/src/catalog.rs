@@ -17,20 +17,22 @@ mod tests {
 
     #[test]
     fn renders_embedded_guidance_in_each_language() {
-        let values = [("role", MessageValue::Text("reviewer"))];
+        let values = [("command", MessageValue::Text("azami task list"))];
         for (language, expected) in [
             (
                 Language::English,
-                "Follow the instructions for your reviewer role.",
+                "Do not resend. Check azami task list. This Delivery already has a recorded outcome.",
             ),
             (
                 Language::Japanese,
-                "reviewer ロールの指示に従ってください。",
+                "再送せず、azami task list で確認してください。この配送の結果は記録済みです。",
             ),
         ] {
             let catalog = product_catalog(language).unwrap();
             assert_eq!(
-                catalog.render("worker-member-guidance", &values).unwrap(),
+                catalog
+                    .render("worker-delivery-outcome-recorded", &values)
+                    .unwrap(),
                 expected
             );
         }

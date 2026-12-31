@@ -1,5 +1,4 @@
 cli-about = Coordinate coding agents in formations.
-worker-member-guidance = Follow the instructions for your { $role } role.
 worker-task-delivery =
     Task { $task }{ $scope }
     Report (stdin): { $command }
@@ -25,8 +24,6 @@ cli-command-server-node-delete = Revoke a Node enrolled with this Server.
 cli-command-server-node-cancel = Cancel a pending or approved enrollment attempt.
 cli-option-server-node-delete-all = Reset the enrollment registry while the Server is in backup recovery mode.
 cli-command-worker-stop = Gracefully stop the owned login service.
-cli-command-install = Install local agent integrations.
-cli-command-uninstall = Remove local agent integrations.
 cli-command-uninstall-hooks = Remove Azami delivery receipt hooks for Claude Code and Codex.
 cli-command-hooks = Manage local agent receipt hooks.
 cli-command-help = Print help for a command.
@@ -37,12 +34,7 @@ cli-option-listen = Override the configured API listener address.
 cli-option-bind-address = Override the API bind address while preserving the configured port.
 cli-option-help = Print help.
 cli-option-version = Print the version.
-cli-option-subcommand = Command to show help for.
 cli-command-task = Give a Member work, read reports, close a Task, or cancel it.
-cli-command-report = Record progress or a result for a Task.
-cli-command-close = Accept the result and close a Task.
-cli-command-cancel = Cancel an open Task and schedule a notice. This does not stop tools or guarantee immediate attention.
-cli-command-reports = Read one page of reports for a Task.
 cli-option-page-token = Continue with a token returned by the previous page.
 cli-task-reports-empty = No reports recorded.
 cli-task-report-kind-progress = progress
@@ -64,19 +56,16 @@ cli-error-task-already-closed = This Task is already closed.
 cli-error-task-not-found = This Task was not found in the selected Team.
 cli-error-task-id-prefix-required = Include the task: prefix in the Task ID, for example task:example.
 cli-error-task-result-required = The assigned Member must record a Result before you can close this Task. If no Result will follow, use the suggested task cancel command.
-cli-option-as-member = Select the Member context verified by the local Worker.
 cli-option-member = Select the target Member, not the acting seat.
 cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
 cli-option-acceptance = Optionally state what must be true before accepting the Result. Repeat --acceptance for each condition.
-cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
 cli-option-task-wait-after = Resume with next_cursor and keep the same --progress setting. Without Task IDs, the wait skips Results it already returned. Use --after=0 to start from the beginning.
 cli-option-task-wait-timeout = Set the overall deadline in seconds. Canceled Tasks without Reports can time out.
 cli-option-task-wait-progress = Also return on unseen Progress. Task completion is separate.
 cli-option-task-read-history = Read Report history in Ledger order.
-cli-option-after = Continue after the sequence returned by the previous page.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
 cli-error-hook-install-unsupported = Receipt hooks are unavailable on Windows.
@@ -121,7 +110,6 @@ cli-task-list-continuation-empty = No open Tasks after this cursor. Remove --aft
 cli-task-list-history = Use --all to include closed and canceled Tasks.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
-cli-command-status = Inspect the current state of a Team.
 cli-next-delivery-input-retry-in = Wait about { $seconds } s, then run the same command again.
 cli-next-delivery-input-retry-now = You can run the same command again now.
 cli-next-delivery-input-abandon-now = The Server can record the unknown outcome on its next maintenance pass.
@@ -195,14 +183,8 @@ cli-delivery-payload-size-guidance = The assignee can read the original Task wit
 cli-delivery-payload-size-task-list = See { $command } for Task list usage.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Task { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
 cli-delivery-non-submission = Route: { cli-delivery-route }. Input was not submitted because { cli-delivery-non-submission-reason }.
-cli-command-start = Start a Team with its initial seating.
-cli-command-seat = Apply one seating plan to a Team.
-cli-command-end = End a Team that satisfies the closure conditions.
 cli-option-formation = Read the Formation definition from this TOML file.
 cli-option-seats = Seat a Member in a Role using an exact, unique current pane label. Repeat for each addition.
-cli-option-vacate = Vacate the current Member of a Role. Repeat for each removal.
-cli-option-reseat = Move the current Member and session to another Role. Repeat in one plan to swap Roles.
-cli-option-run = Select the Team by its immutable ID.
 -cli-command-id-recovery = To recover an unknown result, check recorded state first. If you can retry, repeat the command with the same ID and inputs.
 cli-option-command-id = Choose a command ID, for example --command-id review-1. { -cli-command-id-recovery }
 cli-option-task-create-member = Select a recipient by Role or Member ID. Omit it when exactly one other Member is seated. Use id=MEMBER_ID for an exact Member ID.
@@ -211,22 +193,12 @@ cli-heading-usage = Usage
 cli-heading-commands = Commands
 cli-heading-arguments = Arguments
 cli-heading-options = Options
-cli-example =
-    Getting started (help shows required settings and arguments):
-      azami server start --help
-      azami setup --help
-      azami worker start --help
-      azami pane list --help
-      azami team create --help
-      azami task create --help
-    For agent setup and seating, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
       azami task create member-2 \
         --summary "Review the patch" --acceptance "Review every changed file" \
         --acceptance "Report findings"
 cli-example-status = Example: azami team show
-
 
 cli-option-json = Write command results and diagnostics as JSON.
 cli-error-invalid-arguments = Invalid command-line arguments.
@@ -280,7 +252,6 @@ cli-error-worker-enrollment-missing = No saved Worker enrollment is available. U
 cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami node delete and request a new enrollment with { -node-registration-command } SERVER.
 cli-error-worker-credential-store-windows = The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA.
 cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available. Use { -node-registration-command } SERVER under this Windows account and ask the Server administrator to approve the Node.
-cli-error-worker-saved-credential-rejected-windows = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami node delete and request a new enrollment with { -node-registration-command } SERVER.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
 cli-error-service-receipt-socket-path-too-long = The saved Worker service receipt socket path exceeds the Unix socket limit: { $path }. Changing XDG_RUNTIME_DIR in this shell leaves the saved setting in place. Use azami node delete, then azami node add SERVER with a shorter XDG_RUNTIME_DIR.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
@@ -397,10 +368,7 @@ cli-error-service-adapter-registration-unverified = Could not verify the termina
 cli-error-service-provider-unavailable = The configured terminal adapter did not respond at its socket. Check its settings and start it before retrying, or disable the optional integration.
 cli-error-service-provider-pane-unverified = The service could not verify this terminal at the selected adapter socket. Check the socket in the approved adapter settings, then run azami node add SERVER again. For an existing service, set the new socket in those settings and run azami worker restart.
 
-
-
 cli-command-worker-restart = Gracefully stop and restart the owned login service. Restart after changing the Worker display name.
-
 
 cli-service-plan = Worker login service plan:
 
@@ -432,8 +400,6 @@ cli-service-executable = Executable
 
 cli-service-config = Configuration
 
-cli-service-workdir = Working directory
-
 cli-service-default = default sources
 
 cli-service-installed = Installed
@@ -464,7 +430,6 @@ cli-pane-shared-server-disconnected = This window has no verified shared server 
 cli-error-worker-input-cancelled = Worker registration input was cancelled. Check the registration state before trying again.
 cli-error-worker-input-failed = Could not read Worker registration input or restore terminal settings. Check the terminal and registration state before trying again.
 
-cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
 cli-command-list = List observed panes before choosing seats.
 cli-command-server-start = Start the central server.
@@ -478,10 +443,7 @@ cli-command-server-show = Check loopback readiness or validate startup settings.
 cli-command-check-config = Validate startup settings without starting the server.
 cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
 
-cli-command-create = Give a Member a bounded Task.
-
 cli-command-member = Show and manage Team membership.
-cli-command-current = Discover active seats for the current local pane.
 cli-member-current-empty = No active seat was found. Ask the coordinator to seat this agent and verify the seat from the agent window.
 cli-member-seat-move-hint = If you reopened the conversation and the seat is still in the old window, see the azami member move instructions for restoring your seat. https://github.com/Miraius-LLC/azami/blob/develop/docs/seated-run-commands.md#restore-a-members-seat
 cli-member-current-empty-terminal = { cli-member-current-empty } { cli-member-seat-move-hint }
@@ -662,7 +624,6 @@ cli-command-team-close = Close a Team by name, eight-digit reference, or ID.
 
 cli-command-team-list = List active same-owner Teams across machines.
 
-
 cli-command-member-show = Use azami member show from a seated agent window to list your verified seats. To join an existing Team, ask its coordinator to seat your agent. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
 cli-command-member-list = List Members. Use the Team argument to choose a Team explicitly and list its Message recipient IDs.
@@ -676,7 +637,6 @@ cli-command-member-delete = Remove explicit seats atomically and retain all reco
 cli-command-member-move = Move a Member with MEMBER [PANE], where PANE is a name or ID, or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
 cli-option-member-move-command-id = For a seat move or fresh launch, use the original Command ID only to look up the result. For a Role move, use the same ID and inputs to reconcile the batch.
 cli-option-member-move-role = Destination Role. Repeat once per Member, in the same order.
-cli-option-member-move-operator = Use explicit Operator authority for a Role move.
 cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
 cli-command-task-create = Give a Member a bounded Task. Omit the recipient when exactly one other Member is seated. Put request details in --summary and leave standard input empty.
@@ -776,10 +736,8 @@ cli-option-team-create-name = A unique active Team name within its owner’s Tea
 cli-option-team-rename-name = The new Team name.
 cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
-
 cli-error-reserved-member-id = Member IDs self and coordinator are reserved in any letter case. Choose another Member ID.
 
-cli-option-operator = Use explicit Operator authority.
 cli-option-node = Filter by immutable Node ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
@@ -810,8 +768,6 @@ cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
 
 cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
-cli-option-replace = Explicitly replace an existing local Worker enrollment.
-cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-node-deleted = Removed the local Node credential and Worker login service. To register again, choose a Server and use azami node add.
     If you are uninstalling a mise installation, run azami hooks uninstall and azami skills uninstall first, then run mise unuse --global github:Miraius-LLC/azami to remove the global request and prune unused versions.
 cli-service-server-node-revoked = Revoked the Node credential.
@@ -1037,8 +993,6 @@ cli-error-member-rebind-ineligible = The replacement could not be verified. The 
 cli-error-member-rebind-target-not-found = No seated Member matches that Member or Role ID in this Team. Check the Members and Roles, then try again.
 cli-error-member-rebind-unknown = The outcome of Command ID { $command } is unconfirmed. Use the read-only reconciliation command before submitting another recovery.
 cli-member-rebind-registered = Replacement Deliveries were registered. Input was unconfirmed at registration. Check the current Delivery status with
-cli-option-reconcile = Inspect the original Command ID and confirmed TARGET without writing. Use the immutable Team ID.
-cli-member-rebind-messages = From the restored coordinator's seat, read retained private Messages with
 cli-error-coordinator-recovery-needs-move = To restore the coordinator from a new registered window, see azami member move --help.
 
 cli-command-agent = Launch an interactive agent in this terminal.
@@ -1114,11 +1068,8 @@ cli-option-setup-agent = Limit setup to this agent's skills and hooks.
 cli-option-hooks-install-agent = Limit installation to this agent.
 cli-setup-environment = Detected environment
 cli-setup-agents = Agents
-cli-setup-detected = detected
-cli-setup-absent = not detected
 cli-setup-skills = Skills
 cli-setup-hooks = Hooks
-cli-setup-herdr = Herdr plugin
 cli-setup-worker = Worker service
 cli-setup-ready = ready
 cli-setup-skipped = skipped
@@ -1137,12 +1088,9 @@ cli-setup-name-foreground = Restart the foreground Worker with the same command 
 cli-error-setup-terminal-required = Setup requires terminal input and a terminal for prompts. Use --yes to apply the local plan without prompting.
 cli-error-setup-input-closed = Setup stopped because its input ended. Restart setup in a terminal. Components already installed are kept.
 cli-error-setup-agent-unavailable = The selected agent was not detected.
-cli-error-setup-herdr-failed = The Herdr command failed.
-cli-error-setup-herdr-manifest-missing = This installation does not contain the Azami Herdr manifest.
 cli-setup-group-claude = Claude Code
 cli-setup-group-codex = Codex
 cli-setup-plugins = Plugins
-cli-setup-herdr-enable = Herdr (install and enable)
 cli-setup-autostart = Start automatically (Worker service)
 cli-setup-choose = Select what to install
 cli-setup-controls = ↑/↓ Move   Space Toggle   Enter Review   Esc Cancel
@@ -1160,11 +1108,6 @@ cli-setup-unavailable = cannot verify
 cli-setup-install-operation = Install
 cli-setup-detect-operation = Read status
 cli-error-setup-incomplete = Some setup components could not be checked or installed.
-cli-error-setup-herdr-timeout = Herdr did not respond within { $detail } seconds.
-cli-error-setup-herdr-exit = Herdr returned { $detail }.
-cli-error-setup-herdr-connection = Herdr could not connect to its service ({ $detail }).
-cli-error-setup-herdr-status = Herdr returned invalid plugin status JSON at { $detail }.
-cli-error-setup-herdr-io = Herdr could not access the target: { $detail }.
 
 cli-enrollment-origin = Server { $origin }
 cli-enrollment-request =
@@ -1225,7 +1168,6 @@ cli-setup-review-language-override = This run uses the selected language and sav
 cli-setup-service-status = Worker service status
 cli-setup-not-running = installed but not running
 cli-setup-running = running; readiness unconfirmed
-
 
 cli-team-close-unconfirmed = Closure notice awaiting delivery (receipt unconfirmed) for
 cli-team-close-no-window = Closure notice cannot be delivered without a verified window for
@@ -1289,7 +1231,6 @@ formation-delivery-action-resolved = The original has since reached the window. 
 formation-notice-member-window-missing = Azami: The seated window for { $member } could not be found. Remaining Tasks ({ $count }): { $tasks }{ $more }. To continue: { $command }
 formation-notice-member-window-missing-more = , and { $remaining } more
 
-
 cli-service-adapter-no-endpoint = none
 cli-service-adapter-last-observed = Last adapter observation
 cli-service-adapter-absent = The Worker will start without a terminal adapter.
@@ -1333,26 +1274,9 @@ cli-member-observation-stage =
 
 cli-error-command-outcome-unknown = Command ID "{ $command }". Check the outcome before resending.
 
-
 cli-option-agent-create-team = Choose the Team by ID for this Codex conversation.
 
 cli-option-agent-create-member = Choose the Member by ID within the selected Team.
-
-cli-owned-console-waiting = Waiting | Enter to type | Ctrl+D to exit
-
-cli-owned-console-typing = Typing | Enter to send | Ctrl+C to cancel
-
-cli-owned-console-prompt-waiting = Prompt waiting | Enter to type a command | Ctrl+C to cancel prompt
-
-cli-owned-console-typing-command = Typing command | Enter to run | Ctrl+C to cancel draft
-
-cli-owned-console-task-waiting = Task waiting
-
-cli-owned-console-invalid-draft = Input is too long or contains a control key.
-
-cli-owned-console-draft-kept = Draft kept.
-
-cli-owned-console-draft-waiting = Another prompt is waiting. This draft is still open.
 
 cli-setup-review-continue = ↑/↓ Scroll   Enter Continue   Backspace Edit   Esc Cancel
 

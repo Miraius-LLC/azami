@@ -11,8 +11,9 @@ which settings the CLI resolved and where they came from.
 
 On Linux and macOS, save the user file at
 `$XDG_CONFIG_HOME/azami/config.toml` when `XDG_CONFIG_HOME` is an
-absolute path. Otherwise, use `$HOME/.config/azami/config.toml`. Create
-the parent directory if needed. The CLI and server read the system file
+absolute path. Otherwise, use `$HOME/.config/azami/config.toml`.
+On Windows, use `%USERPROFILE%\.config\azami\config.toml` and leave
+`XDG_CONFIG_HOME` unset. Create the parent directory if needed. The CLI and server read the system file
 `/etc/azami/config.toml` before the user file.
 
 Start the file with the integer `version = 1`. Put `lang` and
@@ -41,9 +42,10 @@ The CLI displays the selected value and its source. For the example,
 `lang` comes from the user file unless a higher-priority input, such as
 `AZAMI_LANG`, overrides it. The JSON form places settings under
 `result.settings`. The command resolves local CLI settings and repository
-policy without contacting the server. The `hooks.claude.user_settings`
-and `hooks.codex.user_settings` entries show the state of Azami's hook
-entries in the selected user settings files and identify their source.
+policy without contacting the server. The `hooks.claude.user_settings`,
+`hooks.codex.user_settings`, and `hooks.agy.user_settings` entries show the
+state of Azami's hook entries in the selected user settings files and identify
+their source. The `agy.*` entries do the same for Antigravity settings.
 The inspection leaves the files unchanged and omits hook command text.
 To trace a Worker or Member
 provider socket, follow [the Herdr endpoint lookup](#share-the-local-herdr-endpoint).
@@ -94,7 +96,8 @@ affected invocation.
    including `AZAMI_DATABASE_URL`, and identify the effective database,
    listener and TLS settings. Confirm the Worker origin separately.
    When no URL is configured, Worker start and `azami config show`
-   use the saved `worker-origin`.
+   use the saved `worker-origin`. The managed Worker on Windows always uses
+   its registered origin.
 2. Preserve the effective database setting. If a global layer supplied
    it, move that winning value to the protected explicit deployment file
    or deployment environment used by the invocation. If the deployment
@@ -124,9 +127,8 @@ moving the separate v0.0.1 working-directory deployment file.
 ### Keep credentials separate
 
 Keep credentials out of both configuration files. Azami binds them to the
-Server origin. On macOS and Linux, the Worker uses a mode `0600` file in
-the protected data directory. For the CLI, Azami can use the OS keyring
-or an owner-only file. On Windows, Azami uses Credential Manager. To reuse
+Server origin. On macOS and Linux, the Worker and CLI use a mode `0600`
+file in the protected data directory. On Windows, Azami uses Credential Manager. To reuse
 a credential, keep the account, data directory, and origin the same.
 
 Use [approval-code registration](getting-started.md#register-with-a-live-approval-code)
@@ -134,10 +136,10 @@ to save a credential for the exact HTTPS origin.
 
 `azami --json config show` reports the Node credential kind in
 `result.credential_source` without exposing its value, location, or ID.
-`protected_file` identifies a user-owned file. If a macOS Keychain save
-fails, use the reported operation and OSStatus to restore access and then
-resume the same enrollment. For a Linux Secret Service error, restore the
-login session's access and resume enrollment.
+`protected_file` identifies a user-owned file. On macOS and Linux, enrollment
+saves the Node credential in that file and does not use Keychain or Secret
+Service. If Windows Credential Manager cannot save it, restore access in the
+interactive Windows session and resume the same enrollment.
 
 Use `azami node delete` to remove this machine's local Worker service and
 saved Node credential. To revoke the registration, an administrator runs
@@ -152,7 +154,7 @@ file under `$XDG_DATA_HOME/azami/credentials` (default
 ### Set a Worker display name
 
 Full `azami setup` can set the name before enrollment or change it later.
-On macOS and Linux, Enter at the name prompt keeps the configured name or
+Enter at the name prompt keeps the configured name or
 accepts the OS name. `azami setup --yes` uses the OS name only when none is
 configured. Follow setup's restart instruction to publish a changed name.
 
@@ -220,8 +222,8 @@ For managed installation and socket changes, see the
 
 ### Saved PATH and Codex delivery
 
-`azami node add SERVER` saves the invoking terminal's absolute PATH entries
-in order. It discards empty and relative entries and adds no working-directory
+On macOS and Linux, `azami node add SERVER` saves the invoking terminal's
+absolute PATH entries in order. It discards empty and relative entries and adds no working-directory
 fallback. The service saves only allowed, non-secret environment values.
 LaunchAgent and systemd Workers can find Codex and its dependencies, such as
 Node.js, without reading shell profiles. Install refuses a PATH with no usable
@@ -234,7 +236,7 @@ The saved socket and other service settings stay in place.
 
 Install and status find Codex with the saved environment, working directory,
 and delivery's `codex queue --help` capability check.
-`azami --json node show` exposes `codex_executable`, `codex_delivery`,
+On these platforms, `azami --json node show` exposes `codex_executable`, `codex_delivery`,
 `minimal_service_path`, and
 `codex_repair_commands`. For an installed service, a null executable or an
 `unavailable` status means the saved-environment check found no usable

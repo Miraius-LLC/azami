@@ -47,11 +47,12 @@ execute build scripts or tests.
 If Gitleaks flags a confirmed false positive, add a `gitleaks:allow` comment
 on the flagged line and stage the updated file before retrying the commit.
 
-For a release tag such as `v0.0.1`, the hook checks the destination tag
+For a stable or numbered release-candidate tag, the hook checks the destination tag
 against the workspace version in `Cargo.toml` and the workspace entries in
-`Cargo.lock` at the commit being pushed. A mismatch stops the push and names
-the file to correct. A tag-only push runs the version check without queuing
-the full workspace check.
+`Cargo.lock` at the commit being pushed. It also checks
+the tag annotation that approves the Windows candidate. A mismatch stops the
+push and names what to correct. A tag-only push runs these checks without
+queuing the full workspace check.
 
 On Linux and macOS, use `mise run check` to verify a standalone checkout.
 On Windows, use the [native check](#verify-on-native-windows). Record the
@@ -77,7 +78,9 @@ helper is installed. Otherwise it runs `cargo xtask check` locally. If the helpe
 returns an error, the task reports a check failure. The pre-push hook also
 uses this task when it runs the full workspace check.
 
-The workspace check validates dependency boundaries, runs OpenSpec at the
+The workspace check validates dependency boundaries, lint inheritance, bundled
+skill revisions, command surfaces, and generated figures. It rejects tracked
+Python files, runs OpenSpec at the
 version pinned in `.config/openspec-version`, and runs formatting, Clippy,
 a workspace type check without default features, nextest, and documentation
 tests. On Linux and macOS it also runs the standalone Task and Message round
@@ -151,9 +154,10 @@ and exit code, then unregister the task with `Unregister-ScheduledTask`.
 The native Windows check covers CLI arguments and diagnostics, loopback
 RPCs, SQLite, and shared Worker protocol behavior. It exercises a child
 Server reopening a SQLite Ledger at an absolute path with spaces and
-non-ASCII characters. It verifies that operations without a supported
-protected-state implementation return `local_protected_state_unsupported`
-(exit 69) before reading input, writing local state, or connecting.
+non-ASCII characters. It verifies that
+`node add` without a terminal returns `enrollment_terminal_required` and that
+retired credential commands return `invalid_arguments`. Both exit with status 2
+before reading input, writing local state, or connecting.
 
 Run the [PostgreSQL 19 checks](#continuous-integration) on Linux or macOS.
 Native seat IPC, PTY, POSIX permissions, and service management keep their
@@ -246,11 +250,11 @@ the daily schedule do not start project workflows.
 
 For a release, dispatch [platform check](../.github/workflows/platform-check.yml)
 once for the exact candidate commit. macOS and Windows each run
-`cargo xtask check`. Linux runs `cargo xtask check --postgres` with a
-disposable PostgreSQL 19 service. The Linux job also checks documentation,
+`cargo xtask check`. macOS also checks a disposable Keychain. Linux runs
+`cargo xtask check --postgres` with a disposable PostgreSQL 19 service. The Linux job also checks documentation,
 Git history for secrets, dependency advisories, workflow generation and
-syntax, and plugin API compatibility. All three jobs must pass in the same
-run attempt. See [release evidence](release-candidates.md#prepare-before-tagging).
+syntax, and plugin API compatibility. A run with `package_version` also checks third-party notices and builds the Windows
+candidate ZIP. Every job in the run must pass in the same attempt. See [release evidence](release-candidates.md#prepare-before-tagging).
 
 To run the PostgreSQL checks locally, set
 `AZAMI_TEST_POSTGRES_ADMIN_URL` to a maintenance database on a disposable
@@ -345,8 +349,9 @@ for a walkthrough in a disposable login.
 
 ## Check documented commands for removed CLI syntax
 
-`cargo xtask check-command-surface` checks public guides and help for
-removed commands and flags. `mise run check` also rejects obsolete examples.
+`cargo xtask check-command-surface` checks public guides, help, and product
+strings for removed commands and flags, private values, and host-specific names
+outside the terminal adapter. `mise run check` also rejects obsolete examples.
 Diagnostics identify the file, line, and removed form, with a total count.
 The source scope and historical exclusions live in
 [`xtask/src/command_surface.rs`](../xtask/src/command_surface.rs). Update current

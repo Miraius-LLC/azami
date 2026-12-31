@@ -1,17 +1,6 @@
 use std::ops::RangeInclusive;
 
-const CATALOG_KEYS: &[&str] = &[
-    "-cli-codex-seating-terminal",
-    "cli-setup-herdr",
-    "cli-setup-herdr-enable",
-    "cli-error-setup-herdr-failed",
-    "cli-error-setup-herdr-manifest-missing",
-    "cli-error-setup-herdr-timeout",
-    "cli-error-setup-herdr-exit",
-    "cli-error-setup-herdr-connection",
-    "cli-error-setup-herdr-status",
-    "cli-error-setup-herdr-io",
-];
+const CATALOG_KEYS: &[&str] = &["-cli-codex-seating-terminal"];
 
 pub(super) fn source_lines(
     path: &str,

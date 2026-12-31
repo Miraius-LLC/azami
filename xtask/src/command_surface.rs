@@ -510,7 +510,7 @@ use azami_plugin_herdr::HerdrWorkerHost; // Restart Herdr here.
         assert_eq!(
             host_boundary::catalog_lines(
                 "locales/en.ftl",
-                "cli-setup-herdr = Herdr plugin\nunrelated = Herdr"
+                "-cli-codex-seating-terminal = Herdr plugin\nunrelated = Herdr"
             ),
             [2]
         );

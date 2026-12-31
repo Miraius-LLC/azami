@@ -18,7 +18,6 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-worker-stopping", &[]),
     ("cli-worker-keep-open", &[]),
     ("cli-command-help", &[]),
-    ("cli-command-reports", &[]),
     ("cli-option-page-token", &[]),
     ("cli-task-reports-empty", &[]),
     ("cli-task-report-kind-progress", &[]),
@@ -33,17 +32,14 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-option-bind-address", &[]),
     ("cli-option-help", &[]),
     ("cli-option-version", &[]),
-    ("cli-option-subcommand", &[]),
     ("cli-heading-usage", &[]),
     ("cli-heading-commands", &[]),
     ("cli-heading-arguments", &[]),
     ("cli-heading-options", &[]),
-    ("cli-example", &[]),
     ("cli-example-task-create", &[]),
     ("cli-example-status", &[]),
     // The picker also renders this message directly.
     ("cli-error-seat-identity-pending", &[]),
-    ("worker-member-guidance", &["role"]),
 ];
 
 pub fn check() -> Result<(), CatalogCheckError> {

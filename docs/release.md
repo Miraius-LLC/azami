@@ -57,8 +57,11 @@ generation leave both original files unchanged. Git metadata and ignored
 build products are not copied; symbolic-link inputs are rejected. Run it
 without concurrent source edits.
 The overlay inserts the stable-or-numbered-RC version guard before dist
-installation and the mandatory full-workflow check after installation, before any host or
-Release creation, and adds RC plan validation and resumable publication.
+installation and,
+after installation, the mandatory full-workflow check and approved Windows
+candidate verification. Both run before any host or Release creation. It also
+adds Windows asset checksum verification, plan validation for release tags, and
+resumable RC publication.
 Regeneration preserves these steps. If the generated workflow differs
 from the checked-in file, the comparison fails before publishing. The Linux
 job in [platform check](release-candidates.md#prepare-before-tagging) also runs

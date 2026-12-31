@@ -39,8 +39,8 @@ when the entire defaults table is omitted. Unknown keys are rejected at
 the root and in both kinds of table.
 
 The CLI uses the arguments supplied to `azami task create`. Choose a
-recipient by Role or Member ID, or omit it when exactly one other Member is
-eligible. Repeat `--acceptance` to
+recipient by Role or Member ID, or omit
+it when exactly one other Member is seated. Repeat `--acceptance` to
 record any acceptance criteria and `--touching` for any editable paths.
 When omitted, these lists are empty even if the Formation file suggests
 values.
