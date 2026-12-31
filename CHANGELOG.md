@@ -46,6 +46,8 @@
   the coordinator to the new Node. Use the original Command ID to look up
   an uncertain move, including one that deferred a Task offer. See
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+  A window update during an observation no longer leaves a Claude Code
+  seat unavailable until the Worker restarts.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
