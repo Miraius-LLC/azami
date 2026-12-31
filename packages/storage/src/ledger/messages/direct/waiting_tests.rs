@@ -852,6 +852,154 @@ async fn waiting_notices_have_an_eligible_claim_or_leave_the_scan(url: &str) {
 }
 
 #[tokio::test]
+async fn sqlite_a_moved_seat_cannot_claim_the_same_body_again() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    a_moved_seat_cannot_claim_the_same_body_again(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_a_moved_seat_cannot_claim_the_same_body_again() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    a_moved_seat_cannot_claim_the_same_body_again(database.url()).await;
+}
+
+/// The new Node can dispatch before the old Node withdraws its offer. The claim
+/// alone must keep a Message, a Report, and a Task notice in one window.
+async fn a_moved_seat_cannot_claim_the_same_body_again(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
+    let now = database_time_ms(&mut tx).await.unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET accepted_ms = $1, expires_ms = $2"
+    )
+    .bind(now)
+    .bind(now + 600_000)
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_ledger_events SET occurred_at = $1 WHERE event_type = 'assignment_reported'"
+    )
+    .bind(now)
+    .execute(conn))
+    .unwrap();
+    execute!(&mut tx, |conn| sqlx::raw_sql(
+        "UPDATE azami_direct_deliveries SET member_id = 'first';
+         INSERT INTO azami_direct_deliveries
+             (delivery_id, kind, team_id, member_id, message_sequence, notice_body)
+         SELECT 'non-delivery:' || delivery_id, 'non_delivery', team_id, 'first',
+                message_sequence, 'Message notice'
+         FROM azami_direct_deliveries WHERE delivery_id = 'delivery:waiting-fixture-3';"
+    )
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    seed_task_claim_notices(&storage).await;
+
+    let cases = [
+        ("delivery:waiting-fixture-1", "first", false),
+        ("waiting-fixture-5", "first", false),
+        ("non-delivery:task-notice:task:failure", "member", false),
+        // A failure notice for the sender follows the seat instead.
+        ("non-delivery:delivery:waiting-fixture-3", "first", true),
+    ];
+    let seats = |node: &'static str, window: &'static str| {
+        move |member: &str| match (node, member) {
+            ("", "first") => (NOTICE_NODE, "window-1", "s1"),
+            ("", _) => (NOTICE_NODE, "task-window", "task-session"),
+            (node, _) => (node, window, "moved-session"),
+        }
+    };
+    let claim = async |(delivery, member): (&str, &str),
+                       (node, window, session): (&str, &str, &str),
+                       reference: &str| {
+        storage
+            .claim_direct_offer(
+                delivery,
+                node,
+                window,
+                session,
+                &MemberId(member.into()),
+                reference,
+            )
+            .await
+            .unwrap()
+    };
+    for (delivery, member, _) in cases {
+        assert_eq!(
+            claim((delivery, member), seats("", "")(member), delivery).await,
+            Some((delivery.into(), false)),
+            "{delivery} must reach its first window"
+        );
+    }
+    for (node, window) in [
+        (NOTICE_NODE, "next-window"),
+        ("next-node", "next-node-window"),
+    ] {
+        let mut tx = storage.begin_ledger_write().await.unwrap();
+        // Changing the placement clears the window, as it does for a real move.
+        execute!(&mut tx, |conn| sqlx::query(
+            "UPDATE azami_delivery_seats SET node_id = $1, session_id = 'moved-session',
+                 placement_event_id = member_id || $2 WHERE member_id IN ('first', 'member')"
+        )
+        .bind(node)
+        .bind(window)
+        .execute(conn))
+        .unwrap();
+        execute!(&mut tx, |conn| sqlx::query(
+            "UPDATE azami_delivery_seats SET window_id = $1 WHERE member_id IN ('first', 'member')"
+        )
+        .bind(window)
+        .execute(conn))
+        .unwrap();
+        tx.finish(Ok(())).await.unwrap();
+        for (delivery, member, follows) in cases {
+            let reference = format!("{window}:{delivery}");
+            let claimed = claim((delivery, member), seats(node, window)(member), &reference).await;
+            assert_eq!(
+                claimed,
+                follows.then(|| (reference.clone(), false)),
+                "{delivery} at {window}"
+            );
+        }
+    }
+    crate::test_fixtures::close_pool(&storage).await;
+}
+
+#[tokio::test]
+async fn sqlite_only_placements_without_a_seat_are_retired() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    only_placements_without_a_seat_are_retired(database.url()).await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_only_placements_without_a_seat_are_retired() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    only_placements_without_a_seat_are_retired(database.url()).await;
+}
+
+async fn only_placements_without_a_seat_are_retired(url: &str) {
+    let storage = Storage::connect(url).await.unwrap();
+    waiting_fixture(&storage, 7, 4)
+        .await
+        .finish(Ok(()))
+        .await
+        .unwrap();
+    let placements = ["placement-1", "placement-2", "waiting-fixture-1"].map(str::to_owned);
+    assert_eq!(
+        storage
+            .retired_direct_placements(&placements.into())
+            .await
+            .unwrap(),
+        HashSet::from(["waiting-fixture-1".to_owned()])
+    );
+    crate::test_fixtures::close_pool(&storage).await;
+}
+
+#[tokio::test]
 #[ignore = "explicit trial on a dedicated empty PostgreSQL database"]
 async fn waiting_delivery_large_postgres_plan() {
     use sqlx::Connection as _;
