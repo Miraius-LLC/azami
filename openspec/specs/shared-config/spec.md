@@ -82,7 +82,7 @@ Unknown environment names SHALL be ignored.
 
 ### Requirement: Validate against the version 1 key registry
 
-The resolver SHALL use the [key registry](../../changes/archive/2026-12-30-add-shared-config/keys.md) for types,
+The resolver SHALL use the [configuration guide](../../../docs/configuration.md) key registry for types,
 defaults, sources, source identifiers, and lock applicability. Hosts
 SHALL supply resolved client and delivery settings to their consumers.
 The picker SHALL use registered shared keys.

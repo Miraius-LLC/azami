@@ -22,7 +22,6 @@ remain read-only.
 - **WHEN** a read fails transiently or loses its reply during preparation, dispatch, or continuation
 - **THEN** the client resumes at the same authority, target and first unconfirmed cursor within the original deadline
 - **AND** it preserves accepted pages and completed targets, including during a multi-seat read or a pending Result wait
-- **AND** an explicit Operator read retains Operator authority
 
 #### Scenario: Retry transient Member credential acquisition before dispatch
 

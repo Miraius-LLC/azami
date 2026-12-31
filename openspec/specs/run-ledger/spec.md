@@ -97,9 +97,9 @@ record the original delivery and MAY differ on retry.
 
 The ledger SHALL check all caller-supplied text in the stored event envelope
 and payload before writing. It SHALL reject recognized credentials with
-`ledger_contains_secret` and omit the submitted text from the error. CLI and
-MCP writes SHALL use this same boundary. A rejection SHALL leave the entire
-command unwritten.
+`ledger_contains_secret` and omit the submitted text from the error. Every
+CLI and Server write path SHALL use this same boundary. A rejection SHALL
+leave the entire command unwritten.
 
 #### Scenario: Submit an event with a credential
 
@@ -114,20 +114,16 @@ command unwritten.
 
 ### Requirement: Recognize the Ledger before startup changes
 
-For the pre-v0.0.3 migration chain, the policies below govern startup
-and explicit migration. The v0.0.3 baseline has its own admission rules.
-
-Server startup and explicit migration SHALL initialize an empty destination or
-verify an existing Ledger's migration versions and checksums under the
-migration lock. The Server SHALL refuse unrecognized, mismatched, or newer
-histories before applying migrations. SQLite MAY perform normal journal
-recovery.
+Server startup SHALL initialize an empty destination or verify an existing
+Ledger's migration versions and checksums under the migration lock. The
+Server SHALL refuse unrecognized, mismatched, or newer histories before
+applying migrations. SQLite MAY perform normal journal recovery.
 
 #### Scenario: Initialize or resume a Team
 
 - **WHEN** the destination is empty or its Ledger history matches this build
 - **THEN** the Server initializes it or opens it under the ordinary migration policy
-- **AND** an existing compatible Team can continue without Operator intervention
+- **AND** an existing compatible Team can continue
 
 #### Scenario: Refuse an unsuitable destination
 
@@ -145,28 +141,28 @@ recovery.
 
 #### Scenario: A permitted migration plan exceeds the remaining startup time
 
-- **WHEN** the upper time bound of an otherwise permitted pre-baseline PostgreSQL or existing SQLite migration plan exceeds the remaining startup time
+- **WHEN** the upper time bound of an otherwise permitted PostgreSQL or existing SQLite migration plan exceeds the remaining startup time
 - **THEN** the Server reports `ledger_migration_timeout` with exit status 1 and stays unready
 - **AND** the diagnostic identifies the plan's time bound and reports the JSON cause `startup_budget_insufficient`
 - **AND** the original startup command is offered as retry-safe when it can be represented safely
 
 #### Scenario: Initialize a fresh SQLite Ledger within the startup deadline
 
-- **WHEN** SQLite startup on the pre-baseline chain finds no migration history, compatibility metadata, or other user schema object in the transaction opened by `BEGIN IMMEDIATE`
+- **WHEN** SQLite startup finds no migration history, compatibility metadata, or other user schema object in the transaction opened by `BEGIN IMMEDIATE`
 - **THEN** it skips the combined plan estimate and uses the same deadline for the lock, inspection, and SQL
 - **AND** migration policy, transaction support, history checksums, and compatibility generation remain checked
 - **AND** if the deadline expires before commit begins, startup awaits rollback and remains unready
 - **AND** once commit or rollback starts, startup awaits its result outside the deadline
-- **AND** PostgreSQL, existing Ledgers, and explicit migrations retain their existing admission rules
+- **AND** PostgreSQL and existing Ledgers retain their existing admission rules
 
 ### Requirement: Recognize the v0.0.3 Ledger baseline before writing
 
-At the v0.0.3 cutover, startup and explicit migration SHALL classify the
-effective destination under its migration lock before any schema, data,
-or history changes. They SHALL initialize an empty destination, reopen a
-matching baseline, or refuse it. A matching Ledger SHALL contain every
-object in the backend's required baseline schema, including objects
-first used by runtime operations, and satisfy the seed checks.
+At the v0.0.3 cutover, Server startup SHALL classify the effective
+destination under its migration lock before any schema, data, or history
+changes. It SHALL initialize an empty destination, reopen a matching
+baseline, or refuse it. A matching Ledger SHALL contain every object in
+the backend's required baseline schema, including objects first used by
+runtime operations, and satisfy the seed checks.
 
 #### Scenario: Initialize an empty Ledger
 
@@ -178,44 +174,44 @@ first used by runtime operations, and satisfy the seed checks.
 #### Scenario: Reopen the matching baseline
 
 - **WHEN** history contains exactly the successful baseline record with the expected number and checksum and the required schema is present
-- **THEN** startup opens the Ledger and explicit migration verifies it without reapplying the baseline
-- **AND** the check covers required objects and migration history. Extra objects added manually to a matching Ledger are outside the check.
+- **THEN** startup opens the Ledger after verifying the baseline without reapplying it
+- **AND** the check covers required objects and migration history, leaving extra manual objects outside the check
 - **AND** recorded Teams, Tasks, Messages, and results remain available
 
 #### Scenario: Refuse a previous or incomplete database
 
 - **WHEN** the destination has an old history, unrelated objects, an incomplete baseline, or an invalid or mismatched checksum
-- **THEN** both entry points refuse before modifying schema, rows, or history
+- **THEN** startup refuses before modifying schema, rows, or history
 - **AND** the diagnostic for a previous Ledger directs the operator to its previous build for access and a separate empty destination for initialization
 - **AND** SQLite may perform normal journal recovery
 
 #### Scenario: Refuse a matching history with damaged structure or seeds
 
 - **WHEN** the baseline history matches but a required relation, column, key, index, or constraint is missing or invalid
-- **THEN** startup and explicit migration refuse without changing schema, rows, history, or sequence state
-- **AND** both verify baseline runtime tables including `azami_report_content`, the Ledger Event and command-result tables, Event sequence allocation, and the Team name projection table and enabled triggers
+- **THEN** startup refuses without changing schema, rows, history, or sequence state
+- **AND** startup verifies baseline runtime tables including `azami_report_content`, the Ledger Event and command-result tables, Event sequence allocation, and the Team name projection table and enabled triggers
 - **AND** PostgreSQL verifies that the Event trigger invokes the expected function in the fixed schema and that the function's Ledger references stay there
-- **AND** both verify the enrollment control singleton with key `1` and the global Message usage row with key `('', '')`, including their fixed keys and valid constraints
+- **AND** startup verifies the enrollment control singleton with key `1` and the global Message usage row with key `('', '')`, including their fixed keys and valid constraints
 - **AND** legitimate changes to enrollment state or allocated Message bytes satisfy the seed checks
 
 ### Requirement: Keep PostgreSQL operations in the selected Ledger schema
 
 The Server SHALL select one PostgreSQL database and schema from its
-effective deployment connection settings. Every migration, runtime pool
-connection, reconnection, and Ledger trigger SHALL use that target.
+effective deployment connection settings. Every startup migration, runtime
+pool connection, reconnection, and Ledger trigger SHALL use that target.
 An explicitly selected target that is absent, inaccessible, or ambiguous
 SHALL fail closed without falling back to a later schema.
 
 #### Scenario: Select the role schema on the PostgreSQL default path
 
 - **WHEN** PostgreSQL applies its built-in `"$user", public` path and the connected role has a usable same-named schema containing a previous Ledger
-- **THEN** startup and explicit migration classify that schema and refuse the previous Ledger
+- **THEN** startup classifies that schema and refuses the previous Ledger
 - **AND** an empty `public` and the role schema both remain unchanged
 
 #### Scenario: Reject a missing explicitly selected schema
 
 - **WHEN** the selected schema is absent or invisible and a later search-path entry contains a valid Ledger
-- **THEN** startup and explicit migration refuse the configured destination without using the later Ledger
+- **THEN** startup refuses the configured destination without using the later Ledger
 - **AND** both schemas retain their schema objects, rows, history, and sequence state
 
 #### Scenario: Ignore temporary and secondary history shadows
@@ -237,8 +233,7 @@ SHALL fail closed without falling back to a later schema.
 Startup SHALL share its existing absolute deadline across connection,
 lock acquisition, inspection, and baseline SQL. SQLite SHALL use the
 remaining time for fresh initialization. PostgreSQL SHALL retain its
-startup estimate check for the baseline. Explicit migration uses the
-same destination checks without the startup deadline.
+startup estimate check for the baseline.
 
 #### Scenario: Initialization fits after a lock wait
 

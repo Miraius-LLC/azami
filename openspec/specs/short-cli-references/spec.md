@@ -133,7 +133,7 @@ SHALL remain accepted.
 #### Scenario: Address a Member from a verified source seat
 
 - **WHEN** a sender runs `azami message write member member-8` with a body and one applicable verified seat
-- **THEN** it has the same intent as the explicit `--member` form
+- **THEN** the positional Member target selects that recipient within the verified Team
 - **AND** contradictory target selectors are rejected without creating a Message
 
 #### Scenario: Reconcile a recorded Message
@@ -145,11 +145,10 @@ SHALL remain accepted.
 
 #### Scenario: Look up a recorded send by its short reference
 
-- **WHEN** the original seated sender, or the original Operator of an announcement, supplies a unique eight-digit reference with `message write -c` and empty stdin
+- **WHEN** the original seated sender supplies a unique eight-digit reference with `message write -c` and empty stdin
 - **THEN** the CLI returns the same recorded outcome and canonical Command ID, including in the generated lookup command, without submitting a Message
-- **AND** announcements resolve only by the public root Command ID, while all retained Message identities still count toward ambiguity
 - **AND** missing, conflicting, unauthorized, or uncommitted references ask for the complete Command ID without exposing other records
-- **AND** Operator lookup retains explicit Operator mode and seated lookup retains the original Team
+- **AND** seated lookup retains the original Team
 
 ### Requirement: Complete Tasks using a short reference
 

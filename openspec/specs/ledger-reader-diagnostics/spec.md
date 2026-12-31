@@ -49,7 +49,7 @@ A fatal reader renewal failure SHALL return process exit code 1 and a stable typ
 
 ### Requirement: Report current readiness evidence
 
-The existing check-ready command SHALL distinguish reported startup, database probe failure, lease expiry, and draining while the listener can respond. An unreachable listener or legacy generic response SHALL report unavailable or unspecified readiness without inferring a shutdown cause. Success SHALL require the existing valid lease and database probe and refer to this check only.
+`azami server show` SHALL distinguish reported startup, database probe failure, lease expiry, and draining while the listener can respond. An unreachable listener or legacy generic response SHALL report unavailable or unspecified readiness without inferring a shutdown cause. Success SHALL require the existing valid lease and database probe and refer to this check only.
 
 #### Scenario: Readiness before and after replacement
 
@@ -60,7 +60,7 @@ The existing check-ready command SHALL distinguish reported startup, database pr
 #### Scenario: Target server overrides the health port
 
 - **WHEN** a container deployment supplies a non-default AZAMI_HEALTH_PORT
-- **THEN** the guidance directs the operator to run check-ready in that container with the effective health port and configuration
+- **THEN** the guidance directs the operator to run `azami server show` in that container with the effective health port and configuration
 
 ### Requirement: Distinguish Worker process and connection evidence
 
