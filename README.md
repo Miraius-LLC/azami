@@ -14,8 +14,8 @@
 </div>
 
 [Azami](https://github.com/Miraius-LLC/azami) is an open-source project for
-coordinating Claude Code and Codex from the terminals you already use. Assign
-a Task, follow its delivery, and read the Member's Result in a shared Team
+coordinating Claude Code, Codex, and Antigravity CLI from the terminals you
+already use. Assign a Task, follow its delivery, and read the Member's Result in a shared Team
 history. One self-hosted Server keeps that history, and a Worker on each
 machine connects its local agent conversations. Reuse a Formation file to
 define Team Roles and Task defaults. Use the CLI directly or add the optional
@@ -28,6 +28,10 @@ define Team Roles and Task defaults. Use the CLI directly or add the optional
 Follow [Getting started](docs/getting-started.md#start-with-the-cli) to
 install Azami, connect to a Server or start a local trial, and read the
 Result of your first Task. It includes the Windows client requirements.
+
+[Antigravity CLI seating](docs/getting-started.md#open-antigravity-cli-for-seating)
+supports ordinary windows on macOS and Linux through the CLI or Herdr
+Picker. Testing with the real Antigravity CLI on Linux is pending.
 
 ## One Formation across many machines
 
