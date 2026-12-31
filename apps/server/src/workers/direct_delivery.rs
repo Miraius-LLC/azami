@@ -1491,9 +1491,16 @@ impl DirectDispatcher {
                 {
                     continue;
                 }
-                // A shared receiver can publish its conversation while its first turn is
-                // still active. The idle observation wakes dispatch without using an offer.
-                if blocked || observation.shared_receiver_busy {
+                // New input waits for idle. An unresolved Message can still be
+                // checked against the same conversation while it is working.
+                let reconciliation_only = observation.shared_receiver_busy;
+                if blocked
+                    || (reconciliation_only
+                        && (!message.message_needs_reconciliation
+                            || !self
+                                .connections
+                                .supports_direct_reconciliation(node, generation)))
+                {
                     continue;
                 }
                 let released = self.connections.direct_offer_released(
@@ -1551,6 +1558,7 @@ impl DirectDispatcher {
                             (Some(pane), window, session),
                             (&message.recipient.member, window_kind),
                             &reference,
+                            reconciliation_only,
                         )
                         .await
                 }
@@ -1561,6 +1569,7 @@ impl DirectDispatcher {
                         .supports_direct_reconciliation(node, generation);
                 let (reference, retransmission, task_body, placement) = match claim {
                     Ok(Some(claim)) if !held => claim,
+                    Ok(_) if reconciliation_only => continue,
                     Ok(_) => {
                         drop(claim_guard);
                         let (unknown_only, observed_session, reason) = if held {

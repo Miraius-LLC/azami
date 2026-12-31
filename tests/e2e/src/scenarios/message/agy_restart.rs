@@ -1,12 +1,13 @@
 //! Reconcile the original provider history after the Worker is replaced.
 
-use std::{io, path::Path};
+use std::{io, path::Path, time::Duration};
 
 use serde_json::{Value, json};
 
 use crate::{
     Member, Result, World,
     providers::{Provider, agy as fixture},
+    scenarios::agy::observe_busy_message,
     team::NoticeKind,
     world::formation::starts_team,
 };
@@ -16,8 +17,7 @@ use super::{agy_missing_trace::await_notice, list, seat_at};
 pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
     let result = async {
-        let first_log = world.root().join("original-worker.log");
-        world.start_worker_recording(&first_log).await?;
+        world.start_worker().await?;
         world.stop_shared_agent_server().await?;
         let mut sender = coordinator.start(&world, "agy-restart-sender").await?;
         let session = uuid::Uuid::new_v4().to_string();
@@ -28,10 +28,9 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
             let body = "Keep the original Message across Worker replacement.";
             let recipient = format!("id={member}");
             receiver.provider_event("turn-busy").await?;
+            await_working(&world, &mut sender, &team, &member).await?;
             let message = sender.sends_to(&recipient, body).await?;
-            await_waiting_attempt(&first_log, &world, &receiver, &message).await?;
-            list::awaiting_pickup(&mut sender, &team, &message).await?;
-            assert!(!receiver.has_delivery_notice(NoticeKind::Message, &message)?);
+            observe_busy_message(&world, &mut sender, &team, &message).await?;
             receiver.provider_event("turn-idle").await?;
             let notice = await_notice(&receiver, &message).await?;
             let response = fixture::invoke_notice_hook(&world, &session, &notice, false).await?;
@@ -51,8 +50,8 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
                     .ok_or_else(|| io::Error::other("missing transcript directory"))?,
             )?;
             std::fs::write(&path, &contents)?;
-            let replacement_log = world.root().join("replacement-worker.log");
-            world.start_worker_recording(&replacement_log).await?;
+            world.start_worker().await?;
+            await_working(&world, &mut sender, &team, &member).await?;
             list::started(&mut sender, &team, &[&message]).await?;
             assert_eq!(std::fs::read_to_string(&path)?, contents);
             let attempts = std::fs::read_to_string(world.root().join(fixture::STARTUP_ATTEMPTS))?;
@@ -77,9 +76,7 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
             );
             let next_body = "Deliver the next Message after the replacement observes idle.";
             let next = sender.sends_to(&recipient, next_body).await?;
-            await_waiting_attempt(&replacement_log, &world, &receiver, &next).await?;
-            list::awaiting_pickup(&mut sender, &team, &next).await?;
-            assert!(!receiver.has_delivery_notice(NoticeKind::Message, &next)?);
+            observe_busy_message(&world, &mut sender, &team, &next).await?;
             receiver.provider_event("turn-idle").await?;
             let next_notice = await_notice(&receiver, &next).await?;
             fixture::invoke_notice_hook(&world, &session, &next_notice, true).await?;
@@ -106,37 +103,36 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
     result.and(world.finish().await)
 }
 
-async fn await_waiting_attempt(
-    path: &Path,
+async fn await_working(
     world: &World,
-    receiver: &Member,
-    message: &str,
+    coordinator: &mut Member,
+    team: &str,
+    member: &str,
 ) -> Result<()> {
-    let delivery = format!("delivery:{message}");
-    let mut polls = tokio::time::interval(std::time::Duration::from_millis(25));
-    let attempt: Result<Value> = tokio::time::timeout_at(world.deadline.at(), async {
+    let mut polls = tokio::time::interval(Duration::from_millis(50));
+    tokio::time::timeout_at(world.deadline.within(Duration::from_secs(8)), async {
         loop {
             polls.tick().await;
-            assert!(
-                !receiver.has_delivery_notice(NoticeKind::Message, message)?,
-                "the busy conversation received a notice"
-            );
-            if let Ok(log) = std::fs::read_to_string(path)
-                && let Some(row) = log
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                    .find(|row| {
-                        row["delivery_id"] == delivery && row["event"] == "direct_delivery_attempt"
-                    })
-            {
-                return Ok(row);
+            let shown = coordinator.invoke(&["team", "show", team], None).await?;
+            let contexts = shown["result"]["contexts"].as_array().into_iter().flatten();
+            let working = contexts
+                .filter(|context| context["actor"]["team_id"] == team)
+                .flat_map(|context| {
+                    context["result"]["member_overview"]["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                })
+                .any(|row| {
+                    row["member_id"] == member && row["observation"]["activity"] == "working"
+                });
+            if working {
+                return Ok(());
             }
         }
     })
-    .await?;
-    let row = attempt?;
-    assert_eq!(row["outcome"], "not_handed_off", "{row}");
-    Ok(())
+    .await
+    .map_err(|_| io::Error::other("the receiver was not observed working"))?
 }
 
 pub(super) fn history(notice: &str, response: &Value, body: &str) -> Result<String> {

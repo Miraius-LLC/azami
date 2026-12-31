@@ -51,6 +51,7 @@ struct WaitingRow {
     first_input_notice: bool,
     require_loaded_codex: bool,
     waiting_for_codex_load: bool,
+    message_needs_reconciliation: bool,
     agent_unavailable_ms: Option<i64>,
     expires_ms: Option<i64>,
 }
@@ -73,6 +74,7 @@ pub struct DirectMessage {
     pub first_input_notice: bool,
     pub require_loaded_codex: bool,
     pub waiting_for_codex_load: bool,
+    pub message_needs_reconciliation: bool,
     pub agent_unavailable_ms: Option<i64>,
     pub expires_ms: Option<i64>,
 }
@@ -229,6 +231,7 @@ impl WaitingRow {
             first_input_notice: self.first_input_notice,
             require_loaded_codex: self.require_loaded_codex,
             waiting_for_codex_load: self.waiting_for_codex_load,
+            message_needs_reconciliation: self.message_needs_reconciliation,
             agent_unavailable_ms: self.agent_unavailable_ms,
             expires_ms: self.expires_ms,
         })
@@ -1176,6 +1179,7 @@ impl Storage {
             (None, window, session),
             (member, DirectWindowKind::Adapter),
             preferred_reference,
+            false,
         )
         .await
         .map(|claim| claim.map(|(reference, retry, _, _)| (reference, retry)))
@@ -1184,6 +1188,8 @@ impl Storage {
     /// Pin a waiting row to direct delivery and register its hook reference
     /// before sending the offer. An already reserved legacy offer keeps its route.
     /// The observed session must match the current placement before offering a body.
+    /// A reconciliation-only claim may reuse a Message's unresolved direct
+    /// offer, but may not reserve a new input.
     ///
     /// # Errors
     /// Returns a storage error if the choice or the hook reference cannot commit.
@@ -1194,6 +1200,7 @@ impl Storage {
         (pane, window, session): (Option<&str>, &str, &str),
         (member, window_kind): (&MemberId, DirectWindowKind),
         preferred_reference: &str,
+        reconciliation_only: bool,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
         let socket_notice = delivery.strip_prefix(socket_start::PREFIX);
         let socket_task = socket_notice.filter(|original| {
@@ -1363,6 +1370,7 @@ impl Storage {
                              WHEN input_unknown = 2 THEN 0
                              ELSE input_unknown END
                      WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $8
+                       AND (NOT $18 OR (kind = 'message' AND offer_route = 'direct' AND input_unknown <> 2))
                        AND (delivery_id NOT LIKE 'start-unconfirmed:%' OR outcome_ms > $13)
                        AND (kind <> 'non_delivery' OR NOT EXISTS (
                            SELECT 1 FROM azami_direct_deliveries original
@@ -1423,6 +1431,7 @@ impl Storage {
                 .bind(closing_placement.as_deref())
                 .bind(reason::INPUT_UNCONFIRMED)
                 .bind(first_input_notice)
+                .bind(reconciliation_only)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -2779,6 +2788,8 @@ fn waiting_statement(postgres: bool) -> String {
                             AS first_input_notice,
                         (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
+                        COALESCE(d.kind = 'message' AND d.offer_route = 'direct' AND d.input_unknown <> 2, FALSE)
+                             AS message_needs_reconciliation,
                         CASE WHEN d.kind IN ('message', 'report') AND d.input_unknown = 2 AND d.reason = $9
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms

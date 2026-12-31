@@ -3024,6 +3024,7 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                         (None, old_window, "recipient"),
                         (&member, kind),
                         reference,
+                        false,
                     )
                     .await
                     .unwrap()

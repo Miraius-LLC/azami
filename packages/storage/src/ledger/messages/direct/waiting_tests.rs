@@ -173,6 +173,7 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
                 (None, window, session),
                 (member, kind),
                 "abcdef01",
+                false,
             )
             .await
             .unwrap()
@@ -223,6 +224,60 @@ async fn direct_offer_uses_verified_window_kind(storage: Storage) {
         .await
         .is_some()
     );
+}
+
+#[tokio::test]
+async fn sqlite_reconciling_message_never_claims_new_input() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    reconciling_message_never_claims_new_input(Storage::connect(database.url()).await.unwrap())
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_reconciling_message_never_claims_new_input() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    reconciling_message_never_claims_new_input(Storage::connect(database.url()).await.unwrap())
+        .await;
+}
+
+async fn reconciling_message_never_claims_new_input(storage: Storage) {
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
+    execute!(&mut tx, |conn| sqlx::query(
+        "UPDATE azami_messages SET expires_ms = 9223372036854775807"
+    )
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let member = MemberId("first".into());
+    let delivery = "delivery:waiting-fixture-1";
+    let node = "waiting-fixture-node";
+    let claim = async |reconciliation_only| {
+        storage
+            .claim_direct_offer_with_body(
+                delivery,
+                node,
+                (None, "window-1", "s1"),
+                (&member, DirectWindowKind::Adapter),
+                "abcdef01",
+                reconciliation_only,
+            )
+            .await
+            .unwrap()
+    };
+    assert!(claim(true).await.is_none());
+    let (reference, retry, _, placement) = claim(false).await.unwrap();
+    assert!(!retry);
+    storage
+        .record_unsent_direct_claim((delivery, &reference), (node, "window-1", "s1", &placement))
+        .await
+        .unwrap();
+    assert!(claim(true).await.is_none());
+    assert!(!claim(false).await.unwrap().1);
+    let (same_reference, retry, _, _) = claim(true).await.unwrap();
+    assert!(retry);
+    assert_eq!(same_reference, reference);
 }
 
 #[tokio::test]

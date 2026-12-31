@@ -280,7 +280,7 @@ pub async fn first_turn_delivery(
     assert_no_notice_for(world, &id)
 }
 
-async fn observe_busy_message(
+pub(crate) async fn observe_busy_message(
     world: &World,
     lead: &mut Member,
     team: &str,
