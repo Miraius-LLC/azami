@@ -24,7 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-31 | Latency | Skip settled admissions during the first input expiry sweep | Adopted | The first sweep of the large fixture met its two-second budget on SQLite and PostgreSQL 19, with one settlement and no duplicate. | [Record](../storage/input-expiry-startup.md) |
+| 2026-12-31 | Latency | Skip settled admissions during the first input expiry sweep | Adopted | Settled admissions no longer reopen Team history. The first sweep met its budget at about 82,000 Events but exceeded it after doubling one active Team history. | [Record](../storage/input-expiry-startup.md) |
 | 2026-12-30 | Latency | Limit enrolled Team reads to selected histories | Adopted | Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. The follow-up kept both foreground replay slots available and brought short-read p95 under Node directory contention from 1389.205 to 12.491 ms on SQLite and 705.605 to 594.416 ms on PostgreSQL 19. | [Record](../storage/enrolled-team-reads.md) |
 | 2026-12-30 | I/O | Avoid writer admission before input expiry | Adopted | Future admissions stayed pending while Ledger writer acquisitions fell from 40 to zero on each database. | [Record](../storage/input-expiry-writer-gate.md) |
 | 2026-12-30 | Latency | Fetch placement rows with Message role candidates | Adopted | With 25 seats, per-seat placement reads fell from 25 to zero. The median role lookup fell from 0.834 to 0.428 ms on SQLite and from 7.177 to 1.046 ms on PostgreSQL 19. | [Record](../storage/message-role-selection-placement.md) |
