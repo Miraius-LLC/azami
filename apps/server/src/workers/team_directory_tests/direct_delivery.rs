@@ -4196,11 +4196,30 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         "recipient-window",
     )
     .await;
-    while let Ok(Some(Ok(other))) =
-        tokio::time::timeout(Duration::from_millis(50), restarted.next()).await
-    {
-        assert_ne!(other.run_id, "run:move");
-    }
+    // The first snapshot asynchronously reoffers the two pending notices
+    // and generates a third for the unconfirmed offer to the old conversation.
+    let mut notices = std::collections::HashMap::from([
+        (format!("non-delivery:{}", later_offer.delivery_id), held_reason),
+        (format!("non-delivery:delivery:{legacy_message}"), "different conversation"),
+        (
+            format!("non-delivery:{}", adopted.delivery_id),
+            "The previous delivery route could not verify the recipient's conversation.",
+        ),
+    ]);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for _ in 0..notices.len() {
+            let notice = restarted.next().await.unwrap().unwrap();
+            let reason = notices
+                .remove(&notice.delivery_id)
+                .unwrap_or_else(|| panic!("unexpected delivery {}", notice.delivery_id));
+            assert_eq!(notice.action.as_known(), Some(DeliveryAction::DirectHandOff));
+            assert_eq!(notice.pane_id, "a");
+            assert_eq!(notice.window_id.as_deref(), Some("sender-window"));
+            assert!(notice.message.body.contains(reason));
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("missing sender notices: {notices:?}"));
     let message = send(
         "run:move",
         "An uncertain delivery must keep the original window",
