@@ -10,6 +10,30 @@ use tokio::time::{sleep, timeout};
 
 const NORMAL_WAIT: Duration = Duration::from_secs(5);
 
+// A pending stream can still be opening a SQLite connection. Let the scan
+// park before a test drops the stream and removes its Ledger.
+async fn assert_recovery_parked(
+    connections: &WorkerConnections,
+    stream: &mut ServiceStream<Delivery>,
+) {
+    let admission = &connections.recovery_waiting_for_admission;
+    // The prior offer may have left a permit. Wait for a new boundary.
+    let _ = admission.notified().now_or_never();
+    let idle = connections.recovery_scan_idle.notified();
+    tokio::pin!(idle);
+    idle.as_mut().enable();
+    timeout(NORMAL_WAIT, async {
+        tokio::select! {
+            biased;
+            offer = stream.next() => panic!("unexpected recovery frame before the scan parked: {offer:?}"),
+            () = &mut idle => {}
+            () = admission.notified() => {}
+        }
+    })
+    .await
+    .expect("the recovery scan must park before teardown");
+}
+
 fn principal(run: &RunId) -> RunPrincipal {
     RunPrincipal::Member {
         placement_event: None,
@@ -655,7 +679,7 @@ async fn cancellation_offer_order(
         assert_eq!(next.action.as_known(), Some(DeliveryAction::FencedHandOff));
         assert_eq!(next.assignment_id, "task:after-cancel");
         assert_eq!(next.expected_session_id, original.expected_session_id);
-        assert!(stream.next().now_or_never().is_none());
+        assert_recovery_parked(&transport.connections, &mut stream).await;
     })
     .await;
 }
@@ -1536,13 +1560,13 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
         assert_eq!(handoff.action.as_known(), Some(DeliveryAction::FencedHandOff));
         assert_eq!(handoff.expected_session_id, "a");
         assert_eq!(handoff.message.body, summary);
-        assert!(stream.next().now_or_never().is_none());
         assert_eq!(
             transport.storage.read_run_events(&run).await.unwrap().iter().filter(|event|
                 matches!(&event.entry.event.transition, RunTransition::RegisterDeliverySuccessor { predecessor, .. }
                     if predecessor.0 == before.delivery_id)).count(),
             1,
         );
+        assert_recovery_parked(connections, &mut stream).await;
         if matches!(restoration, Restoration::Early) {
             use azami_protocol::azami::v1::{
                 BeginDeliveryInputRequest, BindDeliverySessionRequest, BindDeliverySessionResponse,
@@ -3374,6 +3398,7 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
             .await
             .is_err()
     );
+    assert_recovery_parked(connections, &mut recovery).await;
 }
 
 #[tokio::test]
@@ -3592,6 +3617,7 @@ async fn verify_task_recovery_binding_race(fixture: &mut Fixture, reoffer: bool)
             .await
             .is_err()
     );
+    assert_recovery_parked(connections, &mut recovery).await;
 }
 
 #[tokio::test]
@@ -3774,6 +3800,7 @@ async fn verify_replacement_rediscovers_initial_observation_waits(url: &str) {
                 started.elapsed().as_secs_f64(),
                 after.connections.deferred_page_reads.load(std::sync::atomic::Ordering::Relaxed));
             assert!(timeout(Duration::from_millis(1100), stream.next()).await.is_err());
+            assert_recovery_parked(&after.connections, &mut stream).await;
             drop(stream);
             if restart_server {
                 azami_storage::test_fixtures::close_pool(&after.storage).await;
@@ -3961,6 +3988,7 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
             .await
             .is_err()
     );
+    assert_recovery_parked(connections, &mut stream).await;
 }
 
 #[tokio::test]
@@ -4214,4 +4242,5 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool)
             .await
             .is_err()
     );
+    assert_recovery_parked(connections, &mut replacement).await;
 }
