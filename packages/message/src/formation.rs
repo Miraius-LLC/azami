@@ -19,12 +19,6 @@ pub struct Seat<'a> {
     pub activity: Activity,
 }
 
-/// Select the recorded Team tag, using the actor's language for older Teams.
-#[must_use]
-pub fn language<'a>(recorded: Option<&'a str>, actor: &'a str) -> &'a str {
-    recorded.unwrap_or(actor)
-}
-
 /// Render the coordinator's overview or the delta of added seats.
 #[must_use]
 pub fn render(
