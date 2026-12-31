@@ -38,7 +38,7 @@ row-by-row inventory and its partial results.
 
 For `a459b6d30`, 2,390 macOS and 237 PostgreSQL 19 tests passed on
 `8464c99fc`, as did 1,444 Windows tests and native checks of Herdr
-detach, the seated CLI, and ConPTY.
+removal, the seated CLI, and ConPTY.
 After a Linux-only build repair, 2,323 tests passed on both Linux arm64 and
 x86-64 at `c9627e2ae`. The remaining commits changed documentation only.
 Installed-platform and publication checks are tracked below.
