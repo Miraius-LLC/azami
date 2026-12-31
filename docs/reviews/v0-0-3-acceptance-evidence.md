@@ -36,6 +36,10 @@ row-by-row inventory and its partial results.
 
 ## Candidate workspace checks
 
+For `adccc0f42`, 2,395 macOS, 237 PostgreSQL 19, 2,329 Linux arm64, and 1,445
+Windows tests passed on that exact revision, with an ordinary Antigravity CLI
+window open during the macOS run. The full Linux x86-64 suite was not repeated.
+
 For `a459b6d30`, 2,390 macOS and 237 PostgreSQL 19 tests passed on
 `8464c99fc`, as did 1,444 Windows tests and native checks of Herdr
 removal, the seated CLI, and ConPTY.
@@ -71,6 +75,9 @@ on all three systems. The Server was ready after 2.1 seconds and all 66 seats
 were unchanged. Later that day, `a800f815d` shipped the repair to the Server and
 all four machines. The Server was ready after 1.5 seconds, the seats were
 unchanged, and a Message round trip between two seated windows passed.
+`adccc0f42` then shipped verified callers for shared Antigravity windows to the
+same five places. The Server was ready after 1.6 seconds, all 54 seats were
+unchanged, and the Message round trip passed.
 
 ## Focused recovery checks
 
