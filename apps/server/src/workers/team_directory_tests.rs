@@ -15,6 +15,7 @@ mod derived_team;
 mod direct_delivery;
 mod enrolled_summary;
 mod observe_reply;
+mod seat_moves;
 mod window_seating;
 
 struct Fixture {

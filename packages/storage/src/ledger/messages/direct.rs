@@ -897,13 +897,8 @@ impl Storage {
         macro_rules! retired_sql {
             ($ids:literal) => {
                 concat!(
-                    "WITH tracked(id) AS (", $ids, ")
-                     SELECT e.event_id FROM tracked
-                     JOIN azami_ledger_events e ON e.event_id = tracked.id
-                     WHERE NOT EXISTS (
-                         SELECT 1 FROM azami_delivery_seats s
-                         WHERE s.team_id = e.run_id AND s.placement_event_id = e.event_id
-                     )"
+                    $ids,
+                    " EXCEPT SELECT placement_event_id FROM azami_delivery_seats"
                 )
             };
         }
