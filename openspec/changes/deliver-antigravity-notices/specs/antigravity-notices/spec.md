@@ -77,6 +77,18 @@ conversation and the admitted placement and offer.
 - **THEN** Azami refuses the command with its existing missing-window diagnostic
 - **AND** inherited terminal adapter metadata does not authorize a seat
 
+#### Scenario: Another agent runs inside an Antigravity tool
+
+- **WHEN** a Member command's nearest agent process is Claude Code or Codex, and that agent started inside an Antigravity window or tool
+- **THEN** Azami uses only the nearest agent's own seat evidence and refuses the command when that evidence is missing
+- **AND** the Antigravity window's seat and inherited terminal metadata do not authorize the command
+
+#### Scenario: A seated agent inherits an Antigravity conversation variable
+
+- **WHEN** a seated Claude Code or Codex window was opened from a terminal or host that an Antigravity tool started
+- **THEN** its Member commands use that window's own verified seat
+- **AND** the inherited conversation variable neither selects a seat nor blocks the command
+
 ### Requirement: Deliver a reference without terminal keys
 
 Azami SHALL use a reference-only startup notice for the matched

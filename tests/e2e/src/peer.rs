@@ -29,6 +29,11 @@ pub async fn run() -> io::Result<()> {
             io::copy(&mut io::stdin(), &mut io::sink())?;
             Ok(())
         }
+        "agent-tool" => {
+            // Stay alive as the parent, like an agent running a tool.
+            let status = Command::new(&args[2]).args(&args[3..]).status().await?;
+            std::process::exit(status.code().unwrap_or(1))
+        }
         "retained-terminal" => retained_terminal(&args[2]).await,
         "retained-terminal-client" => retained_terminal_client(&args[2], &args[3]).await,
         _ => crate::providers::peer(&args[1..]).await,
@@ -204,7 +209,16 @@ pub(super) async fn invoke_cli(
     configure: &impl Fn(&mut Command),
 ) -> io::Result<Value> {
     let args = request["args"].as_array().ok_or_else(invalid)?;
-    let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
+    let binary = variable("AZAMI_E2E_BINARY")?;
+    // An agent started by this process can run the command instead.
+    let mut command = match request["through"].as_str() {
+        Some(agent) => {
+            let mut command = Command::new(env::current_exe()?.with_file_name(agent));
+            command.arg("agent-tool").arg(binary);
+            command
+        }
+        None => Command::new(binary),
+    };
     command.args(["--lang", request["language"].as_str().unwrap_or("en")]);
     if request["json"] != false {
         command.arg("--json");

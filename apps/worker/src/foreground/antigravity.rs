@@ -23,7 +23,7 @@ use std::{
 use azami_agent_runtime::{AgentDefinition, agy::StatusObservation, bundled_definitions};
 use azami_plugin::{
     PaneObservation, SessionId, SessionObservation, TargetId,
-    claude_process::{process_arguments, process_ids},
+    claude_process::{is_native_agent, process_arguments, process_ids},
     unix_process::{LaunchState, launch_state, process_info, worker_effective_uid},
     worker::{NativeSessionIdentity, TargetKind, TerminalHost},
 };
@@ -211,16 +211,31 @@ fn foreground(pid: u32, uid: u32) -> bool {
 enum CallerAncestor {
     Receiver(shared::Process),
     Daemon(shared::Process),
+    /// Another agent is nearer to the command than any shared-runtime process.
+    OtherAgent {
+        inside_shared: bool,
+    },
     Unverified,
 }
 
 fn caller_ancestor(mut pid: u32, uid: u32) -> Option<CallerAncestor> {
+    let mut other_agent = false;
     for _ in 0..8 {
-        let process = process_info(pid)?;
+        let Some(process) = process_info(pid) else {
+            break;
+        };
         if pid <= 1 || process.uid != uid || process.exited {
-            return None;
+            break;
         }
-        match role(pid) {
+        let arguments = process_arguments(pid).unwrap_or_default();
+        match role_arguments(&arguments) {
+            // The nearest agent ran the command. Its seat is never the one of
+            // the shared-runtime window that started it.
+            Some(_) if other_agent => {
+                return Some(CallerAncestor::OtherAgent {
+                    inside_shared: true,
+                });
+            }
             Some(false) if foreground(pid, uid) => {
                 return Some(CallerAncestor::Receiver(shared::Process {
                     pid,
@@ -236,10 +251,15 @@ fn caller_ancestor(mut pid: u32, uid: u32) -> Option<CallerAncestor> {
                 }));
             }
             Some(false) => return Some(CallerAncestor::Unverified),
-            None => pid = process.parent,
+            None => {
+                other_agent = other_agent || is_native_agent(pid, uid, &arguments);
+                pid = process.parent;
+            }
         }
     }
-    None
+    other_agent.then_some(CallerAncestor::OtherAgent {
+        inside_shared: false,
+    })
 }
 
 #[cfg(not(test))]
@@ -447,9 +467,13 @@ pub(crate) fn conversation(pid: u32) -> Option<String> {
     .conversation
 }
 
-/// The shared runtime's verified receiver, or a caller without a receiver.
+/// The agent nearest to a command, when it or an ancestor uses the shared runtime.
 pub enum SharedCaller {
     Receiver(SharedReceiver),
+    /// The command belongs to another agent, which must prove its own seat.
+    OtherAgent {
+        inside_shared: bool,
+    },
     Unverified,
 }
 
@@ -457,6 +481,9 @@ pub enum SharedCaller {
 pub fn caller(conversation: Option<&std::ffi::OsStr>) -> Option<SharedCaller> {
     let uid = worker_effective_uid()?;
     let ancestor = caller_ancestor(std::process::id(), uid)?;
+    if let CallerAncestor::OtherAgent { inside_shared } = ancestor {
+        return Some(SharedCaller::OtherAgent { inside_shared });
+    }
     let verified = scope().and_then(|directory| match ancestor {
         CallerAncestor::Receiver(receiver) => {
             observed(receiver, &directory, &daemons(uid), uid).map(|(receiver, _)| receiver)
@@ -464,7 +491,7 @@ pub fn caller(conversation: Option<&std::ffi::OsStr>) -> Option<SharedCaller> {
         CallerAncestor::Daemon(daemon) => {
             daemon_receiver(daemon, &directory, uid, conversation?.to_str()?)
         }
-        CallerAncestor::Unverified => None,
+        CallerAncestor::OtherAgent { .. } | CallerAncestor::Unverified => None,
     });
     Some(verified.map_or(SharedCaller::Unverified, SharedCaller::Receiver))
 }
@@ -615,6 +642,14 @@ pub(crate) fn for_window(
         let (first, _) = matches.next()?;
         matches.next().is_none().then_some(first)
     }
+}
+
+/// Whether a resolved window or conversation belongs to a verified receiver.
+pub async fn is_receiver(target: &str, conversation: Option<&str>) -> bool {
+    receivers().await.iter().any(|(receiver, _)| {
+        receiver.target.0 == target
+            || conversation.is_some() && receiver.conversation.as_deref() == conversation
+    })
 }
 
 /// Publish verified terminal identities alongside the other native windows.

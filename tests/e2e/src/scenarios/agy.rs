@@ -287,6 +287,20 @@ pub async fn first_turn_delivery(
 
         let denied_body = "A daemon with no matching seat must not record this Report.";
         let mut denied = Vec::new();
+        for agent in fixture::nested_agents() {
+            denied.push((
+                agent,
+                fixture::daemon_task_commands_through(
+                    world,
+                    false,
+                    (Some(conversation), Some(conversation)),
+                    team,
+                    (&owner_task, "progress", denied_body),
+                    Some(agent),
+                )
+                .await?,
+            ));
+        }
         denied.push((
             "unseated second window",
             fixture::daemon_task_commands(
@@ -366,12 +380,12 @@ pub async fn first_turn_delivery(
         ));
         for (name, replies) in denied {
             for command in ["list", "write"] {
+                assert_ne!(replies[command]["status"], 0, "{name} {command}: {replies}");
                 let diagnostic: Value = serde_json::from_str(
                     replies[command]["stderr"]
                         .as_str()
                         .ok_or("missing daemon diagnostic")?,
                 )?;
-                assert_ne!(replies[command]["status"], 0, "{name} {command}: {replies}");
                 if name != "unseated second window" {
                     assert_eq!(
                         diagnostic["diagnostic"]["reason"], "member_pane_context_missing",
@@ -645,7 +659,20 @@ pub async fn seat_via_cli(
     let mut world = World::start(binary, peer).await?;
     let outcome = async {
         world.start_worker().await?;
-        let mut lead = coordinator.start(&world, "agy-seat-coordinator").await?;
+        // A terminal opened by an Antigravity tool leaves that tool's variable
+        // in every agent started there.
+        let inherited = uuid::Uuid::new_v4().to_string();
+        let environment = [(fixture::CONVERSATION_ENV, inherited.as_str())];
+        let mut lead = coordinator
+            .start_with(
+                &world,
+                "agy-seat-coordinator",
+                match case {
+                    SeatCase::Resumed => &environment,
+                    SeatCase::Fresh | SeatCase::Embedded => &[],
+                },
+            )
+            .await?;
         if !matches!(case, SeatCase::Embedded) {
             enable_auto_start(&world)?;
         }
@@ -702,11 +729,20 @@ pub async fn seat_via_cli(
         } else {
             lead.await_seating_target(target).await?;
             let result = lead.invoke(&args, None).await?;
-            let member = seated_member(&mut reviewer, &team, target, "reviewer").await?;
-            assert_eq!(
-                result["result"]["added"][0]["member_id"], member,
-                "{result}"
-            );
+            check_teams(async {
+                let member = seated_member(&mut reviewer, &team, target, "reviewer").await?;
+                assert_eq!(
+                    result["result"]["added"][0]["member_id"], member,
+                    "{result}"
+                );
+                let body = "Deliver from an agent that inherited another conversation's variable.";
+                lead.sends_to(&format!("id={member}"), body).await?;
+                reviewer
+                    .await_input(|| has_message_input(&reviewer, body), body)
+                    .await?;
+                input_once(body, &reviewer, &[])
+            })
+            .await?;
         }
         reviewer.stop().await?;
         lead.stop().await
