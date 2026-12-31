@@ -42,6 +42,10 @@ removal, the seated CLI, and ConPTY.
 After a Linux-only build repair, 2,323 tests passed on both Linux arm64 and
 x86-64 at `c9627e2ae`. The remaining commits changed documentation only.
 
+For `a800f815d`, 2,394 macOS, 237 PostgreSQL 19, 2,328 Linux arm64, and 1,445
+Windows tests passed on that exact revision. The full Linux x86-64 suite was
+not repeated.
+
 For `e894ff678`, 1,445 Windows tests passed. The preceding test-only revisions
 passed 2,392 macOS and 237 PostgreSQL 19 tests at `a521acaae`, and 2,325 Linux
 arm64 tests at `55d6bf2ee`. The full Linux x86-64 suite was not repeated for
@@ -64,7 +68,9 @@ The seat could not send Messages or Tasks until the Worker restarted. A
 regression test reproduces a matching interruption, although the incident logs
 cannot prove the same order. `e894ff678` then replaced the Server and Workers
 on all three systems. The Server was ready after 2.1 seconds and all 66 seats
-were unchanged. The repair for the lost observation is not in that build.
+were unchanged. Later that day, `a800f815d` shipped the repair to the Server and
+all four machines. The Server was ready after 1.5 seconds, the seats were
+unchanged, and a Message round trip between two seated windows passed.
 
 ## Focused recovery checks
 
