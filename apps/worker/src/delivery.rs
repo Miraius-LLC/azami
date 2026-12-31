@@ -10726,8 +10726,7 @@ pub(super) mod tests {
             {
                 let (stream, _) = listener.accept().await.unwrap();
                 let delay = reply_delay(path);
-                before_reply(index).await;
-                let request_body = tokio::task::spawn_blocking(move || {
+                let (mut request, request_body) = tokio::task::spawn_blocking(move || {
                     let stream = stream.into_std().unwrap();
                     stream.set_nonblocking(false).unwrap();
                     stream
@@ -10752,12 +10751,18 @@ pub(super) mod tests {
                     }
                     let mut request_body = vec![0; content_length];
                     request.read_exact(&mut request_body).unwrap();
+                    (request, request_body)
+                })
+                .await
+                .unwrap();
+                before_reply(index).await;
+                tokio::task::spawn_blocking(move || {
                     if status == "disconnect" {
-                        return request_body;
+                        return;
                     }
                     if status.is_empty() {
                         let _ = request.read(&mut [0]);
-                        return request_body;
+                        return;
                     }
                     let mut stream = request.into_inner();
                     if !delay.is_zero() {
@@ -10770,7 +10775,6 @@ pub(super) mod tests {
                     )
                     .unwrap();
                     stream.write_all(&body).unwrap();
-                    request_body
                 })
                 .await
                 .unwrap();
