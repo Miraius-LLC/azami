@@ -3968,16 +3968,23 @@ async fn seat_run_in_view(
     };
     let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
     for target in vacate {
-        let member = occupant(&target).map_err(|error| {
-            if deleting {
+        let selected = azami_formation::select_member(
+            &target,
+            seating
+                .seats
+                .iter()
+                .map(|seat| (seat.member_id.as_str(), seat.role_id.as_str(), seat)),
+        );
+        let Some(member) = selected else {
+            return Err(if deleting {
                 Failure::MemberDeleteTargetNotFound {
                     target,
                     inspect: status_command(&run),
                 }
             } else {
-                error
-            }
-        })?;
+                Failure::InvalidSeatingSelection { subcommand }
+            });
+        };
         changes.push(SeatingChange {
             action: SeatVacate {
                 role_id: member.role_id.clone(),

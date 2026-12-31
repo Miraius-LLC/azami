@@ -69,7 +69,9 @@ Role moves pair each positional Member with the corresponding `--role`, in
 order. They preserve each Member and session. Azami validates a swap as one
 plan and rejects the whole batch if any entry fails validation. Unfinished
 Tasks and unresolved input still block Role changes. Delete removes the
-explicitly named seats and preserves their history. Retired Member IDs cannot be reused.
+explicitly named seats and preserves their history. Name a seat by its Role ID,
+the eight digits shown by `azami member list`, or its full Member ID. Retired
+Member IDs cannot be reused.
 Azami confirms the committed plan before waiting for delivery cleanup. A Message
 already offered to an old seat may still arrive before its withdrawal reaches
 the Worker.

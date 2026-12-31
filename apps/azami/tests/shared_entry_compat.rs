@@ -4594,11 +4594,14 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     assert!(!status.success(), "{error}");
     assert_eq!(error["code"], "window_selection_no_match");
     let docs = added["result"]["added"][0]["member_id"].as_str().unwrap();
+    let displayed = azami_formation::ShortReference::from_member_id(docs)
+        .unwrap()
+        .to_string();
     successful_member(
         &fixture,
         binary,
         PANE,
-        &["member", "delete", docs, "--team", TEAM],
+        &["member", "delete", &displayed, "--team", TEAM],
         None,
     )
     .await;
@@ -4611,6 +4614,14 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     )
     .await;
     assert_eq!(refilled["result"]["added"][0]["pane_id"], REVIEW_PANE);
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", "docs", "--team", TEAM],
+        None,
+    )
+    .await;
 
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
     let (status, lost) = fixture
