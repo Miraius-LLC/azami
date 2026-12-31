@@ -52,7 +52,7 @@ impl TerminalPeer {
             command.env("CLAUDE_CONFIG_DIR", config);
         }
         #[cfg(target_os = "linux")]
-        if mode == "idle" {
+        if matches!(mode, "idle" | "accept") {
             // The observer finds the slave through the foreground process's stdio.
             let terminal = open(
                 Path::new(slave.to_str().unwrap()),

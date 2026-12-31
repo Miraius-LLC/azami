@@ -448,13 +448,6 @@ impl PlainClaude {
                 .into_values()
                 .filter(|id| !seen.insert(id.clone())),
         );
-        let mut current = self.current.lock().expect("Claude routes");
-        self.pending_routes.lock().unwrap().extend(
-            current
-                .drain()
-                .filter(|(target, route)| route.claude.is_some() && !verified.contains_key(target)),
-        );
-        current.clone_from(&verified);
         Ok((verified, duplicates))
     }
 
@@ -529,6 +522,7 @@ impl PlainClaude {
             let owned = self.owned_panes();
             let mut panes = observed_panes(&routes, &owned);
             add_shared_receivers(&mut panes).await;
+            let pending = self.retain_pending(&mut panes).await?;
             follow(
                 &mut self.history.lock().unwrap(),
                 &routes,
@@ -536,7 +530,7 @@ impl PlainClaude {
                 &mut panes,
                 mixed,
             );
-            self.retain_pending(&mut panes).await?;
+            self.publish_routes(&routes, pending);
             self.report_rebind_blocks(duplicates);
             #[cfg(target_os = "linux")]
             let hangups = routes
@@ -568,8 +562,16 @@ impl PlainClaude {
     async fn retain_pending(
         &self,
         panes: &mut HashMap<TargetId, PaneObservation>,
-    ) -> Result<(), HostUnavailable> {
-        let saved = self.pending_routes.lock().unwrap().clone();
+    ) -> Result<HashMap<TargetId, Route>, HostUnavailable> {
+        let mut saved = self.pending_routes.lock().unwrap().clone();
+        saved.extend(
+            self.current
+                .lock()
+                .expect("Claude routes")
+                .iter()
+                .filter(|(target, route)| route.claude.is_some() && !panes.contains_key(*target))
+                .map(|(target, route)| (target.clone(), route.clone())),
+        );
         let missing: Vec<_> = saved
             .into_iter()
             .filter(|(target, _)| !panes.contains_key(target))
@@ -593,8 +595,15 @@ impl PlainClaude {
                 hints.insert(target, route);
             }
         }
-        *self.pending_routes.lock().unwrap() = hints;
-        Ok(())
+        Ok(hints)
+    }
+
+    fn publish_routes(&self, routes: &HashMap<TargetId, Route>, pending: HashMap<TargetId, Route>) {
+        *self.pending_routes.lock().unwrap() = pending;
+        self.current
+            .lock()
+            .expect("Claude routes")
+            .clone_from(routes);
     }
 
     pub(super) fn window_evidence(
@@ -815,6 +824,11 @@ fn terminal_hangup(route: &Route) -> Option<super::terminal::TerminalHangup> {
     super::terminal::TerminalHangup::open(*window, conversation.pid, uid)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static BEFORE_NATIVE_OBSERVATION_PUBLICATION: Arc<(Notify, Notify)>;
+}
+
 impl ObservationUpdates for Updates {
     fn refresh_has_pending_changes(&self) -> bool {
         !self.pending.is_empty()
@@ -853,11 +867,30 @@ impl ObservationUpdates for Updates {
                     .verified_routes(&self.routes)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
+                let owned = self.host.owned_panes();
+                let mut current = observed_panes(&next, &owned);
+                add_shared_receivers(&mut current).await;
+                let pending = self
+                    .host
+                    .retain_pending(&mut current)
+                    .await
+                    .map_err(|_| ContinuityLost::Gap)?;
+                #[cfg(test)]
+                if let Ok(gate) = BEFORE_NATIVE_OBSERVATION_PUBLICATION.try_with(Arc::clone) {
+                    gate.0.notify_one();
+                    gate.1.notified().await;
+                }
+                // Keep the last published view while this scan can still be canceled.
+                // A hangup supersedes the pane sample, including a retained hint.
+                #[cfg(target_os = "linux")]
+                let (mut next, mut pending) = (next, pending);
                 #[cfg(target_os = "linux")]
                 {
                     self.hangups.retain(|target, watch| {
                         if watch.closed() {
-                            self.host.pending_routes.lock().unwrap().remove(target);
+                            next.remove(target);
+                            current.remove(target);
+                            pending.remove(target);
                             self.pending
                                 .push_back(ObservationChange::NativeWindowClosed(target.clone()));
                             false
@@ -874,9 +907,6 @@ impl ObservationUpdates for Updates {
                         }
                     }
                 }
-                let owned = self.host.owned_panes();
-                let mut current = observed_panes(&next, &owned);
-                add_shared_receivers(&mut current).await;
                 follow(
                     &mut self.host.history.lock().unwrap(),
                     &next,
@@ -884,11 +914,10 @@ impl ObservationUpdates for Updates {
                     &mut current,
                     self.mixed,
                 );
-                self.host
-                    .retain_pending(&mut current)
-                    .await
-                    .map_err(|_| ContinuityLost::Gap)?;
+
+                self.host.publish_routes(&next, pending);
                 self.host.report_rebind_blocks(duplicates);
+
                 let previous = std::mem::replace(&mut self.panes, current);
                 self.pending.extend(
                     previous
@@ -1179,29 +1208,144 @@ mod tests {
             if pane.session.as_ref().is_some_and(|observed| observed.id.0.ends_with(session))));
     }
 
+    fn register_terminal(
+        root: &Path,
+        name: &str,
+        session: &str,
+    ) -> (crate::test_terminal::TerminalPeer, PathBuf) {
+        let socket = root.join(name);
+        let mut terminal = crate::test_terminal::TerminalPeer::spawn_with_config(
+            "accept",
+            Some(&socket),
+            Some(root),
+        );
+        let pid = terminal.ready()[0];
+        let record = root.join(format!("sessions/{pid}.json"));
+        std::fs::write(
+            &record,
+            serde_json::json!({"pid": pid, "sessionId": session, "messagingSocketPath": socket})
+                .to_string(),
+        )
+        .unwrap();
+        (terminal, record)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pty_hangup_supersedes_a_pending_terminal_sample() {
+        use crate::claude::terminal::TerminalHangup;
+
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        for close_before_scan in [true, false] {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            std::fs::create_dir(root.path().join("sessions")).unwrap();
+            let (mut terminal, registration) = register_terminal(root.path(), "peer.sock", session);
+            let host = PlainClaude::from_test_config(root.path().to_owned());
+            let mut subscription = host.observe(false).await.unwrap();
+            let original = &subscription.initial.panes[0];
+            let pid = terminal.child.id();
+            let uid = worker_effective_uid().unwrap();
+            let start = process_stamp(pid, uid).unwrap().0;
+            let window = TerminalWindow::foreground(pid, uid).unwrap();
+            let watcher = TerminalHangup::open(window, pid, uid).unwrap();
+            let mut close = || {
+                drop(terminal.master.take());
+                assert!(watcher.closed());
+                assert_eq!(process_stamp(pid, uid).unwrap().0, start);
+                assert!(!window.still_hosts(pid, uid, start));
+            };
+            std::fs::rename(&registration, root.path().join("hidden-registration")).unwrap();
+            if close_before_scan {
+                close();
+            }
+            host.changed.notify_one();
+            let gate = Arc::new((Notify::new(), Notify::new()));
+            let (change, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    BEFORE_NATIVE_OBSERVATION_PUBLICATION
+                        .scope(gate.clone(), subscription.updates.next()),
+                    async {
+                        gate.0.notified().await;
+                        if !close_before_scan {
+                            close();
+                        }
+                        gate.1.notify_one();
+                    },
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                change.unwrap(),
+                ObservationChange::NativeWindowClosed(original.target.clone()),
+                "a confirmed PTY hangup must supersede a pending sample before it is published",
+            );
+            assert!(
+                !host
+                    .pending_routes
+                    .lock()
+                    .unwrap()
+                    .contains_key(&original.target)
+            );
+            if subscription.updates.refresh_has_pending_changes() {
+                assert_eq!(
+                    subscription.updates.next().await.unwrap(),
+                    ObservationChange::PaneRemoved(original.target.clone()),
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_canceled_intermediate_terminal_does_not_replace_the_published_predecessor() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::create_dir(root.path().join("sessions")).unwrap();
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        let (first, _) = register_terminal(root.path(), "first.sock", session);
+        let host = PlainClaude::from_test_config(root.path().to_owned());
+        let mut subscription = host.observe(false).await.unwrap();
+        let original = subscription.initial.panes[0].clone();
+        drop(first);
+        let (intermediate, _) = register_terminal(root.path(), "intermediate.sock", session);
+        let gate = Arc::new((Notify::new(), Notify::new()));
+        host.changed.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                change = BEFORE_NATIVE_OBSERVATION_PUBLICATION.scope(gate.clone(), subscription.updates.next()) =>
+                    panic!("the intermediate terminal published before cancellation: {change:?}"),
+                () = gate.0.notified() => {}
+            }
+        }).await.unwrap();
+
+        drop(intermediate);
+        let (_last, _) = register_terminal(root.path(), "last.sock", session);
+        host.changed.notify_one();
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let ObservationChange::PaneUpdated(pane) =
+                    subscription.updates.next().await.unwrap()
+                    && let Some(session) = pane.session
+                {
+                    break session
+                        .ended_predecessor
+                        .expect("the new window must prove the old window ended");
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(ended.pane_id, original.target.0);
+        assert_eq!(Some(ended.window_id), original.window_id);
+        assert_eq!(ended.session_id, original.session.unwrap().id.0);
+    }
+
     #[tokio::test]
     async fn an_unreadable_registration_does_not_remove_a_live_plain_terminal() {
-        use crate::test_terminal::TerminalPeer;
-
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let sessions = root.path().join("sessions");
         std::fs::create_dir(&sessions).unwrap();
-        let register = |name: &str, session: &str| {
-            let socket = root.path().join(name);
-            let mut terminal =
-                TerminalPeer::spawn_with_config("accept", Some(&socket), Some(root.path()));
-            let pid = terminal.ready()[0];
-            let record = sessions.join(format!("{pid}.json"));
-            std::fs::write(
-                &record,
-                serde_json::json!({"pid": pid, "sessionId": session, "messagingSocketPath": socket})
-                    .to_string(),
-            )
-            .unwrap();
-            (terminal, record)
-        };
         let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
-        let (terminal, record) = register("first.sock", session);
+        let (terminal, record) = register_terminal(root.path(), "first.sock", session);
         let host = PlainClaude::from_test_config(root.path().to_owned());
         let mut subscription = host.observe(false).await.unwrap();
         let [original] = subscription.initial.panes.as_slice() else {
@@ -1211,7 +1355,7 @@ mod tests {
         let hidden = root.path().join("hidden-registration");
         std::fs::rename(&record, &hidden).unwrap();
         let marker = "0f919a62-c170-4906-ae84-95dd553181cc";
-        let (_other, _) = register("marker.sock", marker);
+        let (_other, _) = register_terminal(root.path(), "marker.sock", marker);
         host.changed.notify_one();
 
         let other = tokio::time::timeout(Duration::from_secs(5), async {

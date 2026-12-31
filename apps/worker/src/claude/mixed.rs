@@ -1143,6 +1143,166 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_canceled_native_refresh_cannot_strand_a_live_adapter_seat() {
+        use super::super::plain::BEFORE_NATIVE_OBSERVATION_PUBLICATION;
+        use std::{fs, time::Duration};
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let socket = root.path().join("claude.sock");
+        let mut peer = crate::test_terminal::TerminalPeer::spawn_with_config(
+            "accept",
+            Some(&socket),
+            Some(root.path()),
+        );
+        let pid = peer.ready()[0];
+        let registration = sessions.join(format!("{pid}.json"));
+        let conversation = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        fs::write(
+            &registration,
+            serde_json::json!({"pid": pid, "sessionId": conversation, "messagingSocketPath": socket})
+                .to_string(),
+        )
+        .unwrap();
+
+        let plain = PlainClaude::from_test_config(root.path().into());
+        let mut native = plain.observe(true).await.unwrap();
+        let native_panes = initial(&mut native);
+        let (tty, local) = native_panes.iter().next().unwrap();
+        let tty = tty.clone();
+        let (leader, _) = plain.window_evidence(&tty).unwrap();
+        let (target, mut adapter) = pane("claude-pane", "claude-window", pid);
+        adapter.process = local.process;
+        adapter.conversation = Some(conversation.into());
+        adapter.terminal = Some((tty.clone(), leader));
+        let binding = adapter.observation.session.clone().unwrap().id;
+        let (codex_id, mut codex) = pane("codex-pane", "codex-window", OTHER_SYNTHETIC_PID);
+        codex.observation.session.as_mut().unwrap().agent_label = Some("codex".into());
+        codex.conversation = None;
+        let plugin_panes = Panes::from([
+            (target.clone(), adapter.clone()),
+            (codex_id.clone(), codex.clone()),
+        ]);
+        let mut windows = Windows::persistent(root.path().join("pins"), true);
+        windows.plain = Some(plain.clone());
+        let pins = windows.pins.clone();
+        pins.as_ref().unwrap().prepare().unwrap();
+        let view = windows.merge(&native_panes, &plugin_panes, pins.as_deref(), |target| {
+            plain.window_evidence(target)
+        });
+        assert_eq!(
+            view[&target].observation.session.as_ref().unwrap().id,
+            binding
+        );
+
+        let (sender, plugin) = mpsc::channel(1);
+        let mut updates = Updates {
+            windows,
+            pins,
+            plain: plain.clone(),
+            native_blocks: plain.rebind_blocks.subscribe(),
+            native: native.updates,
+            native_panes,
+            plugin,
+            plugin_panes,
+            task: tokio::spawn(std::future::pending()),
+            current: view,
+            pending: VecDeque::new(),
+            window_layout_changed: false,
+        };
+        let gate = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        let hidden_registration = root.path().join("registration-in-flight");
+        fs::rename(&registration, &hidden_registration).unwrap();
+        adapter.observation.label = Some("Updated pane".into());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (change, ()) = tokio::join!(
+                BEFORE_NATIVE_OBSERVATION_PUBLICATION.scope(gate.clone(), updates.next()),
+                async {
+                    gate.0.notified().await;
+                    sender.send(PluginView {
+                        panes: Panes::from([(target.clone(), adapter.clone()), (codex_id.clone(), codex.clone())]),
+                        layout_changed: false,
+                    }).await.ok().unwrap();
+                },
+            );
+            assert!(matches!(change.unwrap(), ObservationChange::PaneUpdated(pane) if pane.target == target));
+            fs::rename(&hidden_registration, &registration).unwrap();
+            // Finish the first recovered native scan, then stop the following scan
+            // before publication. Neither changes the last published native pane.
+            tokio::select! {
+                change = BEFORE_NATIVE_OBSERVATION_PUBLICATION.scope(gate.clone(), updates.next()) =>
+                    panic!("unexpected native change while restoring the same evidence: {change:?}"),
+                () = async {
+                    gate.0.notified().await;
+                    gate.1.notify_one();
+                    gate.0.notified().await;
+                } => {}
+            }
+        }).await.unwrap();
+
+        assert!(plain.window_evidence(&tty).is_some());
+        assert_eq!(updates.current[&codex_id], codex);
+        assert_eq!(
+            updates.current[&target]
+                .observation
+                .session
+                .as_ref()
+                .map(|session| &session.id),
+            Some(&binding),
+            "a canceled scan must not strand the same seat after the evidence returns",
+        );
+
+        // Repeated cancellation keeps the previous view while local caller
+        // qualification must still use the actual conversation and process.
+        let old_native = plain.identities().pop().unwrap().binding;
+        let caller = super::super::ClaudeHost {
+            plain: plain.clone(),
+            ..super::super::ClaudeHost::new(None)
+        };
+        let cancel_scan = async |native: &mut dyn ObservationUpdates| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    change = BEFORE_NATIVE_OBSERVATION_PUBLICATION.scope(gate.clone(), native.next()) =>
+                        panic!("native scan published before the test canceled it: {change:?}"),
+                    () = gate.0.notified() => {}
+                }
+            }).await.unwrap();
+        };
+        let mut replacement: serde_json::Value =
+            serde_json::from_slice(&fs::read(&registration).unwrap()).unwrap();
+        replacement["sessionId"] = "28f03794-4d97-44fa-b09d-fb955f72b204".into();
+        fs::write(&registration, replacement.to_string()).unwrap();
+        for _ in 0..2 {
+            cancel_scan(updates.native.as_mut()).await;
+            assert_eq!(plain.identities()[0].binding, old_native);
+            assert!(
+                caller
+                    .member_binding_at(&tty, Some(&old_native))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_ne!(
+                caller.member_binding_at(&tty, None).await.unwrap().unwrap(),
+                old_native
+            );
+        }
+        drop(peer);
+        for _ in 0..2 {
+            cancel_scan(updates.native.as_mut()).await;
+            assert_eq!(plain.identities()[0].binding, old_native);
+            assert!(
+                caller
+                    .member_binding_at(&tty, None)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn an_unverified_native_peer_still_blocks_mixed_recovery() {
         use std::os::unix::fs::PermissionsExt;
 
