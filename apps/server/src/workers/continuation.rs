@@ -187,12 +187,12 @@ impl WorkerTransport {
             })
             .await
             .map_err(rebind_error)?;
-        for team in result.teams.iter().filter(|team| team.moved) {
-            self.withdraw_moved_direct_offers(&azami_formation::RunId(team.team.clone()))
+        if result.teams.iter().any(|team| team.moved) {
+            self.wake_seat_changes(tokio::time::Instant::now());
+        } else {
+            self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
                 .await;
         }
-        self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
-            .await;
         Ok(recorded_response(result))
     }
 }

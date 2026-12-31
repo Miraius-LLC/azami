@@ -201,19 +201,23 @@ impl WorkerTransport {
     }
 
     pub(crate) fn wake_committed_seating(&self, first_sequence: Option<&i64>) {
-        let Some(&first_sequence) = first_sequence else {
-            return;
-        };
+        if first_sequence.is_some() {
+            self.wake_seat_changes(tokio::time::Instant::now() + FIRST_RETRY);
+        }
+    }
+
+    /// Withdraw retired offers on each Node before its next dispatch. The
+    /// caller never waits for a dispatch that is already running.
+    pub(super) fn wake_seat_changes(&self, at: tokio::time::Instant) {
         self.connections.wake_observation_order(None);
         let dispatcher = self.direct_dispatcher();
         for (node, generation) in self.connections.live_direct_subscriptions() {
             if let Some(retry) = self.connections.direct_retry(&node, &generation) {
-                {
-                    let mut state = retry.lock().expect("direct subscription retry");
-                    state.seating_change = state.seating_change.max(Some(first_sequence));
-                    state.request_dispatch(None);
-                }
-                dispatcher.retry_node(&node, &generation, None);
+                retry
+                    .lock()
+                    .expect("direct subscription retry")
+                    .seating_changes += 1;
+                dispatcher.retry_node_at(&node, &generation, None, at);
             }
         }
     }
@@ -763,7 +767,8 @@ pub(super) struct DirectRetry {
     pane: Option<String>,
     wake_window_notices: bool,
     window_notices: bool,
-    seating_change: Option<i64>,
+    // A pass clears this only when no change arrived during its withdrawal.
+    seating_changes: u64,
     observed_rebind: ObservedWindowRebind,
     admission: Option<crate::AdmittedRequest>,
     completion: Option<watch::Sender<()>>,
@@ -1095,18 +1100,14 @@ impl DirectDispatcher {
         else {
             return (false, None);
         };
-        let seating_change = retry
+        let seating_changes = retry
             .lock()
             .expect("direct subscription retry")
-            .seating_change;
-        let pane = if seating_change.is_some() { None } else { pane };
-        if let Some(before) = seating_change {
+            .seating_changes;
+        let pane = if seating_changes > 0 { None } else { pane };
+        if seating_changes > 0 {
             let tracked = self.connections.tracked_direct_placements(node, generation);
-            match self
-                .storage
-                .retired_direct_placements(&tracked, before)
-                .await
-            {
+            match self.storage.retired_direct_placements(&tracked).await {
                 Ok(retired) => self
                     .connections
                     .withdraw_retired_direct_placements(node, generation, &dispatch, &retired),
@@ -1116,8 +1117,8 @@ impl DirectDispatcher {
                 }
             }
             let mut state = retry.lock().expect("direct subscription retry");
-            if state.seating_change == Some(before) {
-                state.seating_change = None;
+            if state.seating_changes == seating_changes {
+                state.seating_changes = 0;
             }
         }
         let rebind = std::mem::take(
@@ -1168,7 +1169,7 @@ impl DirectDispatcher {
             self.push_to(&recipient, admission.cloned(), Some(node))
                 .await;
         }
-        if seating_change.is_some() {
+        if seating_changes > 0 {
             self.try_window_notices(node, generation, &retry, None)
                 .await;
         }

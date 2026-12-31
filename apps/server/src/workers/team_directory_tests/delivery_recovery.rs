@@ -83,17 +83,27 @@ async fn delivery_recovery_capabilities_on_sqlite() {
 
 #[tokio::test]
 async fn a_committed_cancellation_offer_precedes_the_next_task_for_the_same_window() {
-    cancellation_offer_order(true, false, false).await;
+    cancellation_offer_order(CancellationOffer::Unanswered).await;
 }
 
 #[tokio::test]
 async fn a_reserved_cancellation_precedes_a_task_created_before_its_publication() {
-    cancellation_offer_order(true, true, false).await;
+    cancellation_offer_order(CancellationOffer::Reserved).await;
+}
+
+#[tokio::test]
+async fn a_failed_cancellation_offer_releases_the_next_task() {
+    cancellation_offer_order(CancellationOffer::Fails).await;
+}
+
+#[tokio::test]
+async fn the_next_task_follows_its_cancellation_after_the_worker_reconnects() {
+    cancellation_offer_order(CancellationOffer::Disconnects).await;
 }
 
 #[tokio::test]
 async fn a_worker_without_cancellation_support_still_gets_its_next_task() {
-    cancellation_offer_order(false, false, false).await;
+    cancellation_offer_order(CancellationOffer::Unsupported).await;
 }
 
 #[tokio::test]
@@ -513,20 +523,29 @@ async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: Capacity
 
 #[tokio::test]
 async fn a_delayed_cancellation_recovers_the_next_task_on_the_same_stream() {
-    cancellation_offer_order(true, true, true).await;
+    cancellation_offer_order(CancellationOffer::Delayed).await;
 }
 
-async fn cancellation_offer_order(
-    supports_notice: bool,
-    pause_publication: bool,
-    wait_for_timeout: bool,
-) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancellationOffer {
+    Unanswered,
+    Reserved,
+    Delayed,
+    Fails,
+    Disconnects,
+    Unsupported,
+}
+
+async fn cancellation_offer_order(offer: CancellationOffer) {
+    let supports_notice = offer != CancellationOffer::Unsupported;
+    let wait_for_timeout = offer == CancellationOffer::Delayed;
+    let pause_publication = wait_for_timeout || offer == CancellationOffer::Reserved;
     Fixture::sqlite(async |fixture| {
         use azami_protocol::azami::v1::DeliveryPurpose;
 
         let run = RunId("a".into());
         fixture.seed(&run.0, "owner").await;
-        let generation = "cancellation-before-next";
+        let mut generation = "cancellation-before-next";
         let mut capabilities = vec![azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
         if supports_notice {
             capabilities.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY);
@@ -642,8 +661,50 @@ async fn cancellation_offer_order(
         assert_eq!(first.delivery_id, "delivery:cancel:cancel-before-next");
         assert_eq!(first.expected_session_id, original.expected_session_id);
 
+        if offer == CancellationOffer::Disconnects {
+            drop(stream);
+            generation = "cancellation-before-next-reconnected";
+            connect(fixture, generation, &capabilities).await;
+            stream = transport
+                .subscribe_node_deliveries(
+                    "node",
+                    generation,
+                    (&fixture.origin, digest("directory-worker")),
+                    NORMAL_WAIT,
+                )
+                .unwrap();
+            let retried = timeout(NORMAL_WAIT, stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(retried.delivery_id, first.delivery_id);
+            assert_eq!(retried.purpose, first.purpose);
+        }
+        if offer == CancellationOffer::Fails {
+            use azami_protocol::azami::v1::{
+                DeliveryDeferralReason, ReportDeliveryDeferralRequest,
+            };
+            let failed = fixture
+                .rpc("WorkerService/ReportDeliveryDeferral", "directory-worker")
+                .body(
+                    encode_proto(&ReportDeliveryDeferralRequest {
+                        connection_generation: generation.into(),
+                        delivery_id: first.delivery_id.clone(),
+                        command_id: "cancellation-native-route-unavailable".into(),
+                        reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(failed.status(), reqwest::StatusCode::OK);
+        }
+
         // Freeze the recovery clock before the notice's admission deadline.
-        // The Worker sends neither a Receipt nor a deferral for this notice.
+        // Except for the failed offer, the Worker has not answered this notice.
         if !wait_for_timeout {
             *transport.connections.recovery_clock.lock().unwrap() = Some(Instant::now());
         }

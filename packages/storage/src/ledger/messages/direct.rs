@@ -881,14 +881,13 @@ impl Storage {
         Ok(windows.into_iter().collect())
     }
 
-    /// Find tracked placements retired before the given seating command.
+    /// Find tracked placements that no longer hold a seat.
     ///
     /// # Errors
     /// Returns a storage error if placement history cannot be read.
     pub async fn retired_direct_placements(
         &self,
         placements: &HashSet<String>,
-        before: i64,
     ) -> Result<HashSet<String>, MessageError> {
         if placements.is_empty() {
             return Ok(HashSet::new());
@@ -901,7 +900,7 @@ impl Storage {
                     "WITH tracked(id) AS (", $ids, ")
                      SELECT e.event_id FROM tracked
                      JOIN azami_ledger_events e ON e.event_id = tracked.id
-                     WHERE e.sequence < $2 AND NOT EXISTS (
+                     WHERE NOT EXISTS (
                          SELECT 1 FROM azami_delivery_seats s
                          WHERE s.team_id = e.run_id AND s.placement_event_id = e.event_id
                      )"
@@ -912,7 +911,6 @@ impl Storage {
             LedgerConnection::Sqlite(conn) => {
                 sqlx::query_scalar(retired_sql!("SELECT value FROM json_each($1)"))
                     .bind(&encoded)
-                    .bind(before)
                     .fetch_all(conn)
                     .await
             }
@@ -921,7 +919,6 @@ impl Storage {
                     "SELECT jsonb_array_elements_text($1::text::jsonb)"
                 ))
                 .bind(&encoded)
-                .bind(before)
                 .fetch_all(conn)
                 .await
             }
