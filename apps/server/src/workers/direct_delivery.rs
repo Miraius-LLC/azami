@@ -213,11 +213,14 @@ impl WorkerTransport {
         let dispatcher = self.direct_dispatcher();
         for (node, generation) in self.connections.live_direct_subscriptions() {
             if let Some(retry) = self.connections.direct_retry(&node, &generation) {
-                retry
-                    .lock()
-                    .expect("direct subscription retry")
-                    .seating_changes += 1;
-                dispatcher.retry_node_at(&node, &generation, None, at);
+                // A finishing dispatch resets this state unless a request is pending,
+                // so count the change and request its dispatch under one lock.
+                dispatcher.request_retry(&node, &generation, &retry, at, |state| {
+                    state.seating_changes += 1;
+                    state.request_dispatch(None);
+                });
+                #[cfg(test)]
+                self.direct_dispatch.pause_after_counting_seat_change();
             }
         }
     }
@@ -745,6 +748,8 @@ pub(super) struct DirectDispatchState {
     #[cfg(test)]
     pub(super) before_recipient_seat_read: Mutex<Option<WaitingDirectRead>>,
     #[cfg(test)]
+    pub(super) after_counting_seat_change: Mutex<Option<WaitingDirectRead>>,
+    #[cfg(test)]
     pub(super) direct_read_done: AtomicBool,
     #[cfg(test)]
     pub(super) agent_retry_as_of_ms: Mutex<Option<i64>>,
@@ -756,6 +761,19 @@ pub(super) struct DirectDispatchState {
     pub(super) fail_next_missing_window_notice: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     pub(super) seat_retry_gate: tokio::sync::Mutex<()>,
+}
+
+#[cfg(test)]
+impl DirectDispatchState {
+    // The caller is synchronous, so only a blocking test thread may pause here.
+    fn pause_after_counting_seat_change(&self) {
+        let pause = self.after_counting_seat_change.lock().unwrap().take();
+        if let Some(pause) = pause {
+            let (resume, waiting) = tokio::sync::oneshot::channel();
+            pause.send(resume).unwrap();
+            waiting.blocking_recv().unwrap();
+        }
+    }
 }
 
 const FIRST_RETRY: Duration = Duration::from_millis(200);

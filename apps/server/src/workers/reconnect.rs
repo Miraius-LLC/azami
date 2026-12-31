@@ -99,6 +99,10 @@ impl WorkerTransport {
             if current_revision().as_ref() != Some(&revision) {
                 return Ok(response(Outcome::CannotConfirm));
             }
+            if recorded.is_some() {
+                // The commit reply was lost, so the move has not woken any delivery yet.
+                self.wake_seat_changes(tokio::time::Instant::now());
+            }
             return Ok(recorded.map_or_else(|| response(Outcome::CannotConfirm), outcome));
         }
         let mut sources = BTreeMap::new();
@@ -150,7 +154,12 @@ impl WorkerTransport {
             )
             .await;
         match result {
-            Ok(result) => Ok(outcome(result)),
+            Ok(result) => {
+                if matches!(result, ReconnectOutcome::Moved { .. }) {
+                    self.wake_seat_changes(tokio::time::Instant::now());
+                }
+                Ok(outcome(result))
+            }
             Err(LedgerError::SeatBindingChanged)
                 if current_revision().as_ref() != Some(&revision) =>
             {

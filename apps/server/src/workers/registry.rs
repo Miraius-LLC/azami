@@ -4293,6 +4293,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_heartbeat_cannot_revive_a_subscription_that_seat_changes_skip() {
+        let lease = Duration::from_secs(10);
+        let connections = Arc::new(WorkerConnections::new(lease));
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+        );
+        let mut deliveries = connections.subscribe("node", "generation").unwrap();
+        assert_eq!(connections.live_direct_subscriptions().len(), 1);
+
+        tokio::time::advance(lease).await;
+        assert!(connections.live_direct_subscriptions().is_empty());
+        assert!(connections.renew("node", "generation").is_err());
+        assert!(deliveries.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn retirement_pause_is_scoped_to_transition_and_generation() {
         use azami_protocol::{WORKER_RETIREMENT_CAPABILITY, azami::v1::worker_retirement::Action};
         let connections = WorkerConnections::new(Duration::from_secs(120));
