@@ -17,6 +17,13 @@
 
 ### Teams and windows
 
+- **Seat Antigravity CLI windows on macOS and Linux.** Add an ordinarily
+  opened window from the CLI or Herdr Picker to exchange Tasks, Messages,
+  and Reports. Trust the working folder in Antigravity first. Approve the
+  shared server, title callback, and delivery hooks in `azami setup --agent agy`.
+  Windows without a verified shared-server connection show why they cannot
+  take a seat. Testing with the real Antigravity CLI on Linux is pending.
+  See [Antigravity setup](docs/getting-started.md#open-antigravity-cli-for-seating).
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
   window ID for a move across Nodes. Pending Tasks whose input has not
