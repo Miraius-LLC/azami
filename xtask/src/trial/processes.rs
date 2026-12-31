@@ -4,57 +4,16 @@ use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{WaitId, WaitIdOptions, waitid};
-use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
-
-pub static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
-pub static SIGNAL_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-/// Install handlers before starting children. Repeated signals cannot interrupt cleanup.
-pub fn signals() -> io::Result<()> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        match rt {
-            Err(error) => {
-                let _ = tx.send(Err(error));
-            }
-            Ok(rt) => rt.block_on(async {
-                use tokio::signal::unix::{SignalKind, signal};
-                let streams = signal(SignalKind::interrupt())
-                    .and_then(|int| signal(SignalKind::terminate()).map(|term| (int, term)));
-                match streams {
-                    Err(error) => {
-                        let _ = tx.send(Err(error));
-                    }
-                    Ok((mut int, mut term)) => {
-                        let _ = tx.send(Ok(()));
-                        loop {
-                            let number = tokio::select! {
-                                _ = int.recv() => 2,
-                                _ = term.recv() => 15,
-                            };
-                            SIGNAL_COUNT.fetch_add(1, Ordering::SeqCst);
-                            INTERRUPTED.store(number, Ordering::SeqCst);
-                        }
-                    }
-                }
-            }),
-        }
-    });
-    rx.recv().map_err(io::Error::other)?
-}
 
 #[derive(Clone, Debug)]
 struct Process {
@@ -172,21 +131,17 @@ fn capture(reader: impl Read + Send + 'static, keep: bool) -> Arc<Capture> {
     output
 }
 
-pub struct OwnedChild {
+struct OwnedChild {
     child: Child,
-    pub name: &'static str,
     output: Arc<Capture>,
     terminal_input: Option<File>,
     held: bool,
 }
 
-#[derive(Serialize)]
 pub struct Cleanup {
     pub remaining_pids: Vec<i32>,
     pub inspection_failed: bool,
     pub signal_failed: bool,
-    /// Observed outside pinned groups; never signalled using this list.
-    pub unverified_pids: Vec<i32>,
 }
 
 #[derive(Default)]
@@ -222,7 +177,7 @@ impl Processes {
     fn spawn_inner(
         &mut self,
         command: &mut Command,
-        name: &'static str,
+        _name: &'static str,
         keep: bool,
         terminal: bool,
         interactive: bool,
@@ -273,7 +228,6 @@ impl Processes {
         let index = self.children.len();
         self.children.push(OwnedChild {
             child,
-            name,
             output,
             terminal_input,
             held: true,
@@ -305,12 +259,6 @@ impl Processes {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
                     "terminal closed before expected prompt",
-                ));
-            }
-            if INTERRUPTED.load(Ordering::SeqCst) != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "trial interrupted",
                 ));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -345,27 +293,8 @@ impl Processes {
     }
 
     pub fn wait(&mut self, index: usize, timeout: Duration) -> io::Result<i32> {
-        self.wait_for_exit(index, timeout, true)
-    }
-
-    pub fn wait_for_cleanup(&mut self, index: usize, timeout: Duration) -> io::Result<i32> {
-        self.wait_for_exit(index, timeout, false)
-    }
-
-    fn wait_for_exit(
-        &mut self,
-        index: usize,
-        timeout: Duration,
-        interruptible: bool,
-    ) -> io::Result<i32> {
         let end = Instant::now() + timeout;
         loop {
-            if interruptible && INTERRUPTED.load(Ordering::SeqCst) != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::Interrupted,
-                    "trial interrupted",
-                ));
-            }
             if let Some(code) = self.code(index)?
                 && self.children[index].output.drained.load(Ordering::SeqCst)
             {
@@ -377,13 +306,6 @@ impl Processes {
             }
             thread::sleep(Duration::from_millis(50));
         }
-    }
-
-    pub fn children(&self) -> Vec<(&'static str, u32)> {
-        self.children
-            .iter()
-            .map(|c| (c.name, c.child.id()))
-            .collect()
     }
 
     pub fn cleanup(&mut self) -> Cleanup {
@@ -400,7 +322,6 @@ impl Processes {
             remaining_pids: vec![],
             inspection_failed: false,
             signal_failed: false,
-            unverified_pids: vec![],
         };
         let groups: BTreeSet<_> = self
             .children
@@ -472,9 +393,6 @@ impl Processes {
                 for p in rows.iter().filter(|p| !p.zombie) {
                     if groups.contains(&p.group) || observed.contains(&p.pid) {
                         result.remaining_pids.push(p.pid);
-                        if !groups.contains(&p.group) {
-                            result.unverified_pids.push(p.pid);
-                        }
                     }
                 }
             }
@@ -564,7 +482,6 @@ mod tests {
         let mut owned = Processes::default();
         owned.children.push(OwnedChild {
             child,
-            name: "exit-race",
             held: true,
             output: Arc::new(Capture {
                 drained: AtomicBool::new(true),
