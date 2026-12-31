@@ -206,8 +206,23 @@ checks SHALL apply.
 
 - **WHEN** the dedicated listener is unavailable, belongs to another process or thread, or has more than one selectable conversation
 - **THEN** the Worker reports non-submission and submits no input through a different listener
+- **AND** the dedicated window does not qualify for terminal first input without a verified conversation
 - **AND** if observation of a known dedicated launch times out, the previous thread report does not complete the waiting seat
 - **AND** if input may already have been sent, it retains the uncertain outcome and reconciles that attempt without another input
+
+#### Scenario: One of several loaded Codex conversations closes
+
+- **WHEN** multiple selectable conversations prevent the Worker from verifying the thread of a dedicated Codex window
+- **AND** the same verified listener reports that a thread closed
+- **THEN** the Worker rechecks the listener's loaded conversation inventory through the existing observation path
+- **AND** the notification alone does not authorize input
+- **AND** the Worker publishes a verified conversation only when the existing window, listener and sole-conversation checks pass
+
+#### Scenario: An earlier inventory reply arrives during the recheck
+
+- **WHEN** a late reply to an earlier Codex inventory request arrives on the same listener while the Worker is rechecking readiness
+- **THEN** the Worker does not use the earlier reply to complete the current inventory
+- **AND** the current inventory still determines whether the expected conversation is ready
 
 ### Requirement: Own the lifetime of a dedicated Codex launch
 
@@ -407,3 +422,16 @@ v0.0.3 SHALL keep the existing stock Claude Code automatic input routes and Deli
 - **WHEN** a user switches away from a conversation with outstanding Delivery
 - **THEN** the guide explains that the input can be missed or can arrive after returning to the original conversation
 - **AND** it points to existing commands to inspect the Delivery and continue outstanding Tasks without resending uncertain input
+
+### Requirement: Keep reconnect checks off the fresh Message input slot
+
+Read-only reconciliation of a Message after a Worker reconnects SHALL NOT
+occupy the slot that sequences current Message input for the same pane.
+Pending checks SHALL still be able to settle their original attempts.
+
+#### Scenario: A slow recheck and fresh Messages share a window
+
+- **WHEN** the Worker is checking an earlier Message without permission to repeat its input
+- **AND** fresh Messages are available for the same window
+- **THEN** the Worker can start fresh input without waiting for the earlier check
+- **AND** it preserves fresh input order and accepts a matching late Receipt for the original attempt

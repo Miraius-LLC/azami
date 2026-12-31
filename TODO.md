@@ -11,11 +11,11 @@ This comes before every release item.
 
 ## Respond at once
 
-- [ ] **Recheck everyday HTTPS after the next rollout.** Repeat the same [11 forms](docs/experiments/cli/startup/command-latency-baseline.md#everyday-https-recheck) under the same conditions. Close when they meet the recorded response targets.
+- [ ] **Recheck everyday HTTPS after the next rollout.** Use the [11-form HTTPS baseline](docs/experiments/cli/startup/release-cli-latency-comparison.md#results) for comparison. Close when the same forms meet the [response targets](docs/experiments/cli/startup/command-latency-baseline.md#everyday-https-recheck) under matched conditions.
 
 ## Bring every window into the Team
 
-- [ ] **Verify Antigravity after the regular rollout.** Isolated seating and delivery checks passed. Close after the [installed workflow](docs/roadmap/v0-0-3.md#remaining-release-work) passes with the real agent after the rollout.
+- [ ] **Verify Antigravity after the regular rollout.** Close when the [installed workflow](docs/roadmap/v0-0-3.md#remaining-release-work) passes with the real agent. Real-agent validation on Linux remains open.
 - [ ] **Coordinate a Team from Windows.** Close when a Team created in an ordinary Windows terminal completes a Task and a Message round trip on a [clean Windows login](docs/roadmap/v0-0-3.md#remaining-release-work).
 
 ## Qualify and release v0.0.3

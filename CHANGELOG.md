@@ -21,8 +21,8 @@
   opened window from the CLI or Herdr Picker to exchange Tasks, Messages,
   and Reports. Trust the working folder in Antigravity first. Approve the
   shared server, title callback, and delivery hooks in `azami setup --agent agy`.
-  Windows without a verified shared-server connection show why they cannot
-  take a seat. Testing with the real Antigravity CLI on Linux is pending.
+  An Antigravity window without a verified shared-server connection shows
+  why it cannot take a seat. Testing with the real Antigravity CLI on Linux is pending.
   See [Antigravity setup](docs/getting-started.md#open-antigravity-cli-for-seating).
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. Use a
@@ -63,25 +63,34 @@
 ### Tasks and Messages
 
 - A Herdr window can receive its first Task or Message only after its
-  eligibility is verified. Pending Codex deliveries can resume when the
-  conversation becomes ready, even if an earlier window check replies late.
-- Fresh Messages no longer wait for old Message checks in the same window after a Unix Worker reconnects.
+  eligibility is verified.
+- After a Unix Worker reconnects, read-only checks of earlier Messages no
+  longer hold up new Messages to the same window. Late Receipts can still
+  settle the original attempts.
 - Message writes explain a missing window, received Messages identify their sending Team, and history marks Messages whose window delivery is still unconfirmed.
 - A delayed window check keeps the Worker connected so a waiting Task can continue when its window is verified again.
-- Tasks created during an observation gap resume when their windows return, even on Nodes with long delivery histories.
-  A Task that waits for an earlier cancellation notice resumes without scanning the delivery history again.
+- Tasks created during an observation gap resume when their windows are
+  verified again, even on Nodes with long delivery histories. Recovery
+  also resumes after a Worker reconnects and verifies the same destination.
+  An unanswered check in one window leaves ready work in other windows
+  free to proceed.
 - Tasks waiting for Worker capacity are checked again when delivery slots free up, including after a reconnect.
 - A Task waits while the recipient's temporarily unavailable conversation has a Message scheduled for retry.
 - Avoid sending an unavailable-window notice when the recipient's original conversation has already returned.
 - Reconnecting a Worker no longer reissues a Report failure notice after the Report's start or handoff is confirmed.
 - Delivery expiry checks for Teams with very long histories keep their progress after a timeout instead of starting over.
 - Restarting a managed Claude Code window reports its result without waiting for deliveries on other machines.
-- Send a cancellation notice before a newer Task in the same conversation without waiting for the notice's reply.
-  Pending notices advance without restarting at settled notices, and an unverified window is checked again when its observation returns.
+- Send a cancellation notice before a newer Task in the same conversation
+  without waiting for the notice's reply. Recovery can send a known
+  blocking notice directly. Pending notices continue past settled notices
+  and are checked again when their windows return.
 - Reopening a Claude Code conversation in another window wakes its waiting deliveries as soon as the session starts.
 - Member status stays fast in Teams with long histories.
 - Preserve unsent Messages and Reports when a Worker registers again while delivery is in progress.
-- Deliver pending Messages sooner after returning to a seated Codex conversation with `/resume`.
+- When you return to a seated managed Codex conversation with `/resume`,
+  the Worker can recheck it as soon as the other thread closes, even if an
+  earlier window check replies late. See the
+  [isolated resume comparison](docs/experiments/worker/codex-thread-close-observation.md#quiet-comparison-on-december-31-2026).
 - Show a hint when Enter is pressed while the Picker loads, and reject ambiguous short Team references when sending Messages.
 - When a Report may already have reached Claude Code, Azami checks the original conversation without entering the same Report again.
 - Notify the sender when the first Message could not be confirmed after a Worker reconnect, without entering the Message twice.
@@ -126,6 +135,8 @@
 ### Setup and operations
 
 - Reads stay responsive on PostgreSQL while many Ledger writes wait their turn.
+- Record [CLI timings on loopback and HTTPS](docs/experiments/cli/startup/release-cli-latency-comparison.md#results)
+  and [the HTTPS round trips used by seated reads](docs/experiments/cli/startup/remote-read-round-trips.md#results).
 - Machines with dozens of Codex windows finish their first window check in about one second, even when the windows do not respond.
 - Health probes keep answering while the Server prepares its Ledger after migrations. Readiness still waits for startup to finish.
 - Report a failed Worker restart when plugin removal or saving its settings also fails.

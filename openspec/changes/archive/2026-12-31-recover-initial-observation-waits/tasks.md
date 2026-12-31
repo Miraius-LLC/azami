@@ -10,4 +10,4 @@
 - [x] 2.1 Verify that separate waiting positions survive cancellation and intermittent observations, and that recovery issues no extra queries when no waits are known.
 - [x] 2.2 Verify that earlier offers and cancellation notices unblock waiting Tasks, and that unanswered read-only checks retain their retry path.
 - [x] 2.3 Run the integrated Server, storage, and Formation checks. SQLite passed all 563 tests and the separate 600-second run. PostgreSQL 19 passed 187 of 188 tests. Doctests and Clippy exited successfully.
-- [ ] 2.4 Rerun the PostgreSQL 19 600-second run after fixing the cancellation reservation race. The integrated run ended at 77 seconds with `WorkerDeliveryConnectionExpired` when the destination observation changed before reservation.
+- [x] 2.4 Rerun the PostgreSQL 19 600-second soak after fixing the cancellation reservation race. The earlier run ended at 77 seconds with `WorkerDeliveryConnectionExpired`. The integrated `8464c99fc` run passed with 420 offers, zero missing or duplicate offers, and zero offers beyond five seconds. See the [soak and replacement controls](../../../../docs/experiments/server/observation-recovery-soak.md).

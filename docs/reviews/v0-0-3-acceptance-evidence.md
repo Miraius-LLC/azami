@@ -34,6 +34,12 @@ TLS evidence. Earlier subsets include
 Use `daa80da09:docs/reviews/v0-0-3-acceptance-evidence.md` for the earlier
 row-by-row inventory and its partial results.
 
+## Candidate workspace checks
+
+At `c9627e2ae`, 2,390 macOS, 237 PostgreSQL 19, and 2,323 Linux arm64
+tests passed. Windows and Linux x86-64 results were still pending at that
+checkpoint. Installed-platform and publication checks are tracked below.
+
 ## Focused recovery checks
 
 - `5d3d207ae` and `15906e6f3` cover [window observation timeouts](../../openspec/changes/archive/2026-12-31-wait-for-confirmed-window-loss/tasks.md).
@@ -43,8 +49,14 @@ row-by-row inventory and its partial results.
   `sqlite_unverified_window_does_not_reserve_first_input` and its PostgreSQL
   counterpart. `d0f13628d` covers a late Codex reply in
   `late_read_reply_does_not_cancel_codex_close_readiness`. The same-fixture
-  [resume timing comparison](../../openspec/changes/recheck-codex-when-a-thread-closes/tasks.md)
-  remains open.
+  [resume timing comparison](../experiments/worker/codex-thread-close-observation.md#quiet-comparison-on-december-31-2026)
+  recorded one input to the original conversation on each development build.
+- The [initial observation recovery change](../../openspec/changes/archive/2026-12-31-recover-initial-observation-waits/tasks.md)
+  covers both databases, including the passing PostgreSQL 19 rerun of the
+  600-second soak after the cancellation reservation race was fixed.
+- The [Message reconnect checks](../../openspec/changes/archive/2026-12-31-separate-message-reconnect-checks/tasks.md)
+  cover fresh input order and a late Receipt while an earlier Message is
+  still being checked.
 - `ce6230b71` covers
   [coordinator moves across Nodes](../../openspec/changes/archive/2026-12-31-preserve-tasks-across-node-moves/tasks.md).
   SQLite and PostgreSQL verify that the new Node finds the pending Task
