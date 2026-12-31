@@ -4614,6 +4614,38 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     )
     .await;
     assert_eq!(refilled["result"]["added"][0]["pane_id"], REVIEW_PANE);
+    let (status, error) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["member", "delete", "id=docs", "--team", TEAM],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{error}");
+    let refilled = format!(
+        "id={}",
+        refilled["result"]["added"][0]["member_id"]
+            .as_str()
+            .unwrap()
+    );
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", &refilled, "--team", TEAM],
+        None,
+    )
+    .await;
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "add", "--team", TEAM, "docs"],
+        None,
+    )
+    .await;
     successful_member(
         &fixture,
         binary,

@@ -3968,13 +3968,18 @@ async fn seat_run_in_view(
     };
     let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
     for target in vacate {
-        let selected = azami_formation::select_member(
-            &target,
-            seating
-                .seats
-                .iter()
-                .map(|seat| (seat.member_id.as_str(), seat.role_id.as_str(), seat)),
-        );
+        let (selector, exact) = azami_formation::split_member_selector(&target);
+        let selected = if exact {
+            seating.seats.iter().find(|seat| seat.member_id == selector)
+        } else {
+            azami_formation::select_member(
+                selector,
+                seating
+                    .seats
+                    .iter()
+                    .map(|seat| (seat.member_id.as_str(), seat.role_id.as_str(), seat)),
+            )
+        };
         let Some(member) = selected else {
             return Err(if deleting {
                 Failure::MemberDeleteTargetNotFound {

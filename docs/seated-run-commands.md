@@ -221,7 +221,8 @@ azami member move MEMBER --fresh
 ```
 
 Azami opens the new conversation in the managed window and seats it. If the
-outcome is uncertain, repeat the command with the original Command ID.
+outcome is uncertain, look up that launch by adding `--team TEAM-ID` and
+`--command-id COMMAND-ID` with the original values.
 
 ## Restore a Member's seat
 

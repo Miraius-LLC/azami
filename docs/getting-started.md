@@ -8,8 +8,9 @@
    A Windows client uses an existing HTTPS Server.
 3. Install and sign in to the Codex CLI for this walkthrough. On Windows,
    also put native Herdr on PATH. [Register this computer](#register-with-a-live-approval-code)
-   and run `azami setup` to choose agent integrations. The local SQLite
-   walkthrough includes these steps.
+   and run `azami setup` to choose agent integrations. On Windows, also run
+   `azami plugin install herdr`, then `azami worker restart` if the Worker is
+   already running. The local SQLite walkthrough covers registration and setup.
 4. [Open Codex for seating](#open-codex-for-seating). In the conversation,
    ask Codex to run `azami --json pane list` to check available seating targets.
 5. To join a Team, ask its coordinator to give your conversation a seat.
@@ -190,8 +191,8 @@ before registering. Registration creates a task that starts the Worker at each
 interactive sign-in. Keep the executable at its recorded path.
 The default working directory is your Windows user profile.
 On Windows 11 24H2 and later, the Worker is configured to start without a
-terminal window. After signing in, check
-the Worker status and its log with `azami node show`.
+terminal window. After signing in, check the Worker status and log path with
+`azami node show`.
 For a separate Worker deployment file, use
 `azami node add SERVER --config WORKER-CONFIG` with its path in place of
 `WORKER-CONFIG`. Quote the path if it contains spaces.
@@ -201,10 +202,10 @@ connection state come from the live Worker in the same Windows logon. When
 checking from SSH, a running task can be visible even if the Worker PID and
 connection cannot be verified. Run `azami node show` in the interactive
 Windows session and check for `Connected` beside the Worker PID. If the
-task is running but the Worker is disconnected, check the printed log and
-the Server origin. After [opening Codex](#open-codex-for-seating), check that
-the intended window appears ready in `azami --json pane list` from that
-window before asking a coordinator to seat it.
+task is running but the Worker is disconnected, check the log file at the printed path and the
+Server origin. After [opening Codex](#open-codex-for-seating), run `azami --json pane list` from
+that window. Check that it appears in `result.targets` with `"is_self": true`
+before asking a coordinator to seat it.
 
 ```powershell
 azami worker restart
@@ -360,7 +361,8 @@ For a Codex window you open yourself and seat as a Member, consider setting
 `hide_rate_limit_model_nudge = true` under `[notice]` in `~/.codex/config.toml`
 to avoid a model-switch prompt near a usage limit that can cover the input box
 and wait for your response. On macOS and Linux, `azami agent create codex`
-supplies this default, honors explicit `-c` overrides, and leaves your file unchanged.
+supplies this default, honors
+explicit `-c` overrides passed after `--`, and leaves your file unchanged.
 For a named profile, [open Codex directly](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
 
 To return to an earlier seated Codex conversation on macOS or Linux, see
@@ -481,6 +483,8 @@ Exit the agent sessions and stop any foreground Worker with Ctrl+C. In the same 
 1. `azami node delete` to remove the login service and local registration.
 2. `azami hooks uninstall` to remove Azami’s receipt hooks. On Windows this only removes any old Azami hooks.
 3. `azami skills uninstall` to remove the installed role guides.
+4. If you enabled the Herdr integration, `azami plugin uninstall herdr` to
+   remove its registration and skill.
 
 The Node stays active on the Server. To revoke it, run
 `azami server node list --config server.toml` on the Server host to find its ID,

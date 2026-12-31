@@ -79,7 +79,8 @@ are the same in both languages.
 
 Use `--json` before or after a command, up to the argument terminator `--`.
 If you specify `--lang`, place it immediately after `azami`. A command
-returns its success value under `result` on standard output. A failure
+returns its success value under `result` on standard output, except
+`message list`, which returns top-level `messages` and `remaining`. A failure
 writes a JSON diagnostic to standard error with the same code, retry
 safety, next commands, and exit status as the terminal diagnostic.
 JSON diagnostic text stays in English. Help and version remain display
@@ -100,10 +101,11 @@ For example, `azami team close` without a Team is a usage error and points to
 The exact missing-argument list follows clap's positional/flag contract rather
 than a separately maintained example transcript.
 
-The optional `diagnostic` object contains only a required `reason` and either
-nonempty canonical `arguments` or a positive `input_position`, never both.
+The optional `diagnostic` object contains a required `reason`, an optional
+`observation_stage`, and at most one of nonempty canonical `arguments` or a
+positive `input_position`.
 Inapplicable fields are omitted. Reasons are `missing_argument`,
-`unknown_argument`, `unknown_command`, `invalid_value`, `missing_local_credential`,
+`missing_subcommand`, `unknown_argument`, `unknown_command`, `invalid_value`,
 `remote_credential_rejected`, `member_binding_rejected`, `member_pane_context_missing`,
 `member_observation_unavailable`, `member_binding_changed`, `member_caller_session_mismatch`,
 `member_preparation_expired`,
@@ -171,7 +173,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
 | `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
 | `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Team directory with `azami team list`. |
-| `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
+| `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and Server startup help are available through `azami --help` and `azami server start --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
@@ -310,7 +312,7 @@ codes alongside the corresponding protocol numbers. `source_at` is
 the observation time and `occurred_at` is the server recording time.
 Each is either `null` or an object with `seconds` and `nanos`. Use
 `event_id` to correlate the Receipt with the ledger. The
-`after_team_end` flag marks Receipts recorded after Team end.
+`after_run_end` flag marks Receipts recorded after Team end.
 
 Delivery notices include a stable English `reason_code` in JSON. Pending
 handoff uses `awaiting_handoff`. Admitted input uses
@@ -475,6 +477,7 @@ the review saves a changed language preference in the user configuration. An exp
 For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.
+`--agent agy` selects the Antigravity CLI settings and receipt hooks.
 Setup reports the outcome for each component and displays `azami node add SERVER`
 when registration is needed. Registration configures the Worker login service.
 A component whose status
@@ -571,13 +574,13 @@ Task wait without IDs watches all readable open Tasks from the current coordinat
 Task cancel requires an explicit Task ID. Task close can infer the only
 open Task with a current Result. With a Command ID and no Task ID, Task
 close only looks up the recorded operation. Team close requires an
-explicit Team. Member delete requires explicit Member IDs. Targets never
-choose the actor.
+explicit Team. Member delete requires each Member's ID, Role ID, or eight-digit
+reference. Targets never choose the actor.
 If Team close returns an unknown outcome, use the suggested Team show command.
 For a manual repeat, keep the original Team, authority and Command ID from
 `retry_same_command`. The same authorized request replays a recorded close.
-The primary target may be positional where the table permits it; matching
-positional/flag inputs agree, conflicting ones fail before mutation.
+Pass primary targets positionally, as shown in each command's help. Retired
+target flags such as `--task` and `--member` fail as unknown arguments.
 
 `team list` and `pane list` reject `--team`. The `--node` filter uses an
 immutable Node ID. Team list shows authorized active Teams. Pane list spans
@@ -600,8 +603,8 @@ machine. For future communication, a Team ID is an unambiguous destination,
 including for Teams named `coordinator` or `member`. A private Message to
 that Team resolves its current coordinator.
 
-Add takes `ROLE[@LABEL]` entries and delete takes Member IDs. For Role
-changes, move takes Member IDs and one `--role ROLE` per Member, paired in
+Add takes `ROLE[@LABEL]` entries and delete takes Member IDs,
+Role IDs, or eight-digit Member references. For Role changes, move takes Member IDs and one `--role ROLE` per Member, paired in
 the same order. Each batch applies atomically within one verb. Open Tasks
 and unresolved Delivery inputs can block membership changes. See
 [membership operations](../seated-run-commands.md).
