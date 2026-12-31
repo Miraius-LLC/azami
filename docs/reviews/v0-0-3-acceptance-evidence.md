@@ -41,7 +41,11 @@ For `a459b6d30`, 2,390 macOS and 237 PostgreSQL 19 tests passed on
 removal, the seated CLI, and ConPTY.
 After a Linux-only build repair, 2,323 tests passed on both Linux arm64 and
 x86-64 at `c9627e2ae`. The remaining commits changed documentation only.
-Installed-platform and publication checks are tracked below.
+
+For `e894ff678`, 1,445 Windows tests passed. The preceding test-only revisions
+passed 2,392 macOS and 237 PostgreSQL 19 tests at `a521acaae`, and 2,325 Linux
+arm64 tests at `55d6bf2ee`. The full Linux x86-64 suite was not repeated for
+this build. Installed-platform and publication checks are tracked below.
 
 ## Everyday rollout
 
@@ -53,6 +57,14 @@ no false closure notice. The two macOS Workers disconnected only during the
 replacement. No write was observed during the outage, so this does not count
 as a passing cycle in the
 [replacement trial](../experiments/server/operational-replacement-acceptance.md#passing-a-cycle).
+
+On January 1, that build lost the observation of one macOS Claude window
+for about 11 minutes while another Claude window on the machine kept working.
+The seat could not send Messages or Tasks until the Worker restarted. A
+regression test reproduces a matching interruption, although the incident logs
+cannot prove the same order. `e894ff678` then replaced the Server and Workers
+on all three systems. The Server was ready after 2.1 seconds and all 66 seats
+were unchanged. The repair for the lost observation is not in that build.
 
 ## Focused recovery checks
 
