@@ -140,12 +140,6 @@ pub fn native_foreground(pid: u32) -> Option<(TargetId, azami_plugin::worker::Te
     ))
 }
 
-type OwnedMessageInput = dyn for<'a> Fn(
-        azami_plugin::worker::OwnedMessageSubmission<'a>,
-    ) -> HostFuture<'a, azami_plugin::SubmissionOutcome>
-    + Send
-    + Sync;
-
 type ReadSelection = dyn Fn(
         Vec<String>,
         Box<dyn azami_plugin::worker::PaneQualifier>,
@@ -165,18 +159,9 @@ pub struct ClaudeHost {
     windows: mixed::Windows,
     qualified: Option<Arc<qualified::QualifiedHost>>,
     read_selection: Option<Box<ReadSelection>>,
-    owned_messages: std::sync::OnceLock<Arc<OwnedMessageInput>>,
 }
 
 impl ClaudeHost {
-    /// Attach the local relay that owns verified Message input.
-    pub fn enable_owned_messages(
-        &self,
-        relay: Arc<OwnedMessageInput>,
-    ) -> Result<(), HostUnavailable> {
-        self.owned_messages.set(relay).map_err(|_| HostUnavailable)
-    }
-
     #[cfg(test)]
     pub(crate) fn with_test_config(mut self, config: PathBuf) -> Self {
         self.plain = plain::PlainClaude::from_test_config(config);
@@ -191,7 +176,6 @@ impl ClaudeHost {
             windows: mixed::Windows::default(),
             qualified: None,
             read_selection: None,
-            owned_messages: std::sync::OnceLock::new(),
         }
     }
 
@@ -243,16 +227,6 @@ impl ClaudeHost {
             Some(host) => host.confirm_claude_reconnect(destination),
             None => Box::pin(std::future::ready(false)),
         }
-    }
-
-    /// Subscribe to process-verified native owned launches from the local Worker.
-    pub fn enable_owned_observations(
-        &self,
-        launches: tokio::sync::watch::Receiver<
-            std::collections::BTreeMap<String, azami_plugin::worker::OwnedLaunch>,
-        >,
-    ) -> Result<(), HostUnavailable> {
-        self.plain.owned.set(launches).map_err(|_| HostUnavailable)
     }
 
     /// Restore the address published by the previous delivery Worker.
@@ -499,24 +473,10 @@ impl WorkerHost for ClaudeHost {
         self.plain.seed_ended_terminals(ended);
     }
 
-    fn submit_owned_message<'a>(
-        &'a self,
-        message: azami_plugin::worker::OwnedMessageSubmission<'a>,
-    ) -> HostFuture<'a, azami_plugin::SubmissionOutcome> {
-        match self.owned_messages.get() {
-            Some(owner) => owner(message),
-            None => Box::pin(std::future::ready(
-                azami_plugin::SubmissionOutcome::Unavailable,
-            )),
-        }
-    }
-
     fn supports_owned_observations(&self) -> bool {
-        self.plain.owned.get().is_some()
-            || self
-                .terminal
-                .as_ref()
-                .is_some_and(|terminal| terminal.supports_owned_observations())
+        self.terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.supports_owned_observations())
     }
 
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {

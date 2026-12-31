@@ -28,10 +28,10 @@ pub use catalog::product_catalog;
 #[cfg(windows)]
 pub use connection::run_foreground_worker;
 pub use connection::{
-    WorkerLifecycle, run_connection, run_connection_with_host, run_connection_with_input_gate,
-    run_connection_with_input_gate_and_receipts, run_connection_with_observation_sources,
-    run_connection_with_worker_and_receipts, run_connection_with_worker_and_receipts_observed,
-    run_managed_connection, transient_worker_connection_failure,
+    WorkerLifecycle, run_connection_with_host, run_connection_with_input_gate,
+    run_connection_with_input_gate_and_receipts, run_connection_with_worker_and_receipts,
+    run_connection_with_worker_and_receipts_observed, run_managed_connection,
+    transient_worker_connection_failure,
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,
@@ -41,10 +41,7 @@ pub use delivery::{
 pub use delivery::{hook_receipts, native_input};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use foreground::{antigravity, foreground_conversation};
-pub use host::{
-    ActiveHost, IndependentLaunchChange, ObservationPayload, ObservationReports,
-    ObservationSources, start_host,
-};
+pub use host::{ActiveHost, ObservationPayload, ObservationReports, start_host};
 pub use member_credentials::{
     MemberCredentialExchangeError, discover_member_seats, exchange_member_credential,
     request_member_credential,

@@ -311,7 +311,7 @@ async fn shutdown_reports_a_retained_receipt_without_waiting_for_connection() {
         let run = run_connection_inner(
             &client,
             timing,
-            ObservationSources::default(),
+            None,
             async { stop.await.unwrap() },
             (
                 |_| panic!("the handshake must not complete"),

@@ -30,13 +30,6 @@ use azami_plugin::claude_process::{
 
 #[derive(Clone, Default)]
 pub(super) struct PlainClaude {
-    pub(super) owned: Arc<
-        std::sync::OnceLock<
-            tokio::sync::watch::Receiver<
-                std::collections::BTreeMap<String, azami_plugin::worker::OwnedLaunch>,
-            >,
-        >,
-    >,
     configs: Arc<Mutex<HashSet<PathBuf>>>,
     configured: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -451,20 +444,6 @@ impl PlainClaude {
         Ok((verified, duplicates))
     }
 
-    fn owned_panes(&self) -> HashMap<TargetId, azami_plugin::worker::OwnedLaunch> {
-        self.owned
-            .get()
-            .map(|launches| {
-                launches
-                    .borrow()
-                    .iter()
-                    .filter(|(target, _)| target.starts_with("tty:"))
-                    .map(|(target, launch)| (TargetId(target.clone()), launch.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     pub(super) fn follow_published(
         &self,
         conversation: &str,
@@ -519,8 +498,7 @@ impl PlainClaude {
             self.recover_configs().await?;
             let previous = self.current.lock().expect("Claude routes").clone();
             let (routes, duplicates) = self.verified_routes(&previous).await?;
-            let owned = self.owned_panes();
-            let mut panes = observed_panes(&routes, &owned);
+            let mut panes = observed_panes(&routes);
             add_shared_receivers(&mut panes).await;
             let pending = self.retain_pending(&mut panes).await?;
             follow(
@@ -551,8 +529,6 @@ impl PlainClaude {
                     hangups,
                     routes,
                     panes,
-                    owned,
-                    changed: self.owned.get().cloned(),
                     pending: VecDeque::new(),
                 }),
             })
@@ -706,36 +682,11 @@ fn session_start_config(observation: &LocalClaudeStart, uid: u32) -> Option<Path
     (registered.conversation.session_id == *session).then_some(config)
 }
 
-fn observed_panes(
-    routes: &HashMap<TargetId, Route>,
-    owned: &HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
-) -> HashMap<TargetId, PaneObservation> {
-    let mut panes: HashMap<_, _> = routes
+fn observed_panes(routes: &HashMap<TargetId, Route>) -> HashMap<TargetId, PaneObservation> {
+    routes
         .iter()
         .map(|(target, route)| (target.clone(), route.pane()))
-        .collect();
-    for (target, launch) in owned {
-        let reference = hex::encode(launch.id);
-        panes.insert(
-            target.clone(),
-            PaneObservation {
-                alternate_target_id: None,
-                kind: azami_plugin::worker::TargetKind::NativeTerminal,
-                target: target.clone(),
-                window_id: Some(target.0.clone()),
-                workspace_id: None,
-                label: Some(format!("Codex ({})", &reference[..8])),
-                session: Some(SessionObservation {
-                    ended_predecessor: None,
-                    id: SessionId(azami_client::OwnedSessionProvider::Codex.session_id(&reference)),
-                    agent_label: Some("codex".into()),
-                    activity: None,
-                    window_rebind_verified: false,
-                }),
-            },
-        );
-    }
-    panes
+        .collect()
 }
 
 async fn add_shared_receivers(panes: &mut HashMap<TargetId, PaneObservation>) {
@@ -808,12 +759,6 @@ struct Updates {
     hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
     panes: HashMap<TargetId, PaneObservation>,
-    owned: HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
-    changed: Option<
-        tokio::sync::watch::Receiver<
-            std::collections::BTreeMap<String, azami_plugin::worker::OwnedLaunch>,
-        >,
-    >,
     pending: VecDeque<ObservationChange>,
 }
 
@@ -834,14 +779,7 @@ impl ObservationUpdates for Updates {
         !self.pending.is_empty()
     }
 
-    fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
-        self.owned.get(target).cloned()
-    }
-
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
-        if self.owned.contains_key(target) {
-            return None;
-        }
         let route = self.routes.get(target)?;
         route.claude.as_ref().map(|_| (route.pid, route.start))
     }
@@ -854,12 +792,6 @@ impl ObservationUpdates for Updates {
                 }
                 tokio::select! {
                     () = self.host.changed.notified() => {}
-                    change = async {
-                        match &mut self.changed {
-                            Some(changed) => changed.changed().await,
-                            None => std::future::pending().await,
-                        }
-                    } => if change.is_err() { self.changed = None; },
                     () = tokio::time::sleep(Duration::from_millis(500)) => {}
                 }
                 let (next, duplicates) = self
@@ -867,8 +799,7 @@ impl ObservationUpdates for Updates {
                     .verified_routes(&self.routes)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
-                let owned = self.host.owned_panes();
-                let mut current = observed_panes(&next, &owned);
+                let mut current = observed_panes(&next);
                 add_shared_receivers(&mut current).await;
                 let pending = self
                     .host
@@ -929,14 +860,10 @@ impl ObservationUpdates for Updates {
                 self.pending.extend(
                     self.panes
                         .iter()
-                        .filter(|(id, pane)| {
-                            previous.get(*id) != Some(*pane)
-                                || self.owned.get(*id) != owned.get(*id)
-                        })
+                        .filter(|(id, pane)| previous.get(*id) != Some(*pane))
                         .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone())),
                 );
                 self.routes = next;
-                self.owned = owned;
             }
         })
     }
