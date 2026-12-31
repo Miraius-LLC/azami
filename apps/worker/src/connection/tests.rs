@@ -99,12 +99,11 @@ async fn heartbeat_continues_while_observation_storage_is_blocked() {
         release.send(()).unwrap();
         count
     });
-    let mut reports = ObservationReports::for_sources(
-        Some(Box::new(BlockedObservation {
+    let mut reports = ObservationReports::for_host(
+        Box::new(BlockedObservation {
             entered,
             release: Mutex::new(wait_for_release),
-        })),
-        None,
+        }),
         worker.generation().into(),
         Arc::new(AgentCatalog::bundled().unwrap()),
     );

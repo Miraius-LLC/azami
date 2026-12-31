@@ -919,7 +919,7 @@ mod tests {
         };
         let previous = HashMap::from([(target.clone(), route.clone())]);
         let candidates = HashMap::from([(target.clone(), route.clone())]);
-        let before = observed_panes(&previous, &HashMap::new());
+        let before = observed_panes(&previous);
         assert!(before.contains_key(&target));
 
         let verified =
@@ -935,7 +935,7 @@ mod tests {
         release.send(()).unwrap();
         server.await.unwrap();
 
-        let after = observed_panes(&verified, &HashMap::new());
+        let after = observed_panes(&verified);
         assert!(
             after.contains_key(&target),
             "the provider timed out before replying, so emitting PaneRemoved loses a live window"
