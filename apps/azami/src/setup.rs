@@ -1425,14 +1425,19 @@ pub(super) async fn run(
             next_commands.push(command.clone());
         }
     }
-    if next_commands.is_empty()
+    let agy_guidance =
+        if next_commands.is_empty() && report.detected_agents.contains(&HookAgent::Agy) {
+            azami_cli::antigravity_setup_guidance()
+        } else {
+            None
+        };
+    if agy_guidance == Some("agy-reopen")
         && let Some(applied) = report.steps.iter_mut().rev().find(|step| {
             matches!(
                 (step.component, step.outcome),
                 (Component::Antigravity(_), Outcome::Ready)
             )
         })
-        && azami_cli::antigravity_launch_ready()
     {
         applied.next_command = Some("agy".into());
     }
@@ -1460,6 +1465,11 @@ pub(super) async fn run(
     }
     for step in &report.steps {
         write_step(step, &mut output, language)?;
+    }
+    if let Some(key) = agy_guidance
+        && key != "agy-reopen"
+    {
+        writeln!(output, "{}", setup_message(language, key)).map_err(Failure::OutputFailed)?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if let Some(name) = saved_name {
