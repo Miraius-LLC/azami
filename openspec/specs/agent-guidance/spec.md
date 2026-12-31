@@ -46,4 +46,4 @@ Top-level help SHALL end with a localized agent section of at most six logical l
 #### Scenario: Ship help with the skill guide
 
 - **WHEN** a binary provides both the agent help section and `skills read`
-- **THEN** its final agent section points to the local guide and retains a direct next action for a received Task
+- **THEN** its final agent section points to `azami skills read coordinator`, `azami skills read member`, and `azami member show`, while detailed top-level help explains the received-Task workflow

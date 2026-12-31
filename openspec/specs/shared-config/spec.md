@@ -2,21 +2,21 @@
 
 ## Purpose
 
-Record the Keychain write-failure contract for legacy enrolled Operator
-credentials. The current CLI retires that credential path under the
-[Operator credential contract](../operator-credential/spec.md).
+Resolve shared configuration across declared layers and protect Node
+credential writes on macOS. Former CLI Operator credentials remain retired
+under the [Operator credential contract](../operator-credential/spec.md).
 
 ## Requirements
 
 ### Requirement: Handle a macOS Keychain save refusal
 
-On macOS, Azami SHALL attempt to create an Operator credential in the user Keychain only after lookup reports the item absent. If creation is explicitly refused because user interaction is unavailable, Azami SHALL save the credential in the existing protected file for that origin. Other Keychain save failures SHALL report the stage and numeric OSStatus without revealing the credential. An uncertain write SHALL never cause a second save to the protected file.
+On macOS, Azami SHALL attempt to create a Worker credential in the user Keychain only after lookup reports the item absent. If creation is explicitly refused because user interaction is unavailable, Azami SHALL save the credential in the existing protected file for that origin. Other Keychain save failures SHALL report the stage and numeric OSStatus without revealing the credential. An uncertain write SHALL never cause a second save to the protected file.
 
 #### Scenario: The session cannot authorize creating an absent item
 
 - **WHEN** Keychain lookup reports no item and creation returns errSecInteractionNotAllowed
 - **THEN** save reports the protected file as the source if writing that file succeeds
-- **AND** the Operator can use and remove that credential through the existing commands
+- **AND** the Node can use and remove that credential through the existing commands
 
 #### Scenario: Lookup fails for another reason
 
@@ -28,20 +28,20 @@ On macOS, Azami SHALL attempt to create an Operator credential in the user Keych
 - **WHEN** creation or update fails outside the explicit fallback case
 - **THEN** Azami reports the stage and numeric OSStatus and leaves any existing protected file intact
 
-#### Scenario: Replace an existing Operator item
+#### Scenario: Replace an existing Worker item
 
-- **WHEN** the Operator saves a credential for an existing item
+- **WHEN** `node add` saves a replacement credential for an existing item
 - **THEN** Azami looks up the item reference without requesting its saved secret and uses normal Keychain write authorization to update it
 
 #### Scenario: Keychain denies interaction or access
 
-- **WHEN** a Keychain save failure is returned to the Operator
+- **WHEN** a Keychain save failure is returned during Node registration
 - **THEN** the JSON failure identifies the stage, numeric OSStatus, and classified reason
 - **AND** the terminal explains the relevant recovery, including checking the Keychain lock or login session when interaction is refused
 
 #### Scenario: Keychain write succeeds but the replacement cannot be selected
 
-- **WHEN** an Operator save writes to Keychain and a protected file already exists for that origin
+- **WHEN** a Worker credential save writes to Keychain and a protected file already exists for that origin
 - **THEN** Azami removes the protected file only if normal interactive selection returns the new credential from Keychain
 - **AND** when selection cannot confirm the new value, Azami retains the protected file and reports cleanup as unconfirmed
 
@@ -179,15 +179,16 @@ no entry point exists, verification selection SHALL return a blocker.
 
 ### Requirement: Require a guaranteed Message Delivery route
 
-The Worker SHALL support verified native routes for Claude Code and
-Codex. The guarded host route through Herdr is deferred until after
-v0.0.2 and SHALL require a host-enforced expected-session precondition.
-A Message with no guaranteed route SHALL stay visibly deferred and SHALL
-notify the coordinator.
+The Worker SHALL deliver only through verified routes for Claude Code,
+Codex, Antigravity CLI, or verified window-first initial input under
+[`direct-delivery`](../direct-delivery/spec.md) and
+[`window-first-seating`](../window-first-seating/spec.md). A Delivery
+with no verified route SHALL stay visibly deferred and SHALL notify the
+coordinator.
 
 #### Scenario: Show a Delivery with no guaranteed route
 
-- **WHEN** no verified native route is usable in v0.0.2
+- **WHEN** no verified Delivery route is usable for the target seat
 - **THEN** the Delivery remains visibly deferred and the coordinator is notified
 
 ### Requirement: Keep configuration separate from Formation authorization
@@ -439,13 +440,13 @@ Explain SHALL include policy in a repository context.
 Explain SHALL identify global workflow defaults by system or user file,
 supplied deployment policy by its deployment source, and lock declarations
 by their deployment or local user source. Lock metadata SHALL preserve the
-winning value's origin. Explain MAY report the selected Client credential
+winning value's origin. Explain MAY report the selected Worker credential
 source kind. It SHALL omit credential values, storage locations, and
 credential identifiers.
 
 #### Scenario: Explain a saved credential without exposing it
 
-- **WHEN** a Client credential for the configured server origin uses the protected file and the user runs `azami config show --json`
+- **WHEN** a Worker credential for the configured server origin uses the protected file and the user runs `azami config show --json`
 - **THEN** the result reports `credential_source` as `protected_file`
 - **AND** it does not report the token, its storage path, or its credential identifier
 

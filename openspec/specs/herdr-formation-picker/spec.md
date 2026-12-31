@@ -81,8 +81,8 @@ seating authority.
 Teams SHALL list authorized active Teams by their authoritative names and
 immutable IDs using the shared directory read. It SHALL fetch detail only for
 the selected Team ID using the shared status read.
-The TTY popup SHALL use the same configured Operator credential selection
-as the terminal CLI.
+The TTY popup SHALL read authorized Teams through the local enrolled Worker
+and verified seat context.
 
 #### Scenario: Inspect a selected Team
 
@@ -97,9 +97,9 @@ as the terminal CLI.
 
 ### Requirement: Inspect public settings and setup guidance
 
-Settings SHALL display the effective public endpoint, language, authority mode
-and settings sources or correction locations. It SHALL perform no writes to
-local configuration or Herdr.
+Settings SHALL display the effective public endpoint, language, Node name,
+Worker status, agent integrations, and settings sources or correction locations.
+It SHALL perform no writes to local configuration or Herdr.
 
 #### Scenario: Set up a launch binding and coexist with Auto Title
 
@@ -171,27 +171,13 @@ use that tag. Picker controls SHALL use the current display language.
 
 - **WHEN** a coordinator using an English Picker adds seats to a Team with a Japanese communication tag
 - **THEN** the preview and Coordinator's Message use Japanese while the Picker controls remain in English
-- **AND** each newly seated Member with a verified conversation receives one Japanese welcome Message
+- **AND** adding seats sends no seating welcome Message to the added Members
 - **AND** repeating the same seating command does not record another Message
-
-#### Scenario: A seat has no verified conversation
-
-- **WHEN** a newly seated Member has no verified conversation
-- **THEN** the seating transaction registers no welcome Message for that seat
-- **AND** a capable Worker's verified fresh Codex window receives the same localized welcome as its initial input, once for the newly committed placement
-- **AND** attaching the later conversation does not create a second welcome
-
-#### Scenario: Render a Member welcome for terminal input
-
-- **WHEN** a Team, Role, or coordinator label is blank or contains shell metacharacters, control characters, or whitespace other than a plain space
-- **THEN** the Member welcome omits that label and its clause, using the generic welcome if the Team label is omitted
-- **AND** safe labels, including Japanese text and underscores, retain their spelling in both delivery routes
-- **AND** the welcome starts with `azami: ` and uses one line without shell metacharacters or contractions
 
 #### Scenario: Coordinator adds a seat from the CLI
 
 - **WHEN** the coordinator uses the CLI to add a seat
-- **THEN** the newly seated Member receives a welcome when its conversation is verified
+- **THEN** adding the seat sends no seating welcome Message to the added Member
 - **AND** the coordinator sees the CLI result without receiving another copy
 
 ### Requirement: Review and close the current Team

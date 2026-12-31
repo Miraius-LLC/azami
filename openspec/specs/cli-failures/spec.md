@@ -75,13 +75,13 @@ Worker enrollment failures SHALL use the following stable classifications.
 
 | Failure kind | Code | Exit status | Retry safe |
 | --- | --- | ---: | --- |
-| Replacement requires approval | `worker_replacement_required` | 78 | No |
+| Replacement requires approval | `enrollment_worker_replacement_required` | 5 | No |
 | Concurrent local enrollment or recovery | `worker_enrollment_busy` | 75 | Yes |
 
 #### Scenario: Require explicit approval to replace an enrollment
 
-- **WHEN** join stops because the existing enrollment has not been approved for replacement
-- **THEN** the CLI reports `worker_replacement_required` and offers both join and recovery help
+- **WHEN** `node add` stops because an existing Worker registration has not been approved for replacement
+- **THEN** the CLI reports `enrollment_worker_replacement_required`, exits with status 5, and points to `azami node add --help`
 
 #### Scenario: Wait for the enrollment lock
 
