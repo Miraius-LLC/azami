@@ -666,7 +666,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     terminal.wait_output(&mut child, "[ ] フック");
     terminal.send(b"\x1b[B \x1b[A\r");
     let plan = wait_review(&mut terminal, &mut child, "ja");
-    assert!(plan.contains("この内容で入れる"), "{plan}");
+    assert!(plan.contains("セットアップ内容の確認"), "{plan}");
     assert!(plan.contains("スキル (claude)"), "{plan}");
     assert!(!plan.contains("フック (claude)"), "{plan}");
     assert!(!root.path().join("home/.claude").exists());

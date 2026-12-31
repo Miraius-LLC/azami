@@ -24,7 +24,7 @@ cli-command-server-node-delete = Revoke a Node enrolled with this Server.
 cli-command-server-node-cancel = Cancel a pending or approved enrollment attempt.
 cli-option-server-node-delete-all = Reset the enrollment registry while the Server is in backup recovery mode.
 cli-command-worker-stop = Gracefully stop the owned login service.
-cli-command-uninstall-hooks = Remove Azami delivery receipt hooks for Claude Code and Codex.
+cli-command-uninstall-hooks = Remove Azami delivery receipt hooks and settings from Claude Code, Codex, and Antigravity.
 cli-command-hooks = Manage local agent receipt hooks.
 cli-command-help = Print help for a command.
 cli-option-lang = Select the display language. Place this option immediately after azami.
@@ -69,7 +69,7 @@ cli-option-task-read-history = Read Report history in Ledger order.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
 cli-error-hook-install-unsupported = Receipt hooks are unavailable on Windows.
-cli-error-hook-install-failed = Could not safely update the Claude Code or Codex hook settings.
+cli-error-hook-install-failed = Could not safely update the agent hook or Antigravity CLI settings.
 cli-error-hook-install-partial = The Claude Code hook is configured. The Codex hook could not be installed.
 cli-error-hook-uninstall-failed = Could not safely remove the Azami receipt hooks.
 cli-error-hook-uninstall-partial = The Claude Code receipt hook was removed. The Codex receipt hook could not be removed.
@@ -90,6 +90,7 @@ cli-assigned = Recorded Task { $id } (command { $command }).
 cli-assigned-short = Recorded Task { $id }.
 cli-task-create-queued = Delivery was queued for the Worker. Check Team status for a Receipt.
 cli-task-create-deferred = The Task has not been delivered yet: { cli-delivery-reason }.
+cli-task-create-arrives-later = It arrives automatically once delivery is possible. Do not send it again.
 cli-task-create-worker-ended = Delivery not confirmed: the reserved Worker connection ended.
 cli-task-create-deferral-unconfirmed = Delivery not confirmed: { cli-delivery-reason }, and the Server could not confirm recording the deferral.
 cli-task-create-reoffer-unconfirmed = Delivery not confirmed: the Server could not confirm a new reservation for this recorded Task.
@@ -308,7 +309,7 @@ cli-error-team-create-seats-without-formation = Use --formation with --seat, or 
 cli-error-team-create-window-seated = This window is already seated on { $seats }. Open a new, unseated window and use the command below.
 cli-error-invalid-seating-selection = The window name or ID was not found, or several windows have that name. Use azami pane list (with --node for another Node). If names overlap, rename the window on that Node.
 cli-error-invalid-window-selection = { cli-error-invalid-seating-selection }
-cli-error-member-delete-target-not-found = No seated Member in this Team matches { $target }. Use the suggested azami team show command and choose a current Member ID.
+cli-error-member-delete-target-not-found = No seated Member in this Team matches { $target }. Use the suggested azami team show command and choose a current Role, eight-digit reference, or Member ID.
 cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. Use azami pane list from a registered Node to check labels. For a window on another Node, use its name.
 cli-error-seat-write-outcome-unknown = The result of command { $command } is unknown. Check the Team and its seats with the suggested read command. If the change is absent, verify the windows before running the operation again.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
@@ -332,7 +333,7 @@ cli-pane-waiting-for-conversation = Waiting for conversation
 cli-error-seat-identity-pending = Azami could not verify the window for seating. Refresh the window list and check the window ID.
 cli-error-selected-seat-identity-pending = Azami could not verify the windows for { $seats } (Role @ window). Use azami pane list and check the selected window IDs before trying again.
 cli-error-target-session-ineligible = Select a target with a current session and confirm the plan.
-cli-error-role-occupant-changed = The Member in that Role changed. Use azami team show to check the current Member ID before trying again.
+cli-error-role-occupant-changed = The Member in that Role changed. Use azami team show to check the current seat and eight-digit Member reference before trying again.
 cli-error-seating-window-occupied = Another Member already holds a seat in this window.
 cli-error-seating-window-occupied-member = Member { $member } already holds a seat in this window. To keep their seat and Tasks after the old conversation ends, ask the seated coordinator to run member move with WINDOW replaced by the destination pane ID. To recover the coordinator’s own seat, run member move from the destination without WINDOW. To free a non-coordinator seat, close or cancel its open Tasks before running member delete.
 cli-error-seating-plan-conflict = The selected seating changes overlap. Use azami team show and select each Member and Role only once.
@@ -441,7 +442,7 @@ cli-command-worker-start = Start the enrolled Node Worker. The optional [worker]
 cli-worker-display-name-invalid = Worker display name ignored. Check [worker].display_name in the selected Worker configuration.
 cli-command-server-show = Check loopback readiness or validate startup settings.
 cli-command-check-config = Validate startup settings without starting the server.
-cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
+cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex, or for Antigravity with --agent agy.
 
 cli-command-member = Show and manage Team membership.
 cli-member-current-empty = No active seat was found. Ask the coordinator to seat this agent and verify the seat from the agent window.
@@ -515,6 +516,7 @@ cli-error-member-selection-candidates = Several seats match. Candidates include 
 cli-error-positional-team-selection-candidates = Several seats match. Give the intended Team as a positional argument. Candidates include { $candidates }.
 
 cli-member-added = Added { $count } Members.
+cli-member-added-awaiting-conversation = The conversation in this window has not started: { $roles }. Send a first message there, and Tasks and Messages arrive automatically.
 cli-error-member-add-role-unavailable = That Role already has a Member. Use azami team show and choose a vacant Role.
 cli-error-member-add-role-unknown = That Role does not exist in the selected Team. Use azami team show to check the Role name.
 cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE[@LABEL] fill existing vacant Roles. Invoke the two modes separately.
@@ -601,9 +603,9 @@ cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $st
 
 cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list --all.
 
-cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify a Task ID.
-cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify a Task ID.
-cli-error-task-selection-candidates = Several open Tasks are assigned to you. specify a Task ID for the intended Task. Candidates include { $candidates }.
+cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and pass a Task ID as a positional argument.
+cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and pass a Task ID as a positional argument.
+cli-error-task-selection-candidates = Several open Tasks are assigned to you. Pass a Task ID as a positional argument for the intended Task. Candidates include { $candidates }.
 cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team or ask the sender which Team to use. Open its history with azami task list --team TEAM --all --json, and use the full Task ID.
 
 cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
@@ -622,7 +624,7 @@ cli-command-team-rename = Rename the Team from your verified seat or select it b
 cli-command-team-close = Close a Team by name, eight-digit reference, or ID.
  Success confirms closure while withdrawal of old deliveries continues.
 
-cli-command-team-list = List active same-owner Teams across machines.
+cli-command-team-list = List active same-owner Teams across enrolled machines.
 
 cli-command-member-show = Use azami member show from a seated agent window to list your verified seats. To join an existing Team, ask its coordinator to seat your agent. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
@@ -768,10 +770,10 @@ cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
 
 cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
-cli-node-deleted = Removed the local Node credential and Worker login service. To register again, choose a Server and use azami node add.
+cli-node-deleted = Removed the local Node credential and Worker login service. To register again, choose a Server and run azami node add SERVER.
     If you are uninstalling a mise installation, run azami hooks uninstall and azami skills uninstall first, then run mise unuse --global github:Miraius-LLC/azami to remove the global request and prune unused versions.
 cli-service-server-node-revoked = Revoked the Node credential.
-cli-service-server-node-recovery-guidance-unavailable = Could not read Team recovery guidance. Using the same configuration, check again with azami server node list.
+cli-service-server-node-recovery-guidance-unavailable = Could not read Team recovery guidance. Using the same configuration as the revocation, check again with azami server node list.
 cli-service-server-node-coordinator = Coordinator
 cli-service-server-node-recovery-pending = Revoked, recovery pending
 cli-service-server-node-recover-coordinators = To recover a coordinator seat, run its command from a new window on a Node registered with this same Server. Skip Teams that have already closed.
@@ -1004,9 +1006,9 @@ cli-command-plugin-install = Enable or repair the named integration.
 cli-command-plugin-uninstall = Remove the named integration's managed registration.
 cli-error-agent-launch-failed = Azami could not run the managed agent.
 -cli-codex-launch-retry = Check the Codex configuration, then run the launch command again.
-cli-error-codex-app-server-startup = The managed agent launch or terminal operation failed: Codex App Server failed during startup ({ $status }). { -cli-codex-launch-retry }
-cli-error-codex-app-server-running = The managed agent launch or terminal operation failed: Codex App Server failed while Codex was running ({ $status }). { -cli-codex-launch-retry }
-cli-error-codex-launch-exited = The managed agent launch or terminal operation failed: The dedicated Codex launch exited with { $status }
+cli-error-codex-app-server-startup = Codex App Server failed during startup ({ $status }). { -cli-codex-launch-retry }
+cli-error-codex-app-server-running = Codex App Server failed while Codex was running ({ $status }). { -cli-codex-launch-retry }
+cli-error-codex-launch-exited = The dedicated Codex launch exited with { $status }. { -cli-codex-launch-retry }
 cli-codex-launch-exit-code = exit status: { $code }
 cli-codex-launch-exit-signal = signal: { $signal }
 cli-codex-launch-exit-unknown = unknown exit status
@@ -1022,7 +1024,7 @@ cli-service-managed-restart-no_start = The parent confirmed that Claude Code did
 cli-error-managed-child-running = Claude Code is still running in this Member's terminal. Save or finish your work, exit Claude Code, then request a fresh restart.
 cli-error-managed-parent-unavailable = Azami cannot verify a managed terminal waiting after exit. Check the terminal and azami node show. If you want to seat a different conversation, open it, then use azami member delete for the old Member and azami member add for the new window.
 cli-error-managed-restart-work-unresolved = This seat has unfinished work, unconfirmed input, or a pending Message. Check the Team and settle what remains before restarting.
-cli-details-agent = Targets and authority: agent create starts Claude Code in your current terminal without requiring a Team seat.
+cli-details-agent = Targets and authority: agent create starts Claude Code or Codex in your current terminal; a Team seat is optional.
 
 cli-error-node-credential-invalid = Enter a token without whitespace or control characters.
 cli-error-node-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
@@ -1060,11 +1062,11 @@ cli-command-setup = Prepare local agent integrations and the Worker service.
 cli-details-setup =
     If this machine is enrolled, run azami node show to check the Worker. Otherwise run { -node-registration-command } SERVER to register it.
     The administrator approves the code with azami server node add.
-    Example origin: https://server.example.com:7420. Omit the path.
+    Example origin: https://server.example.com:7420. Include the host and any non-default port, and omit the path.
 cli-option-setup-yes = Apply the local plan without prompting.
 cli-option-node-add-server = Register this machine with an approval code at this HTTPS origin.
 cli-option-node-add-replace = Replace the saved credential while keeping the same Node.
-cli-option-setup-agent = Limit setup to this agent's skills and hooks.
+cli-option-setup-agent = Limit setup to the selected agent integration (claude, codex, or agy).
 cli-option-hooks-install-agent = Limit installation to this agent.
 cli-setup-environment = Detected environment
 cli-setup-agents = Agents
@@ -1326,7 +1328,7 @@ cli-window-loss-pending-work = Member { $member }, open Tasks: { $count } ({ $ta
 
 cli-service-coordinator-recovery-recorded = Coordinator restored.
 cli-error-coordinator-recovery-ineligible = The old session has not been confirmed ended, or this window is ineligible. To restore the same conversation, retry after the old window is gone and only this window reports it.
-cli-error-coordinator-recovery-changed = The placement or observation changed. Check the coordinator and window and try again.
+cli-error-coordinator-recovery-changed = The placement or observation changed. Check the coordinator and window, then try again.
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.
 
 cli-error-task-close-target-id-required = No closure was confirmed for this Command ID. Check the original Team and specify the original Task ID before repeating the command.

@@ -280,7 +280,7 @@ fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic
         let output = terminal.wait_output(&mut supervisor, "Fixture launcher failed and restored");
         let phase = match (language, failure) {
             ("ja", "fresh") => "Codex App Server の起動に失敗しました",
-            ("ja", _) => "Codex の実行中に App Server が停止しました",
+            ("ja", _) => "Codex の実行中に Codex App Server が異常終了しました",
             (_, "fresh") => "Codex App Server failed during startup",
             _ => "Codex App Server failed while Codex was running",
         };
@@ -288,13 +288,12 @@ fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic
         assert!(output.contains(status), "{output}");
         assert!(!output.contains(FIXTURE_SECRET), "{output}");
         assert!(output.contains(next), "{output}");
-        if language == "ja" {
-            assert!(!output.contains("The managed agent launch"), "{output}");
-        } else {
-            let previous_english = format!(
-                "agent_launch_failed: Azami could not run the managed agent. The managed agent launch or terminal operation failed: {phase} ({status}). {next} Diagnostic: {expected:?}"
+        assert!(!output.contains("The managed agent launch"), "{output}");
+        if language != "ja" {
+            let expected_english = format!(
+                "agent_launch_failed: Azami could not run the managed agent. {phase} ({status}). {next} Diagnostic: {expected:?}"
             );
-            assert!(output.contains(&previous_english), "{output}");
+            assert!(output.contains(&expected_english), "{output}");
         }
         let diagnostic = output
             .split_once(&format!("{diagnostic_label}\""))

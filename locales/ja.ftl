@@ -24,7 +24,7 @@ cli-command-server-node-delete = このサーバーに登録された Node を�
 cli-command-server-node-cancel = 承認待ちまたは承認済みの登録の試行を取り消します。
 cli-option-server-node-delete-all = バックアップから復旧中のサーバーで登録情報を初期化します。
 cli-command-worker-stop = 登録した Worker サービスを正常に停止します。
-cli-command-uninstall-hooks = Claude Code と Codex から Azami の受領フックを削除します。
+cli-command-uninstall-hooks = Claude Code・Codex・Antigravity から、Azami の受け取りのフックと設定を削除します。
 cli-command-hooks = ローカルのエージェント受領フックを管理します。
 cli-command-help = コマンドのヘルプを表示します。
 cli-option-lang = 表示言語を指定します。このオプションは azami の直後に置いてください。
@@ -69,7 +69,7 @@ cli-option-task-read-history = Report の履歴を台帳の記録順に読みま
 cli-option-task-list-after = 同じ席の前のページが返したカーソルで続きを読む。
 cli-option-task-list-all = 終了済み・取り消し済みの Task と、取り消しや配送の履歴を表示します。
 cli-error-hook-install-unsupported = Windows では受け取りのフックを使えません。
-cli-error-hook-install-failed = Claude Code または Codex のフック設定を安全に更新できませんでした。
+cli-error-hook-install-failed = エージェントのフックまたは Antigravity CLI の設定を安全に更新できませんでした。
 cli-error-hook-install-partial = Claude Code のフックは設定済みです。Codex のフックはインストールできませんでした。
 cli-error-hook-uninstall-failed = Azami の受領フックを安全に削除できませんでした。
 cli-error-hook-uninstall-partial = Claude Code の受領フックは削除されました。Codex の受領フックは削除できませんでした。
@@ -90,6 +90,7 @@ cli-assigned = Task { $id } を記録しました（command { $command }）。
 cli-assigned-short = Task { $id } を記録しました。
 cli-task-create-queued = Worker のキューに配送を登録しました。Receipt は Team の状態で確認してください。
 cli-task-create-deferred = Task はまだ届いていません。{ cli-delivery-reason }。
+cli-task-create-arrives-later = 届けられるようになると自動で届きます。送り直さないでください。
 cli-task-create-worker-ended = 配送は未確認です。予約した Worker の接続が終了しました。
 cli-task-create-deferral-unconfirmed = 配送は未確認です。{ cli-delivery-reason }。Server は延期の記録を確認できませんでした。
 cli-task-create-reoffer-unconfirmed = 配送は未確認です。Server は記録済み Task の再提示予約を確認できませんでした。
@@ -174,7 +175,7 @@ cli-delivery-non-submission-reason = { $reason ->
 cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ cli-delivery-reason }。
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
-    確認を待ってください。予約期限と猶予期間が過ぎても確認できなければ、Server が結果を不明として記録します。
+    再送する前に確認を待ってください。予約期限と猶予期間が過ぎても確認できなければ、Server が結果を不明として記録します。
     手動で作業を始める前に、対象のペインですでに作業が始まっていないか確認してください。作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で届け先のペインと、そこで開いているエージェントの会話を確認してください。入力を送れなかった理由は Worker のログで確認できます。
@@ -229,7 +230,7 @@ cli-error-ledger-generation-incompatible = この Azami の台帳は、このサ
 cli-error-ledger-metadata-invalid = 台帳の互換性メタデータが無効です。台帳の復旧手順に従い、メタデータを確認してからサーバーを再起動してください。
 cli-error-ledger-history-invalid = この Azami の台帳のマイグレーション履歴は、このサーバーのビルドと一致しません。データベースの設定を確認し、履歴に合うビルドを使ってください。履歴が壊れている場合は、検証済みのバックアップから復元してください。
 cli-error-ledger-unrecognized = 選択したデータベースを Azami の台帳として確認できませんでした。接続設定を確認し、新しい台帳を作る場合は空の保存先を指定してください。
-cli-error-ledger-migration-policy-missing = このリリースには互換性ポリシーが未定義のマイグレーションがあります。すべてのマイグレーションにポリシーを定義したリリースを使ってください。
+cli-error-ledger-migration-policy-missing = このリリースには互換性ポリシーが未定義のマイグレーションがあります。すべてのマイグレーションにポリシーを定義したリリースを使ってから、やり直してください。
 cli-error-ledger-schema-incomplete = 台帳のスキーマが不完全です。検証済みの完全な台帳バックアップを復元してから起動またはマイグレーションをやり直してください。
 cli-error-ledger-migration-failed = 台帳のマイグレーションに失敗しました。データベースの稼働を確認し、台帳の復旧手順に従ってから起動またはマイグレーションをやり直してください。
 cli-error-ledger-reader-registration-timeout = 台帳の reader 登録が { $stage } の段階で { $budget_seconds } 秒の上限に達しました。SQLite が使用中の場合は、実行中のトランザクションが終了してから同じ設定で再試行してください。
@@ -308,7 +309,7 @@ cli-error-team-create-seats-without-formation = --seat には --formation を指
 cli-error-team-create-window-seated = この窓にはすでに Team の席があります（{ $seats }）。まだ席のない新しい窓で、下のコマンドを実行してください。
 cli-error-invalid-seating-selection = その名前か ID の窓が無いか、同じ名前が複数あります。azami pane list（別の機械なら --node）で確かめ、重なっていればその機械で名前を変えてください。
 cli-error-invalid-window-selection = { cli-error-invalid-seating-selection }
-cli-error-member-delete-target-not-found = この Team に { $target } と一致する着席済み Member はいません。下の azami team show で現在の Member ID を選んでください。
+cli-error-member-delete-target-not-found = この Team に { $target } と一致する着席済み Member はいません。下の azami team show で現在の Role・8 桁参照・Member ID を選んでください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。登録済みの Node で azami pane list を実行するとラベルを確認できます。別の機械の窓は名前で指定してください。
 cli-error-seat-write-outcome-unknown = コマンド { $command } の結果を確認できません。案内された読み取りコマンドでチームと席を確認してください。変更が載っていなければ、窓を確かめてからもう一度実行できます。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
@@ -332,7 +333,7 @@ cli-pane-waiting-for-conversation = 会話待ち
 cli-error-seat-identity-pending = 着席に使う窓を確認できません。一覧を更新して窓の ID を確認してください。
 cli-error-selected-seat-identity-pending = { $seats }（Role @ 窓）の窓を確認できません。azami pane list で指定した窓の ID を確認してから、もう一度実行してください。
 cli-error-target-session-ineligible = 有効なセッションがある対象を選び、配席案を確認してください。
-cli-error-role-occupant-changed = その Role の Member が変わりました。azami team show で現在の Member ID を確認してから、やり直してください。
+cli-error-role-occupant-changed = その Role の Member が変わりました。azami team show で現在の席と 8 桁の Member 参照を確認してから、やり直してください。
 cli-error-seating-window-occupied = この窓には既に別の Member が着席しています。
 cli-error-seating-window-occupied-member = この窓には既に Member { $member } が着席しています。前の会話が終わったあと、席と Task を引き継ぐには、着席中のコーディネーターが WINDOW を移動先の pane ID に置き換えて member move を実行してください。コーディネーター自身の席を復旧するときは、移動先の窓で WINDOW を省いて member move を実行してください。コーディネーター以外の席を空けるには、未完了の Task を終了または取り消してから member delete を実行してください。
 cli-error-seating-plan-conflict = 指定した配席変更が重複しています。azami team show で確認し、Member と Role をそれぞれ一度ずつ指定してください。
@@ -441,7 +442,7 @@ cli-command-worker-start = 登録済みの Node Worker を起動します。 [wo
 cli-worker-display-name-invalid = Worker の表示名を読み込めませんでした。使用中の Worker 設定の [worker].display_name を確認してください。
 cli-command-server-show = ローカルで起動準備を確かめるか、起動設定を検証します。
 cli-command-check-config = サーバーを起動せずに起動設定を確認します。
-cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
+cli-command-install-hooks = Claude Code・Codex に、配送の受け取りを記録するフックを入れます。Antigravity には --agent agy を付けます。
 
 cli-command-member = Team の Member を確認し、配席を管理します。
 cli-member-current-empty = 稼働中の席が見つかりません。司令塔に着席を頼み、そのエージェントの窓から確かめてください。
@@ -515,6 +516,7 @@ cli-error-member-selection-candidates = 一致する席が複数あります。�
 cli-error-positional-team-selection-candidates = 一致する席が複数あります。目的の Team を位置引数で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
+cli-member-added-awaiting-conversation = この窓の会話はまだ始まっていません（{ $roles }）。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。
 cli-error-member-add-role-unavailable = その Role にはすでに Member がいます。azami team show で空いている Role を選んでください。
 cli-error-member-add-role-unknown = 選んだ Team にその Role はありません。azami team show で Role 名を確認してください。
 cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE[@LABEL] は既存の空き Role を埋めます。別々に実行してください。
@@ -603,7 +605,7 @@ cli-cancellation-worker-unsupported = この Worker は取り消し通知に対�
 
 cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、Task ID を位置引数で指定してください。
 cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、Task ID を位置引数で指定してください。
-cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task を Task ID を位置引数で指定してください。候補には { $candidates } があります。
+cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task ID を位置引数で指定してください。候補には { $candidates } があります。
 cli-error-task-full-id-required = 短い Task 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
 cli-self-default = 対象を省略すると自分の席を使います。席が複数ある場合は --team で選びます。team list と pane list は例外です。
@@ -622,7 +624,7 @@ cli-command-team-rename = 確認済みの席にある Team、または名前・8
 cli-command-team-close = 名前・8 桁・ID で指定した Team を閉じます。
  成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
 
-cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
+cli-command-team-list = 同じ持ち主の稼働中 Team を登録済みの機械をまたいで一覧表示します。
 
 cli-command-member-show = 着席済みの窓で対象を指定せずに azami member show を実行すると、自分の席を確認できます。既存の Team に入るには司令塔に配席を依頼してください。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
@@ -768,7 +770,7 @@ cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
 
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
-cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。再登録するには、サーバーを選んで azami node add を実行してください。
+cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。再登録するには、サーバーを選んで azami node add SERVER を実行してください。
     mise で入れた Azami を撤去するには、先に azami hooks uninstall と azami skills uninstall を実行し、その後 mise unuse --global github:Miraius-LLC/azami でグローバル設定の指定と未使用の版を削除してください。
 cli-service-server-node-revoked = Node の資格を失効させました。
 cli-service-server-node-recovery-guidance-unavailable = Team の復旧手順を取得できませんでした。取り消しと同じ設定で azami server node list を実行して確認してください。
@@ -1005,7 +1007,7 @@ cli-command-plugin-uninstall = 指定した連携機能の管理対象の登録�
 cli-error-agent-launch-failed = Azami が管理するエージェントを起動できませんでした。
 -cli-codex-launch-retry = Codex の設定を確認してから、起動コマンドを再実行してください。
 cli-error-codex-app-server-startup = Codex App Server の起動に失敗しました（{ $status }）。{ -cli-codex-launch-retry }
-cli-error-codex-app-server-running = Codex の実行中に App Server が停止しました（{ $status }）。{ -cli-codex-launch-retry }
+cli-error-codex-app-server-running = Codex の実行中に Codex App Server が異常終了しました（{ $status }）。{ -cli-codex-launch-retry }
 cli-error-codex-launch-exited = Codex の管理起動が終了しました（{ $status }）。{ -cli-codex-launch-retry }
 cli-codex-launch-exit-code = 終了コード { $code }
 cli-codex-launch-exit-signal = シグナル { $signal }
@@ -1022,7 +1024,7 @@ cli-service-managed-restart-no_start = 親プロセスが Claude Code を起動�
 cli-error-managed-child-running = この Member の端末で Claude Code が動いています。作業を保存するか終えてから Claude Code を終了し、再起動を頼んでください。
 cli-error-managed-parent-unavailable = 終了後に待機している管理端末を確認できません。端末と azami node show を確認してください。別の会話に席を渡す場合は、その会話を開き、azami member delete で元の Member を外してから、azami member add で新しい窓を席に着けてください。
 cli-error-managed-restart-work-unresolved = この席には未完了の仕事、確認できていない入力、または行方の決まっていない便りが残っています。Team を確認し、残っているものを解決してから再起動してください。
-cli-details-agent = 対象と権限: agent create は今の端末で Claude Code を起動します。Team の席は不要です。
+cli-details-agent = 対象と権限: agent create は今の端末で Claude Code または Codex を起動します。Team の席がなくても起動できます。
 
 cli-error-node-credential-invalid = 空白や制御文字を含まないトークンを入力してください。
 cli-error-node-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
@@ -1064,7 +1066,7 @@ cli-details-setup =
 cli-option-setup-yes = 確認せずにローカルの設定を適用します。
 cli-option-node-add-server = この HTTPS の接続先に承認コードで機械を登録します。
 cli-option-node-add-replace = 同じ Node の資格を新しい資格に置き換えます。
-cli-option-setup-agent = 指定したエージェントのスキルとフックに絞ります。
+cli-option-setup-agent = 指定したエージェント（claude、codex、agy）の連携設定に絞ります。
 cli-option-hooks-install-agent = 指定したエージェントに絞って導入します。
 cli-setup-environment = 検出した環境
 cli-setup-agents = エージェント
@@ -1097,7 +1099,7 @@ cli-setup-controls = ↑/↓ 移動  スペース 切り替え  Enter 内容を�
 cli-setup-language = 言語
 cli-setup-switch-preference = Tab / ←→ 切り替え
 cli-error-setup-language-save = ユーザー設定に表示言語を保存できませんでした。
-cli-setup-review-title = この内容で入れる
+cli-setup-review-title = セットアップ内容の確認
 cli-setup-review-install = インストールする部品
 cli-setup-review-config = 書き込む設定（config.toml）
 cli-setup-review-none = なし
@@ -1326,7 +1328,7 @@ cli-window-loss-pending-work = Member { $member } の未完了 Task { $count } �
 
 cli-service-coordinator-recovery-recorded = 司令塔を復旧しました。
 cli-error-coordinator-recovery-ineligible = 元の会話の終了を確認できないか、この窓を移動先にできません。同じ会話の席を戻す時は、前の窓が閉じ、この窓だけに会話が見える状態になってから再実行してください。
-cli-error-coordinator-recovery-changed = 席または観測が変わりました。司令塔と移動先の窓を確認してください。
+cli-error-coordinator-recovery-changed = 席または観測が変わりました。司令塔と移動先の窓を確認してから、やり直してください。
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。
 
 cli-error-task-close-target-id-required = この Command ID で完了した Task を確認できませんでした。元の Team を確認し、元の Task ID を指定して打ち直してください。

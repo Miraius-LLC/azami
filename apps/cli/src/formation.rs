@@ -613,6 +613,19 @@ impl<'a> From<&'a DeliveryPendingNotice> for DeliveryNoticeOutput<'a> {
     }
 }
 
+/// Whether the Server delivers the waiting Task by itself once the cause clears.
+fn arrives_when_ready(reason: Option<DeliveryDeferralReason>) -> bool {
+    matches!(
+        reason,
+        Some(
+            DeliveryDeferralReason::AwaitingFirstTurn
+                | DeliveryDeferralReason::WorkerUnavailable
+                | DeliveryDeferralReason::ObservationUnavailable
+                | DeliveryDeferralReason::WorkerAtCapacity
+        )
+    )
+}
+
 fn delivery_deferral_reason_code(reason: Option<DeliveryDeferralReason>) -> &'static str {
     match reason {
         Some(DeliveryDeferralReason::AwaitingFirstTurn) => "awaiting_first_turn",
@@ -1484,7 +1497,16 @@ pub fn write_task_create_result(
     };
     let values = [("reason", MessageValue::Text(deferral_reason))];
     let language = if json { Language::English } else { language };
-    let message = render_run_message(language, key, &values).unwrap_or_else(|| status.into());
+    let mut message = render_run_message(language, key, &values).unwrap_or_else(|| status.into());
+    if status == "deferred"
+        && arrives_when_ready(result.delivery_deferral_reason.as_known())
+        && let Some(later) = render_run_message(language, "cli-task-create-arrives-later", &[])
+    {
+        if language == Language::English {
+            message.push(' ');
+        }
+        message.push_str(&later);
+    }
     let guidance =
         render_run_message(language, "cli-task-create-retry-guidance", &[]).unwrap_or_default();
     if json {
@@ -2555,6 +2577,8 @@ struct AddedMember {
     member_id: String,
     node_id: String,
     pane_id: String,
+    #[serde(skip)]
+    awaiting_conversation: bool,
 }
 
 /// Derive the allocation ID used by the add-only seating protocol.
@@ -2679,6 +2703,7 @@ impl MemberAddRecovery<'_> {
                     member_id,
                     node_id: seat.node_id.clone(),
                     pane_id: seat.pane_id.clone(),
+                    awaiting_conversation: seat.session_id.is_empty(),
                 })
             })
             .collect()
@@ -2736,7 +2761,7 @@ impl MemberAddArgs {
         view: ReadPickerViewResponse,
         id: String,
         intent: Vec<u8>,
-        mut output: impl Write,
+        output: impl Write,
         json: bool,
         language: Language,
     ) -> Result<(), Failure> {
@@ -2806,32 +2831,57 @@ impl MemberAddArgs {
         if json {
             return write_json(output, &SuccessReport { result: serde_json::json!({"team_id":self.actor.run,"command_id":id,"added":added}) }).map_err(Failure::OutputFailed);
         }
-        let message = render_run_message(
-            language,
-            "cli-member-added",
-            &[("count", MessageValue::Text(&added.len().to_string()))],
-        )
-        .unwrap_or_else(|| format!("Added {} Members", added.len()));
+        write_added_members(output, language, &self.actor.run, &id, &added)
+    }
+}
+
+fn write_added_members(
+    mut output: impl Write,
+    language: Language,
+    run: &str,
+    id: &str,
+    added: &[AddedMember],
+) -> Result<(), Failure> {
+    let message = render_run_message(
+        language,
+        "cli-member-added",
+        &[("count", MessageValue::Text(&added.len().to_string()))],
+    )
+    .unwrap_or_else(|| format!("Added {} Members", added.len()));
+    writeln!(
+        output,
+        "{message}\nTeam: {}\nCommand: {}\nrole_id\tmember_id\tnode_id\tpane_id",
+        run.escape_debug(),
+        id.escape_debug()
+    )
+    .map_err(Failure::OutputFailed)?;
+    for seat in added {
         writeln!(
             output,
-            "{message}\nTeam: {}\nCommand: {}\nrole_id\tmember_id\tnode_id\tpane_id",
-            self.actor.run.escape_debug(),
-            id.escape_debug()
+            "{}\t{}\t{}\t{}",
+            seat.role_id.escape_debug(),
+            seat.member_id,
+            seat.node_id.escape_debug(),
+            seat.pane_id.escape_debug()
         )
         .map_err(Failure::OutputFailed)?;
-        for seat in added {
-            writeln!(
-                output,
-                "{}\t{}\t{}\t{}",
-                seat.role_id.escape_debug(),
-                seat.member_id,
-                seat.node_id.escape_debug(),
-                seat.pane_id.escape_debug()
-            )
-            .map_err(Failure::OutputFailed)?;
-        }
-        Ok(())
     }
+    let waiting = added
+        .iter()
+        .filter(|seat| seat.awaiting_conversation)
+        .map(|seat| seat.role_id.escape_debug().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !waiting.is_empty()
+        && let Some(message) = render_run_message(
+            language,
+            "cli-member-added-awaiting-conversation",
+            &[("roles", MessageValue::Text(&waiting))],
+        )
+    {
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
 }
 
 /// A desired seat identified by a Role, Member, and exact observed pane label.
@@ -4482,7 +4532,53 @@ mod tests {
                 terminal.contains(japanese) && terminal.contains(next),
                 "{terminal}"
             );
+            assert_eq!(
+                terminal.contains("自動で届きます。送り直さないでください"),
+                expected == "deferred" && arrives_when_ready(Some(deferral_reason)),
+                "{terminal}"
+            );
         }
+    }
+
+    #[test]
+    fn only_temporary_deferrals_promise_automatic_arrival() {
+        for (reason, arrives) in [
+            (DeliveryDeferralReason::AwaitingFirstTurn, true),
+            (DeliveryDeferralReason::ObservationUnavailable, true),
+            (DeliveryDeferralReason::WorkerUnavailable, true),
+            (DeliveryDeferralReason::WorkerAtCapacity, true),
+            (DeliveryDeferralReason::PayloadTooLarge, false),
+            (DeliveryDeferralReason::Unspecified, false),
+        ] {
+            assert_eq!(arrives_when_ready(Some(reason)), arrives, "{reason:?}");
+        }
+        assert!(!arrives_when_ready(None));
+    }
+
+    #[test]
+    fn added_members_name_only_roles_whose_conversation_has_not_started() {
+        let seat = |role: &str, awaiting_conversation| AddedMember {
+            role_id: role.into(),
+            member_id: format!("member-{role}"),
+            node_id: "node".into(),
+            pane_id: format!("pane-{role}"),
+            awaiting_conversation,
+        };
+        let render = |added: &[AddedMember]| {
+            let mut output = Vec::new();
+            write_added_members(&mut output, Language::Japanese, "team", "command", added).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let mixed = render(&[seat("started", false), seat("fresh", true)]);
+        assert!(
+            mixed.ends_with(
+                "この窓の会話はまだ始まっていません（fresh）。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。\n"
+            ),
+            "{mixed}"
+        );
+        assert!(!render(&[seat("started", false)]).contains("最初の一言"));
+        let json = serde_json::to_value(seat("fresh", true)).unwrap();
+        assert_eq!(json.as_object().unwrap().len(), 4, "{json}");
     }
 
     #[test]

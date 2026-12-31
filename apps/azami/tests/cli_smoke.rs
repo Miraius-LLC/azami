@@ -845,13 +845,13 @@ fn executable_localizes_hook_install_help() {
             "en",
             "Usage:",
             "Manage local agent receipt hooks",
-            "Install delivery receipt hooks for Claude Code and Codex",
+            "Install delivery receipt hooks for Claude Code and Codex, or for Antigravity with --agent agy",
         ),
         (
             "ja",
             "使い方:",
             "ローカルのエージェント受領フックを管理",
-            "Claude Code と Codex に Delivery の Receipt を記録するフックをインストール",
+            "Claude Code・Codex に、配送の受け取りを記録するフックを入れます。Antigravity には --agent agy を付けます",
         ),
     ] {
         for (args, expected) in [
@@ -14922,8 +14922,14 @@ fn hook_uninstall_keeps_settings_added_after_installation() {
 fn hook_uninstall_help_describes_removal_in_both_languages() {
     let fixture = ServerConfigFixture::new("hook-uninstall-help");
     for (language, expected) in [
-        ("en", "Remove Azami delivery receipt hooks"),
-        ("ja", "Azami の受領フックを削除"),
+        (
+            "en",
+            "Remove Azami delivery receipt hooks and settings from Claude Code, Codex, and Antigravity",
+        ),
+        (
+            "ja",
+            "Claude Code・Codex・Antigravity から、Azami の受け取りのフックと設定を削除",
+        ),
     ] {
         let output = fixture
             .azami()
