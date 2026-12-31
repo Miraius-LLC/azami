@@ -44,7 +44,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: sh .config/release/check-revision.sh
-      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
         with:
           minimum_release_age: '0s'
       - uses: fujimogn/develop-tools-action@4838c220a046b35c1178422dbb87262809415c1d # v0.3.15
@@ -92,7 +92,7 @@ jobs:
           persist-credentials: false
       - run: sh .config/release/check-revision.sh
         shell: bash
-      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
         with:
           minimum_release_age: '0s'
       - name: Add Git for Windows utilities
