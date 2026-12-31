@@ -211,6 +211,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | herdr | Time a renamed Herdr window until Azami lists it | On hold | Herdr 0.9.5 publishes no event for pane.rename, so the new name waits for the five-second reconciliation (median 2,632 ms, maximum 4,834 ms). | [Record](../herdr/pane-rename-notice-gap.md) |
 | 2026-12-31 | cli | Compare release-development CLI latency on loopback and remote HTTPS | On hold | The newer build had a warm p95 of at most 15.848 ms across 34 loopback forms. Remote HTTPS needs a nearby repeat with a same-build control. | [Record](../cli/startup/release-cli-latency-comparison.md) |
 | 2026-12-31 | cli | Count HTTPS exchanges for seated reads | On hold | Five seated reads already reuse one connection for two dependent RPCs. A read-only result on the existing Prepare RPC could save one network round trip. | [Record](../cli/startup/remote-read-round-trips.md#results) |
 | 2026-12-31 | server | Recover first Task offers after a replacement subscription | On hold | Both Ledgers recovered Tasks within five seconds in the forced disconnect, Worker replacement, and Server replacement checks. Integration review is pending. | [Record](../server/observation-recovery-soak.md#replacement-subscription) |
@@ -476,6 +477,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Time a renamed Herdr window until Azami lists it** — Repeat the same trials when Herdr publishes pane.updated for an accepted pane.rename. ([Record](../herdr/pane-rename-notice-gap.md))
 - **Compare release-development CLI latency on loopback and remote HTTPS** — Repeat the same 11 HTTPS forms on a nearby link with one Server, three 20-sample sweeps per build, and a same-build control. ([Record](../cli/startup/release-cli-latency-comparison.md))
 - **Count HTTPS exchanges for seated reads** — Compare one-shot pane list responses and attributed RPC counts over matched HTTPS runs. Require one fewer RPC, unchanged output and failure behavior, and rejection after a caller or placement change. ([Record](../cli/startup/remote-read-round-trips.md#results))
 - **Return the seated pane inventory from Prepare** — Reopen if a design can preserve the post-Prepare authority check in one RPC. Fence the caller, move the seat or close the Team before release, and require zero stale output before timing the one-RPC path. ([Record](../cli/startup/remote-read-round-trips.md#one-response-pilot))

@@ -38,6 +38,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | Latency | Time a renamed Herdr window until Azami lists it | On hold | Herdr 0.9.5 publishes no event for pane.rename, so the new name waits for the five-second reconciliation (median 2,632 ms, maximum 4,834 ms). | [Record](../herdr/pane-rename-notice-gap.md) |
 | 2026-12-30 | Latency | Picker startup file reads | On hold | Moving the measured warm local reads after the draw saves at most 0.21 ms at p95 in the tested inputs. | [Record](../herdr/picker-startup-file-reads.md) |
 | 2026-12-29 | Diagnosis | Measure lifecycle events within the snapshot budget | On hold | The passive sample had events in 0 of 300 intervals. A separate live projection withdrawal had no recorded trigger. | [Record](../herdr/lifecycle-event-density.md) |
 | 2026-12-28 | Latency | Time restored windows returning to the public list | On hold | Three traced restarts listed every window about 12 seconds after Herdr restarted. The stage that used the time is unmeasured, and the delay also occurs on the earlier build. | [Record](../herdr/restart-window-listing-delay.md) |
@@ -60,6 +61,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 ## Revisit conditions
 
+- **Time a renamed Herdr window until Azami lists it** — Repeat the same trials when Herdr publishes pane.updated for an accepted pane.rename. ([Record](../herdr/pane-rename-notice-gap.md))
 - **Picker startup file reads** — Repeat the paired measurement when a supported startup workload crosses the 1 ms p95 budget. ([Record](../herdr/picker-startup-file-reads.md))
 - **Compare concurrent dedicated Codex probe limits** — Repeat the matched 16-window sweep under both load patterns after changing scheduling. Require no median readiness loss at 45 ms under either load pattern. ([Record](../herdr/codex-probe-concurrency.md))
 - **Measure lifecycle events within the snapshot budget** — Repeat the same six-filter passive sample during active work and compare 300 two-second intervals with the greater-than-10% threshold. ([Record](../herdr/lifecycle-event-density.md))
