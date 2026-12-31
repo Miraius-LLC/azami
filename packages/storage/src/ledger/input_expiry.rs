@@ -71,7 +71,7 @@ pub enum InputExpiryOutcome {
 }
 
 impl Storage {
-    /// Read a bounded page ahead of the caller's durable-history cursor.
+    /// Read a bounded page of unresolved admissions ahead of the durable-history cursor.
     ///
     /// # Errors
     /// Returns a ledger error if the database snapshot cannot be read.
@@ -81,11 +81,38 @@ impl Storage {
     ) -> Result<(i64, Vec<DeliveryInputExpiry>), LedgerError> {
         const LIMIT: i64 = 64;
         const HIGH: &str = "SELECT COALESCE(MAX(sequence), 0) FROM azami_ledger_events";
-        const PAGE: &str =
-            "SELECT sequence, run_id, event_id, occurred_at, schema_version, transition
-            FROM azami_ledger_events WHERE sequence > $1 AND sequence <= $2
-            AND event_type = 'delivery_input_admitted'
-            ORDER BY sequence LIMIT $3";
+        // These outcomes cannot reopen an admission for the same Delivery.
+        // A receipt's Event ID may contain a compact reference, and historic
+        // abandonment may lack causation, so match the frozen payload by Team.
+        macro_rules! page {
+            ($delivery:literal) => {
+                concat!(
+                    "WITH unresolved AS (
+                        SELECT run_id, event_id FROM azami_ledger_events
+                        WHERE sequence > $1 AND sequence <= $2
+                          AND event_type = 'delivery_input_admitted'
+                        EXCEPT
+                        SELECT run_id, 'delivery-input:' || ", $delivery, "
+                        FROM azami_ledger_events
+                        WHERE sequence > $1 AND sequence <= $2 AND schema_version IN (1, 2)
+                          AND event_type IN ('delivery_input_abandoned',
+                                             'delivery_input_not_sent', 'delivery_receipt_recorded')
+                    )
+                    SELECT e.sequence, e.run_id, e.event_id, e.occurred_at, e.schema_version, e.transition
+                    FROM unresolved u JOIN azami_ledger_events e ON e.event_id = u.event_id
+                        AND e.run_id = u.run_id
+                    ORDER BY e.sequence LIMIT $3"
+                )
+            };
+        }
+        const SQLITE_PAGE: &str = page!(
+            "CASE WHEN json_valid(transition)
+                  THEN transition -> event_type ->> 'delivery_id' END"
+        );
+        const POSTGRES_PAGE: &str = page!(
+            "CASE WHEN transition IS JSON OBJECT WITH UNIQUE KEYS
+                  THEN CAST(transition AS json) -> event_type ->> 'delivery_id' END"
+        );
         let mut read = self.begin_ledger_read().await?;
         let outcome = async {
             let high: i64 = match read.connection() {
@@ -100,7 +127,7 @@ impl Storage {
             type Admission = (i64, String, String, i64, i64, String);
             let rows: Vec<Admission> = match read.connection() {
                 LedgerConnection::Sqlite(conn) => {
-                    sqlx::query_as(PAGE)
+                    sqlx::query_as(SQLITE_PAGE)
                         .bind(after)
                         .bind(high)
                         .bind(LIMIT)
@@ -108,7 +135,7 @@ impl Storage {
                         .await
                 }
                 LedgerConnection::Postgres(conn) => {
-                    sqlx::query_as(PAGE)
+                    sqlx::query_as(POSTGRES_PAGE)
                         .bind(after)
                         .bind(high)
                         .bind(LIMIT)
@@ -165,9 +192,8 @@ impl Storage {
             admitted_at,
             deadline,
         } = candidate;
-        // Checked again under the writer fence. Most admissions encountered
-        // after restart already have an outcome. Unresolved admissions that
-        // are still within their deadline also need only a reader.
+        // An outcome may have arrived since discovery. Unresolved admissions
+        // within their deadline need only a reader.
         let mut read = self.begin_ledger_read().await?;
         let unresolved = self
             .writer_histories
