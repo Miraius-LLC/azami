@@ -63,7 +63,10 @@ async fn heartbeat_continues_while_observation_storage_is_blocked() {
     const HEARTBEAT: &str = "/azami.v1.WorkerService/WorkerHeartbeat";
     let (heartbeat, heartbeats) = mpsc::channel();
     let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_reply_gate(
-        vec![(HEARTBEAT, "200 OK", "application/proto", Vec::new()); 2],
+        vec![
+            (HEARTBEAT, "200 OK", "application/proto", Vec::new()),
+            (HEARTBEAT, "", "", Vec::new()),
+        ],
         crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
         |_| Duration::ZERO,
         "fixture-generation",
