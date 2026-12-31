@@ -107,6 +107,17 @@ fn auto_start(home: &Path) -> io::Result<bool> {
     }
 }
 
+/// The conversation that Antigravity gives to every tool it starts.
+pub const CONVERSATION_ENV: &str = "ANTIGRAVITY_CONVERSATION_ID";
+
+/// Substitutes that a tool can start as another agent.
+pub(crate) fn nested_agents() -> impl Iterator<Item = &'static str> {
+    super::PROVIDERS
+        .iter()
+        .filter(|provider| !provider.fixture_only)
+        .map(|provider| provider.substitute)
+}
+
 pub(crate) const SERVER_ENV: &str = "AZAMI_E2E_AGY_SERVER";
 
 pub(crate) fn endpoint(root: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -242,11 +253,23 @@ pub(crate) async fn daemon_task_commands(
     team: &str,
     (task, kind, body): (&str, &str, &str),
 ) -> crate::Result<Value> {
+    daemon_task_commands_through(world, foreign, (conversation, root), team, (task, kind, body), None).await
+}
+
+/// Run the daemon's Task commands from another agent that its tool started.
+pub(crate) async fn daemon_task_commands_through(
+    world: &crate::World,
+    foreign: bool,
+    (conversation, root): (Option<&str>, Option<&str>),
+    team: &str,
+    (task, kind, body): (&str, &str, &str),
+    through: Option<&str>,
+) -> crate::Result<Value> {
     let endpoint = if foreign { FOREIGN_DAEMON } else { shared::SOCKET };
     Ok(shared::request(
         &world.root().join(endpoint).with_extension("hk"),
         json!({"conversationId":conversation,"rootConversationId":root,
-            "taskProbe":{"team":team,"task":task,"kind":kind,"body":body}}),
+            "taskProbe":{"team":team,"task":task,"kind":kind,"body":body,"through":through}}),
     )
     .await?)
 }

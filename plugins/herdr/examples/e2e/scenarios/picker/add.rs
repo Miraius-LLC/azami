@@ -52,12 +52,18 @@ pub(super) async fn ordinary_agy(
 ) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
     init_repository(&world).await?;
-    let host = Session::start(herdr, &world).await?;
+    let mut host = Session::start(herdr, &world).await?;
     let outcome = async {
         host.enable_worker(&world)?;
         world.start_worker().await?;
         let source = host.workspace_pane(world.root()).await?;
+        // A host opened by an Antigravity tool passes that tool's variable on.
+        host.inherited = vec![(
+            azami_e2e::providers::agy::CONVERSATION_ENV,
+            "5f0c2a4e-7d1b-4c39-9a86-2e4b7f61d0c3".into(),
+        )];
         let mut lead = Window::start(&world, &host, coordinator, "picker-a", &source).await?;
+        host.inherited.clear();
         let team = starts_team(&mut lead.member, TEAM).await?;
         let candidate = split(&host, &source).await?;
         host.invoke(&["pane", "rename", &candidate, "picker-c"])

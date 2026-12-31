@@ -50,6 +50,8 @@ pub(super) struct Session {
     root: PathBuf,
     fixture: Arc<tempfile::TempDir>,
     codex_start: HostedCodexStart,
+    /// Variables that this host passes on from the process that opened it.
+    pub(super) inherited: Vec<(&'static str, String)>,
     executable: PathBuf,
     server: Child,
     socket: PathBuf,
@@ -184,6 +186,7 @@ impl Session {
             server,
             socket: PathBuf::new(),
             codex_start: HostedCodexStart::default(),
+            inherited: Vec::new(),
             deadline,
             foreground_helpers: false,
         };
@@ -362,6 +365,9 @@ impl Session {
             &mut launcher,
             OsStr::new(&format!("HERDR_SOCKET_PATH={}", self.socket().display())),
         )?;
+        for (name, value) in &self.inherited {
+            write_shell_word(&mut launcher, OsStr::new(&format!("{name}={value}")))?;
+        }
         for (name, value) in command.get_envs() {
             if let Some(value) = value {
                 let mut entry = name.to_owned();

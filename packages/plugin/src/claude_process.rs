@@ -419,6 +419,17 @@ pub fn receipt_hook_caller(peer: u32, id: &str) -> ReceiptHookCaller {
     ReceiptHookCaller::Unknown
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Whether a process is an agent that verifies its own seat from its ancestry.
+pub fn is_native_agent(pid: u32, uid: u32, arguments: &[std::ffi::OsString]) -> bool {
+    let name = arguments
+        .first()
+        .and_then(|argument| Path::new(argument).file_name());
+    name.is_some_and(|name| name == "claude" || name == "codex")
+        || claude_process_config(pid)
+            .is_some_and(|config| read_claude_registration(&config, pid, uid).is_ok())
+}
+
 #[cfg(target_os = "macos")]
 /// Read the effective UID of this Worker process.
 pub fn worker_effective_uid() -> Option<u32> {

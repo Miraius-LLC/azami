@@ -160,7 +160,7 @@ async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<
         let kind = probe.get("kind").and_then(Value::as_str).ok_or_else(invalid)?;
         let configure = |cli: &mut Command| {
             for (key, field) in [
-                ("ANTIGRAVITY_CONVERSATION_ID", "conversationId"),
+                (super::CONVERSATION_ENV, "conversationId"),
                 ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "rootConversationId"),
             ] {
                 if let Some(id) = request[field].as_str() {
@@ -171,10 +171,10 @@ async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<
             }
         };
         let listed = crate::peer::invoke_cli(
-            &json!({"args":["task","list","--team",team]}), None, &configure,
+            &json!({"args":["task","list","--team",team],"through":probe.get("through")}), None, &configure,
         ).await?;
         let written = crate::peer::invoke_cli(
-            &json!({"args":["task","write",task,"--team",team,"-k",kind],"stdin":body}),
+            &json!({"args":["task","write",task,"--team",team,"-k",kind],"stdin":body,"through":probe.get("through")}),
             None, &configure,
         ).await?;
         let output = json!({"list": listed, "write": written});
