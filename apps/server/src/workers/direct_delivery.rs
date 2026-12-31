@@ -767,6 +767,7 @@ pub(super) struct DirectRetry {
     pane: Option<String>,
     wake_window_notices: bool,
     window_notices: bool,
+    addressing_window_notices: bool,
     // A pass clears this only when no change arrived during its withdrawal.
     seating_changes: u64,
     observed_rebind: ObservedWindowRebind,
@@ -897,7 +898,6 @@ impl DirectDispatcher {
             tokio::time::sleep(FIRST_RETRY).await;
             #[cfg(test)]
             let _test_gate = dispatcher.state.seat_retry_gate.lock().await;
-            let seat = dispatcher.recipient_seat(&recipient).await;
             let admission = dispatcher
                 .state
                 .pending_recipients
@@ -905,6 +905,7 @@ impl DirectDispatcher {
                 .expect("direct recipient retries")
                 .remove(&key)
                 .flatten();
+            let seat = dispatcher.recipient_seat(&recipient).await;
             match seat {
                 Ok(Some((node, pane))) => drop(dispatcher.queue_notice(&node, &pane, admission)),
                 Ok(None) => {}
@@ -1044,7 +1045,7 @@ impl DirectDispatcher {
                     (false, None)
                 };
                 drop(completion);
-                if wake_notices {
+                if wake_notices && !address {
                     dispatcher.clone().wake_window_notices(
                         &node,
                         &generation,
@@ -1052,13 +1053,19 @@ impl DirectDispatcher {
                         pane.as_deref(),
                     );
                 }
+                if address {
+                    let mut state = retry.lock().expect("direct subscription retry");
+                    state.window_notices = false;
+                    state.addressing_window_notices = true;
+                }
                 let notice_failed = address
                     && dispatcher
                         .address_window_notices(&node, &generation, &retry, None)
                         .await;
                 let mut state = retry.lock().expect("direct subscription retry");
                 if address {
-                    state.window_notices = notice_failed;
+                    state.addressing_window_notices = false;
+                    state.window_notices |= notice_failed;
                 }
                 if dispatch_failed || held_until.is_some() {
                     state.request_dispatch(None);
@@ -1075,8 +1082,10 @@ impl DirectDispatcher {
                 if let Some(at) = held_until {
                     state.schedule(at);
                 }
-                if dispatch_failed || notice_failed || state.due.is_none() {
+                if dispatch_failed || notice_failed {
                     state.schedule(tokio::time::Instant::now() + delay);
+                } else if state.due.is_none() {
+                    state.schedule(tokio::time::Instant::now());
                 }
             }
             *retry.lock().expect("direct subscription retry") = DirectRetry::default();
@@ -1199,12 +1208,15 @@ impl DirectDispatcher {
         retry: &Arc<Mutex<DirectRetry>>,
         pane: Option<&str>,
     ) {
-        if retry
-            .lock()
-            .expect("direct subscription retry")
-            .window_notices
         {
-            return;
+            let mut state = retry.lock().expect("direct subscription retry");
+            if state.addressing_window_notices {
+                state.window_notices = true;
+                return;
+            }
+            if state.window_notices {
+                return;
+            }
         }
         if self
             .address_window_notices(node, generation, retry, pane)
