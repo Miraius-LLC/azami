@@ -138,7 +138,7 @@ impl SharedReceiver {
 
 #[cfg(target_os = "linux")]
 fn receiver_directory(pid: u32) -> Option<PathBuf> {
-    fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -197,7 +197,7 @@ fn possible_daemon(pid: u32) -> bool {
 #[cfg(target_os = "linux")]
 fn possible_daemon(pid: u32) -> bool {
     shared_runtime().is_some_and(|runtime| {
-        fs::read_to_string(format!("/proc/{pid}/comm"))
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
             .is_ok_and(|name| name.trim_end() == runtime.id.as_str())
     })
 }
