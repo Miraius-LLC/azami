@@ -1252,6 +1252,54 @@ mod tests {
             Some(&binding),
             "a canceled scan must not strand the same seat after the evidence returns",
         );
+
+        // Repeated cancellation keeps the previous view while local caller
+        // qualification must still use the actual conversation and process.
+        let old_native = plain.identities().pop().unwrap().binding;
+        let caller = super::super::ClaudeHost {
+            plain: plain.clone(),
+            ..super::super::ClaudeHost::new(None)
+        };
+        let cancel_scan = async |native: &mut dyn ObservationUpdates| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::select! {
+                    change = BEFORE_NATIVE_OBSERVATION_PUBLICATION.scope(gate.clone(), native.next()) =>
+                        panic!("native scan published before the test canceled it: {change:?}"),
+                    () = gate.0.notified() => {}
+                }
+            }).await.unwrap();
+        };
+        let mut replacement: serde_json::Value =
+            serde_json::from_slice(&fs::read(&registration).unwrap()).unwrap();
+        replacement["sessionId"] = "28f03794-4d97-44fa-b09d-fb955f72b204".into();
+        fs::write(&registration, replacement.to_string()).unwrap();
+        for _ in 0..2 {
+            cancel_scan(updates.native.as_mut()).await;
+            assert_eq!(plain.identities()[0].binding, old_native);
+            assert!(
+                caller
+                    .member_binding_at(&tty, Some(&old_native))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_ne!(
+                caller.member_binding_at(&tty, None).await.unwrap().unwrap(),
+                old_native
+            );
+        }
+        drop(peer);
+        for _ in 0..2 {
+            cancel_scan(updates.native.as_mut()).await;
+            assert_eq!(plain.identities()[0].binding, old_native);
+            assert!(
+                caller
+                    .member_binding_at(&tty, None)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[tokio::test]
