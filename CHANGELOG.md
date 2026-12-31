@@ -74,6 +74,9 @@
   window, and status shows whether delivery is waiting for the recipient's
   Worker or for the conversation to be verified. Ambiguous short Team
   references are rejected.
+- **Check a copied Member ID when a Message recipient cannot be found.**
+  The CLI reports the digit count for a likely copying error and points to
+  `azami member list`. Valid custom IDs still work.
 - **Resume waiting work after a reconnect or an observation gap.** Tasks
   continue when their windows are verified again, when delivery slots free
   up, or when a Claude Code conversation reopens in another window. This
