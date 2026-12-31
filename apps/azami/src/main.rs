@@ -3074,6 +3074,9 @@ impl MemberConfiguration {
                 claude_session,
             );
         }
+        // Native resolution below never reads inherited pane metadata.
+        #[cfg(all(unix, not(feature = "bundled-herdr")))]
+        let _ = inside_shared;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let pane = claude_session
