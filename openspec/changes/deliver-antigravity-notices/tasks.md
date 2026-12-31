@@ -18,4 +18,4 @@
 - [x] 3.4 Verify restart, switch and lost-result reconciliation, including replay of a saved start without another hook, zero sends on unknown evidence, and no replay after possible submission.
 - [x] 3.5 Run the isolated Antigravity checks. The real CLI on macOS passed the 15-step walkthrough, and the substitute passed all 23 SQLite E2E scenarios.
 - [ ] 3.6 Run the related Codex and Claude scenes on the combined release candidate.
-- [ ] 3.7 Verify CLI and Picker seating and Task, Message, and Report delivery with the real Antigravity CLI in ordinary windows on an installed build. Real-agent validation on Linux is pending.
+- [ ] 3.7 Verify CLI and Picker seating and Task, Message, and Report delivery with the real Antigravity CLI in ordinary windows on an installed build. CLI seating and Task, Message, and Report delivery passed on macOS on January 1, 2027. Picker seating and real-agent validation on Linux are pending.

@@ -79,6 +79,26 @@ unchanged, and a Message round trip between two seated windows passed.
 same five places. The Server was ready after 1.6 seconds, all 54 seats were
 unchanged, and the Message round trip passed.
 
+## Installed Task cancellation
+
+On January 1, `adccc0f42` handled three cancellations in one ordinary Claude Code
+window on macOS. During a 45-second command, the conversation received one
+notice after the command finished, and the replacement Task followed. The
+command was not stopped. After `/clear`, the seat and its open Task moved to the
+successor conversation, which received one notice. After the agent exited and an
+unrelated conversation started in the same window, the notice stayed pending
+and no input reached the new conversation during a 20-second observation.
+Cancellation does not stop a running tool, and a notice for an ended
+conversation can remain pending.
+
+## Antigravity in everyday windows
+
+On January 1, two ordinary Antigravity CLI 1.6.7 windows on macOS took seats
+through the CLI. Each received a Task automatically and returned its Report
+from its own seat. A Message round trip also passed. A second Mac then exchanged
+Tasks and Reports with real windows. Picker seating on an everyday build and
+the real CLI on Linux remain open.
+
 ## Focused recovery checks
 
 - `5d3d207ae` and `15906e6f3` cover [window observation timeouts](../../openspec/changes/archive/2026-12-31-wait-for-confirmed-window-loss/tasks.md).
