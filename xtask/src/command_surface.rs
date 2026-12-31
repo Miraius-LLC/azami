@@ -604,6 +604,19 @@ fn old_example() {}
     }
 
     #[test]
+    fn an_instruction_to_run_azami_is_not_the_retired_noun() {
+        let text = "hint = Run azami setup again.\nold = Run ended.";
+        let findings = scan_text("locales/en.ftl", text);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.line, finding.form))
+                .collect::<Vec<_>>(),
+            [(2, "Run")]
+        );
+    }
+
+    #[test]
     fn complete_tokens_avoid_ordinary_prose_and_keep_canonical_commands() {
         for text in [
             "run",

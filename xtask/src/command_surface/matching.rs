@@ -85,7 +85,10 @@ pub(super) fn scan_presentation(text: &str, found: &mut BTreeSet<&'static str>) 
 pub(super) fn rendered_line_forms(line: &str) -> BTreeSet<&'static str> {
     let mut forms = matches(line, true);
     scan_presentation(line, &mut forms);
-    if words(line).iter().any(|token| token.2 == "Run") {
+    let tokens = words(line);
+    if tokens.iter().enumerate().any(|(index, token)| {
+        token.2 == "Run" && tokens.get(index + 1).is_none_or(|next| next.2 != "azami")
+    }) {
         forms.insert("Run");
     }
     forms
