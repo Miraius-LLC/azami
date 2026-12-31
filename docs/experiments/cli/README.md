@@ -69,7 +69,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-31 | Latency | Count HTTPS exchanges for seated reads | On hold | Five seated reads already reuse one connection for two dependent RPCs. A read-only result on the existing Prepare RPC could save one network round trip. | [Record](../cli/startup/remote-read-round-trips.md) |
+| 2026-12-31 | Latency | Count HTTPS exchanges for seated reads | On hold | Five seated reads already reuse one connection for two dependent RPCs. A read-only result on the existing Prepare RPC could save one network round trip. | [Record](../cli/startup/remote-read-round-trips.md#results) |
 | 2026-12-28 | Diagnosis | Measure Formation write refusals during a caller observation gap | On hold | Persistent Prepare 503s reproduced 10-second refusals without Execute; restoring the same observation let both writes commit. The original incident lacks matching phase evidence. | [Record](../cli/formation-write-refusal-deadline.md) |
 | 2026-12-28 | Diagnosis | Locate intermittent Member entry deadlines | On hold | Connection logs did not show the known observation-reply disconnect signature. The live timing samples cannot identify the stalled phase. | [Record](../cli/member/intermittent-entry-deadlines.md) |
 | 2026-12-28 | Diagnosis | Attribute the installed read tail after the twenty-third landing | On hold | The quiet paired sweep found six post-connect and five connector tails; no instrumented tail was dominated by local Worker lookup. An isolated held Receipt separately reproduced a blocked lookup. | [Record](../cli/read-tail-attribution.md#installed-read-tail-after-the-twenty-third-landing) |
@@ -110,6 +110,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 | Latency | Return the seated pane inventory from Prepare | Stopped | A seat move or Team close after the response can leave the local binding unchanged. Only the later Execute checks that remote authority again. | [Record](../cli/startup/remote-read-round-trips.md#one-response-pilot) |
 | 2026-12-27 | Diagnosis | Qualify the everyday read diagnosis fixture | Stopped | Early runs lacked a verified Team-list caller or a valid connection-control sample, or failed before starting PostgreSQL-backed reads. | [Record](../cli/read-tail-attribution.md#earlier-fixture-attempts) |
 | 2026-12-24 | Latency | Qualify the close and cancel latency fixture | Stopped | The first two reference pilots hit argument validation and delivery-admission guards before the normal completion path. | [Record](../cli/task/task-latency-recheck.md#pilots-and-stopped-cases) |
 | 2026-12-21 | Wall | Writer release measurement stop | Stopped | Two first-arm attempts saw active compilers at the admission point. There were zero timed commands. | [Record](../cli/historical-command-latency.md#writer-release-measurement-stop) |
@@ -121,7 +122,8 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
-- **Count HTTPS exchanges for seated reads** — Compare one-shot pane list responses and attributed RPC counts over matched HTTPS runs. Require one fewer RPC, unchanged output and failure behavior, and rejection after a caller or placement change. ([Record](../cli/startup/remote-read-round-trips.md))
+- **Count HTTPS exchanges for seated reads** — Compare one-shot pane list responses and attributed RPC counts over matched HTTPS runs. Require one fewer RPC, unchanged output and failure behavior, and rejection after a caller or placement change. ([Record](../cli/startup/remote-read-round-trips.md#results))
+- **Return the seated pane inventory from Prepare** — Reopen if a design can preserve the post-Prepare authority check in one RPC. Fence the caller, move the seat or close the Team before release, and require zero stale output before timing the one-RPC path. ([Record](../cli/startup/remote-read-round-trips.md#one-response-pilot))
 - **Measure Formation write refusals during a caller observation gap** — Match an operational refusal to its command, stage, and diagnostic before changing the wait. ([Record](../cli/formation-write-refusal-deadline.md))
 - **Locate intermittent Member entry deadlines** — Capture the same read on the installed client or a matching isolated build, with correlated local observation, Prepare, recheck, Execute, and Server pool timing through a slow or failed sample. ([Record](../cli/member/intermittent-entry-deadlines.md))
 - **Attribute the installed read tail after the twenty-third landing** — Match connector and response timing under the earlier load before assigning a cause or estimating a production gain. ([Record](../cli/read-tail-attribution.md#installed-read-tail-after-the-twenty-third-landing))

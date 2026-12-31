@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-31"
 topic = "cli"
 trial_kind = "latency"
@@ -6,6 +7,17 @@ title = "Count HTTPS exchanges for seated reads"
 status = "On hold"
 reason = "Five seated reads already reuse one connection for two dependent RPCs. A read-only result on the existing Prepare RPC could save one network round trip."
 revisit_when = "Compare one-shot pane list responses and attributed RPC counts over matched HTTPS runs. Require one fewer RPC, unchanged output and failure behavior, and rejection after a caller or placement change."
+anchor = "results"
+
+[[trials]]
+date = "2026-12-31"
+topic = "cli"
+trial_kind = "latency"
+title = "Return the seated pane inventory from Prepare"
+status = "Stopped"
+reason = "A seat move or Team close after the response can leave the local binding unchanged. Only the later Execute checks that remote authority again."
+revisit_when = "Reopen if a design can preserve the post-Prepare authority check in one RPC. Fence the caller, move the seat or close the Team before release, and require zero stale output before timing the one-RPC path."
+anchor = "one-response-pilot"
 +++
 
 # HTTPS round trips for seated reads
@@ -42,6 +54,8 @@ flows is ambiguous. One separate TLS-only control, with certificate and host
 verification, negotiated TLS 1.3 and HTTP/2 (`h2`) with exit 0. This
 identifies what the endpoint negotiates when the client offers h2 and
 HTTP/1.1. It does not expose individual CLI RPC names.
+
+<a id="results"></a>
 
 ## Results
 
@@ -177,3 +191,85 @@ output conditions hold.
 - Earlier HTTPS timing summary, SHA-256
   `8c770e10942746f6741c71771e265069d6d29d3d6764710e9cea519d75fd2ea7`.
   Contact the maintainers for the restricted originals by checksum.
+
+<a id="one-response-pilot"></a>
+
+## One-response pilot
+
+### Preregistration
+
+At `0dd1108acbf73d968262883f9348e7ebfe8431a2`, first require the proposed
+result on Prepare to preserve the present authorization boundary. Hold the
+successful Prepare response at a barrier, then change the caller
+conversation, move its seat from another authorized pane, or close its
+only Team. Require no output from that response. Only after passing this
+gate, compare twenty alternating invocations per arm at additional
+loopback-proxy RTTs of 0, 25, and 50 ms. Record RPC counts and actual
+finished command times for both arms. Use the same old-Server fallback and
+unchanged output on the success path.
+
+### Conditions
+
+Source review only at the revision above. The 18 live reads in the earlier
+trial were run on a different revision. No proxy, fixture, candidate,
+test execution, or additional live calls for this pilot.
+
+### Results
+
+`apps/azami/src/formation_entry.rs:303–336` rechecks the caller after
+Prepare. The compared binding consists of origin, pane, session and
+owned generation (`apps/azami/src/main.rs:3211–3220,3420–3431`).
+It carries no live Team status, remote placement, or authorization
+revision. A remote mutation can leave every compared field unchanged.
+
+| Commit at the barrier after the Server has completed Prepare | Local recheck | Current Execute for `pane list` | Prepare result alone |
+| --- | --- | --- | --- |
+| Change the caller from conversation A to B | Rejects changed binding | The CLI does not send it | Can be discarded by the same local recheck |
+| Move the caller's only Member seat to a different observed pane while the old pane keeps running A | The original binding still matches | The fresh Ledger snapshot excludes the moved seat. The prepared scope does not match | The CLI sees the same response and local binding as when the seat stays in place |
+| Close the caller's only Team while the pane keeps running A | The original binding still matches | The fresh Ledger snapshot excludes ended Teams for PaneList. The prepared scope does not match | The CLI sees the same response and local binding as when the Team stays open |
+
+For these last two orders, Prepare can finish every currently proposed
+Server check and produce identical result bytes in the unchanged and the
+revoked cases. Commit the mutation **after** the response is fixed, then
+release it to the same local caller. Its local input is identical in the
+two cases. Rendering the authorized case would also render the revoked
+case. Placing another check inside Prepare, returning the placement event
+ID, or comparing a shorter expiry does not supply the missing later
+observation. The existing two-step path rejects revocations committed
+before Execute checks the Ledger. It does not promise to observe a
+revocation committed after that check.
+
+The current PaneList branch calls `consume_prepared_read` before building
+the inventory and checks caller observation again afterwards
+(`apps/server/src/workers/formation_entry/read.rs:221–226`). The consume
+step opens a new Ledger authority read and passes its placements to the
+proof comparison (`read.rs:4–77`). The Ledger includes only the current
+occupant with the same binding and skips the ended Team
+(`packages/storage/src/ledger/member_entry.rs:363–404`). The proof compares
+the scope at consume time
+(`apps/server/src/workers/formation_entry.rs:232–256,404–418`).
+This is the later check that the response-only design would remove.
+
+### Decision
+
+Stopped at the authority gate. Keep the existing two RPCs on the successful
+seated path, with approximately four network RTTs for a cold HTTPS
+invocation. The hypothetical three-RTT path and the 0, 25, and 50 ms
+timing differences were not measured. Product change is zero lines.
+
+The same remote change prevents reducing the other four reads on these
+terms. Member list and Team show share the Show handler, with in-transaction
+authority for a scoped read. Task list also binds its cursor to the seat.
+Message read checks its placement and live observation while reading the
+body. See `apps/server/src/workers/formation_entry/read.rs:134–147,166–212,228–265`
+and `apps/server/src/workers/team_messages.rs:72–103`. The estimate for
+expanding a qualifying one-response path is therefore zero routes under
+the current constraints. There is no viable implementation to size.
+
+### Revisit conditions
+
+Proceed only if the client can observe a remote authority change after
+Prepare and before releasing the result without adding the removed
+exchange or weakening the existing boundary. Run the three barrier cases
+on real authorization, including an unchanged-control success case.
+Then measure the fixed 0, 25, and 50 ms cohorts.
