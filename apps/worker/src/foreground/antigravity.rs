@@ -210,6 +210,7 @@ fn foreground(pid: u32, uid: u32) -> bool {
 
 enum CallerAncestor {
     Receiver(shared::Process),
+    Daemon(shared::Process),
     Unverified,
 }
 
@@ -226,9 +227,15 @@ fn caller_ancestor(mut pid: u32, uid: u32) -> Option<CallerAncestor> {
                     generation: process.generation,
                 }));
             }
-            // A daemon hook may be descended from the first window even when
-            // its invocation belongs to a different window.
-            Some(_) => return Some(CallerAncestor::Unverified),
+            // Stop at the shared daemon. Its ancestors can belong to a
+            // different conversation than the command it spawned.
+            Some(true) => {
+                return Some(CallerAncestor::Daemon(shared::Process {
+                    pid,
+                    generation: process.generation,
+                }));
+            }
+            Some(false) => return Some(CallerAncestor::Unverified),
             None => pid = process.parent,
         }
     }
@@ -447,15 +454,70 @@ pub enum SharedCaller {
 }
 
 /// Verify the caller's receiver without treating the shared daemon as a window.
-pub fn caller() -> Option<SharedCaller> {
+pub fn caller(conversation: Option<&std::ffi::OsStr>) -> Option<SharedCaller> {
     let uid = worker_effective_uid()?;
-    let CallerAncestor::Receiver(receiver) = caller_ancestor(std::process::id(), uid)? else {
-        return Some(SharedCaller::Unverified);
-    };
-    let observed = scope().and_then(|scope| observed(receiver, &scope, &daemons(uid), uid));
-    Some(observed.map_or(SharedCaller::Unverified, |(receiver, _)| {
-        SharedCaller::Receiver(receiver)
-    }))
+    let ancestor = caller_ancestor(std::process::id(), uid)?;
+    let verified = scope().and_then(|directory| match ancestor {
+        CallerAncestor::Receiver(receiver) => {
+            observed(receiver, &directory, &daemons(uid), uid).map(|(receiver, _)| receiver)
+        }
+        CallerAncestor::Daemon(daemon) => {
+            daemon_receiver(daemon, &directory, uid, conversation?.to_str()?)
+        }
+        CallerAncestor::Unverified => None,
+    });
+    Some(verified.map_or(SharedCaller::Unverified, SharedCaller::Receiver))
+}
+
+fn status_process(name: &str) -> Option<shared::Process> {
+    let (pid, generation) = name.strip_suffix(".json")?.split_once('-')?;
+    Some(shared::Process {
+        pid: pid.parse().ok()?,
+        generation: generation.parse().ok()?,
+    })
+}
+
+fn daemon_receiver(
+    daemon: shared::Process,
+    directory: &Path,
+    uid: u32,
+    conversation: &str,
+) -> Option<SharedReceiver> {
+    let daemons = daemons(uid);
+    if !daemons.contains(&daemon) {
+        return None;
+    }
+    let mut matched = None;
+    for entry in directory.read_dir().ok()? {
+        let name = entry.ok()?.file_name();
+        let Some(receiver) = name.to_str().and_then(status_process) else {
+            continue;
+        };
+        let reports_conversation = || {
+            read_status(directory, receiver, uid).is_some_and(|status| {
+                status.callback_started > daemon.generation
+                    && status.conversation_id.as_deref() == Some(conversation)
+            })
+        };
+        if !reports_conversation() || role(receiver.pid) != Some(false) {
+            continue;
+        }
+        let Some((current, _)) = observed(receiver, directory, &daemons, uid) else {
+            continue;
+        };
+        if current.conversation.as_deref() != Some(conversation)
+            || !current
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.daemon == daemon)
+        {
+            continue;
+        }
+        if !reports_conversation() || matched.replace(current).is_some() {
+            return None;
+        }
+    }
+    matched
 }
 
 fn status_directory() -> Option<PathBuf> {
@@ -489,14 +551,9 @@ async fn scan_receivers(directory: PathBuf) -> Vec<(SharedReceiver, bool)> {
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name();
-                let (pid, generation) =
-                    name.to_str().ok()?.strip_suffix(".json")?.split_once('-')?;
-                let pid = pid.parse().ok()?;
-                let generation = generation.parse().ok()?;
-                match launch_state((pid, generation), uid) {
-                    LaunchState::Alive if role(pid) == Some(false) => {
-                        Some(shared::Process { pid, generation })
-                    }
+                let receiver = status_process(name.to_str().ok()?)?;
+                match launch_state((receiver.pid, receiver.generation), uid) {
+                    LaunchState::Alive if role(receiver.pid) == Some(false) => Some(receiver),
                     LaunchState::Ended => {
                         if unix::statat(&cache, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|info| {
                             FileType::from_raw_mode(info.st_mode) == FileType::RegularFile

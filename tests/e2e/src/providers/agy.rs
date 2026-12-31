@@ -235,14 +235,18 @@ pub(crate) async fn emit_daemon_hook(world: &crate::World, session: &str) -> cra
     .await?)
 }
 
-pub(crate) async fn daemon_member_show(
+pub(crate) async fn daemon_task_commands(
     world: &crate::World,
-    session: &str,
+    foreign: bool,
+    (conversation, root): (Option<&str>, Option<&str>),
     team: &str,
+    (task, kind, body): (&str, &str, &str),
 ) -> crate::Result<Value> {
+    let endpoint = if foreign { FOREIGN_DAEMON } else { shared::SOCKET };
     Ok(shared::request(
-        &world.root().join(shared::SOCKET).with_extension("hk"),
-        json!({"conversationId":session, "member_show_team":team}),
+        &world.root().join(endpoint).with_extension("hk"),
+        json!({"conversationId":conversation,"rootConversationId":root,
+            "taskProbe":{"team":team,"task":task,"kind":kind,"body":body}}),
     )
     .await?)
 }

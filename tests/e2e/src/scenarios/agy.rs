@@ -266,69 +266,137 @@ pub async fn first_turn_delivery(
             seated_member(&mut neighbor, team, neighbor_target, "neighbor").await?,
             neighbor_member
         );
-        let unbound = fixture::daemon_member_show(world, neighbor_conversation, team).await?;
-        assert_eq!(
-            unbound["status"], 15,
-            "the shared daemon ran a tool for the second conversation without its window: {unbound}"
-        );
-        let error: Value = serde_json::from_str(
-            unbound["stderr"]
-                .as_str()
-                .ok_or("missing daemon command error")?,
-        )?;
-        assert_eq!(
-            error["diagnostic"]["reason"], "member_pane_context_missing",
-            "{error}"
-        );
-        assert_eq!(error["code"], "client_member_credential_rejected");
-        let message = error["message"]
-            .as_str()
-            .ok_or("missing Antigravity guidance")?;
-        assert!(
-            message.contains("Antigravity") && message.contains("approval"),
-            "{error}"
-        );
 
-        let assignee = format!("id={neighbor_member}");
-        let assigned = lead
-            .invoke(
-                &[
-                    "task",
-                    "create",
-                    "--team",
-                    team,
-                    &assignee,
-                    "--summary",
-                    "Report from the second window.",
-                ],
-                None,
-            )
+        let owner_task = caller_task(lead, team, member).await?;
+        let neighbor_task = caller_task(lead, team, neighbor_member).await?;
+        let neighbor_body = "The second receiver's daemon tool recorded this Result.";
+        let own = fixture::daemon_task_commands(
+            world,
+            false,
+            (Some(neighbor_conversation), Some(neighbor_conversation)),
+            team,
+            (&neighbor_task, "result", neighbor_body),
+        )
+        .await?;
+        assert_daemon_actor(&own, neighbor_member)?;
+        assert_task_history_includes(lead, team, &neighbor_task, neighbor_body).await?;
+        lead.invoke(&["task", "close", &neighbor_task, "--team", team], None)
             .await?;
-        let task = assigned["result"]["task_id"]
-            .as_str()
-            .ok_or("missing second window Task")?;
-        let body = "The second window recorded this Result.";
-        let reported = neighbor
-            .invoke(
-                &["task", "write", task, "--team", team, "-k", "result"],
-                Some(body),
-            )
+        lead.invoke(&["member", "delete", "--team", team, neighbor_member], None)
             .await?;
-        let report = reported["result"]["report_id"]
-            .as_str()
-            .ok_or("missing second window Result")?;
-        let history = lead
-            .invoke(&["task", "read", task, "--team", team, "--history"], None)
-            .await?
-            .to_string();
-        assert!(
-            history.contains(report) && history.contains(body),
-            "{history}"
-        );
+
+        let denied_body = "A daemon with no matching seat must not record this Report.";
+        let mut denied = Vec::new();
+        denied.push((
+            "unseated second window",
+            fixture::daemon_task_commands(
+                world,
+                false,
+                (Some(neighbor_conversation), None),
+                team,
+                (&owner_task, "progress", denied_body),
+            )
+            .await?,
+        ));
+
+        neighbor
+            .provider_event(&format!("resume:{conversation}"))
+            .await?;
+        denied.push((
+            "old selection after callback",
+            fixture::daemon_task_commands(
+                world,
+                false,
+                (Some(neighbor_conversation), None),
+                team,
+                (&owner_task, "progress", denied_body),
+            )
+            .await?,
+        ));
+        denied.push((
+            "one conversation in two windows",
+            fixture::daemon_task_commands(
+                world,
+                false,
+                (Some(conversation), None),
+                team,
+                (&owner_task, "progress", denied_body),
+            )
+            .await?,
+        ));
+        neighbor
+            .provider_event(&format!("resume:{neighbor_conversation}"))
+            .await?;
+        neighbor.stop().await?;
+        denied.push((
+            "receiver has closed",
+            fixture::daemon_task_commands(
+                world,
+                false,
+                (Some(neighbor_conversation), None),
+                team,
+                (&owner_task, "progress", denied_body),
+            )
+            .await?,
+        ));
+        denied.push((
+            "no conversation hint",
+            fixture::daemon_task_commands(
+                world,
+                false,
+                (None, None),
+                team,
+                (&owner_task, "progress", denied_body),
+            )
+            .await?,
+        ));
+        let mut other_daemon = fixture::start_foreign_daemon(world).await?;
+        let wrong_daemon = fixture::daemon_task_commands(
+            world,
+            true,
+            (Some(conversation), None),
+            team,
+            (&owner_task, "progress", denied_body),
+        )
+        .await;
+        other_daemon.kill().await?;
+        denied.push((
+            "same conversation but different daemon generation",
+            wrong_daemon?,
+        ));
+        for (name, replies) in denied {
+            for command in ["list", "write"] {
+                let diagnostic: Value = serde_json::from_str(
+                    replies[command]["stderr"]
+                        .as_str()
+                        .ok_or("missing daemon diagnostic")?,
+                )?;
+                assert_ne!(replies[command]["status"], 0, "{name} {command}: {replies}");
+                if name != "unseated second window" {
+                    assert_eq!(
+                        diagnostic["diagnostic"]["reason"], "member_pane_context_missing",
+                        "{name}: {diagnostic}"
+                    );
+                }
+            }
+        }
+
+        let owner_body = "The remaining receiver's daemon tool recorded its Result.";
+        let subagent = uuid::Uuid::new_v4().to_string();
+        let single = fixture::daemon_task_commands(
+            world,
+            false,
+            (Some(&subagent), Some(conversation)),
+            team,
+            (&owner_task, "result", owner_body),
+        )
+        .await?;
+        assert_daemon_actor(&single, member)?;
+        let history = assert_task_history_includes(lead, team, &owner_task, owner_body).await?;
+        assert!(!history.contains(denied_body), "{history}");
         Ok(())
     })
     .await?;
-    neighbor.stop().await?;
 
     let other = peer["conversation_id"]
         .as_str()
@@ -346,6 +414,63 @@ pub async fn first_turn_delivery(
     );
     assert!(!has_message_input(reviewer, old_seat)?);
     assert_no_notice_for(world, &id)
+}
+
+async fn caller_task(lead: &mut Member, team: &str, assignee: &str) -> Result<String> {
+    let assigned = lead
+        .invoke(
+            &[
+                "task",
+                "create",
+                "--team",
+                team,
+                &format!("id={assignee}"),
+                "--summary",
+                "Check the reported caller.",
+            ],
+            None,
+        )
+        .await?;
+    assigned["result"]["task_id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "missing caller Task".into())
+}
+
+fn assert_daemon_actor(replies: &Value, member: &str) -> Result<()> {
+    for command in ["list", "write"] {
+        assert_eq!(replies[command]["status"], 0, "{command}: {replies}");
+    }
+    let listed: Value = serde_json::from_str(
+        replies["list"]["stdout"]
+            .as_str()
+            .ok_or("missing Task list")?,
+    )?;
+    assert_eq!(
+        listed["result"]["contexts"][0]["actor"]["member_id"], member,
+        "{listed}"
+    );
+    let written: Value = serde_json::from_str(
+        replies["write"]["stdout"]
+            .as_str()
+            .ok_or("missing Report")?,
+    )?;
+    assert!(written["result"]["report_id"].is_string(), "{written}");
+    Ok(())
+}
+
+async fn assert_task_history_includes(
+    lead: &mut Member,
+    team: &str,
+    task: &str,
+    body: &str,
+) -> Result<String> {
+    let history = lead
+        .invoke(&["task", "read", task, "--team", team, "--history"], None)
+        .await?
+        .to_string();
+    assert!(history.contains(body), "{history}");
+    Ok(history)
 }
 
 pub(crate) async fn observe_busy_message(

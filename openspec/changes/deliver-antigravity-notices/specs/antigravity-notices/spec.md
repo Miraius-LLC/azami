@@ -66,15 +66,16 @@ conversation and the admitted placement and offer.
 
 #### Scenario: A shared daemon starts a command for a seated conversation
 
-- **WHEN** a Member command originates from the shared Antigravity daemon without a verified receiver window
+- **WHEN** a Member command originates from a verified same-user shared Antigravity daemon
+- **THEN** Azami uses the tool's conversation hint, or its root conversation for a subagent, to find exactly one current receiver attached to that daemon
+- **AND** it verifies the receiver's foreground process generation, matching title observation newer than the daemon, live attachment and current Member placement
+- **AND** it repeats the receiver verification before exchanging Member credentials
+
+#### Scenario: The shared daemon caller cannot be matched
+
+- **WHEN** the hint is missing, the current receiver cannot be verified, or more than one receiver matches
 - **THEN** Azami refuses the command with its existing missing-window diagnostic
-- **AND** inherited terminal adapter metadata or a conversation ID supplied by the command does not authorize a seat
-
-#### Scenario: An Antigravity delivery asks the receiver to run Azami
-
-- **WHEN** Azami delivers a body or read instructions to the receiving conversation
-- **THEN** the guidance tells the receiver to use Antigravity's normal approval process for commands outside its terminal sandbox
-- **AND** the receiver waits if Antigravity requests approval, while Azami setup leaves the user's permission rules alone
+- **AND** inherited terminal adapter metadata does not authorize a seat
 
 ### Requirement: Deliver a reference without terminal keys
 

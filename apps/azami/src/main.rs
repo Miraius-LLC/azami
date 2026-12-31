@@ -484,7 +484,13 @@ async fn run_invocation(
 }
 
 fn antigravity_tool_conversation() -> Option<OsString> {
-    std::env::var_os("ANTIGRAVITY_CONVERSATION_ID").filter(|id| !id.is_empty())
+    let conversation =
+        std::env::var_os("ANTIGRAVITY_CONVERSATION_ID").filter(|id| !id.is_empty())?;
+    Some(
+        std::env::var_os("ANTIGRAVITY_ROOT_CONVERSATION_ID")
+            .filter(|id| !id.is_empty())
+            .unwrap_or(conversation),
+    )
 }
 
 fn report_failure(failure: Failure, json: bool, language: Language) -> u8 {
@@ -3251,7 +3257,8 @@ fn no_member_pane_context() -> Failure {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn local_antigravity_caller() -> Option<azami_worker::antigravity::SharedCaller> {
-    tokio::task::spawn_blocking(azami_worker::antigravity::caller)
+    let conversation = antigravity_tool_conversation();
+    tokio::task::spawn_blocking(move || azami_worker::antigravity::caller(conversation.as_deref()))
         .await
         .ok()?
 }
