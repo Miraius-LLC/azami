@@ -14,31 +14,10 @@ const APPROVED: &str = "Approved. The requester can finish registration.";
 const READY: &str = "Registration is ready";
 const MANAGER_UNAVAILABLE: &str = "service_manager_unavailable";
 
-pub enum ServiceFailure {
-    NoManager,
-    IsolatedTrial,
-}
-
-impl ServiceFailure {
-    fn matches(&self, output: &[u8]) -> bool {
-        let errors: &[_] = match self {
-            Self::NoManager => &[MANAGER_UNAVAILABLE],
-            Self::IsolatedTrial => &[
-                MANAGER_UNAVAILABLE,
-                "service_executable_unavailable",
-                "service_definition_conflict",
-                "service_configuration_invalid",
-            ],
-        };
-        errors.iter().any(|error| contains(output, error))
-    }
-}
-
-pub fn enroll(
+fn enroll(
     processes: &mut Processes,
     request: &mut Command,
     approve: &mut Command,
-    expected: ServiceFailure,
     deadline: Instant,
 ) -> io::Result<String> {
     let requester = processes.interactive(request, "enrollment_request")?;
@@ -60,7 +39,7 @@ pub fn enroll(
     expect(processes, approver, deadline, APPROVED)?;
     finish(processes, approver, deadline, 0)?;
     expect(processes, requester, deadline, READY)?;
-    processes.wait_output(requester, deadline, |output| expected.matches(output))?;
+    expect(processes, requester, deadline, MANAGER_UNAVAILABLE)?;
     finish(processes, requester, deadline, 5)?;
 
     let transcript = processes.output(requester);
@@ -182,7 +161,6 @@ fn check_enrollment(processes: &mut Processes, container: &str, origin: &str) ->
         processes,
         &mut azami(true, &["node", "add", origin]),
         &mut azami(true, &["server", "node", "add", "--config", config]),
-        ServiceFailure::NoManager,
         deadline,
     )?;
     println!("Node enrollment succeeded");

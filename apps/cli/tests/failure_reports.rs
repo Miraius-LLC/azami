@@ -4,7 +4,6 @@ use serde_json::{json, to_value};
 
 #[test]
 fn failure_kinds_have_stable_reports() {
-    let review = "azami member add --help";
     let retry = "azami team show run-1";
     let cases = [
         (
@@ -58,15 +57,6 @@ fn failure_kinds_have_stable_reports() {
             74,
         ),
         (
-            Failure::CheckFailed {
-                next_command: review.into(),
-            },
-            "check_failed",
-            false,
-            review,
-            3,
-        ),
-        (
             Failure::Timeout {
                 retry_command: retry.into(),
             },
@@ -114,24 +104,23 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
         TlsFailed, Unavailable,
     };
 
-    let retry = "azami report --command-id report-fixture";
-    let inspect = "azami team show run-fixture";
+    let retry = "azami task read task:fixture";
+    let inspect = "azami task read --help";
     for (error, next) in [
         (InvalidConfiguration, "azami config show"),
         (EndpointRejected, "azami config show"),
         (TlsFailed, "azami config show"),
         (AuthenticationFailed, "azami config show"),
-        (MemberCredentialRejected, "azami team show --help"),
+        (MemberCredentialRejected, "azami config show"),
         (ProtocolIncompatible, "azami --version"),
         (ServerErrorUnknown, "azami --version"),
         (DeadlineExceeded, retry),
         (Unavailable, retry),
         (OutcomeUnknown, inspect),
     ] {
-        let failure = Failure::Client {
+        let failure = Failure::TaskReportsRead {
             error,
-            retry_command: Some(retry.into()),
-            inspect_command: Some(inspect.into()),
+            command: retry.into(),
         };
         let report = failure.report();
         assert_eq!(report.exit_code, error.exit_code());

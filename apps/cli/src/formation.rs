@@ -17,9 +17,9 @@ use azami_client::{
     DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
     DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, InboxEntryKind,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
-    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
-    ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate,
-    SeatingChange, StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusResponse, ReceiptSource,
+    ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
+    StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
     TaskCreateDeliveryStatus, WorkerCreateSource, start_run_id,
 };
 use azami_config::ResolvedSettings;
@@ -367,26 +367,6 @@ fn status_command_with_format(run: &str, format: &str) -> String {
         "azami team show {format}{separator}{}",
         quote_command_word(run)
     )
-}
-
-pub async fn write_member_status(
-    client: &Client,
-    actor: MemberArgs,
-    output: impl Write,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let command = actor.status_command();
-    write_status(
-        client,
-        actor.run,
-        Some(actor.as_member),
-        command,
-        output,
-        json,
-        language,
-    )
-    .await
 }
 
 #[derive(Serialize)]
@@ -973,49 +953,6 @@ impl NoticeOutput<'_> {
             .unwrap_or_else(|| format!("Cancellation notice for {task}: {state}."));
         writeln!(output, "{text}").map_err(Failure::OutputFailed)
     }
-}
-
-async fn write_status(
-    client: &Client,
-    run: String,
-    member: Option<String>,
-    command: String,
-    output: impl Write,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let team_name = member
-        .is_none()
-        .then(|| azami_formation::TeamName::parse_selector(&run).ok())
-        .flatten()
-        .map(Into::into);
-    let result = client
-        .read_run_status(ReadRunStatusRequest {
-            run_id: if team_name.is_some() {
-                String::new()
-            } else {
-                run
-            },
-            team_name,
-            ..Default::default()
-        })
-        .await
-        .map_err(|error| {
-            if error.code() == "team_name_not_found" {
-                Failure::TeamNameNotFound {
-                    operator: member.is_none(),
-                }
-            } else {
-                Failure::RunStatus { error, command }
-            }
-        })?;
-    let origin = client.origin().to_string();
-    let context = crate::run_member_status::Context {
-        run: &result.run_id.clone(),
-        member: member.as_deref(),
-        origin: &origin,
-    };
-    render_status(result, &context, output, json, language)
 }
 
 /// Render the authorized current Member view returned with shared admission.
@@ -3167,30 +3104,12 @@ pub enum RunSubcommand {
     /// Internal atomic membership operation; exposed through Member verbs.
     #[command(skip)]
     Seat {
-        /// Select the active Team by name or immutable ID.
-        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
-        /// Act as a verified Member; omit the value to discover the seat.
-        #[arg(skip)]
         as_member: Option<String>,
-        /// Seat a Member in a Role at a unique current pane label. Repeat for each addition.
-        #[arg(
-            long = "seat",
-            value_name = "ROLE=MEMBER@LABEL",
-            required_unless_present_any = ["vacate", "reseat", "add"]
-        )]
         seats: Vec<SeatSelection>,
-        /// Add ready panes to existing vacant Roles with automatic Member IDs.
-        #[arg(long, num_args = 1.., action = clap::ArgAction::Append, value_name = "ROLE@LABEL", conflicts_with_all = ["seats", "vacate", "reseat"])]
         add: Vec<MemberAddition>,
-        /// Vacate the current Member of this Role. Repeat for each removal.
-        #[arg(long, value_name = "ROLE", required_unless_present_any = ["seats", "reseat", "add"])]
         vacate: Vec<String>,
-        /// Move the current Member and session to another Role. Repeat within one plan to swap Roles.
-        #[arg(long, value_name = "SOURCE=DESTINATION", required_unless_present_any = ["seats", "vacate", "add"])]
         reseat: Vec<ReseatSelection>,
-        /// Use a caller-chosen command ID.
-        #[arg(long)]
         command_id: Option<String>,
     },
     /// Close a Team that satisfies the lifecycle's closure conditions.

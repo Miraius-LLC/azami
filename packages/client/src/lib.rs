@@ -754,7 +754,6 @@ pub struct Client {
     worker_display_name: Option<String>,
     first_input: bool,
     owned_observations: bool,
-    owned_task_delivery: bool,
     owned_message_delivery: bool,
 }
 
@@ -1973,7 +1972,6 @@ impl Client {
             worker_display_name: None,
             first_input: false,
             owned_observations: false,
-            owned_task_delivery: false,
             owned_message_delivery: false,
         })
     }
@@ -2161,13 +2159,6 @@ impl Client {
         self
     }
 
-    /// Offer owned Task Delivery when the Worker has a local relay and durable intake.
-    #[must_use]
-    pub fn with_owned_task_delivery(mut self, supported: bool) -> Self {
-        self.owned_task_delivery = supported;
-        self
-    }
-
     /// Offer the verified owner's ordinary Message exchange.
     #[must_use]
     pub fn with_owned_message_delivery(mut self, supported: bool) -> Self {
@@ -2271,12 +2262,6 @@ impl Client {
         if owned_observations {
             capabilities.push(WORKER_OWNED_OBSERVATIONS_CAPABILITY);
         }
-        if self.owned_task_delivery
-            && owned_observations
-            && capabilities.contains(&WORKER_DELIVERY_INPUT_CAPABILITY)
-        {
-            capabilities.push(azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY);
-        }
         if self.owned_message_delivery && owned_observations && self.direct_delivery {
             capabilities.push(azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY);
         }
@@ -2322,8 +2307,7 @@ impl Client {
             node_id: worker.node_id,
             generation: worker.generation,
             terminal_placements: worker.terminal_placements,
-            owned_task_delivery_supported: owned_receipts_supported
-                && capabilities.contains(&azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY),
+            owned_task_delivery_supported: false,
             owned_message_delivery_supported: capabilities
                 .contains(&azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY)
                 && response.peer.capabilities.iter().any(|capability| {

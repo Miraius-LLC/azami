@@ -792,7 +792,6 @@ fn preserve_report_retry(
     #[cfg(windows)]
     let directory =
         azami_config::windows_worker_state_directory().map(|root| root.join("report-retries"));
-    #[cfg(any(unix, windows))]
     let retry = directory
         .zip(origin)
         .and_then(|(directory, origin)| {
@@ -813,8 +812,6 @@ fn preserve_report_retry(
                 format!("{retry} < {quoted} && rm -- {quoted}")
             }
         });
-    #[cfg(not(any(unix, windows)))]
-    let _ = (origin, request);
     Failure::ReportRetry {
         error,
         retry_command: retry,

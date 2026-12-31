@@ -114,11 +114,6 @@ pub enum Failure {
     InvalidTeamSelector {
         help: String,
     },
-    #[error("The positional target conflicts with {flag}.")]
-    ConflictingTarget {
-        flag: &'static str,
-        help: String,
-    },
     #[error("Task creation accepts its details in --summary.")]
     TaskCreateInput,
 
@@ -419,12 +414,6 @@ pub enum Failure {
         #[source]
         error: std::io::Error,
     },
-    Client {
-        error: ClientError,
-        /// A caller-owned command that preserves the original intent and command ID.
-        retry_command: Option<String>,
-        inspect_command: Option<String>,
-    },
     OperatorConnection(ClientError),
     MemberConnection(ClientError),
     MemberPreparationTimedOut {
@@ -452,18 +441,11 @@ pub enum Failure {
         command: String,
         original_stdin: bool,
     },
-    RunStatus {
-        error: ClientError,
-        command: String,
-    },
     RunEnd {
         error: Box<ClientError>,
         command_id: String,
         inspect_command: String,
         retry_command: String,
-    },
-    CheckFailed {
-        next_command: String,
     },
     Timeout {
         retry_command: String,
@@ -911,15 +893,13 @@ impl Failure {
 
     fn client_error(&self) -> Option<&ClientError> {
         match self {
-            Self::Client { error, .. }
-            | Self::OperatorConnection(error)
+            Self::OperatorConnection(error)
             | Self::MemberConnection(error)
             | Self::Worker { error, .. }
             | Self::TaskReportsRead { error, .. }
             | Self::TaskWaitReportsRead { error, .. }
             | Self::ReportRetry { error, .. }
-            | Self::RunWrite { error, .. }
-            | Self::RunStatus { error, .. } => Some(error),
+            | Self::RunWrite { error, .. } => Some(error),
             Self::RunEnd { error, .. } => Some(error.as_ref()),
             _ => None,
         }
@@ -1250,10 +1230,6 @@ impl Failure {
             )),
             Self::MissingTarget { flag, .. } => Some((
                 "cli-error-missing-target",
-                vec![("flag", MessageValue::Text(flag))],
-            )),
-            Self::ConflictingTarget { flag, .. } => Some((
-                "cli-error-conflicting-target",
                 vec![("flag", MessageValue::Text(flag))],
             )),
             Self::HookOwnershipConflict { path } => Some((
@@ -1633,23 +1609,6 @@ fn client_classification<'a>(
         return (error.code(), error.retry_safe(), command, error.exit_code());
     }
     (error.code(), false, guidance(action), error.exit_code())
-}
-
-fn default_client_guidance<'a>(
-    action: RecoveryAction,
-    inspect: &'a str,
-    enrollment: &'static str,
-    configuration: &'static str,
-) -> &'a str {
-    match action {
-        RecoveryAction::RetrySameOperation
-        | RecoveryAction::InspectOutcome
-        | RecoveryAction::InteractWithAgent => inspect,
-        RecoveryAction::InspectConfiguration => configuration,
-        RecoveryAction::RestoreEnrollment => enrollment,
-        RecoveryAction::RestoreMember => "azami team show --help",
-        RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
-    }
 }
 
 impl fmt::Display for FailureReport<'_> {

@@ -20,7 +20,7 @@ use crate::{
         validate_received_offer,
     },
     diagnostics::{Priority, emit},
-    host::{ObservationReports, ObservationSources},
+    host::ObservationReports,
     managed_connection::{self, AdmissionProgress, ManagedConnection},
 };
 use azami_agent_runtime::AgentCatalog;
@@ -63,20 +63,6 @@ pub enum WorkerLifecycle {
     Failed,
 }
 
-/// Connect and reconnect the same enrolled Worker until shutdown or a terminal failure.
-///
-/// The delivery handler owns one admitted delivery. On shutdown or disconnect
-/// it may finish while no further offers are admitted from that stream.
-pub async fn run_connection(
-    client: &Client,
-    timing: WorkerTiming,
-    shutdown: impl Future<Output = ()>,
-    on_connected: impl FnMut(&ConnectedWorker),
-    deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
-) -> Result<(), ClientError> {
-    run_connection_with_host(client, timing, None, shutdown, on_connected, deliver).await
-}
-
 /// Keep the Worker connected and report local observations when both peers support them.
 pub async fn run_connection_with_host(
     client: &Client,
@@ -84,35 +70,12 @@ pub async fn run_connection_with_host(
     host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     on_connected: impl FnMut(&ConnectedWorker),
-    deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
-) -> Result<(), ClientError> {
-    run_connection_with_observation_sources(
-        client,
-        timing,
-        ObservationSources {
-            terminal: host,
-            ..Default::default()
-        },
-        shutdown,
-        on_connected,
-        deliver,
-    )
-    .await
-}
-
-/// Run one observation publisher over the optional terminal and native sources.
-pub async fn run_connection_with_observation_sources(
-    client: &Client,
-    timing: WorkerTiming,
-    sources: ObservationSources,
-    shutdown: impl Future<Output = ()>,
-    on_connected: impl FnMut(&ConnectedWorker),
     mut deliver: impl AsyncFnMut(Delivery) -> Result<(), ClientError>,
 ) -> Result<(), ClientError> {
     run_connection_inner(
         client,
         timing,
-        sources,
+        host,
         shutdown,
         (on_connected, |_| {}),
         async |_, _, offer| deliver(offer).await,
@@ -160,10 +123,7 @@ pub async fn run_connection_with_input_gate_and_receipts(
     run_connection_inner(
         client,
         timing,
-        ObservationSources {
-            terminal: host,
-            ..Default::default()
-        },
+        host,
         shutdown,
         (on_connected, |_| {}),
         async |_, gate, offer| deliver(gate, offer).await,
@@ -209,10 +169,7 @@ pub async fn run_connection_with_worker_and_receipts_observed(
     run_connection_inner(
         client,
         timing,
-        ObservationSources {
-            terminal: host,
-            ..Default::default()
-        },
+        host,
         shutdown,
         (|_| {}, observe),
         deliver,
@@ -292,10 +249,7 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
     run_connection_inner(
         client,
         timing,
-        ObservationSources {
-            terminal: host,
-            ..Default::default()
-        },
+        host,
         shutdown,
         (on_connected, observe),
         deliver,
@@ -332,10 +286,7 @@ pub async fn run_foreground_worker(
     let result = run_connections(
         &client,
         timing,
-        ObservationSources {
-            terminal: host,
-            ..Default::default()
-        },
+        host,
         stop,
         (on_connected, &observe),
         async |_, _, _| Err(ClientError::ProtocolIncompatible),
@@ -360,10 +311,7 @@ pub async fn run_managed_connection(
     run_connections(
         client,
         timing,
-        ObservationSources {
-            terminal: Some(host),
-            ..Default::default()
-        },
+        Some(host),
         shutdown,
         (|_| {}, observe),
         deliver,
@@ -375,7 +323,7 @@ pub async fn run_managed_connection(
 async fn run_connection_inner(
     client: &Client,
     timing: WorkerTiming,
-    sources: ObservationSources,
+    host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     (on_connected, observe): (impl FnMut(&ConnectedWorker), impl Fn(WorkerLifecycle)),
     deliver: impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
@@ -404,7 +352,7 @@ async fn run_connection_inner(
     let result = tokio::select! {
         biased;
         result = run_connections(
-            client, timing, sources, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None, false),
+            client, timing, host, shutdown, (on_connected, &observe), deliver, (input_gate_enabled, &receipts, None, false),
         ) => result,
         result = intake => result,
     };
@@ -471,10 +419,7 @@ struct Outage {
 async fn run_connections(
     client: &Client,
     timing: WorkerTiming,
-    ObservationSources {
-        terminal: mut host,
-        mut independent,
-    }: ObservationSources,
+    mut host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     (mut on_connected, observe): (impl FnMut(&ConnectedWorker), impl Fn(WorkerLifecycle)),
     mut deliver: impl AsyncFnMut(
@@ -524,14 +469,13 @@ async fn run_connections(
         let mut early_probe = false;
         let (started, mut stages_ms) = (Instant::now(), [None; 4]);
         let attempt = async {
-            let reports_observations = host.is_some() || independent.is_some() || reports.is_some();
+            let reports_observations = host.is_some() || reports.is_some();
             let mut report = report.clone();
             report.recover_ended_terminals =
                 cfg!(target_os = "macos") && reports_observations && !connected_once;
-            let reports_owned = independent.is_some()
-                || host
-                    .as_ref()
-                    .is_some_and(|host| host.supports_owned_observations())
+            let reports_owned = host
+                .as_ref()
+                .is_some_and(|host| host.supports_owned_observations())
                 || reports
                     .as_ref()
                     .is_some_and(ObservationReports::supports_owned_observations);
@@ -595,12 +539,11 @@ async fn run_connections(
                 #[cfg(unix)]
                 receipts.select_node(worker.node_id())?;
                 let mut observation_reports = if worker.supports_observations() {
-                    if host.is_some() || independent.is_some() {
+                    if let Some(host) = host.take() {
                         let catalog = AgentCatalog::bundled()
                             .map_err(|_| ClientError::InvalidConfiguration)?;
-                        reports = Some(ObservationReports::for_sources(
-                            host.take(),
-                            independent.take().map(|receiver| (receiver, timing)),
+                        reports = Some(ObservationReports::for_host(
+                            host,
                             worker.generation().into(),
                             Arc::new(catalog),
                         ));

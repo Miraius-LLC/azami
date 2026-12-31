@@ -166,8 +166,8 @@ fn blocked_file_writer_releases_exit_after_the_same_deadline() {
 
 #[test]
 fn oversized_terminal_failure_retains_code_and_complete_json() {
-    let failure = Failure::CheckFailed {
-        next_command: "x".repeat(FINAL_BYTES),
+    let failure = Failure::Timeout {
+        retry_command: "x".repeat(FINAL_BYTES),
     };
     let expected = failure.report().code;
     let (exit, record) = final_report(Err(failure), true, Language::English);

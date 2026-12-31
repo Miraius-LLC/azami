@@ -93,7 +93,6 @@ fn main() -> ExitCode {
         args.next().as_deref(),
         args.next(),
     ) {
-        (Some("trial"), None, None, None) => trial::run(),
         (Some("skill-revisions"), write @ (None | Some("--write")), None, None) => {
             if check_skill_revisions(write.is_some()) {
                 ExitCode::SUCCESS
@@ -240,7 +239,6 @@ fn main() -> ExitCode {
             eprintln!("       cargo xtask release-workflow [--write]");
             eprintln!("       cargo xtask package-windows-candidate EXE OUTPUT_DIRECTORY");
             eprintln!("       cargo xtask verify-windows-release TAG COMMIT OUTPUT_DIRECTORY");
-            eprintln!("       cargo xtask trial");
             eprintln!("       cargo xtask experiment <name> [arguments...]");
             eprintln!("       cargo xtask check-command-surface");
             eprintln!("       cargo xtask check-server-enrollment CONTAINER ORIGIN");
@@ -596,14 +594,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami-worker::observations",
         "measure_worker_snapshot_to_current",
-    ),
-    (
-        "xtask::bin/xtask",
-        "trial::local::late_stop_tests::late_stop_fixture",
-    ),
-    (
-        "xtask::bin/xtask",
-        "trial::local::late_stop_tests::late_stop_services",
     ),
 ];
 

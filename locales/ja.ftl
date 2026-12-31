@@ -263,7 +263,6 @@ cli-error-report-body-size = Report は { $bytes } バイトです。上限は 6
 cli-error-report-input-over-limit = Report が上限の 64 KiB を超えています。本文を短くし、Command ID を指定していた場合は同じ ID で送信してください。
 cli-error-ledger-invalid-command = 台帳が無効な Command を拒否しました。再送信する前にコマンドの引数と入力を確認してください。
 cli-error-ledger-invalid-event = 台帳が無効な Event を拒否しました。再試行する前にチームの状態を確認し、管理者に伝えてください。
-cli-error-check-failed = 検査は完了しましたが、不合格でした。
 cli-error-timeout = 作業がタイムアウトしました。
 cli-error-resource-exhausted = リソース不足のため、作業が中断されました。
 cli-error-invalid-configuration = クライアント設定が無効です。
@@ -729,8 +728,6 @@ cli-agent-footer =
 cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は、管理者に { $command } で記録の確認を頼んでください。打ち直すときは元の Team を指定してください。
 
 cli-error-missing-target = { $flag } に空でない対象を指定してください。
-
-cli-error-conflicting-target = 位置引数と { $flag } の対象が一致していません。
 
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 

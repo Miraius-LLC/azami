@@ -254,13 +254,6 @@ impl ReceiptHost {
                     acknowledge_intake(&mut peer).await;
                     return Ok(());
                 }
-                LocalHookReport::OwnedReceipt(request) => {
-                    let mut peer = peer;
-                    let pid = listener.receipt_peer_pid(&peer);
-                    self.save_owned(*request, pid)?;
-                    acknowledge_intake(&mut peer).await;
-                    return Ok(());
-                }
                 report => {
                     let child = self.queue.lock().expect("receipt host queue").child.clone();
                     if let Some(child) = child {
@@ -303,25 +296,6 @@ impl ReceiptHost {
     ) -> Result<(), ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
         if node != queue.store.scope().1 {
-            return Err(ReceiptHostError::StaleChild);
-        }
-        Self::persist(&mut queue, request)
-    }
-
-    fn save_owned(
-        &self,
-        request: RecordDeliveryReceiptRequest,
-        pid: Option<u32>,
-    ) -> Result<(), ReceiptHostError> {
-        let mut queue = self.queue.lock().expect("receipt host queue");
-        if pid.is_none() || queue.child_pid != pid {
-            return Err(ReceiptHostError::StaleChild);
-        }
-        let generation = request
-            .owned_evidence
-            .as_option()
-            .map(|proof| proof.admission_generation.as_str());
-        if generation != queue.child.as_ref().map(|child| child.generation.as_str()) {
             return Err(ReceiptHostError::StaleChild);
         }
         Self::persist(&mut queue, request)
