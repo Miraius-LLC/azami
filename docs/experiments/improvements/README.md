@@ -208,6 +208,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 | cli | Count HTTPS exchanges for seated reads | On hold | Five seated reads already reuse one connection for two dependent RPCs. A read-only result on the existing Prepare RPC could save one network round trip. | [Record](../cli/startup/remote-read-round-trips.md) |
 | 2026-12-31 | server | Recover first Task offers after a replacement subscription | On hold | Both Ledgers recovered Tasks within five seconds in the forced disconnect, Worker replacement, and Server replacement checks. Integration review is pending. | [Record](../server/observation-recovery-soak.md#replacement-subscription) |
 | 2026-12-31 | server | Offer pending cancellations past settled history | On hold | Both Ledgers offered two pending notices in order within 0.18 seconds past 480 settled registrations. The baseline missed five seconds on both Ledgers. | [Record](../server/observation-recovery-soak.md#settled-cancellation-history) |
 | 2026-12-31 | worker | Compare Claude and Codex delivery after resuming | On hold | The single-run Codex phases locate a wait before the Worker observation. Unequal load and an unrecorded companion slot exclude all samples from build comparisons. | [Record](../worker/agent-resume-timing-comparison.md) |
@@ -471,6 +472,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Count HTTPS exchanges for seated reads** — Compare one-shot pane list responses and attributed RPC counts over matched HTTPS runs. Require one fewer RPC, unchanged output and failure behavior, and rejection after a caller or placement change. ([Record](../cli/startup/remote-read-round-trips.md))
 - **Recover first Task offers after a replacement subscription** — Repeat the forced disconnect on both Ledgers with 4,762 completed registrations. Require each eligible Task to be offered once within five seconds of its observation returning. ([Record](../server/observation-recovery-soak.md#replacement-subscription))
 - **Offer pending cancellations past settled history** — Repeat the ten-minute cancellation soak with the bounded scan on both Ledgers. ([Record](../server/observation-recovery-soak.md#settled-cancellation-history))
 - **Compare Claude and Codex delivery after resuming** — Capture the Codex close notification on the isolated two-to-one transition and reproduce the Claude wait with the observation and SessionStart order controlled. ([Record](../worker/agent-resume-timing-comparison.md))
