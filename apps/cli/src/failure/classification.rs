@@ -62,7 +62,6 @@ impl Failure {
             Self::HookSettings { .. } => unreachable!("handled above"),
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
             Self::InvalidTeamSelector { help } => ("invalid_arguments", false, help.as_str(), 2),
-            Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
             Self::TaskIdPrefixRequired { help } => {
                 ("task_id_prefix_required", false, help.as_str(), 2)
             }
@@ -444,17 +443,6 @@ impl Failure {
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),
-            Self::Client {
-                error,
-                retry_command,
-                inspect_command,
-            } => client_classification(*error, retry_command.as_deref(), |action| {
-                let inspect = inspect_command
-                    .as_deref()
-                    .filter(|command| !command.trim().is_empty())
-                    .unwrap_or("azami team show --help");
-                default_client_guidance(action, inspect, "azami config show", "azami config show")
-            }),
             Self::NodeCredentialSave { error, resume } => {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
@@ -641,7 +629,6 @@ impl Failure {
             } => client_classification(**error, Some(retry_command), |action| {
                 run_guidance(**error, action, "azami team close --help")
             }),
-            Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
             Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
             Self::ResourceExhausted { retry_command } => {
                 ("resource_exhausted", true, retry_command.as_str(), 75)

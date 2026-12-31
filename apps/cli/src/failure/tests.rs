@@ -169,13 +169,9 @@ fn classifies_connection_failures_with_stable_cli_exit_codes() {
         (AuthenticationFailed, 12, "azami config show"),
         (ProtocolIncompatible, 13, "azami --version"),
         (ServerErrorUnknown, 14, "azami --version"),
-        (MemberCredentialRejected, 15, "azami team show --help"),
+        (MemberCredentialRejected, 15, "azami config show"),
     ] {
-        let failure = Failure::Client {
-            error,
-            retry_command: None,
-            inspect_command: None,
-        };
+        let failure = Failure::OperatorConnection(error);
         let report = failure.report();
         assert_eq!(report.code, error.code());
         assert_eq!(report.exit_code, exit_code);
@@ -210,12 +206,11 @@ fn only_offers_a_retry_when_the_caller_can_preserve_the_original_operation() {
         (ClientError::Unavailable, 8),
         (ClientError::OutcomeUnknown, 9),
     ] {
-        let retry = "azami team create";
-        let inspect = "azami team show --help";
-        let failure = Failure::Client {
+        let retry = "azami task read task:fixture";
+        let inspect = "azami task read --help";
+        let failure = Failure::TaskReportsRead {
             error,
-            retry_command: Some(retry.to_owned()),
-            inspect_command: Some(inspect.to_owned()),
+            command: retry.to_owned(),
         };
         let report = failure.report();
         assert_eq!(report.code, error.code());
@@ -227,14 +222,13 @@ fn only_offers_a_retry_when_the_caller_can_preserve_the_original_operation() {
         );
     }
 
-    let failure = Failure::Client {
+    let failure = Failure::TaskReportsRead {
         error: ClientError::Unavailable,
-        retry_command: None,
-        inspect_command: Some("azami team show --help".to_owned()),
+        command: String::new(),
     };
     let report = failure.report();
     assert!(!report.retry_safe);
-    assert_eq!(report.next_commands, ["azami team show --help"]);
+    assert_eq!(report.next_commands, ["azami task read --help"]);
 }
 
 #[test]
@@ -755,9 +749,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             error: Box::new(ClientError::OutcomeUnknown),
             retry_command: "azami team close".into(),
         },
-        Failure::CheckFailed {
-            next_command: "azami team show --help".into(),
-        },
         Failure::Timeout {
             retry_command: "azami team show --help".into(),
         },
@@ -777,11 +768,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         ClientError::Unavailable,
         ClientError::OutcomeUnknown,
     ]
-    .map(|error| Failure::Client {
-        error,
-        retry_command: None,
-        inspect_command: None,
-    });
+    .map(Failure::OperatorConnection);
 
     let mut messages = Vec::new();
     for failure in failures.iter().chain(&client_failures) {

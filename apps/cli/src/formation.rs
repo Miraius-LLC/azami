@@ -3117,30 +3117,12 @@ pub enum RunSubcommand {
     /// Internal atomic membership operation; exposed through Member verbs.
     #[command(skip)]
     Seat {
-        /// Select the active Team by name or immutable ID.
-        #[arg(long = "team", value_name = "NAME-OR-ID")]
         run: Option<String>,
-        /// Act as a verified Member; omit the value to discover the seat.
-        #[arg(skip)]
         as_member: Option<String>,
-        /// Seat a Member in a Role at a unique current pane label. Repeat for each addition.
-        #[arg(
-            long = "seat",
-            value_name = "ROLE=MEMBER@LABEL",
-            required_unless_present_any = ["vacate", "reseat", "add"]
-        )]
         seats: Vec<SeatSelection>,
-        /// Add ready panes to existing vacant Roles with automatic Member IDs.
-        #[arg(long, num_args = 1.., action = clap::ArgAction::Append, value_name = "ROLE@LABEL", conflicts_with_all = ["seats", "vacate", "reseat"])]
         add: Vec<MemberAddition>,
-        /// Vacate the current Member of this Role. Repeat for each removal.
-        #[arg(long, value_name = "ROLE", required_unless_present_any = ["seats", "reseat", "add"])]
         vacate: Vec<String>,
-        /// Move the current Member and session to another Role. Repeat within one plan to swap Roles.
-        #[arg(long, value_name = "SOURCE=DESTINATION", required_unless_present_any = ["seats", "vacate", "add"])]
         reseat: Vec<ReseatSelection>,
-        /// Use a caller-chosen command ID.
-        #[arg(long)]
         command_id: Option<String>,
     },
     /// Close a Team that satisfies the lifecycle's closure conditions.

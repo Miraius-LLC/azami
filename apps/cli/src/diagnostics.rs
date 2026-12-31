@@ -256,24 +256,10 @@ pub(crate) fn parse(
         .then(|| {
             strings(error, ContextKind::InvalidArg)
                 .into_iter()
-                .find_map(|value| {
-                    match value {
-                        "<TASK>" => return Some("TASK"),
-                        "<MEMBER>" => return Some("MEMBER"),
-                        "<ROLE[@LABEL]>" => return Some("ROLE[@LABEL]"),
-                        _ => {}
-                    }
-                    if !value.starts_with('<') || !value.contains('|') {
-                        return None;
-                    }
-                    ["--team", "--member", "--task", "--add", "--move"]
-                        .into_iter()
-                        .find(|flag| {
-                            value.split('|').any(|part| {
-                                part.trim_start_matches('<')
-                                    .starts_with(&format!("{flag} "))
-                            })
-                        })
+                .find_map(|value| match value {
+                    "<TASK>" => Some("TASK"),
+                    "<MEMBER>" => Some("MEMBER"),
+                    _ => None,
                 })
         })
         .flatten();

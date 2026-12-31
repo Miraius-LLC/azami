@@ -262,7 +262,6 @@ cli-error-report-body-size = The Report is { $bytes } bytes. The limit is 64 KiB
 cli-error-report-input-over-limit = The Report exceeds 64 KiB. Shorten the text before submitting and reuse the Command ID if supplied.
 cli-error-ledger-invalid-command = The Ledger rejected this Command as invalid. Check the command arguments and input before submitting again.
 cli-error-ledger-invalid-event = The Ledger rejected an invalid Event. Inspect the current Team state and report the failure to the Operator before retrying.
-cli-error-check-failed = The check finished with a failing result.
 cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
@@ -727,8 +726,6 @@ cli-agent-footer =
 cli-error-explicit-team-seat-unavailable = No active seat matches. If the source Team ended, ask its administrator to inspect the record with { $command }. Keep the original Team on retry.
 
 cli-error-missing-target = Provide a nonempty target using { $flag }.
-
-cli-error-conflicting-target = The targets specified by position and { $flag } disagree.
 
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 

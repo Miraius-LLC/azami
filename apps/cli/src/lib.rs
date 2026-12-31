@@ -636,10 +636,6 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
                             )
                         {
                             Failure::MemberAddMixedModes
-                        } else if detail.command == diagnostics::ArgumentCommand::MemberAdd
-                            && matches!(detail.detail.reason, DiagnosticReason::MissingArgument)
-                        {
-                            Failure::MemberAddMissingTarget
                         } else if let Some(flag) = detail.missing_target {
                             Failure::MissingTarget {
                                 flag,
@@ -699,41 +695,26 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
             .filter(|source| *source == ValueSource::CommandLine)
             .and_then(|_| args.get_raw(id))
     };
-    let positional = if (object, verb) == ("member", "list") {
-        "positional"
-    } else {
-        "team_positional"
-    };
-    let team = ["run", "team", positional];
+    let team = ["run", "team"];
     let task = ["task", "tasks"];
     let member: &[&str] = match (object, verb) {
         ("member", "delete") => &["entries"],
         _ => &["member"],
     };
-    let selectors: &[(&str, &[&str], bool)] = &[
-        ("--team", team.as_slice(), false),
-        ("--task", task.as_slice(), false),
-        ("--member", member, false),
-        (
-            "--add",
-            if (object, verb) == ("member", "add") {
-                &["entries"]
-            } else {
-                &[]
-            },
-            false,
-        ),
+    let selectors: &[(&str, &[&str])] = &[
+        ("--team", team.as_slice()),
+        ("--task", task.as_slice()),
+        ("--member", member),
     ];
-    for &(flag, ids, required) in selectors {
+    for &(flag, ids) in selectors {
         let supplied: Vec<Vec<_>> = ids
             .iter()
             .filter_map(|id| raw(id).map(Iterator::collect))
             .collect();
-        if (supplied.is_empty() && required)
-            || supplied
-                .iter()
-                .flatten()
-                .any(|value| value.to_str().is_some_and(|value| value.trim().is_empty()))
+        if supplied
+            .iter()
+            .flatten()
+            .any(|value| value.to_str().is_some_and(|value| value.trim().is_empty()))
         {
             return Err(Failure::MissingTarget {
                 flag: match flag {
@@ -743,9 +724,6 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
                 },
                 help: help(),
             });
-        }
-        if supplied.windows(2).any(|pair| pair[0] != pair[1]) {
-            return Err(Failure::ConflictingTarget { flag, help: help() });
         }
         if flag == "--team"
             && supplied.iter().flatten().any(|value| {
