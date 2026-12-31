@@ -4448,6 +4448,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     );
     assert!(tokio::time::timeout(Duration::from_millis(50), restarted.next()).await.is_err());
     move_coordinator("next-conversation", "rebind-next-conversation").await;
+    let withdrawal = next_for(&mut restarted, &offer.delivery_id).await;
+    assert_eq!(withdrawal.action.as_known(), Some(DeliveryAction::WithdrawDirect));
+    assert_eq!(withdrawal.window_id, offer.window_id);
     let next_conversation = next_for(&mut restarted, &offer.delivery_id).await;
     assert_eq!(
         next_conversation.delivery_id,

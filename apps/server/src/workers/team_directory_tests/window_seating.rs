@@ -1187,7 +1187,18 @@ async fn exercise_explicit_rebind_source(url: &str) {
 
 #[tokio::test]
 async fn sqlite_enrolled_coordinator_recovers_the_same_conversation_at_a_new_address() {
-    Fixture::sqlite(exercise_enrolled_coordinator_address_recovery).await;
+    Fixture::sqlite(async |fixture| {
+        exercise_enrolled_coordinator_address_recovery(fixture, false).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_committed_coordinator_move_recovers_its_message_after_server_restart() {
+    Fixture::sqlite(async |fixture| {
+        exercise_enrolled_coordinator_address_recovery(fixture, true).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1196,12 +1207,135 @@ async fn postgres_enrolled_coordinator_recovers_the_same_conversation_at_a_new_a
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     Fixture::with_database(database.url())
         .await
-        .run(exercise_enrolled_coordinator_address_recovery)
+        .run(async |fixture| {
+            exercise_enrolled_coordinator_address_recovery(fixture, false).await;
+        })
         .await;
 }
 
-async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture) {
-    use azami_protocol::azami::v1::{MoveCoordinatorRequest, report_observations_request::Report};
+#[tokio::test]
+async fn a_continued_conversation_moves_its_seat_without_waiting_for_an_unrelated_node() {
+    use azami_protocol::azami::v1::{
+        ClaimContinuationSeatRequest, ClaimContinuationSeatResponse, ContinuationBinding,
+        claim_continuation_seat_request::Action,
+    };
+
+    Fixture::sqlite(async |fixture| {
+        let conversation = "claude:tty:41:100:conversation";
+        let continued = "claude:tty:42:100:conversation";
+        let old_launch = "a".repeat(64);
+        let new_launch = "b".repeat(64);
+        fixture
+            .seed_at_session("run:continued", "owner", conversation)
+            .await;
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        for (node, generation) in [("node", "generation"), ("unrelated", "other-generation")] {
+            connections.connect(
+                node,
+                generation,
+                Default::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                    azami_protocol::WORKER_CONTINUATION_CAPABILITY.into(),
+                ],
+            );
+        }
+        let _deliveries = transport
+            .subscribe_node_deliveries(
+                "node",
+                "generation",
+                (&fixture.origin, digest("directory-worker")),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        let _unrelated = connections
+            .subscribe("unrelated", "other-generation")
+            .unwrap();
+        let mut old = pane("run:continued", 41, "conversation", false, false);
+        old.session.as_option_mut().unwrap().foreground_launch = Some(old_launch.clone());
+        let mut new = pane("continued-pane", 42, "conversation", false, false);
+        new.session.as_option_mut().unwrap().foreground_launch = Some(new_launch.clone());
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![old, new],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let binding = |pane: &str, session: &str| ContinuationBinding {
+            pane_id: pane.into(),
+            session_id: session.into(),
+            ..Default::default()
+        };
+        let mut request = ClaimContinuationSeatRequest {
+            connection_generation: "generation".into(),
+            action: Action::Observe.into(),
+            prompt_id: "10000000-0000-4000-8000-000000000001".into(),
+            use_order: 1,
+            anchor: binding("run:continued", conversation).into(),
+            destination: binding("continued-pane", continued).into(),
+            foreground_launch: new_launch,
+            anchor_launch: old_launch,
+            prompt_expires_at_ms: crate::workers::now_ms().unwrap() + 1_900,
+            anchor_transcript: "c".repeat(64),
+            destination_transcript: "d".repeat(64),
+            ..Default::default()
+        };
+        let claim = async |request: &ClaimContinuationSeatRequest| {
+            let response = fixture
+                .rpc("WorkerService/ClaimContinuationSeat", "directory-worker")
+                .body(encode_proto(request).unwrap())
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.bytes().await.unwrap();
+            assert!(status.is_success(), "{}", String::from_utf8_lossy(&body));
+            decode_proto::<ClaimContinuationSeatResponse>(&body).unwrap()
+        };
+        let observed = claim(&request).await;
+        assert!(!observed.destination_revision.is_empty());
+        request.action = Action::Commit.into();
+        request.destination_revision = observed.destination_revision;
+        request.scope_revision = observed.scope_revision;
+
+        let unrelated = connections.direct_gate("unrelated").unwrap().1;
+        let _held = unrelated.lock().await;
+        let moved = tokio::time::timeout(Duration::from_secs(3), claim(&request))
+            .await
+            .expect("a committed continuation must reply while another Node is dispatching");
+        assert!(moved.recorded);
+        assert!(moved.outcomes[0].moved);
+        let seats = transport
+            .storage
+            .direct_seats_for_team(&RunId("run:continued".into()))
+            .await
+            .unwrap();
+        assert_eq!(seats["leader"].1, "continued-pane");
+    })
+    .await;
+}
+
+async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, restart: bool) {
+    use azami_protocol::{
+        WORKER_NATIVE_INPUT_CAPABILITIES,
+        azami::v1::{
+            DirectDeliveryOutcome, DirectDeliveryRoute, MoveCoordinatorRequest,
+            ReportDirectDeliveryOutcomeRequest, report_observations_request::Report,
+        },
+    };
+    use futures_util::{FutureExt as _, StreamExt as _};
 
     let team = "run:coordinator-address";
     let old_window = "old-window";
@@ -1211,6 +1345,22 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture) {
     fixture
         .seed_team(team, "operator", original, "node", Some(old_window), None)
         .await;
+    let transport = Arc::clone(&fixture.transport);
+    let connections = &transport.connections;
+    let capabilities: Vec<_> = [
+        WORKER_OBSERVATIONS_CAPABILITY,
+        WORKER_DIRECT_DELIVERY_CAPABILITY,
+    ]
+    .into_iter()
+    .chain(WORKER_NATIVE_INPUT_CAPABILITIES.iter().copied())
+    .map(str::to_owned)
+    .collect();
+    for (node, generation) in [("node", "generation"), ("unrelated", "other-generation")] {
+        connections.connect(node, generation, Default::default(), capabilities.clone());
+    }
+    let _unrelated = connections
+        .subscribe("unrelated", "other-generation")
+        .unwrap();
     let pane = |id: &str, window: &str, session: &str| ObservedPane {
         pane_id: id.into(),
         window_id: Some(window.into()),
@@ -1285,6 +1435,15 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture) {
     let recovered_pane = pane(destination, "new-window", original);
     let second_pane = pane("second-pane", "second-window", original);
     observe(1, vec![pane(team, old_window, original)]).await;
+    let body = "Deliver once to the recovered conversation";
+    let message = write_window_message(
+        fixture,
+        &RunId(team.into()),
+        &MemberId("leader".into()),
+        (team, original),
+        body,
+    )
+    .await;
     for (index, (command, session, panes)) in [
         (
             "other-conversation",
@@ -1328,8 +1487,43 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture) {
     .await;
     refuse("stale-observations", original).await;
 
-    observe(8, vec![recovered_pane]).await;
-    let response = recover("same-conversation", original).await;
+    observe(8, vec![recovered_pane.clone()]).await;
+    let mut offers = connections.subscribe("node", "generation").unwrap();
+    let delivery = format!("delivery:{}", message.message_id);
+    let placement = transport
+        .storage
+        .direct_seats_for_team(&RunId(team.into()))
+        .await
+        .unwrap()["leader"]
+        .3
+        .clone();
+    assert!(connections.send_direct(
+        "node",
+        "generation",
+        placement,
+        Delivery {
+            delivery_id: delivery.clone(),
+            action: DeliveryAction::DirectHandOff.into(),
+            run_id: team.into(),
+            member_id: "leader".into(),
+            pane_id: team.into(),
+            window_id: Some(old_window.into()),
+            expected_session_id: original.into(),
+            ..Default::default()
+        },
+        None,
+    ));
+    let old_offer = offers.next().now_or_never().unwrap().unwrap().unwrap();
+    let target_gate = connections.direct_gate("node").unwrap().1;
+    let other_gate = connections.direct_gate("unrelated").unwrap().1;
+    let held_target = target_gate.lock().await;
+    let _held_other = other_gate.lock().await;
+    let response = tokio::time::timeout(
+        Duration::from_secs(3),
+        recover("same-conversation", original),
+    )
+    .await
+    .expect("seat recovery must reply before delivery resumes");
     let status = response.status();
     assert!(
         status.is_success(),
@@ -1344,6 +1538,134 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture) {
         .unwrap();
     assert_eq!(seats["leader"].1, destination);
     assert_eq!(seats["leader"].2.as_deref(), Some("new-window"));
+    assert!(offers.next().now_or_never().is_none());
+    let (active, generation) = if restart {
+        // Stop the old listener and drop its subscription while dispatch is
+        // still blocked. The replacement has only the committed Ledger.
+        Fixture::stop_http(&mut fixture.server).await;
+        drop(offers);
+        drop(held_target);
+        let replacement = Arc::new(WorkerTransport::new(
+            Arc::clone(&transport.storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+            crate::config::TokenHashes::default(),
+        ));
+        let generation = "after-server-restart";
+        replacement
+            .connections
+            .connect("node", generation, Default::default(), capabilities);
+        offers = replacement
+            .connections
+            .subscribe("node", generation)
+            .unwrap();
+        let listener =
+            tokio::net::TcpListener::bind(fixture.origin.strip_prefix("http://").unwrap())
+                .await
+                .unwrap();
+        let router = Arc::clone(&replacement).router(false);
+        fixture.server = Some(tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        }));
+        fixture.http = Fixture::http_client();
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(Report::Snapshot(Box::new(ObservationSnapshot {
+                        panes: vec![recovered_pane],
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        (replacement, generation)
+    } else {
+        drop(held_target);
+        let withdrawn = tokio::time::timeout(Duration::from_secs(2), offers.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            withdrawn.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        assert_eq!(withdrawn.delivery_id, old_offer.delivery_id);
+        assert_eq!(withdrawn.window_id.as_deref(), Some(old_window));
+        (transport, "generation")
+    };
+    let offered = tokio::time::timeout(Duration::from_secs(2), offers.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        offered.action.as_known(),
+        Some(DeliveryAction::DirectHandOff)
+    );
+    assert_eq!(offered.delivery_id, delivery);
+    assert_eq!(offered.pane_id, destination);
+    assert_eq!(offered.window_id.as_deref(), Some("new-window"));
+    assert_eq!(offered.message.body, body);
+    let reference = digest(&offered.short_reference);
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                delivery_id: delivery.clone(),
+                connection_generation: generation.into(),
+                window_id: offered.window_id,
+                direct_offer_reference: offered.direct_offer_reference,
+                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                route: DirectDeliveryRoute::SessionSocket.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            active
+                .storage
+                .record_direct_start(
+                    &reference,
+                    "node",
+                    original,
+                    (&fixture.origin, &digest("directory-worker")),
+                    |window| active.connections.direct_window_session("node", window),
+                )
+                .await
+                .unwrap(),
+            Some((delivery.clone(), true)),
+        );
+    }
+    assert_eq!(
+        azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+            &active.storage,
+            &delivery
+        )
+        .await
+        .unwrap(),
+        1,
+    );
+    active.push_direct_node("node", None).await;
+    assert!(offers.next().now_or_never().is_none());
 }
 
 #[tokio::test]
@@ -1755,6 +2077,82 @@ async fn sqlite_window_follow_rechecks_current_candidates_before_commit() {
 }
 
 #[tokio::test]
+async fn sqlite_window_follow_rejects_the_old_move_when_the_origin_reopens_during_reconnect() {
+    follow_fixture(reopened_origin_during_reconnect).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_window_follow_rejects_the_old_move_when_the_origin_reopens_during_reconnect() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    follow_fixture_at(
+        database.url(),
+        FOLLOW_SESSION,
+        true,
+        reopened_origin_during_reconnect,
+    )
+    .await;
+}
+
+async fn reopened_origin_during_reconnect(test: WindowFollow<'_>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    test.view(1, vec![original()]).await;
+    let transport = &test.fixture.transport;
+    let mut pending = None;
+    azami_storage::test_fixtures::with_fixture_writer_lock(&transport.storage, async {
+        let write = tokio::spawn(test.send("first", 2, vec![reopened(true, true)]));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while transport.window_follow_reads.load(Relaxed) == 0 && !write.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(transport.window_follow_reads.load(Relaxed), 1);
+        assert!(
+            !write.is_finished(),
+            "the move must still be waiting for the writer"
+        );
+
+        let _observations = transport.connections.create_observations.write().await;
+        test.connect("replacement");
+        let ack = transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "replacement".into(),
+                    sequence: 1,
+                    report: Some(Observation::Snapshot(Box::new(ObservationSnapshot {
+                        panes: vec![
+                            pane(FOLLOW_OLD, 49, "conversation", true, false),
+                            reopened(true, true),
+                        ],
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(ack.outcome, Some(Outcome::AcceptedSequence(1)));
+        pending = Some(write);
+    })
+    .await
+    .unwrap();
+    pending.unwrap().await.unwrap();
+    test.stays().await;
+
+    test.send("replacement", 2, vec![reopened(true, true)])
+        .await;
+    let moved = test.placement().await;
+    assert_eq!(moved.0, FOLLOW_NEW);
+    assert_ne!(moved.1, test.original.1);
+    test.send("replacement", 3, vec![reopened(true, true)])
+        .await;
+    assert_eq!(test.placement().await, moved);
+}
+
+#[tokio::test]
 async fn sqlite_window_follow_accepts_exit_on_an_unchanged_destination() {
     follow_fixture(async |test| {
         test.view(1, vec![original()]).await;
@@ -1867,7 +2265,16 @@ async fn follow_fixture_with_session(
     let database = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    Fixture::with_database(database.url())
+    follow_fixture_at(database.url(), session, remember, case).await;
+}
+
+async fn follow_fixture_at(
+    url: &str,
+    session: &str,
+    remember: bool,
+    case: impl for<'a> AsyncFn(WindowFollow<'a>),
+) {
+    Fixture::with_database(url)
         .await
         .run(async |fixture| {
             fixture.seed_at_session(FOLLOW_OLD, "owner", session).await;
