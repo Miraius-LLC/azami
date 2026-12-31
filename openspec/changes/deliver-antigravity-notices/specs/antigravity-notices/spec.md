@@ -64,6 +64,19 @@ conversation and the admitted placement and offer.
 - **THEN** Azami shows the window and explains why it cannot receive work and how to reopen the same conversation
 - **AND** the window is ineligible for a new seat and causes no notice sender to launch
 
+#### Scenario: A shared daemon starts a command for a seated conversation
+
+- **WHEN** a Member command originates from a verified same-user shared Antigravity daemon
+- **THEN** Azami uses the tool's conversation hint, or its root conversation for a subagent, to find exactly one current receiver attached to that daemon
+- **AND** it verifies the receiver's foreground process generation, matching title observation newer than the daemon, live attachment and current Member placement
+- **AND** it repeats the receiver verification before exchanging Member credentials
+
+#### Scenario: The shared daemon caller cannot be matched
+
+- **WHEN** the hint is missing, the current receiver cannot be verified, or more than one receiver matches
+- **THEN** Azami refuses the command with its existing missing-window diagnostic
+- **AND** inherited terminal adapter metadata does not authorize a seat
+
 ### Requirement: Deliver a reference without terminal keys
 
 Azami SHALL use a reference-only startup notice for the matched

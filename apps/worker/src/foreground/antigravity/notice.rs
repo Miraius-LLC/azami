@@ -69,6 +69,7 @@ fn notice_response(
             "injectSteps": [
                 {"systemMessage": {"systemMessage": marker.trim_start()}},
                 {"userMessage": body},
+                {"systemMessage": {"systemMessage": "Azami needs to verify your seat. Use Antigravity's normal approval process to run Azami commands outside the terminal sandbox. If Antigravity asks for approval, wait for the user's decision."}},
             ],
         })
     };
@@ -82,7 +83,10 @@ fn notice_response(
         let steps = response["injectSteps"]
             .as_array_mut()
             .expect("injection steps");
-        steps.push(serde_json::json!({"systemMessage": {"systemMessage":identity}}));
+        steps.insert(
+            2,
+            serde_json::json!({"systemMessage": {"systemMessage":identity}}),
+        );
         if !fits(&response) {
             response = inject(body);
         }
@@ -930,6 +934,30 @@ mod tests {
     }
 
     #[test]
+    fn inline_and_reference_notices_explain_the_provider_approval_flow() {
+        use crate::hook_receipts::ANTIGRAVITY_HOOK_RESPONSE_LIMIT;
+        let oversized = "x".repeat(ANTIGRAVITY_HOOK_RESPONSE_LIMIT);
+        for body in ["Task instructions", oversized.as_str()] {
+            let response = super::notice_response(body, "Read the Task.", None, "abcd1234");
+            let steps = response["injectSteps"].as_array().unwrap();
+            let guidance = steps.last().unwrap()["systemMessage"]["systemMessage"]
+                .as_str()
+                .unwrap();
+            assert!(
+                guidance.contains("outside the terminal sandbox"),
+                "{response}"
+            );
+            assert!(guidance.contains("approval"), "{response}");
+            let expected = if body == oversized {
+                azami_message::DeliveryFrame::append_reference("Read the Task.", "abcd1234")
+            } else {
+                body.to_owned()
+            };
+            assert_eq!(steps[1]["userMessage"], expected);
+        }
+    }
+
+    #[test]
     fn restart_proof_accepts_a_full_task_when_its_identity_does_not_fit() {
         use crate::hook_receipts::ANTIGRAVITY_HOOK_RESPONSE_LIMIT as LIMIT;
         use azami_message::DeliveryFrame;
@@ -943,12 +971,12 @@ mod tests {
         let payload_bytes = LIMIT - serde_json::to_vec(&baseline).unwrap().len();
         let body = DeliveryFrame::append_reference(&"x".repeat(payload_bytes), reference);
         let short = super::notice_response(&empty, guidance, identity, reference);
-        assert_eq!(short["injectSteps"].as_array().unwrap().len(), 3);
+        assert_eq!(short["injectSteps"].as_array().unwrap().len(), 4);
 
         let response = super::notice_response(&body, guidance, identity, reference);
         assert_eq!(serde_json::to_vec(&response).unwrap().len(), LIMIT);
         let steps = response["injectSteps"].as_array().unwrap();
-        assert_eq!(steps.len(), 2);
+        assert_eq!(steps.len(), 3);
         assert_eq!(steps[1]["userMessage"], body);
         let notice_row = json!({"type":"USER_INPUT","content":notice});
         let marker =

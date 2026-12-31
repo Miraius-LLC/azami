@@ -153,6 +153,34 @@ async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<
     let mut line = String::new();
     socket.read_line(&mut line).await?;
     let request: Value = serde_json::from_str(&line)?;
+    if let Some(probe) = request["taskProbe"].as_object() {
+        let team = probe.get("team").and_then(Value::as_str).ok_or_else(invalid)?;
+        let task = probe.get("task").and_then(Value::as_str).ok_or_else(invalid)?;
+        let body = probe.get("body").and_then(Value::as_str).ok_or_else(invalid)?;
+        let kind = probe.get("kind").and_then(Value::as_str).ok_or_else(invalid)?;
+        let configure = |cli: &mut Command| {
+            for (key, field) in [
+                ("ANTIGRAVITY_CONVERSATION_ID", "conversationId"),
+                ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "rootConversationId"),
+            ] {
+                if let Some(id) = request[field].as_str() {
+                    cli.env(key, id);
+                } else {
+                    cli.env_remove(key);
+                }
+            }
+        };
+        let listed = crate::peer::invoke_cli(
+            &json!({"args":["task","list","--team",team]}), None, &configure,
+        ).await?;
+        let written = crate::peer::invoke_cli(
+            &json!({"args":["task","write",task,"--team",team,"-k",kind],"stdin":body}),
+            None, &configure,
+        ).await?;
+        let output = json!({"list": listed, "write": written});
+        socket.get_mut().write_all(format!("{output}\n").as_bytes()).await?;
+        return Ok(());
+    }
     let id = request["conversationId"].as_str().ok_or_else(invalid)?;
     let notice = request["lastUserInput"].as_str();
     let invocation = request["invocationNum"].as_u64().unwrap_or(0);
