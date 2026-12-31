@@ -5,7 +5,7 @@ trial_kind = "latency"
 title = "Compare Claude and Codex delivery after resuming"
 status = "On hold"
 experiment = "Compare the same queued Message and resume operation on two Azami builds."
-reason = "The single-run Codex phases locate a wait before the Worker observation. Unequal load and an unrecorded companion slot exclude all samples from build comparisons."
+reason = "The quiet Claude reopening ranges overlap across three pairs. The earlier shared-load samples remain descriptive."
 revisit_when = "Capture the Codex close notification on the isolated two-to-one transition and reproduce the Claude wait with the observation and SessionStart order controlled."
 +++
 
@@ -111,6 +111,38 @@ retained as experiment artifacts.
 | `old-harness.patch` | `6a6318a019782e60053520f27ef9701a86e69660b17af4390cb566ff1f69ba45` |
 | `head-harness.patch` | `34fa79c49343d8042af457a22e5a4db0bbea82d2b6cd3f0e791c68eb19cb250f` |
 | `i83-two-roots-red-run.log` | `04db2b6c4320b7c2411009403cdea806c1d61f2055c7a3f171503858fb04aae8` |
+
+### Quiet Claude reopening on December 31, 2026
+
+The same real Claude Code CLI and loopback model ran with the ordinary
+terminal fixture at `tests/e2e/src/scenarios/task/write.rs:361`.
+The companion check slot stayed idle. One-minute load at the sample
+boundaries ranged from 8.32 to 10.25. The experiment alternated
+instrumented development builds `3922c4137` and `147ae6eb5`. All six
+runs exited 0 with one exact body in the reopened conversation.
+
+| Pair | Before, reopen to input (ms) | After, reopen to input (ms) |
+| --- | ---: | ---: |
+| 1 | 223 | 260 |
+| 2 | 218 | 227 |
+| 3 | 223 | 222 |
+
+The ranges overlap (218–223 ms and 222–260 ms). Three pairs with no
+same-build control show no clear speed difference. The
+[quiet Codex comparison](codex-thread-close-observation.md#quiet-comparison-on-december-31-2026)
+reports its own operation and measurement boundaries.
+
+The original logs are restricted. Authorized readers can request access
+from the maintainers with this record and the log checksum.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| quiet-i87-old-1.log | `e1a235fa45b78421de57eb1d35c4deca30216c0bb5c56cbf2561365564cbec72` |
+| quiet-i87-old-2.log | `2fcbb2a03eadfe44cf2a87ee43dc8dece6452ff853b9077cce7b3b76ebff1177` |
+| quiet-i87-old-3.log | `dff0e53c4e69ee1b6cbb3054443af95c557bfca20b0bbd78d004f786a082977c` |
+| quiet-i87-head-1.log | `b6280d32ec783747beea5fef6613f70f29946f48ae7a6184ad4c8d31915b3671` |
+| quiet-i87-head-2.log | `5adcd25500762a55559cd1a46b47ab0e33fde2802200719471b2527d5912f985` |
+| quiet-i87-head-3.log | `39bdab2fffaf60931d74d4fb1bfb86445b9f549602203ae858316c94d07c4404` |
 
 ## Decision
 

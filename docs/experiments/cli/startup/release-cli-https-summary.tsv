@@ -1,0 +1,67 @@
+cohort	sweep	form	arm	first_ms	failures	missing	warm_n	p50_ms	p95_ms	max_ms	band
+full	1	member show	a	317.869	0	0	20	249.494	581.302	633.265	red
+full	1	member show	b	495.196	0	0	20	272.583	724.476	730.281	red
+full	1	member list	a	161.623	0	0	20	345.392	664.029	851.928	red
+full	1	member list	b	147.988	0	0	20	292.938	657.082	664.232	red
+full	1	team show	a	153.015	0	0	20	258.907	405.940	697.579	yellow
+full	1	team show	b	258.955	0	0	20	272.705	572.707	780.057	red
+full	1	team list	a	491.754	0	0	20	281.041	534.302	686.733	red
+full	1	team list	b	212.131	0	0	20	286.440	774.861	790.086	red
+full	1	task list	a	240.542	0	0	20	175.518	383.238	551.271	yellow
+full	1	task list	b	298.569	0	0	20	124.473	332.925	614.758	yellow
+full	1	task list --all	a	174.321	0	0	20	290.004	669.596	724.549	red
+full	1	task list --all	b	252.516	0	0	20	311.202	545.507	556.971	red
+full	1	message list	a	137.704	0	0	20	279.502	686.596	690.810	red
+full	1	message list	b	120.090	0	0	20	208.459	420.838	494.863	yellow
+full	1	message read	a	141.938	0	0	20	179.226	497.929	514.612	yellow
+full	1	message read	b	219.038	0	0	20	244.104	454.162	536.341	yellow
+full	1	message read --history	a	199.239	0	0	20	143.349	649.112	763.675	red
+full	1	message read --history	b	514.865	0	0	20	293.910	552.031	646.688	red
+full	1	node show	a	39.260	0	0	20	39.156	45.231	46.615	below-yellow
+full	1	node show	b	52.182	0	0	20	38.347	45.184	46.782	below-yellow
+full	1	pane list	a	112.051	0	0	20	234.270	600.552	727.911	red
+full	1	pane list	b	115.663	0	0	20	149.630	426.916	497.572	yellow
+full	2	member show	a	159.773	0	0	20	249.354	496.289	501.663	yellow
+full	2	member show	b	457.552	0	0	20	342.750	489.377	808.442	yellow
+full	2	member list	a	673.231	0	0	20	261.422	515.726	522.997	red
+full	2	member list	b	338.499	0	0	20	262.980	677.789	797.702	red
+full	2	team show	a	693.192	0	0	20	263.427	551.126	640.435	red
+full	2	team show	b	799.087	0	0	20	381.217	487.244	539.837	yellow
+full	2	team list	a	244.312	0	0	20	282.427	498.576	617.648	yellow
+full	2	team list	b	365.041	0	0	20	255.515	516.675	525.997	red
+full	2	task list	a	332.728	0	0	20	172.041	543.520	566.213	red
+full	2	task list	b	165.655	0	0	20	205.810	661.358	880.737	red
+full	2	task list --all	a	180.765	0	0	20	296.622	641.450	972.376	red
+full	2	task list --all	b	183.268	0	0	20	285.054	584.495	728.457	red
+full	2	message list	a	199.118	0	0	20	222.697	482.522	563.768	yellow
+full	2	message list	b	103.803	0	0	20	285.628	641.760	669.783	red
+full	2	message read	a	116.279	0	0	20	187.049	435.932	463.394	yellow
+full	2	message read	b	193.500	0	0	20	249.494	368.451	414.815	yellow
+full	2	message read --history	a	372.579	0	0	20	184.664	431.145	435.901	yellow
+full	2	message read --history	b	260.190	0	0	20	206.103	547.605	567.675	red
+full	2	node show	a	64.717	0	0	20	38.484	43.850	51.415	below-yellow
+full	2	node show	b	39.334	0	0	20	39.889	50.916	59.204	below-yellow
+full	2	pane list	a	380.887	0	0	20	255.513	599.730	728.661	red
+full	2	pane list	b	339.372	0	0	20	219.676	439.309	495.024	yellow
+full	3	member show	a	374.109	0	0	20	260.082	617.184	636.640	red
+full	3	member show	b	151.493	0	0	20	299.637	702.295	704.785	red
+full	3	member list	a	293.746	0	0	20	297.430	502.028	662.290	red
+full	3	member list	b	166.362	0	0	20	300.332	531.998	662.384	red
+full	3	team show	a	159.729	0	0	20	369.837	539.292	565.904	red
+full	3	team show	b	173.082	0	0	20	248.567	477.650	588.773	yellow
+full	3	team list	a	210.583	0	0	20	361.932	613.216	714.445	red
+full	3	team list	b	208.750	0	0	20	331.060	719.980	737.732	red
+full	3	task list	a	134.958	0	0	20	203.413	491.363	543.621	yellow
+full	3	task list	b	266.857	0	0	20	256.574	565.972	649.522	red
+full	3	task list --all	a	430.904	0	0	20	304.626	696.571	751.271	red
+full	3	task list --all	b	220.356	0	0	20	295.696	706.227	847.579	red
+full	3	message list	a	232.847	0	0	20	266.939	546.997	657.861	red
+full	3	message list	b	180.189	0	0	20	253.233	536.807	703.885	red
+full	3	message read	a	168.581	0	0	20	194.282	560.029	578.267	red
+full	3	message read	b	627.536	0	0	20	212.724	452.416	565.446	yellow
+full	3	message read --history	a	129.968	0	0	20	227.499	475.102	476.137	yellow
+full	3	message read --history	b	126.952	0	0	20	244.365	463.026	514.729	yellow
+full	3	node show	a	36.969	0	0	20	36.598	55.303	69.543	below-yellow
+full	3	node show	b	42.399	0	0	20	35.009	47.459	76.740	below-yellow
+full	3	pane list	a	362.356	0	0	20	222.684	528.617	664.861	red
+full	3	pane list	b	115.712	0	0	20	189.044	334.511	572.213	yellow

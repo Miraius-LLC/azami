@@ -69,6 +69,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-31 | Latency | Compare release-development CLI latency on loopback and remote HTTPS | On hold | The newer build had a warm p95 of at most 15.848 ms across 34 loopback forms. Remote HTTPS needs a nearby repeat with a same-build control. | [Record](../cli/startup/release-cli-latency-comparison.md) |
 | 2026-12-31 | Latency | Count HTTPS exchanges for seated reads | On hold | Five seated reads already reuse one connection for two dependent RPCs. A read-only result on the existing Prepare RPC could save one network round trip. | [Record](../cli/startup/remote-read-round-trips.md#results) |
 | 2026-12-28 | Diagnosis | Measure Formation write refusals during a caller observation gap | On hold | Persistent Prepare 503s reproduced 10-second refusals without Execute; restoring the same observation let both writes commit. The original incident lacks matching phase evidence. | [Record](../cli/formation-write-refusal-deadline.md) |
 | 2026-12-28 | Diagnosis | Locate intermittent Member entry deadlines | On hold | Connection logs did not show the known observation-reply disconnect signature. The live timing samples cannot identify the stalled phase. | [Record](../cli/member/intermittent-entry-deadlines.md) |
@@ -122,6 +123,7 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
+- **Compare release-development CLI latency on loopback and remote HTTPS** — Repeat the same 11 HTTPS forms on a nearby link with one Server, three 20-sample sweeps per build, and a same-build control. ([Record](../cli/startup/release-cli-latency-comparison.md))
 - **Count HTTPS exchanges for seated reads** — Compare one-shot pane list responses and attributed RPC counts over matched HTTPS runs. Require one fewer RPC, unchanged output and failure behavior, and rejection after a caller or placement change. ([Record](../cli/startup/remote-read-round-trips.md#results))
 - **Return the seated pane inventory from Prepare** — Reopen if a design can preserve the post-Prepare authority check in one RPC. Fence the caller, move the seat or close the Team before release, and require zero stale output before timing the one-RPC path. ([Record](../cli/startup/remote-read-round-trips.md#one-response-pilot))
 - **Measure Formation write refusals during a caller observation gap** — Match an operational refusal to its command, stage, and diagnostic before changing the wait. ([Record](../cli/formation-write-refusal-deadline.md))
