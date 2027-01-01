@@ -163,6 +163,11 @@
   return before dispatch completes, and overlapping attempts to submit the
   same item no longer stall other Team commands. Direct deliveries use the
   configured delivery deadline.
+- **Keep other Teams working while a long history loads.** A Server that has
+  just started reads a Team's history before it takes the lock that all writes
+  share. With 85,000 Events on SQLite, moving a seat held that lock for 8 ms
+  instead of 359 ms, and 17 ms instead of 175 ms on PostgreSQL. See the
+  [measurements](docs/experiments/storage/large-team-history-reads.md).
 - **Finish expiry checks sooner after a Server restart.** The first check
   skips deliveries that already have an outcome. Checks for Teams with
   very long histories keep their progress after a timeout. See the
