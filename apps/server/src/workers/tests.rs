@@ -1044,17 +1044,28 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let seats = confirm_seats(&initial);
     assert_eq!(seats[0].role_id, "coordinator");
 
-    let start = |initial_seats| {
+    let start_from = |worker_create: Option<azami_protocol::azami::v1::WorkerCreateSource>,
+                      initial_seats| {
         unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-worker")
                 .body(connectrpc::codec::encode_proto(&StartRunRequest {
                     team_name: "fixture-start".into(),
                     command_id: "start-picker-fixture".into(),
                     formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n".into(),
-                    worker_create: Some(create_source()).into(),
+                    worker_create: worker_create.into(),
                     initial_seats,
                     ..Default::default()
                 }).unwrap())
     };
+    let start = |initial_seats| start_from(Some(create_source()), initial_seats);
+    // A Worker credential without a creation source reaches the Member check and stops there.
+    assert_eq!(
+        start_from(None, seats.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
     let pending_error_json = ConnectError::failed_precondition("target_session_ineligible")
         .with_detail(ErrorDetail::from_message(
             "azami.v1.SeatingIssue",
