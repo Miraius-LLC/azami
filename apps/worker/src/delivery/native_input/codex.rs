@@ -14,6 +14,7 @@ use tokio_tungstenite::{
 };
 
 use super::until;
+use crate::delivery::codex_connection::{QueueAnswer, reply_id};
 use crate::diagnostics::{Priority, emit};
 
 pub(super) fn protected_socket_path(alias: &Path) -> std::io::Result<std::path::PathBuf> {
@@ -191,11 +192,11 @@ async fn read_thread(socket: &Path, session: &str) -> Option<Result<(), NativeRo
     None
 }
 
-async fn response(connection: &mut WebSocketStream<UnixStream>, id: i64) -> Option<Value> {
+async fn response(connection: &mut WebSocketStream<UnixStream>, id: u64) -> Option<Value> {
     while let Some(message) = connection.next().await {
         if let Message::Text(text) = message.ok()? {
             let reply: Value = serde_json::from_str(text.as_str()).ok()?;
-            if reply["id"] == id {
+            if reply_id(&reply) == Some(id) {
                 return Some(reply);
             }
         }
@@ -595,13 +596,11 @@ fn content_has_reference(content: &Value, reference: &str) -> Option<bool> {
 }
 
 pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueReply {
-    let refused = reply.as_ref().is_some_and(|reply| {
-        reply.get("result").is_none() && reply.get("error").is_some_and(Value::is_object)
-    });
+    let answer = QueueAnswer::read(reply.as_ref());
+    if answer == QueueAnswer::Accepted {
+        return QueueReply::Accepted;
+    }
     let reason = match reply {
-        Some(reply) if reply.get("result").is_some() && reply.get("error").is_none() => {
-            return QueueReply::Accepted;
-        }
         Some(reply) => reply["error"]["message"]
             .as_str()
             .map_or("unclassified", |message| {
@@ -626,7 +625,7 @@ pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueR
         "reason": reason,
     });
     emit(Priority::Cause, format_args!("{event}"));
-    if refused {
+    if answer == QueueAnswer::Refused {
         QueueReply::Refused
     } else {
         QueueReply::Uncertain

@@ -167,6 +167,7 @@ mod tests {
         assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
     }
 
+    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_native_socket_drops_the_tail_of_an_expired_frame() {
         let (local, mut peer) = tokio::net::UnixStream::pair().unwrap();
