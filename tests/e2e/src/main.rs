@@ -43,6 +43,7 @@ const SCENARIOS: &[&str] = &[
     "task/create-agy-worker-stopped",
     "task/create-agy-worker-replaced",
     "task/create-agy-hook-absent",
+    "task/create-agy-slow-sender",
     "task/create-agy-window-resumed",
     "task/create-agy-hook-restart",
     "task/create-agy-hook-reconnect",
@@ -115,6 +116,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-worker-stopped"
                     | "task/create-agy-worker-replaced"
                     | "task/create-agy-hook-absent"
+                    | "task/create-agy-slow-sender"
                     | "task/create-agy-window-resumed"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
@@ -137,6 +139,7 @@ fn main() -> ExitCode {
                         | "task/create-agy-worker-stopped"
                         | "task/create-agy-worker-replaced"
                         | "task/create-agy-hook-absent"
+                        | "task/create-agy-slow-sender"
                         | "task/create-agy-window-resumed"
                         | "task/write-agy-hook"
                         | "task/write-agy-reference"
@@ -187,6 +190,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-worker-stopped"
                     | "task/create-agy-worker-replaced"
                     | "task/create-agy-hook-absent"
+                    | "task/create-agy-slow-sender"
                     | "task/create-agy-window-resumed"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
@@ -288,6 +292,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 }
                 if let Some(case) = match selection {
                     "task/create-agy-hook-absent" => Some(message::agy_task_unclaimed::Case::HookAbsent),
+                    "task/create-agy-slow-sender" => Some(message::agy_task_unclaimed::Case::SlowSender),
                     "task/create-agy-window-resumed" => Some(message::agy_task_unclaimed::Case::WindowResumed),
                     _ => None,
                 } {

@@ -165,6 +165,12 @@ command ID, belongs in the matching hook response.
 - **THEN** the Worker reports the untaken Task as not submitted when it releases the old window's notice
 - **AND** the Task waits for its seat and starts once in the window the coordinator moves that seat to
 
+#### Scenario: A notice's sender is still starting at the deadline
+
+- **WHEN** a notice's deadline passes before its sender submits it, and no hook took the body
+- **THEN** the Worker ends the sender before it reports a Task as not submitted, so the expired notice cannot arrive beside a later one
+- **AND** a sender whose notice had its body taken before the deadline is left to finish
+
 #### Scenario: The Worker process ends abruptly before a Task notice expires
 
 - **WHEN** the Worker process that held an admitted Task's body ends without withdrawing it, before anyone confirms whether a hook took it

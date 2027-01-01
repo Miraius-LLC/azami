@@ -26,6 +26,8 @@ pub enum Case {
     HookAbsent,
     /// The same conversation opens in a new window before the deadline.
     WindowResumed,
+    /// The first notice's sender is still starting when its deadline passes.
+    SlowSender,
 }
 
 pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case) -> Result<()> {
@@ -47,7 +49,57 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
             let team = starts_team(&mut lead, "agy-task-unclaimed").await?;
             let member = seat_at(&world, &mut lead, receiver, &team, "reviewer").await?;
             let summary = "Review this once.";
+            if case == Case::SlowSender {
+                std::fs::write(world.root().join(fixture::SLOW_NOTICE), [])?;
+                std::fs::write(world.root().join(fixture::LINGERING_SENDER), [])?;
+            }
             let task = create::issue(&mut lead, &format!("id={member}"), summary).await?;
+            if case == Case::SlowSender {
+                let first_sent = tokio::time::Instant::now();
+                await_task_recovery_state(
+                    &mut lead,
+                    &team,
+                    &task,
+                    "waiting",
+                    world.deadline.within(Duration::from_secs(8)),
+                )
+                .await?;
+                receiver.provider_event("turn-idle").await?;
+                let notice = await_distinct_task_notice(receiver, "", world.deadline.at()).await?;
+                assert_eq!(
+                    count_task_startup_attempts(&world)?,
+                    2,
+                    "the first sender must miss its deadline"
+                );
+                fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                receiver
+                    .await_input(
+                        || crate::providers::has_task_input(receiver, &task, summary),
+                        summary,
+                    )
+                    .await?;
+                // Wait past the moment the first sender would have delivered.
+                tokio::time::sleep_until(
+                    first_sent + fixture::SLOW_NOTICE_DELAY + Duration::from_secs(1),
+                )
+                .await;
+                let notices: Vec<_> = receiver
+                    .inputs()?
+                    .into_iter()
+                    .filter(|input| input.starts_with(TASK_PREFIX))
+                    .collect();
+                assert_eq!(notices, [notice], "an expired notice arrived late");
+                // The second sender's body was taken, so its deadline must not end it.
+                let finished = world.root().join(fixture::SENDER_FINISHED);
+                while !finished.exists() {
+                    assert!(
+                        tokio::time::Instant::now() < first_sent + Duration::from_secs(25),
+                        "the sender was stopped after its body was taken"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                return Ok(());
+            }
             let first = agy_work_notice(receiver, TASK_PREFIX, ").").await?;
 
             if case == Case::HookAbsent {

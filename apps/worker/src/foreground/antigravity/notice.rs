@@ -18,6 +18,7 @@ use tokio::{io::AsyncWriteExt as _, net::UnixStream, sync::watch};
 use super::{
     SharedReceiver, for_window, observation_time, process_info, role, shared, worker_effective_uid,
 };
+use crate::native_input::NoticeSender;
 
 struct PendingNotice {
     receiver: SharedReceiver,
@@ -34,6 +35,7 @@ struct PendingNotice {
     previous_status: u64,
     worker: Mutex<Option<azami_client::ConnectedWorker>>,
     admission: Option<NoticeAdmission>,
+    sender: Mutex<Option<NoticeSender>>,
     releasable_invocation: AtomicU64,
     held_delivery: AtomicBool,
 }
@@ -61,9 +63,53 @@ pub(crate) enum NoticeReservationError {
     ReceiverBusy,
 }
 
+/// A body no hook took, with the process that could still submit its notice.
+struct UntakenNotice {
+    /// Messages keep their outcome, so only a Task names its admission.
+    admission: Option<NoticeAdmission>,
+    sender: Option<NoticeSender>,
+    release_after: Instant,
+}
+
+impl PendingNotice {
+    /// Take the body only if no hook has. A sender whose notice already started
+    /// its turn is left to finish.
+    fn withdraw(&self) -> Option<UntakenNotice> {
+        self.response
+            .lock()
+            .expect("pending notice reply")
+            .take()
+            .map(|_| UntakenNotice {
+                admission: self.admission.clone(),
+                sender: self.take_sender(),
+                release_after: self.release_after,
+            })
+    }
+
+    fn take_sender(&self) -> Option<NoticeSender> {
+        self.sender.lock().expect("pending notice sender").take()
+    }
+}
+
+impl UntakenNotice {
+    /// Stop the notice before reporting that its Task was not submitted.
+    async fn settle(self) {
+        if let Some(sender) = self.sender {
+            sender.close().await;
+        }
+        if let Some(admission) = self.admission {
+            report_unclaimed(admission, self.release_after).await;
+        }
+    }
+}
+
 impl NoticeReservation {
     pub(crate) fn notice(&self) -> &str {
         &self.0.notice
+    }
+
+    pub(crate) fn sent_by(self, sender: NoticeSender) {
+        *self.0.sender.lock().expect("pending notice sender") = Some(sender);
     }
 
     pub(crate) fn abort(self) {
@@ -190,15 +236,8 @@ fn prune_pending_notices(
     });
     // Dropping a reservation also ends the timer that reports its untaken body.
     for pending in released {
-        if let Some(admission) = pending
-            .admission
-            .as_ref()
-            .and_then(|held| withdraw_response(&pending.response, Some(held), &held.node))
-        {
-            tokio::spawn(crate::diagnostics::inherit_sink(report_unclaimed(
-                admission,
-                pending.release_after,
-            )));
+        if let Some(untaken) = pending.withdraw() {
+            tokio::spawn(crate::diagnostics::inherit_sink(untaken.settle()));
         }
     }
 }
@@ -303,6 +342,7 @@ pub(crate) fn reserve_notice(
             delivery_id,
             event_id,
         }),
+        sender: Mutex::new(None),
         releasable_invocation: AtomicU64::new(0),
         held_delivery: AtomicBool::new(false),
     });
@@ -321,17 +361,12 @@ pub(crate) fn reserve_notice(
     tokio::spawn(crate::diagnostics::inherit_sink(async move {
         tokio::time::sleep_until(deadline.into()).await;
         if let Some(pending) = expires.upgrade() {
-            let unclaimed = pending
-                .response
-                .lock()
-                .expect("pending notice reply")
-                .take()
-                .is_some();
-            let report_until = pending.release_after;
-            if unclaimed && let Some(admission) = pending.admission.clone() {
-                pending.held_delivery.store(true, Ordering::Release);
+            if let Some(untaken) = pending.withdraw() {
+                if untaken.admission.is_some() {
+                    pending.held_delivery.store(true, Ordering::Release);
+                }
                 drop(pending);
-                report_unclaimed(admission, report_until).await;
+                untaken.settle().await;
             }
         }
     }));
@@ -413,6 +448,7 @@ pub(crate) async fn withdraw_unclaimed_notices(
                 pending.admission.as_ref(),
                 worker.node_id(),
             )
+            .map(|admission| (admission, pending.take_sender()))
         })
         .collect();
     report_withdrawn(worker, withdrawn, until).await;
@@ -427,16 +463,22 @@ fn stop_report_deadline(stopped: Instant, now: Instant) -> Option<Instant> {
 
 async fn report_withdrawn(
     worker: &azami_client::ConnectedWorker,
-    withdrawn: Vec<NoticeAdmission>,
+    withdrawn: Vec<(NoticeAdmission, Option<NoticeSender>)>,
     until: Instant,
 ) {
-    futures_util::future::join_all(withdrawn.into_iter().map(async |admission| {
-        let report = crate::delivery::report_withdrawn_shared_notice(
-            worker,
-            &admission.delivery_id,
-            &admission.event_id,
-            &admission.generation,
-        );
+    futures_util::future::join_all(withdrawn.into_iter().map(async |(admission, sender)| {
+        let report = async {
+            if let Some(sender) = sender {
+                sender.close().await;
+            }
+            crate::delivery::report_withdrawn_shared_notice(
+                worker,
+                &admission.delivery_id,
+                &admission.event_id,
+                &admission.generation,
+            )
+            .await
+        };
         let reason = match tokio::time::timeout_at(until.into(), report).await {
             Ok(Ok(Some(_))) => return,
             Ok(Ok(None)) => "the Server refused it",
@@ -1035,6 +1077,7 @@ pub(crate) fn hold_untaken_task(worker: &azami_client::ConnectedWorker, delivery
             delivery_id: delivery_id.to_owned(),
             event_id: "event:admission".into(),
         }),
+        sender: Mutex::new(None),
         releasable_invocation: AtomicU64::new(0),
         held_delivery: AtomicBool::new(false),
     };
@@ -1146,7 +1189,7 @@ mod tests {
         let started = Instant::now();
         report_withdrawn(
             &worker,
-            vec![admission],
+            vec![(admission, None)],
             started + Duration::from_millis(200),
         )
         .await;

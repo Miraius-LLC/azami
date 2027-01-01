@@ -856,9 +856,9 @@ pub mod native_input {
     mod startup_notice;
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) use startup_notice::SENDER as STARTUP_NOTICE_SENDER;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub use startup_notice::startup_notice_child;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) use startup_notice::{NoticeSender, SENDER as STARTUP_NOTICE_SENDER};
 
     use input_write::{InputDeadline, InputWriteOutcome, InputWriter};
 
@@ -2063,7 +2063,10 @@ pub mod native_input {
             (worker, unclaimed_deferral),
         )?;
         match startup_notice::launch(&executable, &directory, &conversation, reservation.notice()) {
-            Ok(()) => Ok(SubmissionOutcome::Uncertain),
+            Ok(sender) => {
+                reservation.sent_by(sender);
+                Ok(SubmissionOutcome::Uncertain)
+            }
             Err(_) => {
                 reservation.abort();
                 Err(Unavailable)
