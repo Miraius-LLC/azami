@@ -520,7 +520,7 @@ fn sandboxed_agent(
     use azami_cli::DiagnosticReason::{MemberBindingRejected, MemberPaneContextMissing};
     match reason {
         MemberPaneContextMissing if antigravity => Some("Antigravity"),
-        // Inside Herdr, the window is known but the sandbox hides its Worker.
+        // An adapter can name the window while the sandbox hides its Worker.
         MemberPaneContextMissing | MemberBindingRejected if codex_sandbox => Some("Codex"),
         _ => None,
     }
@@ -3481,10 +3481,10 @@ async fn observe_member_connection(
                             )));
                         }
                         if !*adopted && expected.is_none() {
-                            around = resolution.source_session.clone().map(|session| {
-                                azami_plugin_herdr::parse_codex_binding(&SessionId(session.clone()))
-                                    .unwrap_or(session)
-                            });
+                            around = resolution
+                                .source_session
+                                .clone()
+                                .map(composition::native_codex_session);
                         }
                         // An Antigravity command authorizes through Shared, never an inherited pane.
                         if !*adopted && resolution.shared_terminal {

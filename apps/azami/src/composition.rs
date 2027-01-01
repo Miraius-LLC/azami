@@ -48,6 +48,16 @@ pub(super) const ADAPTER_CLAUDE_BINDING: azami_worker::claude::ConversationBindi
         decode: azami_plugin_herdr::parse_claude_binding,
     };
 
+/// Return the native conversation ID of a Codex seat, or any other binding unchanged.
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) fn native_codex_session(binding: String) -> String {
+    azami_plugin_herdr::parse_codex_binding(&azami_plugin::SessionId(binding.clone()))
+        .unwrap_or(binding)
+}
+
 #[cfg(all(windows, feature = "bundled-herdr"))]
 pub(super) fn registered_terminal()
 -> Result<Option<azami_config::WorkerAdapterConfig>, azami_config::ConfigError> {
