@@ -620,9 +620,10 @@ async fn seed_task_claim_notices(storage: &Storage) {
     .bind(&team.0)
     .execute(conn))
     .unwrap();
-    let run = load_team(&mut tx.0, &team).await.unwrap().unwrap().0;
+    let history = tx.0.team_history(&team).await.unwrap().unwrap();
+    let run = history.projection().unwrap();
     assert!(
-        register_task_failure(&mut tx, &run, &DeliveryId("delivery:failure".into()), false)
+        register_task_failure(&mut tx, run, &DeliveryId("delivery:failure".into()), false)
             .await
             .unwrap()
             .is_some()

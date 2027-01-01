@@ -455,12 +455,17 @@ impl RunLifecycle {
         Ok(self.load_run_snapshot(run).await?.map(|(run, _)| run))
     }
 
-    /// Replays a Run and captures the final sequence of that exact history.
+    /// Loads a Run and the final sequence of that exact history.
     /// Use the sequence only for an equality check at the storage boundary.
     ///
     /// # Errors
     /// Returns an error if the events cannot be loaded or replayed.
     pub async fn load_run_snapshot(&self, run: &RunId) -> Result<Option<(Run, i64)>, LoadRunError> {
+        match self.storage.read_team(run).await {
+            Err(LedgerError::InvalidEvent) => {}
+            team => return Ok(team?),
+        }
+        // Read an invalid history again to report which rule it breaks.
         let history = self.storage.read_run_events(run).await?;
         let Some(sequence) = history.last().map(|event| event.sequence) else {
             return Ok(None);

@@ -5,7 +5,7 @@ topic = "storage"
 trial_kind = "latency"
 title = "Rebind an observed window from the kept Team history"
 status = "Adopted"
-reason = "Rebinding three Teams of 30,000 Events fell from 429 ms to 14 ms on SQLite and from 196 ms to 49 ms on PostgreSQL, and about 90,000 Event rows became fewer than 100."
+reason = "Rebinding three Teams of 30,000 Events fell from 429 ms to 14 ms on SQLite and from 196 ms to 49 ms on PostgreSQL, and about 90,000 Event rows became fewer than 100. A cold rebind on PostgreSQL took 11.4% longer in the first 10 samples per arm, above the 10% limit, and 2.2% longer in the registered confirmation with 30 samples per arm."
 anchor = "observed-window-rebind"
 
 [[trials]]

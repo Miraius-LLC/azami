@@ -61,7 +61,7 @@ pub(super) mod team_names;
 mod v1;
 pub(crate) mod write_secrets;
 pub(crate) mod writer_history;
-use writer_history::HistoryEvents;
+use writer_history::{HistoryEvents, TeamHistory};
 
 use command_delivery::task_delivery;
 use event_encoding::{
@@ -210,6 +210,20 @@ impl Storage {
         // Reserve its slot before borrowing a connection from the shared pool.
         let slot = self.writer_histories.acquire_replay_slot().await?;
         self.begin_ledger_read_with_slot(Some(slot)).await
+    }
+
+    /// A Team with a kept history needs at most a short replay, so its readers
+    /// do not wait behind another Team's long one.
+    async fn begin_team_history_read(
+        &self,
+        team: Option<&RunId>,
+        name: Option<&TeamName>,
+    ) -> Result<LedgerReadTx, LedgerError> {
+        if self.writer_histories.keeps(team, name) {
+            self.begin_ledger_read().await
+        } else {
+            self.begin_ledger_history_read().await
+        }
     }
 
     async fn begin_ledger_read_with_slot(
@@ -1290,7 +1304,6 @@ impl Storage {
                     notice: None,
                     derived_team_credential: None,
                 }),
-                None,
             )
             .await?;
             let (guard, coordinator_guide) = if replay {
@@ -1477,16 +1490,13 @@ impl Storage {
             if start.enrolled_create.as_ref() != Some(source) {
                 return Err(LedgerError::CommandConflict);
             }
-            let events =
-                read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
-            Run::replay(
-                &events
-                    .into_iter()
-                    .map(|row| row.entry.event)
-                    .collect::<Vec<_>>(),
-            )
-            .map(Some)
-            .map_err(|_| LedgerError::InvalidEvent)
+            let history = transaction
+                .0
+                .recorded_history(run, range.last_sequence)
+                .await?;
+            history
+                .through(range.last_sequence)
+                .map(|(run, _)| Some(run))
         }
         .await;
         transaction.finish(result).await
@@ -1510,9 +1520,12 @@ impl Storage {
             if range.run_id != run.0 {
                 return Err(LedgerError::CommandConflict);
             }
-            let history =
-                read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
+            let history = transaction
+                .0
+                .recorded_history(run, range.last_sequence)
+                .await?;
             let header = history
+                .events()
                 .iter()
                 .find(|row| row.sequence == range.first_sequence)
                 .ok_or(LedgerError::InvalidEvent)?;
@@ -1522,13 +1535,9 @@ impl Storage {
             if !matches_seating_intent(header, Some(actor), digest)? {
                 return Ok(None);
             }
-            let events = history
-                .into_iter()
-                .map(|row| row.entry.event)
-                .collect::<Vec<_>>();
-            Run::replay(&events)
-                .map(Some)
-                .map_err(|_| LedgerError::InvalidEvent)
+            history
+                .through(range.last_sequence)
+                .map(|(run, _)| Some(run))
         }
         .await;
         transaction.finish(result).await
@@ -1717,12 +1726,15 @@ impl Storage {
         transaction: &mut LedgerTransaction,
     ) -> Result<Vec<Run>, LedgerError> {
         let mut teams = Vec::new();
-        visit_active_directory_histories(transaction.connection(), |rows| {
-            let history: Vec<_> = rows.drain(..).map(|event| event.entry.event).collect();
-            teams.push(Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?);
-            Ok(())
-        })
-        .await?;
+        for (team, latest) in
+            member_entry::directory_snapshots(transaction.connection(), None).await?
+        {
+            let history = transaction
+                .team_history_at(&RunId(team), Some(latest))
+                .await?
+                .ok_or(LedgerError::InvalidEvent)?;
+            teams.push(history.projection()?.clone());
+        }
         teams.sort_by(|left, right| left.id().0.cmp(&right.id().0));
         Ok(teams)
     }
@@ -2240,6 +2252,20 @@ impl Storage {
         let mut transaction = self.begin_ledger_read().await?;
         let result = latest_run_sequence(transaction.connection(), run).await;
         transaction.finish(result).await
+    }
+
+    /// Read a Team and the sequence of its latest Event.
+    ///
+    /// # Errors
+    /// Returns a ledger read or Event validation failure.
+    pub async fn read_team(&self, team: &RunId) -> Result<Option<(Run, i64)>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let history = transaction.0.team_history(team).await;
+        transaction
+            .finish(history)
+            .await?
+            .map(|history| Ok((history.projection()?.clone(), history.sequence())))
+            .transpose()
     }
 
     /// Loads the events of one Run in ascending ledger sequence.
@@ -3705,38 +3731,8 @@ async fn append_command_with_notification(
     let mut commit_guard = None;
     let mut seating_guard = None;
     let outcome = async {
-        let mut admitted_history = None;
         if let Some(admission) = &admission {
-            if matches!(write, CommandWrite::Seating(_))
-                || (matches!(write, CommandWrite::BoundMember { .. })
-                    && first.actor.expected_placement_event.is_none()
-                    && matches!(
-                        first.event.transition,
-                        RunTransition::IssueTask { .. }
-                            | RunTransition::RecordReport { .. }
-                            | RunTransition::CloseTask { .. }
-                    ))
-            {
-                // Only reuse history inside this writer, before it appends any Events.
-                let placements = Box::pin(member_entry::read_member_placements_inspecting(
-                    &mut transaction.0,
-                    admission.query,
-                    admission.credential,
-                    false,
-                    |team, history, _, _| {
-                        if team.id() == run
-                            && let member_entry::PlacementHistory::Streamed(rows) = history
-                        {
-                            admitted_history =
-                                Some((Box::new(team.into_owned()), std::mem::take(rows)));
-                        }
-                    },
-                ))
-                .await?;
-                (admission.consume)(&placements)?;
-            } else {
-                admit_member_write_in_transaction(&mut transaction, admission).await?;
-            }
+            admit_member_write_in_transaction(&mut transaction, admission).await?;
         }
         let notice = match &write {
             CommandWrite::Seating(preconditions) => preconditions.notice,
@@ -3748,7 +3744,6 @@ async fn append_command_with_notification(
             first,
             command,
             write,
-            admitted_history,
         ))
         .await?;
         if !matches!(
@@ -4047,7 +4042,6 @@ async fn append_in_transaction(
     first: &NewLedgerEvent,
     command: &str,
     mut write: CommandWrite<'_>,
-    admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
 ) -> Result<CommandAppend, LedgerError> {
     if entries.iter().any(|entry| {
         matches!(
@@ -4307,7 +4301,6 @@ async fn append_in_transaction(
                 &mut projected_entries,
                 write,
                 reserve_delivery.is_some(),
-                admitted_history,
                 &mut seating_windows,
             )
             .await?
@@ -4554,22 +4547,14 @@ async fn project_command(
     entries: &mut Cow<'_, [NewLedgerEvent]>,
     write: CommandWrite<'_>,
     task_delivery: bool,
-    admitted_history: Option<(Box<Run>, Vec<LedgerEvent>)>,
     seating_windows: &mut HashMap<String, String>,
 ) -> Result<Run, LedgerError> {
     let run = &entries[0].event.run;
-    let cached;
-    let admitted_rows;
-    let (rows, projection) = if let Some((projection, rows)) = admitted_history {
-        admitted_rows = rows;
-        (HistoryEvents::from_slice(&admitted_rows), Some(*projection))
-    } else {
-        cached = match transaction.0.previously_read_writer_history(run) {
-            Some(cached) => cached,
-            None => transaction.0.current_writer_history(run).await?,
-        };
-        (cached.events(), cached.run.as_deref().cloned())
+    let cached = match transaction.0.previously_read_writer_history(run) {
+        Some(cached) => cached,
+        None => transaction.0.current_writer_history(run).await?,
     };
+    let (rows, projection) = (cached.events(), cached.run.as_deref().cloned());
     if task_delivery && let RunTransition::IssueTask { by, task } = &entries[0].event.transition {
         let current = projection.as_ref().ok_or(LedgerError::InvalidEvent)?;
         if current.occupant(&current.start_facts().definition.coordinator) != Some(by) {
@@ -4932,18 +4917,6 @@ async fn load_reoffer_run(
     Ok(history.projection()?.clone())
 }
 
-async fn load_reoffer_run_from(
-    connection: LedgerConnection<'_>,
-    run: &RunId,
-) -> Result<Run, LedgerError> {
-    let history: Vec<_> = read_run_events_through(connection, run, i64::MAX)
-        .await?
-        .into_iter()
-        .map(|row| row.entry.event)
-        .collect();
-    Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
-}
-
 async fn append_replacement_offer(
     transaction: &mut LedgerWriteTx,
     projection: &mut Run,
@@ -5018,8 +4991,11 @@ async fn role_add_retry(
     if range.run_id != run.0 {
         return Err(LedgerError::CommandConflict);
     }
-    let history =
-        read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
+    let team = transaction
+        .0
+        .recorded_history(run, range.last_sequence)
+        .await?;
+    let (projection, history) = team.through(range.last_sequence)?;
     let offset = history.partition_point(|row| row.sequence < range.first_sequence);
     let recorded = &history[offset..];
     let first = recorded
@@ -5049,8 +5025,6 @@ async fn role_add_retry(
     {
         return Err(LedgerError::InvalidEvent);
     }
-    let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
-    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     Ok(LedgerCommandResult {
         sequences: recorded.iter().map(|row| row.sequence).collect(),
         projection,
@@ -5091,8 +5065,11 @@ async fn replay_result(
     if range.run_id != run.0 {
         return Err(LedgerError::CommandConflict);
     }
-    let history =
-        read_run_events_through(transaction.connection(), run, range.last_sequence).await?;
+    let team = transaction
+        .0
+        .recorded_history(run, range.last_sequence)
+        .await?;
+    let (projection, history) = team.through(range.last_sequence)?;
     let batch = history.partition_point(|row| row.sequence < range.first_sequence);
     let recorded = &history[batch..];
     if recorded.first().map(|row| row.sequence) != Some(range.first_sequence)
@@ -5103,10 +5080,8 @@ async fn replay_result(
     {
         return Err(LedgerError::InvalidEvent);
     }
-    let events: Vec<_> = history.iter().map(|row| row.entry.event.clone()).collect();
-    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
     if let Some(digest) = intent_digest
-        && matches_seating_intent(&recorded[0], actor, digest)?
+        && matches_seating_intent(recorded[0], actor, digest)?
     {
         return Ok(LedgerCommandResult {
             sequences: recorded.iter().map(|row| row.sequence).collect(),
@@ -5132,7 +5107,7 @@ async fn replay_result(
         && recorded.len() == 2
     {
         let notice = cancellation::registration(&entries[0], command, &projection)?;
-        if !matching_entry(&recorded[0], &entries[0]) || !matching_entry(&recorded[1], &notice) {
+        if !matching_entry(recorded[0], &entries[0]) || !matching_entry(recorded[1], &notice) {
             return Err(LedgerError::CommandConflict);
         }
         return Ok(LedgerCommandResult {
@@ -5162,15 +5137,14 @@ async fn replay_result(
                 if exact {
                     return Err(LedgerError::CommandConflict);
                 }
-                let original_seats =
-                    Run::replay(&events[..batch]).map_err(|_| LedgerError::InvalidEvent)?;
+                let (original_seats, _) = team.through(range.first_sequence - 1)?;
                 if original_seats.select_seated_member(selector) != Some(&original.member) {
                     return Err(LedgerError::CommandConflict);
                 }
             }
             requested.member = original.member.clone();
         }
-        if !matching_entry(&recorded[0], &candidate) {
+        if !matching_entry(recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);
         }
         if let CommandWrite::BoundMember { expected, .. } = write {
@@ -5201,7 +5175,7 @@ async fn replay_result(
             }) => id == &delivery,
             _ => false,
         };
-        if recorded.len() != 3 || !matching_entry(&recorded[1], &registration) || !valid_outcome {
+        if recorded.len() != 3 || !matching_entry(recorded[1], &registration) || !valid_outcome {
             return Err(LedgerError::CommandConflict);
         }
         return Ok(LedgerCommandResult {
@@ -5642,12 +5616,6 @@ const READ_MESSAGE_TEAM_START: &str = concat!(
     " LIMIT 1",
 );
 
-// Both run_id columns are non-null. Gather the ended IDs once for the full
-// directory scan instead of probing a Team's history for every Event row.
-const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
-    "run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
-);
-
 // The active name projection changes with rename and disappears on close.
 // Look up the first and last Event by Team using the existing sequence index.
 async fn enrolled_team_heads(
@@ -5677,23 +5645,6 @@ async fn enrolled_team_heads(
         LedgerConnection::Postgres(connection) => rows!(connection),
     }
     .map_err(|_| LedgerError::Read)
-}
-
-async fn visit_active_directory_histories(
-    connection: LedgerConnection<'_>,
-    visit: impl FnMut(&mut Vec<LedgerEvent>) -> Result<(), LedgerError>,
-) -> Result<(), LedgerError> {
-    #[cfg(test)]
-    member_discovery_tests::count_history_statement();
-    let mut rows = match connection {
-        LedgerConnection::Sqlite(conn) => {
-            sqlx::query_as::<_, EventRow>(READ_ACTIVE_DIRECTORY_HISTORIES).fetch(conn)
-        }
-        LedgerConnection::Postgres(conn) => {
-            sqlx::query_as::<_, EventRow>(READ_ACTIVE_DIRECTORY_HISTORIES).fetch(conn)
-        }
-    };
-    visit_team_histories(|cx| rows.as_mut().poll_next(cx), visit).await
 }
 
 async fn recipient_has_unique_team(
