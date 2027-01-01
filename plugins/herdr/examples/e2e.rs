@@ -177,6 +177,17 @@ async fn main() -> azami_e2e::Result<()> {
                     member_show::resume(binary, &peer, &herdr, &providers, reopen).await
                 }
                 MEMBER_RESUME_STOPPED => {
+                    // Only Claude Code leaves a record that outlives the Worker.
+                    let agents = providers.iter().skip(1);
+                    if agents
+                        .clone()
+                        .any(|agent| agent.terminal_agent() != "claude")
+                    {
+                        println!(
+                            "SKIP {MEMBER_RESUME_STOPPED}: only a Claude Code seat in Herdr follows a pane that closed while the Worker was stopped"
+                        );
+                        std::process::exit(77);
+                    }
                     let reopen = member_show::Reopen::NewPaneWhileWorkerStopped;
                     member_show::resume(binary, &peer, &herdr, &providers, reopen).await
                 }
