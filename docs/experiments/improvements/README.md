@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2027-01-01 | application | Read a Task's Reports in one Ledger view | Adopted | Task read authorizes and reads Report bodies in one transaction instead of two. The paired median saving was 2.288 ms on PostgreSQL 19 and 0.159 ms on SQLite. | [Record](../application/task-read-single-view.md) |
+| 2027-01-01 | worker | Settle an abandoned Claude restart once | Adopted | An abandoned replacement sends one Unseated report instead of two. On PostgreSQL 19 the paired median saving was 2.512 ms. SQLite stayed within its A/A variation. | [Record](../worker/abandoned-claude-restart.md) |
 | 2026-12-31 | server | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
 | 2026-12-31 | server | Exercise Task recovery and cancellation for ten minutes | Adopted | The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-31 | server | Overlap a snapshot backup with Server replacement | Adopted | The pinned no-migration pair recovered a new backup after snapshot loss and rolled back on the current Ledger with all four writes preserved. | [Record](../server/server-replacement-snapshot-backup.md) |
