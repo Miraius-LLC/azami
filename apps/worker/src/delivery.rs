@@ -5520,13 +5520,15 @@ printf '%s\n' '{"id":2,"result":{}}'
                 let mut script = std::fs::read_to_string(&executable).unwrap();
                 script.truncate(script.find("IFS= read -r request").unwrap());
                 script.push_str(
-                    r#"while IFS= read -r request; do
-  dir=$(dirname "$0")
+                    r#"# Starting a process for each request could outlast the time allowed for a status.
+dir=${0%/*}
+show() { IFS= read -r line < "$dir/$1"; printf '%s\n' "$line"; }
+while IFS= read -r request; do
   printf '%s\n' "$request" >> "$dir/transcript"
   case "$request" in
-    *thread/turns/list*) /bin/cat "$dir/probe" ;;
-    *turn/steer*) /bin/cat "$dir/steer"; if [ ! -s "$dir/steer" ]; then exit 0; fi ;;
-    *thread/read*) /bin/cat "$dir/thread" ;;
+    *thread/turns/list*) show probe ;;
+    *turn/steer*) [ -s "$dir/steer" ] || exit 0; show steer ;;
+    *thread/read*) show thread ;;
     *thread/queue/add*) printf '%s\n' '{"id":2,"result":{}}'; exit 0 ;;
     *) exit 1 ;;
   esac
