@@ -54,6 +54,8 @@
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
+  A command that runs before its window reports the conversation now waits
+  for that report.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
