@@ -829,25 +829,13 @@ pub(super) async fn append_rebind(
     if run.occupant(&run.start_facts().definition.coordinator) == Some(request.member) {
         messages::direct::retarget_coordinator_deliveries(tx, run).await?;
     }
-    if !heads.is_empty() {
-        require_active(
-            tx,
-            GatedEventKind::DeliveryReboundRegistered.name(),
-            SCHEMA_VERSION,
-        )
-        .await?;
-    }
     let mut continued = Vec::new();
     for (predecessor, before_admission) in heads {
-        let id = format!(
-            "delivery:rebind-{}",
-            hex::encode(Sha256::digest(predecessor.0.as_bytes()))
-        );
         if before_admission
             && let Some(generation) = run.rebind_predecessor_without_deferral(&predecessor)
         {
             let deferred = NewLedgerEvent {
-                event_id: format!("rebind-deferred:{id}"),
+                event_id: format!("rebind-deferred:{}", rebound_delivery_id(&predecessor).0),
                 occurred_at: request.occurred_at,
                 source_at: None,
                 actor: LedgerActor::default(),
@@ -868,33 +856,21 @@ pub(super) async fn append_rebind(
                 .map_err(LedgerError::DeliveryTransition)?;
             sequences.push(append(tx.connection(), &deferred, None, None, None).await?);
         }
-        let task = run
-            .delivery_binding(&predecessor)
-            .ok_or(LedgerError::InvalidEvent)?
-            .0
-            .clone();
-        let successor = NewLedgerEvent {
-            event_id: id.clone(),
-            occurred_at: request.occurred_at,
-            source_at: None,
-            actor: LedgerActor::default(),
-            node_id: Some(request.destination.node_id.clone()),
-            command_id: Some(request.command_id.into()),
-            causation_id: Some(entry.event_id.clone()),
-            event: RunEvent {
-                run: request.run.clone(),
-                transition: RunTransition::RegisterReboundDelivery {
-                    delivery: DeliveryId(id.clone()),
-                    predecessor,
-                    destination: request.destination.clone(),
-                    before_admission,
-                },
-            },
-        };
-        run.apply(&successor.event)
-            .map_err(LedgerError::DeliveryTransition)?;
-        sequences.push(append(tx.connection(), &successor, None, None, None).await?);
-        continued.push((task, DeliveryId(id)));
+        let (sequence, task, delivery) = append_rebound_delivery(
+            tx,
+            run,
+            predecessor,
+            request.destination,
+            before_admission,
+            (
+                request.occurred_at,
+                Some(request.command_id),
+                &entry.event_id,
+            ),
+        )
+        .await?;
+        sequences.push(sequence);
+        continued.push((task, delivery));
     }
     let cross_pane = old.pane_id != request.destination.pane_id;
     if !notices.is_empty() {
@@ -940,6 +916,59 @@ pub(super) async fn append_rebind(
     }
     record_command_range(tx.connection(), request.command_id, request.run, &sequences).await?;
     Ok(continued)
+}
+
+/// One identity per predecessor keeps a Task on a single chain of attempts.
+fn rebound_delivery_id(predecessor: &DeliveryId) -> DeliveryId {
+    DeliveryId(format!(
+        "delivery:rebind-{}",
+        hex::encode(Sha256::digest(predecessor.0.as_bytes()))
+    ))
+}
+
+/// Continue a retired Delivery at its Member's current seat.
+async fn append_rebound_delivery(
+    tx: &mut LedgerWriteTx,
+    run: &mut Run,
+    predecessor: DeliveryId,
+    destination: &SeatBinding,
+    before_admission: bool,
+    (occurred_at, command, cause): (i64, Option<&str>, &str),
+) -> Result<(i64, TaskId, DeliveryId), LedgerError> {
+    require_active(
+        tx,
+        GatedEventKind::DeliveryReboundRegistered.name(),
+        SCHEMA_VERSION,
+    )
+    .await?;
+    let delivery = rebound_delivery_id(&predecessor);
+    let task = run
+        .delivery_binding(&predecessor)
+        .ok_or(LedgerError::InvalidEvent)?
+        .0
+        .clone();
+    let successor = NewLedgerEvent {
+        event_id: delivery.0.clone(),
+        occurred_at,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: Some(destination.node_id.clone()),
+        command_id: command.map(str::to_owned),
+        causation_id: Some(cause.to_owned()),
+        event: RunEvent {
+            run: run.id().clone(),
+            transition: RunTransition::RegisterReboundDelivery {
+                delivery: delivery.clone(),
+                predecessor,
+                destination: destination.clone(),
+                before_admission,
+            },
+        },
+    };
+    run.apply(&successor.event)
+        .map_err(LedgerError::DeliveryTransition)?;
+    let sequence = append(tx.connection(), &successor, None, None, None).await?;
+    Ok((sequence, task, delivery))
 }
 
 pub(super) fn worker_rebind_event(
