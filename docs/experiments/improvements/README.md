@@ -20,6 +20,8 @@ for the source format.
 | --- | --- | --- | --- | --- | --- |
 | 2027-01-02 | check | Keep xtask's package variables out of its Cargo commands | Adopted | Switching between xtask and plain Cargo no longer rebuilds 21 crates. | [Record](../check/xtask-cargo-environment.md) |
 | 2027-01-02 | cli | Ask the seated Codex window about another session | Adopted | The median command stayed within 5 ms of the baseline, below the registered 10 ms limit, and only a side conversation needs the question. | [Record](../cli/member/nested-codex-caller.md) |
+| 2027-01-02 | storage | Full Team history reads although the history is kept, on SQLite | Adopted | At 85,000 Events the four entries fell from 374 to 391 ms to 0.3 to 0.6 ms and read no recorded Event. | [Record](../storage/large-team-history-reads.md#warm-entries) |
+| 2027-01-02 | storage | Read a Team ahead of the writer when a seat moves to a new conversation | Adopted | At 85,000 Events the writer hold of a cold move fell from 358.5 to 7.9 ms on SQLite and from 175.3 to 17.2 ms on PostgreSQL 19, and the whole call changed by less than 1%. | [Record](../storage/large-team-history-reads.md#cold-move) |
 | 2027-01-01 | application | Read a Task's Reports in one Ledger view | Adopted | Task read authorizes and reads Report bodies in one transaction instead of two. The paired median saving was 2.288 ms on PostgreSQL 19 and 0.159 ms on SQLite. | [Record](../application/task-read-single-view.md) |
 | 2027-01-01 | server | Assemble only the canceled Task's notice | Adopted | A cancellation response assembles one notice instead of every notice in the Team. With 65 to 89 notices, the median lookup fell from about 53 to 1.6 microseconds. Command latency did not change measurably. | [Record](../server/cancellation-response-notice.md) |
 | 2027-01-01 | storage | Reuse committed Team histories during continuation claims | Adopted | Warm claims decoded no committed Events instead of about 120,000, and the median total fell from at least 815 ms to at most 53 ms on both backends. | [Record](../storage/continuation-claim-history-reads.md) |
@@ -232,6 +234,9 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-02 | storage | Full Team history reads although the history is kept, on PostgreSQL 19 | On hold | The medians fell from 166 to 188 ms to 3.4 to 5.6 ms, but the A/A difference of one entry was 25.5% in both repeated rounds. The registered limit is 25%, so the result is inconclusive. | [Record](../storage/large-team-history-reads.md#warm-entries) |
+| 2027-01-02 | storage | Read a Team ahead of the writer when a window attaches | On hold | The writer hold met the rule on both databases, but the PostgreSQL 19 rounds are inconclusive under the registered A/A limit. The prototype also predates the shared way to read ahead. | [Record](../storage/large-team-history-reads.md#cold-attach) |
+| 2027-01-02 | storage | Delay of an unrelated write beside full history reads | On hold | SQLite did not show the delay. PostgreSQL 19 showed it at 85,000 Events in rounds that are inconclusive under the registered A/A limit. | [Record](../storage/large-team-history-reads.md#light-write) |
 | 2027-01-01 | check | Run the PostgreSQL recovery soak beside the other full-check stages | On hold | The overlapped run was 315 seconds shorter but failed one PostgreSQL test on a timing race. | [Record](../check/postgres-soak-overlap.md) |
 | 2027-01-01 | herdr | Time a renamed Herdr window until Azami lists it | On hold | Herdr 0.9.5 publishes no event for pane.rename, so the new name waits for the five-second reconciliation (median 2,632 ms, maximum 4,834 ms). | [Record](../herdr/pane-rename-notice-gap.md) |
 | 2027-01-01 | storage | Process listing for one Antigravity window | On hold | Each lookup took 17 to 18 ms with three windows because it listed every process to find shared daemons. | [Record](../storage/repeated-work-at-everyday-scale.md#one-window-lookup) |
@@ -502,6 +507,9 @@ for the source format.
 
 ## Revisit conditions
 
+- **Full Team history reads although the history is kept, on PostgreSQL 19** — Repeat the warm entries once under a new registration on a quiet machine, with the A/A limit applied as written there. ([Record](../storage/large-team-history-reads.md#warm-entries))
+- **Read a Team ahead of the writer when a window attaches** — Rebuild the prototype on the adopted read ahead of the writer and compare it once on both databases under a new registration. ([Record](../storage/large-team-history-reads.md#cold-attach))
+- **Delay of an unrelated write beside full history reads** — Repeat it with the PostgreSQL 19 warm entries, with a background loop that does not meet the SQLite busy wait. ([Record](../storage/large-team-history-reads.md#light-write))
 - **Run the PostgreSQL recovery soak beside the other full-check stages** — Fix the event race in the Team reference test, then repeat the overlapped run against the registered criteria. ([Record](../check/postgres-soak-overlap.md))
 - **Time a renamed Herdr window until Azami lists it** — Repeat the same trials when Herdr publishes pane.updated for an accepted pane.rename. ([Record](../herdr/pane-rename-notice-gap.md))
 - **Skip Events without a deferral in the shared-window Task order** — A form of the lookup keeps the same query plan on PostgreSQL. Repeat this trial with the same points and criterion. ([Record](../storage/repeated-history-work-in-writer.md#shared-window-order-prefix))

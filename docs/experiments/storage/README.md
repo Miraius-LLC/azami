@@ -24,6 +24,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-02 | Latency | Full Team history reads although the history is kept, on SQLite | Adopted | At 85,000 Events the four entries fell from 374 to 391 ms to 0.3 to 0.6 ms and read no recorded Event. | [Record](../storage/large-team-history-reads.md#warm-entries) |
+| 2027-01-02 | Latency | Read a Team ahead of the writer when a seat moves to a new conversation | Adopted | At 85,000 Events the writer hold of a cold move fell from 358.5 to 7.9 ms on SQLite and from 175.3 to 17.2 ms on PostgreSQL 19, and the whole call changed by less than 1%. | [Record](../storage/large-team-history-reads.md#cold-move) |
 | 2027-01-01 | Latency | Reuse committed Team histories during continuation claims | Adopted | Warm claims decoded no committed Events instead of about 120,000, and the median total fell from at least 815 ms to at most 53 ms on both backends. | [Record](../storage/continuation-claim-history-reads.md) |
 | 2027-01-01 | Latency | Reuse committed source Team history when creating a derived Team | Adopted | Warm creation decoded no source Events instead of 20,000, and the median fell from at least 120 ms to at most 7 ms on both backends. | [Record](../storage/derived-team-source-history-reads.md) |
 | 2027-01-01 | Latency | Fetch placement rows with Message coordinator route candidates | Adopted | Per-seat placement reads fell to zero. With 25 seats the median fell by 30 percent on SQLite and 85 percent on PostgreSQL 19, while three-seat SQLite stayed within baseline spread. | [Record](../storage/message-coordinator-route-placement.md) |
@@ -102,6 +104,9 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-02 | Latency | Full Team history reads although the history is kept, on PostgreSQL 19 | On hold | The medians fell from 166 to 188 ms to 3.4 to 5.6 ms, but the A/A difference of one entry was 25.5% in both repeated rounds. The registered limit is 25%, so the result is inconclusive. | [Record](../storage/large-team-history-reads.md#warm-entries) |
+| 2027-01-02 | Latency | Read a Team ahead of the writer when a window attaches | On hold | The writer hold met the rule on both databases, but the PostgreSQL 19 rounds are inconclusive under the registered A/A limit. The prototype also predates the shared way to read ahead. | [Record](../storage/large-team-history-reads.md#cold-attach) |
+| 2027-01-02 | Latency | Delay of an unrelated write beside full history reads | On hold | SQLite did not show the delay. PostgreSQL 19 showed it at 85,000 Events in rounds that are inconclusive under the registered A/A limit. | [Record](../storage/large-team-history-reads.md#light-write) |
 | 2027-01-01 | Latency | Process listing for one Antigravity window | On hold | Each lookup took 17 to 18 ms with three windows because it listed every process to find shared daemons. | [Record](../storage/repeated-work-at-everyday-scale.md#one-window-lookup) |
 | 2027-01-01 | Latency | Separate seat reads for a changed window | On hold | One changed window spent 6.2 ms in separate seat reads on PostgreSQL. SQLite took 0.4 ms. | [Record](../storage/repeated-work-at-everyday-scale.md#changed-window-seat-checks) |
 | 2027-01-01 | Latency | Queries per Team after a window moves | On hold | For three Teams on PostgreSQL the sender queries held the writer for 1.4 ms and the notice queries for 1.02 ms. The second value is within A/A variation of the criterion. | [Record](../storage/repeated-work-at-everyday-scale.md#moved-window-notices) |
@@ -150,6 +155,9 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Full Team history reads although the history is kept, on PostgreSQL 19** — Repeat the warm entries once under a new registration on a quiet machine, with the A/A limit applied as written there. ([Record](../storage/large-team-history-reads.md#warm-entries))
+- **Read a Team ahead of the writer when a window attaches** — Rebuild the prototype on the adopted read ahead of the writer and compare it once on both databases under a new registration. ([Record](../storage/large-team-history-reads.md#cold-attach))
+- **Delay of an unrelated write beside full history reads** — Repeat it with the PostgreSQL 19 warm entries, with a background loop that does not meet the SQLite busy wait. ([Record](../storage/large-team-history-reads.md#light-write))
 - **Skip Events without a deferral in the shared-window Task order** — A form of the lookup keeps the same query plan on PostgreSQL. Repeat this trial with the same points and criterion. ([Record](../storage/repeated-history-work-in-writer.md#shared-window-order-prefix))
 - **Seven history passes in the Team status projection** — A Team in daily use passes 50,000 Events, or the projection alone reaches a 5 ms median in the same status read. ([Record](../storage/repeated-work-at-everyday-scale.md#team-status-projection))
 - **Event scan and peer histories behind the shared-window Task order** — A form of the lookup keeps its query plan on PostgreSQL at 20 Teams. ([Record](../storage/repeated-work-at-everyday-scale.md#shared-window-task-order))
