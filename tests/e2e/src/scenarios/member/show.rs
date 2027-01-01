@@ -394,6 +394,38 @@ pub(crate) async fn reject_nested_agent(
             "{nested}"
         );
     }
+
+    // A side conversation has its own session, which the window has open.
+    let side = uuid::Uuid::new_v4().to_string();
+    let window = world.root().join("original");
+    std::fs::write(
+        window.join("side-threads.json"),
+        serde_json::to_vec(&[&side])?,
+    )?;
+    let env = serde_json::json!({"CODEX_THREAD_ID": side, "CODEX_SESSION_ID": side});
+    let side = reviewer
+        .invoke_inside(report("From a side conversation.", "codex", env))
+        .await?;
+    assert_eq!(
+        side["status"], 0,
+        "a side conversation lost the seat: {side}"
+    );
+
+    // An earlier version opened the window from Claude Code without recording so.
+    let (_, socket): (u32, std::path::PathBuf) =
+        serde_json::from_slice(&std::fs::read(window.join("provider-socket"))?)?;
+    let record = socket.with_file_name("launch.json");
+    let mut launch: serde_json::Value = serde_json::from_slice(&std::fs::read(&record)?)?;
+    launch
+        .as_object_mut()
+        .and_then(|launch| launch.remove("without_claude"))
+        .ok_or_else(|| io::Error::other("the launch does not rule out Claude Code"))?;
+    std::fs::write(&record, serde_json::to_vec(&launch)?)?;
+    let env = serde_json::json!({"CLAUDE_CODE_SESSION_ID": other});
+    let older = reviewer
+        .invoke_inside(report("From an older window.", "codex", env))
+        .await?;
+    assert_eq!(older["status"], 0, "an older window lost the seat: {older}");
     verify(world, [lead, reviewer, verifier], team).await
 }
 

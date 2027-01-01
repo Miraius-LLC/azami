@@ -56,9 +56,16 @@ to that App Server had medians from 0.37 to 1.56 ms, with a maximum of 19.2 ms.
 
 ## Decision
 
-Adopted. An ordinary command and a child agent compare two strings. Only a
+Adopted. In an ordinary terminal, a command and a child agent compare two strings. Only a
 side conversation or a nested Codex adds the question. The result depends on
 the machine, and Linux was not measured.
+
+On 2027-01-02, a later check found that the candidate had compared a Herdr
+seat in Herdr's own form, so every Codex command in Herdr asked the question.
+The shipped comparison uses the native conversation ID in both places. It also
+requires the seated conversation to be open in the same App Server. These
+changes were not timed again, because they only remove questions from
+ordinary commands or add a name to an existing one.
 
 ## Revisit conditions
 

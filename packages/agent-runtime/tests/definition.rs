@@ -20,6 +20,7 @@ fn loads_the_bundled_products() {
     assert_eq!(codex.id.as_str(), "codex");
     assert_eq!(codex.display_name, "Codex");
     assert_eq!(codex.invocation_env.as_deref(), Some("CODEX_THREAD_ID"));
+    assert_eq!(codex.session_env.as_deref(), Some("CODEX_SESSION_ID"));
     assert_eq!(codex.native_routes, [NativeRoute::SessionQueue]);
     assert!(!codex.shared_server_conversations);
     assert_eq!(agy.id.as_str(), "agy");

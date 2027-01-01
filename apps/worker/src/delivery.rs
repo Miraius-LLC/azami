@@ -3532,12 +3532,14 @@ pub mod native_input {
         conversation
     }
 
-    /// Whether this App Server has the conversation open, or `None` if it did not say.
+    /// Whether this App Server has every one of these conversations open, or `None` if it
+    /// did not say.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) async fn codex_has_loaded(
         socket: &NativeSocket,
-        conversation: &str,
+        conversations: &[&str],
     ) -> Option<bool> {
+        let mut missing = conversations.to_vec();
         let mut connection =
             CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
                 .await
@@ -3561,11 +3563,9 @@ pub mod native_input {
                 .await
                 .ok()?;
             let result = response.get_mut("result")?;
-            if result["data"]
-                .as_array()?
-                .iter()
-                .any(|id| id == conversation)
-            {
+            let open = result["data"].as_array()?;
+            missing.retain(|conversation| !open.iter().any(|id| id == conversation));
+            if missing.is_empty() {
                 return Some(true);
             }
             cursor = result["nextCursor"].take();
@@ -8907,10 +8907,11 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             let other = "b0000000-0000-0000-0000-000000000000";
             let refused = [json!({"error":{"code":-32600,"message":"unknown method"}})];
             for (asked, replies, expected) in [
-                (SESSION, &pages[..1], Some(true)),
-                (side, &pages[..], Some(true)),
-                (other, &pages[..], Some(false)),
-                (other, &refused[..], None),
+                (&[SESSION][..], &pages[..1], Some(true)),
+                (&[SESSION, side], &pages[..], Some(true)),
+                (&[SESSION, other], &pages[..], Some(false)),
+                (&[other, side], &pages[..], Some(false)),
+                (&[SESSION, side], &refused[..], None),
             ] {
                 let directory = tempfile::tempdir_in("/tmp").unwrap();
                 std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
@@ -8964,7 +8965,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 })
                 .await
                 .unwrap();
-                assert_eq!(answer, expected, "{asked}");
+                assert_eq!(answer, expected, "{asked:?}");
             }
         }
 

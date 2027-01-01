@@ -289,6 +289,23 @@ impl Session {
         Ok(member)
     }
 
+    /// Start a window in `terminal` whose environment names another pane.
+    pub(super) async fn start_member_inside(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        terminal: &str,
+        pane: &str,
+    ) -> Result<Member> {
+        let launch = |command: Command| -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<()>> + '_>,
+        > { Box::pin(self.launch(terminal, command)) };
+        provider
+            .start_in_with(world, name, &launch, &[("HERDR_PANE_ID", pane)])
+            .await
+    }
+
     pub(super) async fn start_ordinary_codex_with_held_pickup(
         &self,
         world: &World,

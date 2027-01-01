@@ -268,18 +268,19 @@ fn caller_socket(pid: u32) -> Option<NativeSocket> {
     })
 }
 
-/// Whether the managed Codex window that `pid` runs in says that `session` is not its own.
+/// Whether the managed Codex window that `pid` runs in says that the command's `session`
+/// and the `seated` conversation are not both its own.
 ///
 /// A window that cannot answer leaves the seat to the other checks.
-pub(super) async fn is_foreign_session(pid: u32, session: &str) -> bool {
-    let ask = async {
-        let socket = tokio::task::spawn_blocking(move || caller_socket(pid))
-            .await
-            .ok()??;
-        crate::native_input::codex_has_loaded(&socket, session).await
+pub(super) async fn is_foreign_session(pid: u32, session: &str, seated: &str) -> bool {
+    let socket = tokio::task::spawn_blocking(move || caller_socket(pid)).await;
+    let Ok(Some(socket)) = socket else {
+        return false;
     };
+    let conversations = [session, seated];
+    let open = crate::native_input::codex_has_loaded(&socket, &conversations);
     matches!(
-        tokio::time::timeout(std::time::Duration::from_millis(150), ask).await,
+        tokio::time::timeout(std::time::Duration::from_millis(150), open).await,
         Ok(Some(false))
     )
 }
