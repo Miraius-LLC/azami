@@ -170,6 +170,7 @@ pub(crate) const PROVIDER: super::Provider = super::Provider {
     }),
     reset_real: None,
     reset_real_while_held: |_| Box::pin(unsupported()),
+    real_reset_keeps_seat: false,
     queue_hold_prompt: None,
     peer,
     held_launch: None,
