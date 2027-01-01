@@ -99,7 +99,8 @@ for migration and readiness checks.
   Ordinary deferral proves non-submission only before admission; admitted input
   requires the separately validated definitive non-submission report. A Worker
   process that still holds an untaken notice body can make that report on a
-  later connection by naming the original admission and its generation. Missing
+  later connection by naming the original admission and its generation, and
+  withdraws and reports such bodies before an orderly stop. Missing
   Receipts, disconnects, timeouts and abandonment never qualify. Successor
   registration and admission are serialized against the intent head and current
   Task/seat. Recovery checks record only changed classifications; counters and

@@ -1072,6 +1072,7 @@ async fn serve_connection(
                             })
                             .and(capacity)
                     };
+                    let finish_delivery = withdraw_after(worker, finish_delivery);
                     return finish_delivery_interruption(
                         Ok(()),
                         None,
@@ -1094,7 +1095,7 @@ async fn serve_connection(
             Ok(()),
             None,
             drain_connection(
-                settle_capacity_report(&mut capacity_report),
+                withdraw_after(worker, settle_capacity_report(&mut capacity_report)),
                 receipts,
                 renew,
             ),
@@ -1498,6 +1499,24 @@ async fn forward_receipts(
             .expect("hook Receipt queue")
             .remove(index);
         receipts.settled.notify_one();
+    }
+}
+
+/// Finish the delivery in flight, then report the Task bodies nobody took while
+/// this generation is still valid.
+fn withdraw_after(
+    worker: &ConnectedWorker,
+    delivery: impl Future<Output = Result<(), ClientError>>,
+) -> impl Future<Output = Result<(), ClientError>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let stopped = std::time::Instant::now();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = worker;
+    async move {
+        let result = delivery.await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::antigravity::withdraw_unclaimed_notices(worker, stopped).await;
+        result
     }
 }
 

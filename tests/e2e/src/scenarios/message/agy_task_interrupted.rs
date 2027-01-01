@@ -30,6 +30,9 @@ use super::{
 pub enum Interruption {
     Server,
     Subscription,
+    /// The Worker stops in order, as `azami worker restart` asks it to.
+    WorkerStop,
+    /// The Worker process is killed.
     Worker,
 }
 
@@ -83,6 +86,10 @@ pub async fn run(
 
             match interruption {
                 Interruption::Server => world.restart_server().await?,
+                Interruption::WorkerStop => {
+                    world.stop_worker_for_restart().await?;
+                    world.start_worker().await?;
+                }
                 Interruption::Worker => {
                     world.stop_worker().await?;
                     world.start_worker().await?;
@@ -117,6 +124,18 @@ pub async fn run(
                     world.deadline.within(Duration::from_secs(8 + 30 + 2)),
                 )
                 .await?;
+                let shown = lead.invoke(&["team", "show", &team], None).await?;
+                let contexts = shown["result"]["contexts"].as_array();
+                assert!(
+                    contexts.into_iter().flatten().any(|context| {
+                        context["result"]["delivery_recovery"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|row| row["task_id"] == task && row["state"] == "uncertain")
+                    }),
+                    "team show must report the unconfirmed delivery: {shown}"
+                );
                 receiver.provider_event("turn-idle").await?;
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 assert_eq!(count_task_startup_attempts(&world)?, 1);

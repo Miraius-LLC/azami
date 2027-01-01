@@ -274,19 +274,37 @@ pub(crate) async fn report_unclaimed_shared_notice(
     admission_event_id: String,
     admission_generation: String,
 ) -> Result<Option<String>, ClientError> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        handle.block_on(report_withdrawn_shared_notice(
+            &worker,
+            &delivery_id,
+            &admission_event_id,
+            &admission_generation,
+        ))
+    })
+    .await
+    .map_err(|_| ClientError::OutcomeUnknown)?
+}
+
+/// Report on the caller's task, so dropping the future leaves nothing running.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn report_withdrawn_shared_notice(
+    worker: &ConnectedWorker,
+    delivery_id: &str,
+    admission_event_id: &str,
+    admission_generation: &str,
+) -> Result<Option<String>, ClientError> {
     let mut request = confirmed_non_submission_request(
         NativeRoute::SessionSocket,
         DeferralReason::DeadlineExpired,
-        &delivery_id,
-        &admission_event_id,
+        delivery_id,
+        admission_event_id,
     );
     if admission_generation != worker.generation() {
-        request.admission_generation = admission_generation;
+        request.admission_generation = admission_generation.to_owned();
     }
-    let handle = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || handle.block_on(report_offer_deferral(&worker, request)))
-        .await
-        .map_err(|_| ClientError::OutcomeUnknown)?
+    report_offer_deferral(worker, request).await
 }
 
 async fn report_offer_deferral(

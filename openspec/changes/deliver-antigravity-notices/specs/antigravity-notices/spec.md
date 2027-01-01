@@ -142,9 +142,17 @@ command ID, belongs in the matching hook response.
 - **AND** offers the Task once more when the receiver is next verified idle
 - **AND** if the report does not succeed within one further delivery deadline, the Worker stops trying and records a diagnostic
 
-#### Scenario: The Worker process ends before a Task notice expires
+#### Scenario: The Worker stops in order before a Task notice expires
 
-- **WHEN** the Worker process that held an admitted Task's body ends before anyone confirms whether a hook took it
+- **WHEN** the Worker is asked to stop, as `azami worker restart` does, while it holds an admitted Task's untaken body
+- **THEN** the Worker finishes the delivery in flight, withdraws the body so that no later hook receives it, and reports the original admission before its connection closes
+- **AND** the replacement Worker offers the Task once more when the receiver is next verified idle
+- **AND** a body that a hook already took keeps its own outcome
+- **AND** the Worker spends at most two seconds on the report and none after seven seconds from the stop request, and an unfinished report leaves the input unconfirmed
+
+#### Scenario: The Worker process ends abruptly before a Task notice expires
+
+- **WHEN** the Worker process that held an admitted Task's body ends without withdrawing it, before anyone confirms whether a hook took it
 - **THEN** Azami keeps the Task's input unconfirmed after its lease and does not offer it again
 
 #### Scenario: No status callback follows an expired notice
