@@ -1482,9 +1482,7 @@ async fn retirement_pause_during_an_observation_scan_resumes_immediately_after_r
             };
 
             let mut source = principal(&run);
-            if let RunPrincipal::Member { binding, .. } = &mut source {
-                binding.window_id = Some(window.into());
-            }
+            source.binding.window_id = Some(window.into());
             let initial_reason = if initial_deferral {
                 observe(2, None).await;
                 DeliveryDeferralReason::ObservationUnavailable
@@ -1494,7 +1492,7 @@ async fn retirement_pause_during_an_observation_scan_resumes_immediately_after_r
             };
             transport
                 .lifecycle
-                .create_task_with_fenced_delivery(
+                .create_task_with_fenced_delivery_ordered(
                     &RunCommand {
                         run: &run,
                         command_id: "pause-race",
@@ -1508,6 +1506,7 @@ async fn retirement_pause_during_an_observation_scan_resumes_immediately_after_r
                         touching: vec![],
                         acceptance: vec!["One result".into()],
                     },
+                    azami_storage::TaskOfferChecks::default(),
                     |_, _| Err(initial_reason),
                 )
                 .await

@@ -648,7 +648,8 @@ mod antigravity_herdr_seat {
             )
             .unwrap();
             crate::herdr_registration::register(&base.join("config"));
-            azami_config::save_worker_adapter(&config_toml, "herdr", true, None).unwrap();
+            azami_config::prepare_worker_adapter(&config_toml, "herdr", true, None).unwrap()()
+                .unwrap();
 
             let enrollment = crate::enrolled_worker::seed(&database_url, &origin).await;
             assert!(!enrollment.node_id.is_empty());
