@@ -29,6 +29,7 @@ test-fixtures = ["dep:tempfile"]
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

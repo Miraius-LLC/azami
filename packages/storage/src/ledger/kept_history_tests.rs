@@ -133,16 +133,30 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
         "the Task added by another Storage must wake the new conversation"
     );
 
-    // A Storage without a kept history reads and refuses an unreadable Team.
+    // A Storage without a kept history reads and leaves an unreadable Team.
     let previous = crate::test_fixtures::replace_first_event_schema(&other, &team, 999)
         .await
         .unwrap();
     let cold = Storage::connect(url).await.unwrap();
-    let unreadable = rebind(&cold, "third-session", true).await;
-    assert!(matches!(
-        unreadable,
-        Err(LedgerError::UnsupportedSchemaVersion(999))
-    ));
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let unreadable = {
+        // The default level, which the Server also uses.
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .finish();
+        let _capture = tracing::subscriber::set_default(subscriber);
+        rebind(&cold, "third-session", true).await
+    };
+    assert!(unreadable.unwrap().retired_placements.is_empty());
+    let skipped: Vec<serde_json::Value> = std::fs::read_to_string(log.path())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &serde_json::Value| line["fields"]["team_id"] == team.0.as_str())
+        .collect();
+    assert_eq!(skipped.len(), 1, "the skipped Team must be reported");
+    assert_eq!(skipped[0]["level"], "WARN");
     crate::test_fixtures::replace_first_event_schema(&other, &team, previous)
         .await
         .unwrap();
@@ -479,6 +493,78 @@ async fn kept_team_readers_load_only_new_events(url: &str) {
     tokio::time::timeout(std::time::Duration::from_secs(10), shown)
         .await
         .expect("a kept Team must not wait for a replay slot");
+}
+
+#[tokio::test]
+async fn sqlite_unreadable_team_does_not_stop_other_rebinds() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    unreadable_team_does_not_stop_other_rebinds(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_unreadable_team_does_not_stop_other_rebinds() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    unreadable_team_does_not_stop_other_rebinds(database.url()).await;
+}
+
+async fn unreadable_team_does_not_stop_other_rebinds(url: &str) {
+    let storage = scan_storage(url).await;
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL)
+        .await
+        .unwrap();
+    let binding = scan_binding("node", "pane");
+    let [broken, healthy] = ["a-broken", "b-healthy"].map(|id| RunId(id.into()));
+    for team in [&broken, &healthy] {
+        seed(&storage, &team.0, &binding, false).await;
+    }
+    storage
+        .remember_direct_window("node", "pane", &binding.session_id, "window")
+        .await
+        .unwrap();
+    let before = storage.read_run_latest_sequence(&broken).await.unwrap();
+    let version = crate::test_fixtures::replace_first_event_schema(&storage, &broken, 999)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: "second-session".into(),
+        ..binding.clone()
+    };
+    let source = || ObservedRebindSource::Native {
+        continues: Some(|_, _| true),
+        current_windows: None,
+        checked_snapshot: false,
+    };
+    let rebind = async |window: &str| {
+        // A new Storage has no kept history that could hide the damage.
+        Storage::connect(url)
+            .await
+            .unwrap()
+            .rebind_observed_window(
+                &destination,
+                (Some(window), "second-session", source()),
+                (ORIGIN, &CREDENTIAL),
+                |_| async { Some(()) },
+            )
+            .await
+            .unwrap()
+            .retired_placements
+            .len()
+    };
+    // A move to another window is refused. That check reads both Teams too.
+    assert_eq!(rebind("other-window").await, 0);
+    assert_eq!(rebind("window").await, 1);
+    assert_history_is_current(&storage, &healthy, &destination).await;
+    let after = storage.read_run_latest_sequence(&broken).await.unwrap();
+    assert_eq!(after, before, "the unreadable Team must stay unchanged");
+
+    // The skipped seat moves once its Team can be read again.
+    crate::test_fixtures::replace_first_event_schema(&storage, &broken, version)
+        .await
+        .unwrap();
+    assert_eq!(rebind("window").await, 1);
+    assert_history_is_current(&storage, &broken, &destination).await;
 }
 
 #[tokio::test]

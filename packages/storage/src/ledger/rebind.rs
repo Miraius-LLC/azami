@@ -327,7 +327,18 @@ impl Storage {
                 let team = RunId(seat.team_id.clone());
                 let member = MemberId(seat.member_id.clone());
                 let old = seat.binding();
-                let history = tx.0.current_writer_history(&team).await?;
+                // An unreadable Team keeps its seat here and must not stop the others.
+                let history = match tx.0.current_writer_history(&team).await {
+                    Ok(history) => history,
+                    Err(
+                        error @ (LedgerError::InvalidEvent
+                        | LedgerError::UnsupportedSchemaVersion(_)),
+                    ) => {
+                        tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during a window update");
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let run = history.projection()?;
                 if !matches_launch
                     || window.is_none()
