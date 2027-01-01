@@ -193,6 +193,8 @@ The default working directory is your Windows user profile.
 On Windows 11 24H2 and later, the Worker is configured to start without a
 terminal window. After signing in, check the Worker status and log path with
 `azami node show`.
+The task runs the Worker at normal priority. A task registered by an earlier
+build keeps its lower priority until `azami worker restart` updates it once.
 For a separate Worker deployment file, use
 `azami node add SERVER --config WORKER-CONFIG` with its path in place of
 `WORKER-CONFIG`. Quote the path if it contains spaces.

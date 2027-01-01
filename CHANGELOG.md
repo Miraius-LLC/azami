@@ -175,6 +175,9 @@
 - **Verify your window while a Mac is busy.** The Worker service no longer runs
   at the reduced priority that launchd gives a job by default. Run
   `azami worker restart` once to apply this to an installed service.
+- **Keep the Windows Worker at normal priority.** Its sign-in task no longer
+  takes the below-normal priority that Task Scheduler gives by default. Run
+  `azami worker restart` once to apply this to an existing task.
 - **Keep the Server responsive under load.** PostgreSQL reads stay
   responsive while many Ledger writes wait. Health probes keep answering
   while the Server prepares its Ledger after migrations, and readiness
