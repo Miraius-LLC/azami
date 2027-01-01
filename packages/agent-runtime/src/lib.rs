@@ -41,6 +41,8 @@ pub struct AgentDefinition {
     pub id: AgentRuntimeId,
     pub display_name: String,
     pub invocation_env: Option<String>,
+    /// Names the root conversation when `invocation_env` can name a child agent's.
+    pub session_env: Option<String>,
     /// The runtime attaches an ordinary receiver to a local conversation server.
     pub shared_server_conversations: bool,
     pub native_routes: Vec<NativeRoute>,
@@ -80,6 +82,7 @@ struct DefinitionV1 {
     id: Spanned<String>,
     display_name: Spanned<String>,
     invocation_env: Option<String>,
+    session_env: Option<String>,
     #[serde(default)]
     shared_server_conversations: bool,
     #[serde(default)]
@@ -128,6 +131,7 @@ impl AgentDefinition {
             id: AgentRuntimeId(definition.id.into_inner()),
             display_name: definition.display_name.into_inner(),
             invocation_env: definition.invocation_env,
+            session_env: definition.session_env,
             shared_server_conversations: definition.shared_server_conversations,
             native_routes: definition
                 .native_routes

@@ -83,6 +83,10 @@
   no turn is active. A Task that the window has not taken is offered again
   after `azami worker restart`. These cases and the `quota_exhausted` display
   were tested with a substitute for the Antigravity CLI.
+- **Keep a Codex seat to its own conversation.** On macOS and Linux, a Codex or
+  Claude Code started inside a seated Codex window no longer acts from that
+  window's seat. Child agents and side conversations keep it. Reopen a Codex
+  window that you opened before this update to apply the check to it.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.

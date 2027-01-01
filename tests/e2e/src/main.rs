@@ -19,6 +19,7 @@ const SCENARIOS: &[&str] = &[
     "member/move",
     "member/show",
     "member/resume-elsewhere",
+    "member/reject-nested-agent",
     "member/resume-before-closing",
     "member/resume-while-worker-stopped",
     "member/resume-before-worker-restart",
@@ -97,6 +98,7 @@ fn main() -> ExitCode {
                     | "task/create-conversation-changed"
                     | "worker/restart"
                     | "server/restart"
+                    | "member/reject-nested-agent"
                     | "member/resume-elsewhere"
                     | "member/resume-before-closing"
                     | "member/resume-while-worker-stopped"
@@ -180,6 +182,7 @@ fn main() -> ExitCode {
                 "member/move"
                     | "member/show"
                     | "member/resume-elsewhere"
+                    | "member/reject-nested-agent"
                     | "member/resume-before-closing"
                     | "member/resume-while-worker-stopped"
                     | "member/resume-before-worker-restart"

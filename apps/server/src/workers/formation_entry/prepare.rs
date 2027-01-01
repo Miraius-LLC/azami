@@ -591,7 +591,7 @@ impl WorkerTransport {
                         (query, if short_targets { &scope.targets } else { &[] }),
                         (origin, &digest),
                         if native_placement {
-                            MemberEntryAccess::ReadSnapshot
+                            MemberEntryAccess::SharedReadSnapshot
                         } else {
                             placement_access(scope.route)
                         },
@@ -798,7 +798,7 @@ impl WorkerTransport {
                 },
                 (origin, &digest),
                 if placement_only {
-                    MemberEntryAccess::ReadSnapshot
+                    MemberEntryAccess::SharedReadSnapshot
                 } else {
                     placement_access(scope.route)
                 },

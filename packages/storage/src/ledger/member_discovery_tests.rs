@@ -477,7 +477,7 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     assert_eq!((statements, warm_rows), (1, 0));
     let proof_consumed = std::sync::atomic::AtomicBool::new(false);
     let fenced = MemberReadScope {
-        proof_access: Some(MemberEntryAccess::SharedWriterFence),
+        proof_access: Some(MemberEntryAccess::WriterFence),
         confirm_live: &|| {
             assert!(!proof_consumed.swap(true, std::sync::atomic::Ordering::Relaxed));
             Ok(())
@@ -678,7 +678,7 @@ async fn seed_owned(storage: &Storage, id: &str, owner: &str, binding: &SeatBind
     seed_placement(storage, id, owner, None, binding, ended).await;
 }
 
-async fn seed_placement(
+pub(super) async fn seed_placement(
     storage: &Storage,
     id: &str,
     owner: &str,
@@ -990,6 +990,7 @@ async fn team_directory_contract(storage: Storage) {
     };
     replace_discovery_payload(&storage, "d-0", "{").await;
     assert!(storage.read_run_events(&RunId("d".into())).await.is_err());
+    storage.writer_histories.forget_fixture_prefixes();
     let (actual, history_statements) = counted(directory()).await;
     assert_eq!(history_statements, 3, "one cold read per active Team");
     let (warm, statements, rows) = counted_rows(directory()).await;
@@ -1090,6 +1091,7 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding,
     .await;
     assert_eq!(counts("node-a").await, [("a".into(), 1), ("b".into(), 2)]);
 
+    storage.writer_histories.forget_fixture_prefixes();
     let (_, before) =
         directory_trial::counted_streamed_rows(storage.read_team_directory_snapshot()).await;
     let mut writer = storage.begin_ledger_write().await.unwrap();
@@ -1106,6 +1108,7 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding,
     )
     .await;
     writer.finish(Ok(())).await.unwrap();
+    storage.writer_histories.forget_fixture_prefixes();
     let (_, after) =
         directory_trial::counted_streamed_rows(storage.read_team_directory_snapshot()).await;
     assert_eq!(after, before + 128);
@@ -2084,7 +2087,7 @@ async fn read_discovery_payload(storage: &Storage, id: &str) -> String {
     tx.finish(Ok(payload)).await.unwrap()
 }
 
-async fn replace_discovery_payload(storage: &Storage, id: &str, payload: &str) {
+pub(super) async fn replace_discovery_payload(storage: &Storage, id: &str, payload: &str) {
     let mut tx = storage.begin_ledger_write().await.unwrap();
     const SQL: &str = "UPDATE azami_ledger_events SET transition = $1 WHERE event_id = $2";
     match tx.connection() {

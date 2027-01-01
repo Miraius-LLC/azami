@@ -39,6 +39,11 @@ fn fixture() -> (tempfile::TempDir, Paths, Plan) {
     (temp, paths, plan)
 }
 
+/// A missed deadline looks the same as a missing Codex, so allow more than the product does.
+async fn resolve(paths: &Paths, plan: &Plan) -> Option<PathBuf> {
+    service_codex_until(paths, plan, Instant::now() + Duration::from_secs(20)).await
+}
+
 #[tokio::test]
 async fn native_codex_in_local_bin_uses_service_path_and_dependency_environment() {
     let (_temp, paths, mut plan) = fixture();
@@ -51,10 +56,10 @@ async fn native_codex_in_local_bin_uses_service_path_and_dependency_environment(
     crate::executable_fixture::write_executable(&codex, b"#!/usr/bin/env node\nfixture\n", 0o700);
     let node = runtime.join("node");
     crate::executable_fixture::write_executable(&node, b"#!/bin/sh\n[ -n \"$HOME\" ] || exit 1\n[ -n \"$AZAMI_WORKER_SERVICE_STATE\" ] || exit 2\n[ \"$PWD\" = \"$HOME\" ] || exit 3\n[ \"$2\" = queue ] && [ \"$3\" = --help ] || exit 4\nprintf '%s\\n' '--thread --message'\n", 0o700);
-    assert!(service_codex(&paths, &plan).await.is_none());
+    assert!(resolve(&paths, &plan).await.is_none());
     plan.environment
         .insert("PATH".into(), string(&bin).unwrap());
-    assert!(service_codex(&paths, &plan).await.is_none());
+    assert!(resolve(&paths, &plan).await.is_none());
     let saved_path = std::env::join_paths([&bin, &runtime])
         .unwrap()
         .into_string()
@@ -66,13 +71,13 @@ async fn native_codex_in_local_bin_uses_service_path_and_dependency_environment(
         "AZAMI_WORKER_SERVICE_STATE={}",
         paths.state.display()
     )));
-    assert_eq!(service_codex(&paths, &plan).await, Some(codex.clone()));
+    assert_eq!(resolve(&paths, &plan).await, Some(codex.clone()));
     crate::executable_fixture::write_executable(
         &node,
         b"#!/bin/sh\nprintf '%s\\n' 'unsupported command'\n",
         0o700,
     );
-    assert!(service_codex(&paths, &plan).await.is_none());
+    assert!(resolve(&paths, &plan).await.is_none());
 }
 
 struct NoManager;

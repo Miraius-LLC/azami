@@ -132,6 +132,39 @@ pub(super) async fn resume(
     Ok(())
 }
 
+/// Open a managed Codex in a terminal that carries the pane of a seated window.
+pub(super) async fn reject_nested_agent(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    providers: &[&Provider],
+) -> Result<()> {
+    let [first, second] = providers else {
+        return Err(io::Error::other("select the coordinator and a Codex Member").into());
+    };
+    let mut world = World::start(binary, peer).await?;
+    let host = Session::start(herdr, &world).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let mut main = TeamPanes::start(&world, &host, "outer", first, second).await?;
+    main.await_windows().await?;
+    let roles = ["reviewer", "verifier"];
+    let team = main.form_as("outer", roles).await?;
+
+    let terminal = host.workspace_pane(world.root()).await?;
+    let mut inner = host
+        .start_member_inside(&world, second, "inner", &terminal, &main.members[0].pane)
+        .await?;
+    let refusal = inner.invoke_failure(&["member", "show"], None).await?;
+    assert_eq!(
+        refusal["diagnostic"]["reason"], "member_caller_session_mismatch",
+        "{refusal}"
+    );
+    main.check_roles(&team, None, None, &[], &[], roles).await?;
+    host.stop().await?;
+    world.finish().await
+}
+
 pub(crate) async fn await_shell(host: &Session, pane: &str, world: &World) -> Result<()> {
     timeout_at(world.deadline.at(), async {
         loop {

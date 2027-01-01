@@ -199,6 +199,24 @@ pub enum ObservedRebindSource<'a> {
     },
 }
 
+/// Select the seats that an observed window can move, for its enrolled Worker.
+async fn observed_seats(
+    tx: &mut LedgerWriteTx,
+    (destination, source, replacement_window): (
+        &SeatBinding,
+        &ObservedRebindSource<'_>,
+        Option<&str>,
+    ),
+    (origin, credential): (&str, &[u8; 32]),
+) -> Result<Vec<enrolled_seats::CurrentSeat>, LedgerError> {
+    crate::workers::require_worker(tx, &destination.node_id, origin, credential).await?;
+    if let ObservedRebindSource::Ended(old) = source {
+        enrolled_seats::current_seats_at(&mut tx.0, old).await
+    } else {
+        enrolled_seats::seats_before_window_change(&mut tx.0, destination, replacement_window).await
+    }
+}
+
 impl Storage {
     /// Restore the window marker of a verified conversation or carry a placement
     /// to a replacement conversation in the same verified window.
@@ -253,33 +271,42 @@ impl Storage {
                 return Ok(ObservedWindowRebind::default());
             }
         }
+        // The window marker of an unchanged conversation needs no Team history.
+        let may_move = |seat: &enrolled_seats::CurrentSeat| match source {
+            // An ordinary terminal can use its exact window identity as the pane ID.
+            ObservedRebindSource::Ended(old) => {
+                old.window_id.as_deref() == Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
+            }
+            ObservedRebindSource::Native { .. } => seat.session_id != destination.session_id,
+            ObservedRebindSource::Owned { ended_session, .. } => {
+                seat.session_id == ended_session && window == seat.window_id.as_deref()
+            }
+        };
         let mut tx = crate::ledger::ledger_write!(self).await?;
+        let scope = (destination, &source, replacement_window);
+        let mut seats = observed_seats(&mut tx, scope, (origin, credential)).await;
+        let unread: Vec<_> = seats
+            .iter()
+            .flatten()
+            .filter(|seat| may_move(seat))
+            .map(|seat| RunId(seat.team_id.clone()))
+            .filter(|team| self.must_replay(team))
+            .collect();
+        if !unread.is_empty() {
+            tx.finish(Ok(())).await?;
+            self.replay_before_writer(&unread).await;
+            // The seats can change meanwhile, so the new writer selects them again.
+            tx = crate::ledger::ledger_write!(self).await?;
+            seats = observed_seats(&mut tx, scope, (origin, credential)).await;
+        }
         let mut guard = None;
         let result = async {
-            crate::workers::require_worker(&mut tx, &destination.node_id, origin, credential)
-                .await?;
-            let seats = if let ObservedRebindSource::Ended(old) = source {
-                enrolled_seats::current_seats_at(&mut tx.0, old).await?
-            } else {
-                enrolled_seats::seats_before_window_change(
-                    &mut tx.0,
-                    destination,
-                    replacement_window,
-                )
-                .await?
-            };
+            let seats = seats?;
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
             let mut moved_teams = HashSet::new();
             let mut restored_window = false;
             for seat in seats {
-                // An ordinary terminal can use its exact window identity as the pane ID.
-                if let ObservedRebindSource::Ended(old) = source
-                    && old.window_id.as_deref()
-                        != Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
-                {
-                    continue;
-                }
                 if seat.session_id == destination.session_id
                     && !matches!(source, ObservedRebindSource::Ended(_))
                 {
@@ -306,6 +333,9 @@ impl Storage {
                     }
                     continue;
                 }
+                if !may_move(&seat) {
+                    continue;
+                }
                 let (matches_launch, delivery) = match source {
                     ObservedRebindSource::Ended(_) => (true, RebindDelivery::Native),
                     ObservedRebindSource::Native { continues, .. } => (
@@ -314,27 +344,33 @@ impl Storage {
                         }),
                         RebindDelivery::Native,
                     ),
-                    ObservedRebindSource::Owned {
-                        ended_session,
-                        delivery,
-                    } => {
-                        if seat.session_id != ended_session || window != seat.window_id.as_deref() {
-                            continue;
-                        }
-                        (true, delivery)
-                    }
+                    ObservedRebindSource::Owned { delivery, .. } => (true, delivery),
                 };
                 let team = RunId(seat.team_id.clone());
                 let member = MemberId(seat.member_id.clone());
                 let old = seat.binding();
+                // An unreadable Team keeps its seat here and must not stop the others.
+                let history = match tx.0.current_writer_history(&team).await {
+                    Ok(history) => history,
+                    Err(
+                        error @ (LedgerError::InvalidEvent
+                        | LedgerError::UnsupportedSchemaVersion(_)),
+                    ) => {
+                        // The heartbeat repeats this while the seat waits.
+                        if tx.0.report_unreadable(&team) {
+                            tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during a window update");
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let run = history.projection()?;
                 if !matches_launch
                     || window.is_none()
                     || (!matches!(source, ObservedRebindSource::Ended(_))
                         && window != seat.window_id.as_deref())
                 {
                     // A rejected rebind can still leave a notice for the coordinator.
-                    let history = tx.0.current_writer_history(&team).await?;
-                    let run = history.projection()?;
                     if !run.is_ended()
                         && run.seat_binding(&member) == Some(&old)
                         && member_entry::placement_event_id_in(history.events(), &member)
@@ -344,8 +380,6 @@ impl Storage {
                     }
                     continue;
                 }
-                let history = tx.0.current_writer_history(&team).await?;
-                let run = history.projection()?;
                 if run.is_ended()
                     || current_rebind_source(
                         run,
@@ -488,11 +522,12 @@ impl Storage {
                 .await?
                 .filter(|range| range.run_id == team.0)
                 .ok_or(LedgerError::CommitUnknown)?;
-            let rows = read_run_events_through(tx.connection(), team, range.last_sequence).await?;
+            let history = tx.0.recorded_history(team, range.last_sequence).await?;
             let actor = SeatingActor::EnrolledWorker {
                 node_id: destination.node_id.clone(),
             };
-            let recorded = rows
+            let recorded = history
+                .events()
                 .iter()
                 .find(|row| row.sequence == range.first_sequence)
                 .and_then(|row| match &row.entry.event.transition {
@@ -500,7 +535,7 @@ impl Storage {
                     _ => None,
                 })
                 .ok_or(LedgerError::CommandConflict)?;
-            let outcome = recorded_rebind(&rows, &range, &actor, recorded, None)?;
+            let outcome = recorded_rebind(&history, &range, &actor, recorded, None)?;
             if outcome.projection.select_seated_member(&member.0) != Some(recorded) {
                 return Err(LedgerError::CommandConflict);
             }
@@ -528,18 +563,17 @@ impl Storage {
         owner: &str,
         command_id: &str,
     ) -> Result<RebindOutcome, LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
+        let mut tx = self.begin_team_history_read(Some(team), None).await?;
         let result = async {
-            let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
-            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-            if rows.is_empty() {
+            let history =
+                tx.0.team_history(team)
+                    .await?
+                    .ok_or(LedgerError::RunActorRequired)?;
+            if history.projection()?.operator_id() != Some(owner) {
                 return Err(LedgerError::RunActorRequired);
             }
-            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if run.operator_id() != Some(owner) {
-                return Err(LedgerError::RunActorRequired);
-            }
-            if !rows
+            if !history
+                .events()
                 .iter()
                 .any(|row| row.entry.command_id.as_deref() == Some(command_id))
             {
@@ -550,7 +584,7 @@ impl Storage {
                 .filter(|range| range.run_id == team.0)
                 .ok_or(LedgerError::CommitUnknown)?;
             recorded_rebind(
-                &rows,
+                &history,
                 &range,
                 &SeatingActor::Operator {
                     operator_id: owner.into(),
@@ -626,15 +660,13 @@ impl Storage {
             {
                 admit_member_write_in_transaction(&mut tx, admission).await?;
             }
-            let rows = read_run_events_through(tx.connection(), request.run, i64::MAX).await?;
-            if rows.is_empty() {
-                return Err(LedgerError::RunActorRequired);
-            }
-            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-            let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if run.is_ended()
-                || !authority.permits(&run, HistoryEvents::from_slice(&rows), request.member)
-            {
+            let history =
+                tx.0.team_history(request.run)
+                    .await?
+                    .ok_or(LedgerError::RunActorRequired)?;
+            let rows = history.events();
+            let mut run = history.projection()?.clone();
+            if run.is_ended() || !authority.permits(&run, rows, request.member) {
                 return Err(LedgerError::RunActorRequired);
             }
             if delivery != RebindDelivery::Native
@@ -652,7 +684,7 @@ impl Storage {
                 }
                 let expected = (!matches!(authority, RebindAuthority::Coordinator { .. }))
                     .then_some(&transition);
-                let outcome = recorded_rebind(&rows, &range, &actor, request.member, expected)?;
+                let outcome = recorded_rebind(&history, &range, &actor, request.member, expected)?;
                 if outcome.projection.seat_binding(request.member) != Some(request.destination) {
                     return Err(LedgerError::CommandConflict);
                 }
@@ -660,13 +692,9 @@ impl Storage {
                 return Ok((Ok((outcome, true)), None));
             }
 
-            let old = current_rebind_source(
-                &run,
-                HistoryEvents::from_slice(&rows),
-                request.member,
-                request.previous_placement,
-            )?
-            .clone();
+            let old =
+                current_rebind_source(&run, rows, request.member, request.previous_placement)?
+                    .clone();
             if (authority.requires_same_pane() && old.pane_id != request.destination.pane_id)
                 || (!authority.relocates_coordinator()
                     && old.node_id != request.destination.node_id)
@@ -697,7 +725,7 @@ impl Storage {
                 (&old, entry),
                 &actor,
                 &mut run,
-                HistoryEvents::from_slice(&rows),
+                rows,
                 (
                     delivery,
                     matches!(
@@ -1045,24 +1073,25 @@ pub(super) fn worker_rebind_event(
 }
 
 fn recorded_rebind(
-    rows: &[LedgerEvent],
+    history: &TeamHistory,
     range: &CommandRange,
     actor: &SeatingActor,
     member: &MemberId,
     expected: Option<&RunTransition>,
 ) -> Result<RebindOutcome, LedgerError> {
-    let index = rows
+    let (index, row) = history
+        .events()
         .iter()
-        .position(|row| row.sequence == range.first_sequence)
+        .enumerate()
+        .find(|(_, row)| row.sequence == range.first_sequence)
         .ok_or(LedgerError::InvalidEvent)?;
-    let row = &rows[index];
     if !matches!(&row.entry.event.transition, RunTransition::MemberRebound { member: recorded, .. } if recorded == member)
         || expected.is_some_and(|expected| &row.entry.event.transition != expected)
         || !same_seating_actor(row.seating_actor.as_ref(), Some(actor))
     {
         return Err(LedgerError::CommandConflict);
     }
-    rebind_outcome(rows, index, range.last_sequence)
+    rebind_outcome(history, index, range.last_sequence)
 }
 
 pub(super) fn finish_observed<G: Send + 'static, T: Send + 'static>(
@@ -1077,13 +1106,11 @@ pub(super) fn finish_observed<G: Send + 'static, T: Send + 'static>(
 }
 
 pub(super) fn rebind_outcome(
-    rows: &[LedgerEvent],
+    history: &TeamHistory,
     first: usize,
     last: i64,
 ) -> Result<RebindOutcome, LedgerError> {
-    let rows = &rows[..rows.partition_point(|row| row.sequence <= last)];
-    let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let (projection, rows) = history.through(last)?;
     let mut continued = Vec::new();
     let command = rows[first].entry.command_id.as_deref();
     let suffix = &rows[first + 1..];

@@ -123,7 +123,9 @@ async fn address(
     .await;
     if recorded == Err(MessageError::Capacity) {
         // The shared body budget may have been charged before the mailbox filled.
-        message_savepoint(tx, "ROLLBACK TO SAVEPOINT window_notice").await?;
+        tx.0.rollback_to_savepoint("ROLLBACK TO SAVEPOINT window_notice")
+            .await
+            .map_err(|_| MessageError::CommitUnknown)?;
         message_savepoint(tx, "RELEASE SAVEPOINT window_notice").await?;
         return Ok(NoticeAddress::AtCapacity);
     }
