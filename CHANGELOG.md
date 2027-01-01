@@ -97,6 +97,7 @@
   [setup guide](docs/getting-started.md#let-sandboxed-codex-run-azami) show the
   Codex rules and the report format that run outside the sandbox without
   repeated prompts. Checked with Codex 0.180.0 on macOS.
+  On macOS, a command that fails inside the Codex sandbox now says so.
 
 ### Tasks and Messages
 
