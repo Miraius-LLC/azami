@@ -267,7 +267,7 @@ fn build_example(package: String) -> io::Result<Suite> {
 }
 
 fn cargo() -> Command {
-    let mut command = Command::new("cargo");
+    let mut command = super::cargo_environment::cargo();
     command.current_dir(super::workspace_root());
     command
 }
