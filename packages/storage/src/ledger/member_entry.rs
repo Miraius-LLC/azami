@@ -553,7 +553,7 @@ async fn named_snapshot_candidates(
     .map_err(|_| LedgerError::Read)
 }
 
-async fn directory_snapshots(
+pub(super) async fn directory_snapshots(
     connection: LedgerConnection<'_>,
     binding: Option<&SeatBinding>,
 ) -> Result<Vec<(String, i64)>, LedgerError> {

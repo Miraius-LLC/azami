@@ -5722,13 +5722,14 @@ async fn check_continuation_warm_histories(url: &str, backend: &str) {
             .await;
         let outcome = commit_res.unwrap();
         assert_eq!(outcome.teams.len(), 2);
+        // The previous claim added a rebind and a coordinator notice per Team.
         if (
             plan_statements,
             plan_ranged,
             commit_statements,
             commit_ranged,
             commit_streamed,
-        ) != (2, 2, 2, 0, 0)
+        ) != (2, 4, 2, 0, 0)
         {
             suffix_failure = Some((
                 plan_statements,
@@ -5749,7 +5750,7 @@ async fn check_continuation_warm_histories(url: &str, backend: &str) {
     );
     assert!(
         suffix_failure.is_none(),
-        "back-to-back continuation claim did not read only the 2-Event suffix on {backend}: {suffix_failure:?}"
+        "back-to-back continuation claim did not read only the new suffixes on {backend}: {suffix_failure:?}"
     );
 }
 
