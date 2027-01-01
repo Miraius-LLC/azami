@@ -1188,10 +1188,21 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             .prepare_member_credential(binding.clone())
             .await
             .unwrap();
-        let _credential = exchange
+        let credential = exchange
             .exchange_member_credential(binding.clone(), prepared)
             .await
             .unwrap();
+        let reports = Client::new(&origin, RPC_DEADLINE_MS, credential)
+            .unwrap()
+            .list_task_reports(azami_client::ListAssignmentReportsRequest {
+                run_id: run.0.clone(),
+                assignment_id: assigned.assignment_id.clone(),
+                page_size: 1,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(reports.reports.is_empty());
 
         use azami_client::formation_entry::{
             Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result,
