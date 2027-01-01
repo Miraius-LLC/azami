@@ -326,9 +326,9 @@ rows read does not.
   registered 25% limit by half a point. The difference between the arms is far
   larger than that, but the limit is applied as registered. The change stays in
   the product, because it reads no recorded Event on either database and no
-  median rose.
+  median of these entries rose.
 - **Cold move: adopted.** The hold fell by 98% on SQLite and 90% on PostgreSQL.
-  The whole call changed by −0.8% and +0.9%. The warm everyday median changed
+  The whole call changed by −0.7% and +0.9%. The warm everyday median changed
   by −0.07 ms and +0.16 ms.
 - **Cold attach: on hold.** Arm C is not in the product.
 - **Light write: on hold.** The registered claim fails on SQLite. On PostgreSQL
