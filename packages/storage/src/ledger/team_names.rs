@@ -17,6 +17,7 @@ pub(super) fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
     Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(sqlx::FromRow)]
 struct NamedEventRow {
     #[sqlx(flatten)]
@@ -24,6 +25,7 @@ struct NamedEventRow {
     allocation_event_id: String,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(super) async fn active_team_by_name(
     connection: LedgerConnection<'_>,
     operator: &str,
@@ -81,6 +83,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a ledger read or decoding failure.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn read_operator_team_by_name(
         &self,
         operator: &str,

@@ -115,6 +115,7 @@ pub fn authorize_team_directory(
     let mut owners = BTreeSet::new();
     let mut context = Vec::new();
     match principal {
+        #[cfg(any(test, feature = "test-fixtures"))]
         RunPrincipal::Operator { operator_id } if !operator_id.trim().is_empty() => {
             context.extend(["operator".into(), operator_id.clone()]);
             owners.insert(operator_id.as_str());
@@ -154,6 +155,7 @@ pub fn authorize_team_directory(
                 }
             }
         }
+        #[cfg(any(test, feature = "test-fixtures"))]
         _ => return Err(RunAuthorizationError::Denied),
     }
     if owners.is_empty() {

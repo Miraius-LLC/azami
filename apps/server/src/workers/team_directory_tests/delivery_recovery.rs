@@ -3749,7 +3749,6 @@ async fn verify_replacement_rediscovers_initial_observation_waits(url: &str) {
                     Arc::new(Storage::connect(url).await.unwrap()),
                     Duration::from_secs(30),
                     ServerCredentialLifetimes::resolve(None).unwrap(),
-                    crate::config::TokenHashes::default(),
                 );
                 &fresh
             } else {

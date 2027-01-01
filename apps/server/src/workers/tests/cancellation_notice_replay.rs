@@ -160,10 +160,6 @@ async fn cancellation_notice_replay(url: &str) {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
     ));
     transport.connections.connect(
         node,

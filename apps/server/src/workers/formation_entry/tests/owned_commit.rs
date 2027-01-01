@@ -34,7 +34,6 @@ async fn formation_rejection_releases_the_preparation_registry() {
         storage,
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let ctx = fixture_context(NAMED_WORKER_TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
@@ -157,7 +156,6 @@ async fn native_placement_read_does_not_reserve_proofs() {
         storage,
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
@@ -509,7 +507,6 @@ async fn native_hook_admission_contract(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     connect(&transport, &binding.node_id, "original-generation");
     let full = (
@@ -1113,7 +1110,6 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         Arc::clone(storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
@@ -1856,7 +1852,6 @@ async fn verify_owned_delivery_receipt(
         Arc::clone(storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     )
     .with_formation_entry_capacity(std::num::NonZeroUsize::new(1));
     let mut headers = axum::http::HeaderMap::new();
@@ -2485,7 +2480,6 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
         Arc::clone(storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(&token);
 

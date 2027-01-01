@@ -846,12 +846,14 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     )
     .await
     .unwrap();
-    let transport = Arc::new(WorkerTransport::new(
-        Arc::clone(&storage),
-        Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None).unwrap(),
-        hashes,
-    ));
+    let transport = Arc::new(
+        WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+        )
+        .with_test_tokens(hashes),
+    );
     let lifecycle = &transport.lifecycle;
     let connections = &transport.connections;
     let (_phase, view) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
@@ -939,7 +941,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
 
     let router = crate::api_router(
         Arc::clone(&transport),
-        hashes,
         false,
         crate::ApiAdmission {
             reader,
@@ -1392,7 +1393,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", &origin, &digest(worker))
         .await
         .unwrap();
-    let hashes = crate::config::TokenHashes::default();
     let operator_credential = "fixture-client-credential";
     azami_storage::test_fixtures::seed_enrolled_client(
         &storage,
@@ -1406,7 +1406,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let run = RunId("run:member-fixture".into());
     let member = MemberId("member".into());
@@ -1489,26 +1488,22 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         role: role.clone(),
         binding: binding.clone(),
     };
-    let probe = crate::authenticated_api(
-        Router::new().route(
-            "/principal",
-            axum::routing::get(
-                move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
-                    let expected = expected.clone();
-                    async move {
-                        assert_eq!(principal, expected);
-                        StatusCode::NO_CONTENT
-                    }
-                },
-            ),
+    let probe = crate::authenticated_api(Router::new().route(
+        "/principal",
+        axum::routing::get(
+            move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
+                let expected = expected.clone();
+                async move {
+                    assert_eq!(principal, expected);
+                    StatusCode::NO_CONTENT
+                }
+            },
         ),
-        hashes,
-    )
+    ))
     .layer(axum::Extension(Arc::clone(&transport)));
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
-        hashes,
         false,
         crate::ApiAdmission {
             reader,
@@ -3029,7 +3024,6 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
     };
     let node = "upgrade-redelivery-node";
@@ -3815,7 +3809,6 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let run = RunId("run".into());
     let member = MemberId("member".into());
@@ -4369,7 +4362,6 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             Arc::clone(&reopened),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         );
         if probe == ExpiryProbe::ClosedWindow {
             use azami_protocol::azami::v1::{
@@ -4831,7 +4823,6 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         );
         let cancel = async || {
             restarted
@@ -5622,7 +5613,6 @@ async fn legacy_pairing_routes_are_unavailable() {
         Arc::clone(&storage),
         Duration::from_secs(10),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let server = tokio::spawn(async move {
         axum::serve(listener, transport.router(false))
@@ -5697,10 +5687,6 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
             storage,
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         )
         .with_server_phase(view.clone()),
     );
@@ -5882,10 +5868,6 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
     ));
     let binding = SeatBinding {
         window_id: None,
@@ -6231,7 +6213,6 @@ async fn deferred_capacity_burst(
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
     };
     let suffix = if completion == RecoveryCompletion::Disconnect {
@@ -7162,7 +7143,6 @@ async fn cancellation_notice_worker(
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
     };
     let node = "h3-cancellation-node";
@@ -7532,7 +7512,6 @@ async fn prepared_write_and_revocation(storage: Storage) {
         Arc::new(storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let binding = SeatBinding {
         window_id: None,
@@ -8065,7 +8044,6 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     transport.connections.connect_generation(
         "second-node",
@@ -8322,7 +8300,6 @@ async fn native_router_capability_contract(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -8814,7 +8791,6 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

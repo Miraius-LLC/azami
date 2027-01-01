@@ -52,9 +52,9 @@ use tokio::sync::{RwLock, watch};
 use tokio::time::{Instant, timeout};
 use tracing::Instrument as _;
 
+use config::DEFAULT_DATABASE_URL;
 #[cfg(test)]
-use config::TokenHash;
-use config::{DEFAULT_DATABASE_URL, TokenHashes};
+use config::{TokenHash, TokenHashes};
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
@@ -95,26 +95,19 @@ fn unix_epoch_milliseconds(time: SystemTime) -> Option<i64> {
     i64::try_from(elapsed.as_millis()).ok()
 }
 
-async fn authorize(
-    State(hashes): State<TokenHashes>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, Response> {
+async fn authorize(mut request: Request, next: Next) -> Result<Response, Response> {
     let headers = request.headers();
     let extensions = request.extensions();
     let principal = if request.uri().path()
         == azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure
     {
-        match bearer_principal(hashes, headers) {
-            Ok(principal) => principal,
-            Err(_) => workers_for_member(extensions)
-                .map_err(member_authorization_response)?
-                .context_principal(headers, true)
-                .await
-                .map_err(member_authorization_response)?,
-        }
+        workers_for_member(extensions)
+            .map_err(member_authorization_response)?
+            .context_principal(headers, true)
+            .await
+            .map_err(member_authorization_response)?
     } else {
-        match authenticated_principal(hashes, headers, extensions).await {
+        match authenticated_principal(headers, extensions).await {
             Ok(principal) => principal,
             Err(workers::MemberAuthFailure::RunEnded)
                 if request.uri().path()
@@ -155,18 +148,12 @@ fn member_authorization_response(error: workers::MemberAuthFailure) -> Response 
 }
 
 async fn authenticated_principal(
-    hashes: TokenHashes,
     headers: &axum::http::HeaderMap,
     extensions: &axum::http::Extensions,
 ) -> Result<RunPrincipal, workers::MemberAuthFailure> {
-    match bearer_principal(hashes, headers) {
-        Ok(principal) => Ok(principal),
-        Err(_) => {
-            workers_for_member(extensions)?
-                .context_principal(headers, false)
-                .await
-        }
-    }
+    workers_for_member(extensions)?
+        .context_principal(headers, false)
+        .await
 }
 
 fn workers_for_member(
@@ -198,11 +185,6 @@ fn bearer_principal(
     }
 }
 
-#[cfg(not(test))]
-fn bearer_principal(_: TokenHashes, _: &axum::http::HeaderMap) -> Result<RunPrincipal, StatusCode> {
-    Err(StatusCode::UNAUTHORIZED)
-}
-
 fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     let value = headers
         .get(header::AUTHORIZATION)
@@ -211,7 +193,7 @@ fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-fn api(hashes: TokenHashes) -> Router {
+fn api() -> Router {
     authenticated_api(
         Router::new()
             .route(
@@ -219,7 +201,6 @@ fn api(hashes: TokenHashes) -> Router {
                 post(retired_formation_rpc),
             )
             .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
-        hashes,
     )
 }
 
@@ -230,8 +211,8 @@ async fn retired_formation_rpc() -> Response {
     )
 }
 
-fn authenticated_api(router: Router, hashes: TokenHashes) -> Router {
-    router.layer(middleware::from_fn_with_state(hashes, authorize))
+fn authenticated_api(router: Router) -> Router {
+    router.layer(middleware::from_fn(authorize))
 }
 
 #[derive(Clone)]
@@ -260,7 +241,6 @@ fn hold_delivery_slot(
 
 fn api_router(
     workers: Arc<workers::WorkerTransport>,
-    hashes: TokenHashes,
     tls: bool,
     admission: ApiAdmission,
 ) -> Router {
@@ -268,20 +248,16 @@ fn api_router(
         return Router::new();
     }
     let lifecycle = Arc::clone(&workers.lifecycle);
-    let reads = authenticated_api(
-        formation_reads::router_with_connections(
-            Arc::clone(&lifecycle),
-            Arc::clone(&workers.connections),
-        ),
-        hashes,
-    );
-    workers::with_request_origin(api(hashes).merge(reads), tls)
+    let reads = authenticated_api(formation_reads::router_with_connections(
+        Arc::clone(&lifecycle),
+        Arc::clone(&workers.connections),
+    ));
+    workers::with_request_origin(api().merge(reads), tls)
         .merge(Arc::clone(&workers).router(tls))
         .merge(workers::with_request_origin(
             run_commands::router(
                 Arc::clone(&lifecycle),
                 Arc::clone(&workers.connections),
-                hashes,
                 workers.formation_notice_renderer,
             ),
             tls,
@@ -983,7 +959,6 @@ async fn serve_inner(
             Arc::clone(&storage),
             config.worker_lease_timeout(),
             config.credential_lifetimes(),
-            config.token_hashes,
         )
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_local_enrollment_authority(config.enrollment_admin.as_ref())
@@ -1000,13 +975,8 @@ async fn serve_inner(
         phase: phase.subscribe(),
         active: Arc::clone(&active_api),
     };
-    let api_service = api_router(
-        Arc::clone(&workers),
-        config.token_hashes,
-        tls.is_some(),
-        admission.clone(),
-    )
-    .into_make_service_with_connect_info::<SocketAddr>();
+    let api_service = api_router(Arc::clone(&workers), tls.is_some(), admission.clone())
+        .into_make_service_with_connect_info::<SocketAddr>();
     let api_server = async move {
         match tls {
             Some(tls) => {
@@ -1912,13 +1882,12 @@ mod tests {
                 storage,
                 Duration::from_secs(30),
                 azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-                hashes,
             )
+            .with_test_tokens(hashes)
             .with_server_phase(view.clone()),
         );
         let (base, task) = start_router(api_router(
             workers,
-            hashes,
             false,
             ApiAdmission {
                 reader,
@@ -1999,8 +1968,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (workers, _sqlite_fixture) = api_auth_fixture(&base, Some(token)).await;
-        let router = workers::with_request_origin(api(TokenHashes::default()), false)
-            .layer(axum::Extension(workers));
+        let router = workers::with_request_origin(api(), false).layer(axum::Extension(workers));
         let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let request = || client.get(format!("{base}/livez"));
@@ -2058,7 +2026,6 @@ mod tests {
             storage,
             Duration::from_secs(30),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         ));
         (workers, sqlite_fixture)
     }
@@ -2076,6 +2043,7 @@ mod tests {
                             RunPrincipal::Operator { .. } => "operator",
                             RunPrincipal::Worker => "worker",
                             RunPrincipal::Member { .. } => "member",
+                            _ => unreachable!(),
                         }
                     },
                 ),
@@ -2087,11 +2055,8 @@ mod tests {
             let base = format!("http://{}", listener.local_addr().unwrap());
             let (workers, _sqlite_fixture) =
                 api_auth_fixture(&base, client_configured.then_some(client_token)).await;
-            let api = workers::with_request_origin(
-                authenticated_api(router(), TokenHashes::default()),
-                false,
-            )
-            .layer(axum::Extension(workers));
+            let api = workers::with_request_origin(authenticated_api(router()), false)
+                .layer(axum::Extension(workers));
             let task = tokio::spawn(async move { axum::serve(listener, api).await });
             let request = || client.get(format!("{base}/actor"));
             let worker = request().bearer_auth(worker_token).send().await.unwrap();

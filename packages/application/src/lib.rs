@@ -254,6 +254,7 @@ impl RunLifecycle {
     ///
     /// # Errors
     /// Rejects access to names outside the authenticated Operator's scope.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn load_operator_named_team(
         &self,
         principal: &RunPrincipal,
@@ -298,6 +299,7 @@ impl RunLifecycle {
             .check_run_scope(run)
             .map_err(|_| LedgerError::RunActorRequired)?;
         let (actor, binding) = match principal {
+            #[cfg(any(test, feature = "test-fixtures"))]
             RunPrincipal::Operator { operator_id } => (
                 SeatingActor::Operator {
                     operator_id: operator_id.clone(),
@@ -317,6 +319,7 @@ impl RunLifecycle {
                 },
                 Some(binding),
             ),
+            #[cfg(any(test, feature = "test-fixtures"))]
             RunPrincipal::Worker => return Err(LedgerError::RunActorRequired),
         };
         let (prepared_event, admission) = prepared.unzip();

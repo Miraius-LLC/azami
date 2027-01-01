@@ -34,10 +34,6 @@ async fn isolate_unreadable_team(database_url: &str) {
         .await
         .unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
-    let hashes = crate::config::TokenHashes {
-        client: None,
-        worker: None,
-    };
     let lifecycle = azami_application::RunLifecycle::new(Arc::clone(&storage));
     let node = "unreadable-team-worker";
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -141,7 +137,6 @@ async fn isolate_unreadable_team(database_url: &str) {
         serving_storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        hashes,
     ));
     let generation = "current";
     transport.connections.connect(

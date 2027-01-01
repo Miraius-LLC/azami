@@ -277,11 +277,13 @@ pub struct TaskReportPage {
 }
 
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ReadRunError {
     #[error(transparent)]
     Load(#[from] LoadRunError),
     #[error("The Run was not found")]
     NotFound,
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[error("No authorized active Team has that name")]
     TeamNameNotFound,
     #[error("The cursor is invalid for this read")]
@@ -327,8 +329,10 @@ impl RunLifecycle {
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
-        let RunPrincipal::Member { member, role, .. } = principal else {
-            return Err(denied().into());
+        let (member, role) = match principal {
+            RunPrincipal::Member { member, role, .. } => (member, role),
+            #[cfg(any(test, feature = "test-fixtures"))]
+            RunPrincipal::Operator { .. } | RunPrincipal::Worker => return Err(denied().into()),
         };
         self.inspect_read_projection(principal, id, RunIntent::Status, entry, |run, _| {
             if run.is_ended() {
@@ -356,6 +360,7 @@ impl RunLifecycle {
     ///
     /// # Errors
     /// Rejects missing or unauthorized names and invalid ledger data.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn read_operator_team_status_by_name(
         &self,
         principal: &RunPrincipal,
@@ -391,7 +396,11 @@ impl RunLifecycle {
                 };
                 Self::authorize_read_projection(principal, intent, run)?;
                 let coordinator = &run.start_facts().definition.coordinator;
-                let show_notices = matches!(principal, RunPrincipal::Operator { .. })
+                #[cfg(any(test, feature = "test-fixtures"))]
+                let is_operator = matches!(principal, RunPrincipal::Operator { .. });
+                #[cfg(not(any(test, feature = "test-fixtures")))]
+                let is_operator = false;
+                let show_notices = is_operator
                     || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
                 Ok::<_, ReadRunError>((self.project_status(principal, run, events)?, show_notices))
             })
@@ -412,7 +421,11 @@ impl RunLifecycle {
     ) -> Result<RunStatus, ReadRunError> {
         let ledger_sequence = events.iter().next_back().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
-        let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let is_operator = matches!(principal, RunPrincipal::Operator { .. });
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        let is_operator = false;
+        let can_see_deliveries = is_operator
             || matches!(principal, RunPrincipal::Member { role, .. } if role == &definition.coordinator);
         let ended_coordinator = run.is_ended() && matches!(principal, RunPrincipal::Member { .. });
         let can_see_delivery_state = can_see_deliveries && !ended_coordinator;

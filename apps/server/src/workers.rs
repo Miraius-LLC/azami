@@ -175,6 +175,7 @@ pub(crate) struct WorkerTransport {
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
+    #[cfg(test)]
     hashes: crate::config::TokenHashes,
     code_enrollment_key: Option<crate::config::TokenHash>,
     pub(crate) local_enrollment_authority: Option<crate::config::TokenHash>,
@@ -201,7 +202,6 @@ impl WorkerTransport {
         storage: Arc<Storage>,
         lease_timeout: Duration,
         lifetimes: ServerCredentialLifetimes,
-        hashes: crate::config::TokenHashes,
     ) -> Self {
         Self {
             formation_notice_renderer: None,
@@ -232,7 +232,8 @@ impl WorkerTransport {
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
-            hashes,
+            #[cfg(test)]
+            hashes: Default::default(),
             code_enrollment_key: None,
             local_enrollment_authority: None,
             enrollment_origin: None,
@@ -242,6 +243,12 @@ impl WorkerTransport {
             report_header: None,
             window_task_notice_renderer: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_tokens(mut self, hashes: crate::config::TokenHashes) -> Self {
+        self.hashes = hashes;
+        self
     }
 
     pub(crate) fn with_formation_notice_renderer(
@@ -405,6 +412,11 @@ impl WorkerTransport {
         headers: &HeaderMap,
         allow_ended: bool,
     ) -> Result<RunPrincipal, MemberAuthFailure> {
+        #[cfg(not(test))]
+        {
+            self.authenticate_member(headers, allow_ended).await
+        }
+        #[cfg(test)]
         match self.authenticate_member(headers, allow_ended).await {
             Err(MemberAuthFailure::Rejected) => crate::bearer_principal(self.hashes, headers)
                 .map_err(|_| MemberAuthFailure::Rejected),

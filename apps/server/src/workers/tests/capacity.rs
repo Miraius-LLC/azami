@@ -179,7 +179,6 @@ async fn capacity_burst(
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let run = RunId("run:burst".into());
     let mut generation = "burst-generation";
@@ -1021,7 +1020,6 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let binding = SeatBinding {
         node_id: node.into(),

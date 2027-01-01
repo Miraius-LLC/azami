@@ -1549,7 +1549,6 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
             Arc::clone(&transport.storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         ));
         let generation = "after-server-restart";
         replacement

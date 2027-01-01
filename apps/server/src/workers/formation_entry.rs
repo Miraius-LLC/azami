@@ -1475,7 +1475,6 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         );
         let connect = |generation| {
             transport.connections.connect(
@@ -2266,10 +2265,6 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         ));
         transport.connections.connect(
             &binding.node_id,
@@ -2673,10 +2668,6 @@ mod tests {
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         );
         let authority = [119; 32];
         storage
@@ -2754,10 +2745,6 @@ mod tests {
             Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         );
         let slots = &transport.connections.report_wait_slots;
         let _all = slots

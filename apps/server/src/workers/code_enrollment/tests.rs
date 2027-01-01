@@ -55,7 +55,6 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
         .with_code_enrollment(Some(key), false),
     );
@@ -315,7 +314,6 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
     });
     let foreign_origin = "https://foreign.example";
@@ -432,7 +430,6 @@ async fn check_replacement(lose_commit_ack: bool) {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
         .with_code_enrollment(Some(key), false),
     );

@@ -191,12 +191,14 @@ async fn owned_seating_contract(url: &str) {
         .await
         .unwrap();
 
-    let transport = Arc::new(WorkerTransport::new(
-        Arc::clone(&storage),
-        Duration::from_secs(60),
-        ServerCredentialLifetimes::resolve(None).unwrap(),
-        hashes,
-    ));
+    let transport = Arc::new(
+        WorkerTransport::new(
+            Arc::clone(&storage),
+            Duration::from_secs(60),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+        )
+        .with_test_tokens(hashes),
+    );
     let workers = &transport.connections;
     let lifecycle = &transport.lifecycle;
     workers.connect(
@@ -217,7 +219,6 @@ async fn owned_seating_contract(url: &str) {
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
-        hashes,
         false,
         crate::ApiAdmission {
             reader,

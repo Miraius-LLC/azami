@@ -6553,7 +6553,6 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         Arc::clone(&transport.storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     replacement.connections.connect(
         "node",

@@ -115,7 +115,6 @@ pub(crate) fn ledger_read_diagnostic(error: &LoadRunError) -> Option<ConnectErro
 pub(super) fn read_error(error: ReadRunError) -> ConnectError {
     match error {
         ReadRunError::NotFound => ConnectError::not_found("Team not found"),
-        ReadRunError::TeamNameNotFound => ConnectError::failed_precondition("team_name_not_found"),
         ReadRunError::InvalidCursor => ConnectError::invalid_argument("Invalid ledger cursor"),
         ReadRunError::Load(LoadRunError::Authorization(RunAuthorizationError::Denied)) => {
             ConnectError::permission_denied("Formation read is not authorized")
@@ -137,6 +136,7 @@ pub(super) fn read_error(error: ReadRunError) -> ConnectError {
         }
         ReadRunError::Load(error) => ledger_read_diagnostic(&error)
             .unwrap_or_else(|| ConnectError::internal("Could not read the Team ledger")),
+        _ => ConnectError::failed_precondition("team_name_not_found"),
     }
 }
 
@@ -206,9 +206,19 @@ pub(super) async fn read_status_with_entry(
         }
         let name = azami_formation::TeamName::parse(&name)
             .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-        lifecycle
-            .read_operator_team_status_by_name(principal, &name)
-            .await
+        #[cfg(test)]
+        {
+            lifecycle
+                .read_operator_team_status_by_name(principal, &name)
+                .await
+        }
+        #[cfg(not(test))]
+        {
+            let _ = name;
+            Err(ReadRunError::Load(LoadRunError::Authorization(
+                RunAuthorizationError::Denied,
+            )))
+        }
     } else {
         let id = run_id(request.run_id)?;
         lifecycle

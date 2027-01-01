@@ -162,8 +162,8 @@ impl Fixture {
                 storage,
                 lease,
                 ServerCredentialLifetimes::resolve(None).unwrap(),
-                hashes,
             )
+            .with_test_tokens(hashes)
             .with_window_task_notice_renderer(renderer)
             .with_formation_notice_renderer(formation),
         );
@@ -177,7 +177,6 @@ impl Fixture {
         let active = Arc::new(tokio::sync::RwLock::new(()));
         let router = crate::api_router(
             Arc::clone(&transport),
-            hashes,
             false,
             crate::ApiAdmission {
                 reader: Arc::clone(&reader),

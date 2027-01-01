@@ -7,10 +7,11 @@ use thiserror::Error;
 
 /// An identity established by the server's credential verifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RunPrincipal {
-    Operator {
-        operator_id: String,
-    },
+    #[cfg(any(test, feature = "test-fixtures"))]
+    Operator { operator_id: String },
+    #[cfg(any(test, feature = "test-fixtures"))]
     Worker,
     Member {
         run: RunId,
@@ -56,6 +57,7 @@ pub struct StartAuthority {
 
 impl RunPrincipal {
     /// The existing Client credential identifies the single deployment Operator.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn deployment_operator() -> Self {
         Self::Operator {
             operator_id: "operator".into(),
@@ -68,7 +70,8 @@ impl RunPrincipal {
             Self::Member {
                 placement_event, ..
             } => placement_event.as_deref(),
-            _ => None,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            Self::Operator { .. } | Self::Worker => None,
         }
     }
 
@@ -78,6 +81,7 @@ impl RunPrincipal {
     /// Returns an error for Worker credentials and Member credentials scoped to another Run.
     pub fn check_run_scope(&self, run: &RunId) -> Result<(), RunAuthorizationError> {
         match self {
+            #[cfg(any(test, feature = "test-fixtures"))]
             Self::Operator { .. } => Ok(()),
             Self::Member { run: scope, .. } if scope == run => Ok(()),
             _ => Err(RunAuthorizationError::Denied),
@@ -95,6 +99,7 @@ impl RunPrincipal {
     ) -> Result<SeatingActor, RunAuthorizationError> {
         self.check_run_scope(run.id())?;
         let actor = match self {
+            #[cfg(any(test, feature = "test-fixtures"))]
             Self::Operator { operator_id } if run.operator_id() == Some(operator_id.as_str()) => {
                 SeatingActor::Operator {
                     operator_id: operator_id.clone(),
@@ -195,14 +200,17 @@ impl RunPrincipal {
                     .to_owned(),
             });
         }
-        match self {
-            Self::Operator { operator_id } if !operator_id.is_empty() => Ok(StartAuthority {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        if let Self::Operator { operator_id } = self
+            && !operator_id.is_empty()
+        {
+            return Ok(StartAuthority {
                 actor: SeatingActor::Operator {
                     operator_id: operator_id.clone(),
                 },
                 operator_id: operator_id.clone(),
-            }),
-            _ => Err(RunAuthorizationError::Denied),
+            });
         }
+        Err(RunAuthorizationError::Denied)
     }
 }

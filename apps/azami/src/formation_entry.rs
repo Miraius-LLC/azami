@@ -938,10 +938,7 @@ async fn complete_task(
         } else {
             error
         };
-        Failure::SelectedActor {
-            mode: "member",
-            error: Box::new(error),
-        }
+        Failure::SelectedActor(Box::new(error))
     })?
     .ok_or_else(incompatible)?;
     let selected = actor(&prepared)?;
@@ -1205,10 +1202,7 @@ pub(super) async fn dispatch_team_mutation(
                 },
                 _ => error,
             };
-            Failure::SelectedActor {
-                mode: "member",
-                error: Box::new(error),
-            }
+            Failure::SelectedActor(Box::new(error))
         })?;
     let selected = actor(&prepared)?;
     let team_name = prepared.scope.actors[0].team_name.clone();
@@ -2531,9 +2525,6 @@ pub(super) async fn prepare_managed_restart(
     )
     .await
     .and_then(|proof| proof.ok_or_else(incompatible))
-    .map_err(|error| Failure::SelectedActor {
-        mode: "member",
-        error: Box::new(error),
-    })?;
+    .map_err(|error| Failure::SelectedActor(Box::new(error)))?;
     Ok((actor(&proof)?, proof))
 }

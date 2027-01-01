@@ -15,11 +15,10 @@ const DEFAULT_HEALTH_PORT: u16 = 7421;
 pub(crate) const DEFAULT_DATABASE_URL: &str = "sqlite://azami.db?mode=rwc";
 pub(crate) type TokenHash = [u8; 32];
 
+#[cfg(test)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TokenHashes {
-    #[cfg(test)]
     pub(crate) client: Option<TokenHash>,
-    #[cfg(test)]
     pub(crate) worker: Option<TokenHash>,
 }
 
@@ -72,7 +71,6 @@ pub struct Config {
     pub(crate) enrollment_configured: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) enrollment_runtime_directory: Option<PathBuf>,
-    pub(crate) token_hashes: TokenHashes,
     enrollment_code_key: Option<TokenHash>,
     pub(crate) enrollment_admin: Option<EnrollmentAdmin>,
     pub(crate) enrollment_recovery_required: bool,
@@ -390,7 +388,6 @@ impl Config {
             enrollment_configured,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             enrollment_runtime_directory,
-            token_hashes: TokenHashes::default(),
             enrollment_code_key,
             enrollment_admin,
             enrollment_recovery_required,

@@ -982,6 +982,7 @@ impl Storage {
 /// Resolve Team status by ID or by name in an Operator namespace.
 pub enum StatusHistoryTarget<'a> {
     Team(&'a RunId, Option<MemberReadScope<'a>>),
+    #[cfg(any(test, feature = "test-fixtures"))]
     OperatorName(&'a str, &'a azami_formation::TeamName),
 }
 
@@ -1005,6 +1006,7 @@ impl Storage {
     ) -> Result<Option<Result<(T, Vec<messages::WindowNoticeStatus>), E>>, LedgerError> {
         let scope = match target {
             StatusHistoryTarget::Team(_, scope) => scope,
+            #[cfg(any(test, feature = "test-fixtures"))]
             StatusHistoryTarget::OperatorName(..) => None,
         };
         let mut tx = if scope
@@ -1033,6 +1035,7 @@ impl Storage {
                     let run = history.projection()?;
                     (id.clone(), run.is_ended(), inspect(run, history.events()))
                 }
+                #[cfg(any(test, feature = "test-fixtures"))]
                 StatusHistoryTarget::OperatorName(operator, name) => {
                     let Some((_, rows)) =
                         team_names::active_team_by_name(tx.connection(), operator, name).await?

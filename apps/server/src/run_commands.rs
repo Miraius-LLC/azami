@@ -34,7 +34,6 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     WorkerConnections,
-    config::TokenHashes,
     formation_reads::wire_deferral_reason,
     workers::{SeatingBindingRejection, TaskOfferDispatch, caller_seating_proof},
 };
@@ -68,43 +67,36 @@ pub type FormationNoticeRenderer = fn(&str, FormationNoticeCopy<'_>) -> Option<S
 pub(crate) fn router(
     lifecycle: Arc<RunLifecycle>,
     workers: Arc<WorkerConnections>,
-    hashes: TokenHashes,
     renderer: Option<FormationNoticeRenderer>,
 ) -> Router {
     let start = FORMATION_SERVICE_START_RUN_SPEC;
     let view = FORMATION_SERVICE_READ_PICKER_VIEW_SPEC;
-    let service =
-        connectrpc::Router::new()
-            .route(
-                start.service(),
-                start.method(),
-                FnHandler::new({
+    let service = connectrpc::Router::new()
+        .route(
+            start.service(),
+            start.method(),
+            FnHandler::new({
+                let lifecycle = Arc::clone(&lifecycle);
+                let workers = Arc::clone(&workers);
+                move |context, request| {
                     let lifecycle = Arc::clone(&lifecycle);
                     let workers = Arc::clone(&workers);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move {
-                            start_run(&lifecycle, &workers, hashes, renderer, context, request)
-                                .await
-                        }
-                    }
-                }),
-            )
-            .route(
-                view.service(),
-                view.method(),
-                FnHandler::new({
+                    async move { start_run(&lifecycle, &workers, renderer, context, request).await }
+                }
+            }),
+        )
+        .route(
+            view.service(),
+            view.method(),
+            FnHandler::new({
+                let lifecycle = Arc::clone(&lifecycle);
+                move |context, request| {
                     let lifecycle = Arc::clone(&lifecycle);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        let workers = Arc::clone(&workers);
-                        async move {
-                            read_picker_view(&lifecycle, &workers, hashes, context, request).await
-                        }
-                    }
-                }),
-            );
+                    let workers = Arc::clone(&workers);
+                    async move { read_picker_view(&lifecycle, &workers, context, request).await }
+                }
+            }),
+        );
     let service = service.into_axum_service();
     Router::new()
         .route_service(start.procedure, service.clone())
@@ -114,7 +106,6 @@ pub(crate) fn router(
 async fn start_run(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     renderer: Option<FormationNoticeRenderer>,
     context: RequestContext,
     request: StartRunRequest,
@@ -130,7 +121,7 @@ async fn start_run(
         None
     };
     let principal = if worker_create.is_none() {
-        Some(authenticate_run_principal(hashes, &context).await?)
+        Some(authenticate_run_principal(&context).await?)
     } else {
         None
     };
@@ -601,7 +592,6 @@ async fn read_node_picker_panes(
 async fn read_picker_view(
     lifecycle: &RunLifecycle,
     workers: &WorkerConnections,
-    hashes: TokenHashes,
     context: RequestContext,
     mut request: ReadPickerViewRequest,
 ) -> ServiceResult<ReadPickerViewResponse> {
@@ -843,34 +833,42 @@ async fn read_picker_view(
     {
         return Err(worker_create_denied());
     }
-    let principal = authenticate_run_principal(hashes, &context).await?;
+    let principal = authenticate_run_principal(&context).await?;
     let named = if let Some(name) = request.team_name.take() {
         if request.run_id.is_some() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
         let name = azami_formation::TeamName::parse(&name)
             .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-        let (run, _) = lifecycle
-            .load_operator_named_team(&principal, &name)
-            .await
-            .map_err(load_error)?
-            .ok_or_else(|| ConnectError::failed_precondition("team_name_not_found"))?;
-        request.run_id = Some(run.id().0.clone());
-        if let Some(intent) = &mut request.seating_intent {
-            let mut value: serde_json::Value = serde_json::from_slice(intent)
-                .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-            if let Some(items) = value.as_array_mut()
-                && items.get(1).and_then(serde_json::Value::as_str) == Some("member-add")
-            {
-                if items.get(2).and_then(serde_json::Value::as_str) != Some(name.as_str()) {
-                    return Err(ConnectError::invalid_argument("invalid_arguments"));
-                }
-                items[2] = serde_json::Value::String(run.id().0.clone());
-                *intent = serde_json::to_vec(&value)
-                    .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-            }
+        #[cfg(not(test))]
+        {
+            let _ = name;
+            return Err(authorization_error(RunAuthorizationError::Denied));
         }
-        Some(run)
+        #[cfg(test)]
+        {
+            let (run, _) = lifecycle
+                .load_operator_named_team(&principal, &name)
+                .await
+                .map_err(load_error)?
+                .ok_or_else(|| ConnectError::failed_precondition("team_name_not_found"))?;
+            request.run_id = Some(run.id().0.clone());
+            if let Some(intent) = &mut request.seating_intent {
+                let mut value: serde_json::Value = serde_json::from_slice(intent)
+                    .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+                if let Some(items) = value.as_array_mut()
+                    && items.get(1).and_then(serde_json::Value::as_str) == Some("member-add")
+                {
+                    if items.get(2).and_then(serde_json::Value::as_str) != Some(name.as_str()) {
+                        return Err(ConnectError::invalid_argument("invalid_arguments"));
+                    }
+                    items[2] = serde_json::Value::String(run.id().0.clone());
+                    *intent = serde_json::to_vec(&value)
+                        .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+                }
+            }
+            Some(run)
+        }
     } else {
         None
     };
@@ -914,9 +912,13 @@ async fn read_picker_view(
                 .ok_or_else(run_not_found)?,
         )
     } else {
+        #[cfg(test)]
         if !matches!(principal, RunPrincipal::Operator { .. }) {
             return Err(authorization_error(RunAuthorizationError::Denied));
         }
+        #[cfg(not(test))]
+        return Err(authorization_error(RunAuthorizationError::Denied));
+        #[cfg(test)]
         None
     };
     let caller = match &principal {
@@ -1826,6 +1828,7 @@ fn confirm_role_add_actor(
     context: &RequestContext,
 ) -> Result<(), LedgerError> {
     match principal {
+        #[cfg(test)]
         RunPrincipal::Operator { .. } => Ok(()),
         RunPrincipal::Member {
             run,
@@ -2086,10 +2089,9 @@ fn render_end_notice(
 }
 
 async fn authenticate_run_principal(
-    hashes: TokenHashes,
     context: &RequestContext,
 ) -> Result<azami_application::RunPrincipal, ConnectError> {
-    crate::authenticated_principal(hashes, context.headers(), context.extensions())
+    crate::authenticated_principal(context.headers(), context.extensions())
         .await
         .map_err(crate::workers::MemberAuthFailure::rpc_error)
 }
@@ -2138,9 +2140,6 @@ fn command_error(error: RunCommandError) -> ConnectError {
     match error {
         RunCommandError::Authorization(error) => authorization_error(error),
         RunCommandError::MissingRun => run_not_found(),
-        RunCommandError::TeamNameNotFound => {
-            ConnectError::failed_precondition("team_name_not_found")
-        }
         RunCommandError::Load(error) => load_error(error),
         RunCommandError::TargetNotSeated => {
             ConnectError::failed_precondition("target_member_not_seated")
@@ -2751,7 +2750,7 @@ id = 'lead'
 
         let workers = WorkerConnections::new(std::time::Duration::from_secs(30));
         let token = "picker-fixture-operator";
-        let hashes = TokenHashes {
+        let hashes = crate::config::TokenHashes {
             client: Some(Sha256::digest(token.as_bytes()).into()),
             worker: None,
         };
@@ -2759,6 +2758,14 @@ id = 'lead'
             // Use a different Storage to keep the fixture's writer cache out of the read path.
             let storage = Arc::new(Storage::connect(&url).await.unwrap());
             let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+            let transport = Arc::new(
+                crate::workers::WorkerTransport::new(
+                    Arc::clone(&storage),
+                    std::time::Duration::from_secs(30),
+                    azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+                )
+                .with_test_tokens(hashes),
+            );
             let ((), raw_reads) = count_run_event_reads(Box::pin(async {
                 if prepare_first {
                     let (placement, prep) = count_cold_snapshot_replays(
@@ -2805,11 +2812,12 @@ id = 'lead'
                     axum::http::header::AUTHORIZATION,
                     format!("Bearer {token}").parse().unwrap(),
                 );
+                let mut extensions = axum::http::Extensions::new();
+                extensions.insert(Arc::clone(&transport));
                 let (view, view_replay) = count_cold_snapshot_replays(read_picker_view(
                     &lifecycle,
                     &workers,
-                    hashes,
-                    RequestContext::new(headers),
+                    RequestContext::new(headers).with_extensions(extensions),
                     ReadPickerViewRequest {
                         run_id: Some(run.0.clone()),
                         ..Default::default()
@@ -2888,7 +2896,7 @@ id = 'lead'
             Some("formation_outcome_unknown")
         );
         assert!(lost_actor.details.is_empty());
-        let hashes = TokenHashes {
+        let hashes = crate::config::TokenHashes {
             client: Some(Sha256::digest("fixture-operator").into()),
             worker: Some(Sha256::digest("fixture-worker").into()),
         };
@@ -2903,12 +2911,14 @@ id = 'lead'
         )
         .await
         .unwrap();
-        let transport = Arc::new(crate::workers::WorkerTransport::new(
-            Arc::clone(&storage),
-            std::time::Duration::from_secs(5),
-            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            hashes,
-        ));
+        let transport = Arc::new(
+            crate::workers::WorkerTransport::new(
+                Arc::clone(&storage),
+                std::time::Duration::from_secs(5),
+                azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+            )
+            .with_test_tokens(hashes),
+        );
         transport.connections.connect(
             "node-fixture",
             "generation",
@@ -2918,7 +2928,6 @@ id = 'lead'
         let (_phase, status) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
         let router = crate::api_router(
             transport,
-            hashes,
             false,
             crate::ApiAdmission {
                 reader,

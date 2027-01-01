@@ -33,8 +33,6 @@ pub enum RunCommandError {
     Load(#[from] LoadRunError),
     #[error("The Run does not exist")]
     MissingRun,
-    #[error("No active Team has that name")]
-    TeamNameNotFound,
     #[error("The target Member has no usable seat")]
     TargetNotSeated,
     #[error(transparent)]
@@ -421,7 +419,8 @@ impl RunLifecycle {
             .await?;
         let expected = match principal {
             RunPrincipal::Member { binding, .. } => Some(binding),
-            _ => None,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            RunPrincipal::Operator { .. } | RunPrincipal::Worker => None,
         };
         let mut entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
@@ -498,8 +497,12 @@ impl RunLifecycle {
             .collect::<Result<Vec<_>, _>>()?;
         let (actor, binding) = if admission.member.is_some() {
             let actor = prepared_seating_actor(command, principal)?;
-            let RunPrincipal::Member { binding, .. } = principal else {
-                return Err(RunAuthorizationError::Denied.into());
+            let binding = match principal {
+                RunPrincipal::Member { binding, .. } => binding,
+                #[cfg(any(test, feature = "test-fixtures"))]
+                RunPrincipal::Operator { .. } | RunPrincipal::Worker => {
+                    return Err(RunAuthorizationError::Denied.into());
+                }
             };
             (actor, Some(binding))
         } else {
@@ -571,7 +574,8 @@ impl RunLifecycle {
         let actor = principal.authorize(&current, RunIntent::Seat)?;
         let binding = match principal {
             RunPrincipal::Member { binding, .. } => Some(binding),
-            _ => None,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            RunPrincipal::Operator { .. } | RunPrincipal::Worker => None,
         };
         Ok((actor, binding))
     }
@@ -611,7 +615,8 @@ impl RunLifecycle {
             .await?;
         let expected = match principal {
             RunPrincipal::Member { binding, .. } => Some(binding),
-            _ => None,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            RunPrincipal::Operator { .. } | RunPrincipal::Worker => None,
         };
         let mut entry = command.event(RunTransition::End, &actor, expected);
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
@@ -844,6 +849,7 @@ fn prepared_seating_actor(
             role: role.clone(),
             session_id: binding.session_id.clone(),
         }),
-        _ => Err(RunAuthorizationError::Denied),
+        #[cfg(any(test, feature = "test-fixtures"))]
+        RunPrincipal::Operator { .. } | RunPrincipal::Worker => Err(RunAuthorizationError::Denied),
     }
 }
