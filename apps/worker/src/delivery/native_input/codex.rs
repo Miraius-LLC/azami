@@ -14,6 +14,7 @@ use tokio_tungstenite::{
 };
 
 use super::until;
+use crate::delivery::codex_connection::{QueueAnswer, reply_id};
 use crate::diagnostics::{Priority, emit};
 
 pub(super) fn protected_socket_path(alias: &Path) -> std::io::Result<std::path::PathBuf> {
@@ -191,11 +192,11 @@ async fn read_thread(socket: &Path, session: &str) -> Option<Result<(), NativeRo
     None
 }
 
-async fn response(connection: &mut WebSocketStream<UnixStream>, id: i64) -> Option<Value> {
+async fn response(connection: &mut WebSocketStream<UnixStream>, id: u64) -> Option<Value> {
     while let Some(message) = connection.next().await {
         if let Message::Text(text) = message.ok()? {
             let reply: Value = serde_json::from_str(text.as_str()).ok()?;
-            if reply["id"] == id {
+            if reply_id(&reply) == Some(id) {
                 return Some(reply);
             }
         }
@@ -594,26 +595,12 @@ fn content_has_reference(content: &Value, reference: &str) -> Option<bool> {
     Some(false)
 }
 
-/// Return whether Codex refused to queue this input before storing it. Codex can report an
-/// internal error after it stores the input, so only these codes prove that it did not.
-fn queue_refused(reply: &Value) -> bool {
-    const INVALID_REQUEST: i64 = -32600;
-    const METHOD_NOT_FOUND: i64 = -32601;
-    const INVALID_PARAMS: i64 = -32602;
-    const OVERLOADED: i64 = -32001;
-    reply.get("result").is_none()
-        && matches!(
-            reply["error"]["code"].as_i64(),
-            Some(INVALID_REQUEST | METHOD_NOT_FOUND | INVALID_PARAMS | OVERLOADED)
-        )
-}
-
 pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueReply {
-    let refused = reply.as_ref().is_some_and(queue_refused);
+    let answer = QueueAnswer::read(reply.as_ref());
+    if answer == QueueAnswer::Accepted {
+        return QueueReply::Accepted;
+    }
     let reason = match reply {
-        Some(reply) if reply.get("result").is_some() && reply.get("error").is_none() => {
-            return QueueReply::Accepted;
-        }
         Some(reply) => reply["error"]["message"]
             .as_str()
             .map_or("unclassified", |message| {
@@ -638,7 +625,7 @@ pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueR
         "reason": reason,
     });
     emit(Priority::Cause, format_args!("{event}"));
-    if refused {
+    if answer == QueueAnswer::Refused {
         QueueReply::Refused
     } else {
         QueueReply::Uncertain

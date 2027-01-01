@@ -36,6 +36,49 @@ pub(crate) fn codex_thread_id(id: &str) -> bool {
         })
 }
 
+/// Return the ID of the request this frame answers. Codex numbers its own requests too.
+pub(super) fn reply_id(frame: &serde_json::Value) -> Option<u64> {
+    if frame.get("method").is_some() {
+        return None;
+    }
+    frame["id"].as_u64()
+}
+
+/// What a reply to `thread/queue/add` establishes about its input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QueueAnswer {
+    Accepted,
+    /// Codex refused the input before storing it.
+    Refused,
+    Uncertain,
+}
+
+impl QueueAnswer {
+    /// Codex can report an internal error after it stores the input, so only these codes
+    /// prove that it did not.
+    pub(super) fn read(reply: Option<&serde_json::Value>) -> Self {
+        const INVALID_REQUEST: i64 = -32600;
+        const METHOD_NOT_FOUND: i64 = -32601;
+        const INVALID_PARAMS: i64 = -32602;
+        const OVERLOADED: i64 = -32001;
+        let Some(reply) = reply else {
+            return Self::Uncertain;
+        };
+        match (reply.get("result"), reply.get("error")) {
+            (Some(_), None) => Self::Accepted,
+            (None, Some(error))
+                if matches!(
+                    error["code"].as_i64(),
+                    Some(INVALID_REQUEST | METHOD_NOT_FOUND | INVALID_PARAMS | OVERLOADED)
+                ) =>
+            {
+                Self::Refused
+            }
+            _ => Self::Uncertain,
+        }
+    }
+}
+
 pub(super) fn codex_conversation_changed(frame: &serde_json::Value) -> bool {
     matches!(
         frame["method"].as_str(),
@@ -58,9 +101,7 @@ pub(super) async fn selectable_codex_conversation(
                 if let Some((_, changed)) = signals.as_deref_mut() {
                     *changed |= codex_conversation_changed(frame);
                 }
-                frame["id"]
-                    .as_u64()
-                    .is_some_and(|id| single == Some(id) || reads.contains_key(&id))
+                reply_id(frame).is_some_and(|id| single == Some(id) || reads.contains_key(&id))
             })
             .await
             .ok()
@@ -335,7 +376,7 @@ impl CodexConnection {
     pub(super) async fn initialize(&mut self) -> Option<()> {
         self.send(r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"azami","version":"1"},"capabilities":{"experimentalApi":true}}}"#).await?;
         let reply = self
-            .read_matching(usize::MAX, |frame| frame["id"] == 1)
+            .read_matching(usize::MAX, |frame| reply_id(frame) == Some(1))
             .await
             .ok()?;
         if reply.get("result").is_none() || reply.get("error").is_some() {

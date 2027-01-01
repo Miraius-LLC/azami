@@ -183,8 +183,7 @@ impl LaunchRegistry {
         key: LaunchKey,
         input: LaunchedCodexInput<'_>,
     ) -> CodexSubmission {
-        let registered = || self.launches.borrow().get(&key).cloned();
-        let Some(launch) = registered() else {
+        let Some(launch) = self.launches.borrow().get(&key).cloned() else {
             return CodexSubmission::NotSubmitted(NonSubmissionReason::AgentMissing);
         };
         let Provider::Codex { socket, .. } = &launch.provider else {
@@ -192,11 +191,7 @@ impl LaunchRegistry {
         };
         submit_to_launched_codex(
             socket,
-            || {
-                registered()
-                    .is_some_and(|current| Arc::ptr_eq(&current.processes, &launch.processes))
-                    && running(&launch.processes)
-            },
+            || self.launches.borrow().contains_key(&key) && running(&launch.processes),
             input,
         )
         .await
@@ -232,11 +227,14 @@ impl Drop for Registration<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows_launch::{connect, listen};
+    use crate::{
+        windows_launch::{connect, listen},
+        windows_socket,
+    };
     use azami_plugin::windows_process::image;
     use futures_util::{SinkExt as _, StreamExt as _};
     use serde_json::json;
-    use socket2::{Domain, SockAddr, Socket, Type};
+    use socket2::Socket;
     use std::{
         path::Path,
         process::{Child, Command, Stdio},
@@ -335,19 +333,12 @@ mod tests {
 
     const CONVERSATION: &str = "a0000000-0000-0000-0000-000000000000";
 
-    fn listen_at(path: &Path) -> Socket {
-        let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
-        socket.bind(&SockAddr::unix(path).unwrap()).unwrap();
-        socket.listen(1).unwrap();
-        socket
-    }
-
     impl Codex {
         async fn new() -> Self {
             let fixture = Fixture::new().await;
             let directory = tempfile::tempdir().unwrap();
             let socket = directory.path().join("app.sock");
-            let listener = listen_at(&socket);
+            let listener = windows_socket::listen(&socket);
             let server = start_agent(&fixture.executable);
             let terminal = start_agent(&fixture.executable);
             let mut claim = fixture.claim(server.id());
@@ -377,6 +368,15 @@ mod tests {
 
         /// Submit once and return the outcome with the number of inputs that arrived.
         async fn submit(&self, key: LaunchKey) -> (CodexSubmission, usize) {
+            self.submit_while(key, || {}).await
+        }
+
+        /// Submit once and call `after_conversation` before the server confirms it.
+        async fn submit_while(
+            &self,
+            key: LaunchKey,
+            after_conversation: impl FnMut(),
+        ) -> (CodexSubmission, usize) {
             let limit = Duration::from_secs(5);
             let submission = self.fixture.registry.submit_codex(
                 key,
@@ -389,7 +389,7 @@ mod tests {
                 },
             );
             timeout(limit * 2, async {
-                tokio::join!(submission, answer(&self.listener))
+                tokio::join!(submission, answer(&self.listener, after_conversation))
             })
             .await
             .unwrap()
@@ -406,14 +406,8 @@ mod tests {
         }
     }
 
-    async fn answer(listener: &Socket) -> usize {
-        let listener = listener.try_clone().unwrap();
-        let (stream, _) = tokio::task::spawn_blocking(move || listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        stream.set_nonblocking(true).unwrap();
-        let stream = tokio::net::TcpStream::from_std(stream.into()).unwrap();
+    async fn answer(listener: &Socket, mut after_conversation: impl FnMut()) -> usize {
+        let stream = windows_socket::accept(listener).await;
         let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
         let mut inputs = 0;
         while let Some(Ok(Message::Text(request))) = wire.next().await {
@@ -421,7 +415,10 @@ mod tests {
             let result = match request["method"].as_str().unwrap() {
                 "initialized" => continue,
                 "thread/loaded/list" => json!({"data": [CONVERSATION]}),
-                "thread/read" => json!({"thread": {"id": CONVERSATION}}),
+                "thread/read" => {
+                    after_conversation();
+                    json!({"thread": {"id": CONVERSATION}})
+                }
                 "thread/queue/add" => {
                     inputs += 1;
                     json!({})
@@ -441,6 +438,22 @@ mod tests {
         assert_eq!(
             codex.submit(registration.key).await,
             (CodexSubmission::Queued, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_codex_launch_that_ends_during_the_checks_receives_nothing() {
+        let codex = Codex::new().await;
+        let registration = codex.register();
+        let key = registration.key;
+        // Every process still runs. Only the registration ends.
+        let mut registration = Some(registration);
+        assert_eq!(
+            codex.submit_while(key, || drop(registration.take())).await,
+            (
+                CodexSubmission::NotSubmitted(NonSubmissionReason::AgentMissing),
+                0
+            )
         );
     }
 

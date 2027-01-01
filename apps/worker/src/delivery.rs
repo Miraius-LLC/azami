@@ -872,7 +872,8 @@ pub mod native_input {
     use super::*;
     use super::{
         codex_connection::{
-            CodexConnection, codex_conversation_changed, selectable_codex_conversation, until,
+            CodexConnection, codex_conversation_changed, reply_id, selectable_codex_conversation,
+            until,
         },
         input_write::{InputDeadline, InputWriteOutcome, InputWriter},
     };
@@ -3647,7 +3648,7 @@ pub mod native_input {
         }
 
         async fn read_reply(&mut self, id: u64) -> io::Result<serde_json::Value> {
-            self.read_matching(32, |value| value["id"].as_u64() == Some(id))
+            self.read_matching(32, |value| reply_id(value) == Some(id))
                 .await
         }
 
@@ -13562,3 +13563,6 @@ pub mod hook_receipts {
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+#[cfg(all(test, windows))]
+#[path = "../../../tests/support/windows_socket.rs"]
+mod windows_socket;

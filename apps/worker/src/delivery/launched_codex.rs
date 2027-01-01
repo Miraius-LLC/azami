@@ -9,7 +9,9 @@ use std::{
 use azami_plugin::NonSubmissionReason;
 
 use super::{
-    codex_connection::{CodexConnection, LocalStream, selectable_codex_conversation, until},
+    codex_connection::{
+        CodexConnection, LocalStream, QueueAnswer, reply_id, selectable_codex_conversation, until,
+    },
     input_write::{InputDeadline, InputWriteOutcome},
 };
 
@@ -72,8 +74,8 @@ pub async fn submit_to_launched_codex(
     if conversation != input.conversation {
         return refused(NonSubmissionReason::SessionMismatch);
     }
-    // Check this after connecting. Codex holds its socket until it exits, so a launch that
-    // still runs now was also the server when this connection opened.
+    // Check this after connecting. The launcher chose this socket for its server alone, so a
+    // launch that still runs now was also running when this connection opened.
     if !registered() {
         return refused(NonSubmissionReason::AgentMissing);
     }
@@ -101,17 +103,16 @@ pub async fn submit_to_launched_codex(
     // The new turn can send many notifications before this reply.
     let reply = until(
         input.deadline,
-        connection.read_matching(usize::MAX, |frame| frame["id"] == QUEUE_ID),
+        connection.read_matching(usize::MAX, |frame| reply_id(frame) == Some(QUEUE_ID)),
     )
-    .await;
-    match reply {
-        Some(Ok(reply)) if reply["error"].is_object() && reply.get("result").is_none() => {
+    .await
+    .and_then(Result::ok);
+    match QueueAnswer::read(reply.as_ref()) {
+        QueueAnswer::Accepted => CodexSubmission::Queued,
+        QueueAnswer::Refused => {
             CodexSubmission::NotSubmitted(NonSubmissionReason::RejectedBeforeInput)
         }
-        Some(Ok(reply)) if reply.get("result").is_some() && reply.get("error").is_none() => {
-            CodexSubmission::Queued
-        }
-        _ => CodexSubmission::Uncertain,
+        QueueAnswer::Uncertain => CodexSubmission::Uncertain,
     }
 }
 
@@ -165,13 +166,7 @@ mod tests {
             #[cfg(unix)]
             let socket = tokio::net::UnixListener::bind(&path).unwrap();
             #[cfg(windows)]
-            let socket = {
-                use socket2::{Domain, SockAddr, Socket, Type};
-                let socket = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
-                socket.bind(&SockAddr::unix(&path).unwrap()).unwrap();
-                socket.listen(1).unwrap();
-                socket
-            };
+            let socket = crate::delivery::windows_socket::listen(&path);
             Self {
                 socket,
                 path,
@@ -183,22 +178,15 @@ mod tests {
             #[cfg(unix)]
             return self.socket.accept().await.unwrap().0;
             #[cfg(windows)]
-            {
-                let socket = self.socket.try_clone().unwrap();
-                let (peer, _) = tokio::task::spawn_blocking(move || socket.accept())
-                    .await
-                    .unwrap()
-                    .unwrap();
-                peer.set_nonblocking(true).unwrap();
-                LocalStream::from_std(peer.into()).unwrap()
-            }
+            crate::delivery::windows_socket::accept(&self.socket).await
         }
     }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Answer {
         Accept,
-        Refuse,
+        /// Answer the input with this error code.
+        Refuse(i64),
         /// Read the input and close without a reply.
         Close,
         /// Close after only part of the input has arrived.
@@ -237,13 +225,17 @@ mod tests {
                     inputs.push(request["params"].clone());
                     match answer {
                         Answer::Close => return inputs,
-                        Answer::Refuse => {
-                            let reply = json!({"id": request["id"], "error": {"code": -32600}});
+                        Answer::Refuse(code) => {
+                            let reply = json!({"id": request["id"], "error": {"code": code}});
                             wire.send(Message::text(reply.to_string())).await.unwrap();
                             continue;
                         }
                         _ => {}
                     }
+                    // Codex numbers its own requests, so this one can share the input's ID.
+                    let request_id = &request["id"];
+                    let asked = json!({"id": request_id, "method": "item/tool/call"});
+                    wire.send(Message::text(asked.to_string())).await.unwrap();
                     for _ in 0..100 {
                         wire.send(Message::text(r#"{"method":"item/updated"}"#))
                             .await
@@ -335,9 +327,16 @@ mod tests {
         let long = "x".repeat(4 << 20);
         for (answer, text, expected, arrived) in [
             (
-                Answer::Refuse,
+                Answer::Refuse(-32600),
                 "hello",
                 CodexSubmission::NotSubmitted(NonSubmissionReason::RejectedBeforeInput),
+                1,
+            ),
+            // Codex can fail after it stores the input.
+            (
+                Answer::Refuse(-32603),
+                "hello",
+                CodexSubmission::Uncertain,
                 1,
             ),
             (Answer::Close, "hello", CodexSubmission::Uncertain, 1),
@@ -347,6 +346,30 @@ mod tests {
             assert_eq!(outcome, expected);
             assert_eq!(inputs.len(), arrived);
         }
+    }
+
+    #[tokio::test]
+    async fn an_expired_offer_sends_nothing() {
+        let listener = Listener::new();
+        let client = submit_to_launched_codex(
+            &listener.path,
+            || true,
+            LaunchedCodexInput {
+                conversation: OPEN,
+                text: "hello",
+                message_id: "message",
+                deadline: Instant::now() + Duration::from_secs(10),
+                // The host slept past the offer while the other clock stood still.
+                suspend_deadline: Duration::ZERO,
+            },
+        );
+        let server = serve(&listener, &[OPEN], Answer::Accept, || {});
+        let (outcome, inputs) = tokio::join!(client, server);
+        assert_eq!(
+            outcome,
+            CodexSubmission::NotSubmitted(NonSubmissionReason::DeadlineExpired)
+        );
+        assert!(inputs.is_empty());
     }
 
     #[tokio::test]
