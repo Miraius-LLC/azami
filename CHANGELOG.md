@@ -24,7 +24,10 @@
   shared server, title callback, and delivery hooks in `azami setup --agent agy`.
   Setup names the next command when the title callback or delivery hook is
   missing. A window without a verified shared-server connection shows why
-  it cannot take a seat. Testing with the real Antigravity CLI on Linux is pending.
+  it cannot take a seat. Tasks and Messages wait while the window is working.
+  If the window leaves three notices of a Task unanswered, Azami stops
+  offering the Task there and tells the coordinator. Testing with the real Antigravity CLI on Linux is
+  pending.
   See [Antigravity setup](docs/getting-started.md#open-antigravity-cli-for-seating).
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. When only one
@@ -39,9 +42,10 @@
   Teams' histories. Member status and the Picker distinguish a window
   that cannot be checked from a confirmed conversation change. Status JSON
   includes Task start Receipts after a seat move or Team closure.
-- **Keep long-running Teams fast.** Moving a seat after a conversation or
-  window change, creating a Team from another Team, and choosing the first
-  Task or Message for a window no longer slow down with the full history.
+- **Keep long-running Teams fast.** Once the Server has read a Team's
+  history, it no longer rereads all of it to move a seat after a conversation
+  or window change, or to create a Team from that Team. Closed Tasks no longer
+  slow down the choice of the first Task or Message for a window.
   See the [seat recovery measurements](docs/experiments/storage/repeated-history-work-in-writer.md#results).
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. A
@@ -53,11 +57,12 @@
   an uncertain move, including one that deferred a Task offer. See
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
   A window update during an observation no longer leaves a Claude Code
-  seat unavailable until the Worker restarts.
+  seat unavailable until the Worker restarts. Claude Code can take its seat
+  however long you take to answer its folder trust question.
 - **Change a seat by the name you see.** `azami member delete` and
-  `azami member move` accept a Role or an eight-digit Member reference. Use
-  `id=` to select an exact Member ID. This includes a move to the window you
-  run it from, `--fresh`, and looking up a move by its Command ID.
+  `azami member move` accept a Role or an eight-digit Member reference. This
+  also works when you move a Member to the current window, use `--fresh`, or
+  look up a move by its Command ID. Use `id=` to select an exact Member ID.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
@@ -97,9 +102,9 @@
   up, or when a Claude Code conversation reopens in another window. This
   includes Nodes with long delivery histories. An unanswered check in one
   window leaves work in other windows free to proceed. A Worker
-  replacement that is called off no longer leaves a waiting Task
-  idle for up to a minute, even if the Server misses the first notice. A Herdr window
-  receives its first input only after its eligibility is verified.
+  replacement that is called off no longer leaves a waiting Task idle for
+  up to a minute. A Herdr window receives its first input only after its
+  eligibility is verified.
 - **Keep new input moving during recovery.** Read-only checks of earlier
   Messages no longer hold up new Messages to the same window. A Worker can
   recheck a managed Codex conversation as soon as `/resume` closes the
@@ -132,7 +137,7 @@
   skips deliveries that already have an outcome. Checks for Teams with
   very long histories keep their progress after a timeout. See the
   [startup comparison](docs/experiments/storage/input-expiry-startup.md#result).
-- **Work from owned Codex conversations on Windows.** Page through Task
+- **Work from Codex conversations on Windows.** Page through Task
   lists with very long summaries, retry a Message after input was
   definitively refused, and retry a saved Result with its original Command
   ID. If the seat cannot be verified temporarily, commands that need it
@@ -172,21 +177,18 @@
   and enrollment socket path without opening the Ledger. If a second Server
   tries to use the same enrollment directory, startup points you to
   `azami server show`.
-- **Verify your window while a Mac is busy.** The Worker service no longer runs
-  at the reduced priority that launchd gives a job by default. Run
-  `azami worker restart` once to apply this to an installed service.
-- **Keep the Windows Worker at normal priority.** Its sign-in task no longer
-  takes the below-normal priority that Task Scheduler gives by default. Run
-  `azami worker restart` once to apply this to an existing task.
+- **Run commands from your window while the machine is busy.** The managed
+  Worker no longer runs at the reduced priority that macOS and Windows give
+  background services by default. On a busy Mac, this kept it from verifying
+  windows in time, and their commands were refused. Run `azami worker restart`
+  once to apply the change to an installed Worker.
 - **Keep the Server responsive under load.** PostgreSQL reads stay
   responsive while many Ledger writes wait. Health probes keep answering
   while the Server prepares its Ledger after migrations, and readiness
   waits for startup to finish.
 - **Check many Codex windows quickly.** Machines with dozens of Codex
   windows finish their first window check in about one second, even when
-  the windows do not respond. See the
-  [CLI timings](docs/experiments/cli/startup/release-cli-latency-comparison.md#results)
-  and [HTTPS round trips](docs/experiments/cli/startup/remote-read-round-trips.md#results).
+  the windows do not respond.
 - **Keep the Herdr Picker across Homebrew upgrades.** Run
   `azami plugin install herdr` to move an older registration off a
   versioned keg.
