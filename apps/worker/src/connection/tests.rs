@@ -182,6 +182,77 @@ async fn a_stop_before_the_receipt_replay_ends_reports_an_untaken_task() {
     assert!(bodies[0].windows(13).any(|part| part == b"delivery:task"));
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_stop_while_observations_are_prepared_reports_an_untaken_task() {
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
+    };
+
+    struct WaitingObservation(Arc<Notify>);
+    impl WorkerHost for WaitingObservation {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            self.0.notify_one();
+            Box::pin(pending())
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("the fixture never submits input")
+        }
+    }
+
+    let capabilities = [
+        crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+        &["worker.observations", "worker.observation-continuity"],
+    ]
+    .concat();
+    let (client, server) = crate::delivery::tests::fixture_server(
+        vec![
+            (
+                "/azami.v1.WorkerService/SubscribeDeliveries",
+                "200 OK",
+                "application/connect+proto",
+                b"\x02\0\0\0\x02{}".to_vec(),
+            ),
+            (
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08deferred".to_vec(),
+            ),
+        ],
+        &capabilities,
+        |_| Duration::ZERO,
+        "fixture-generation",
+        |_| std::future::ready(()),
+        3_000,
+    )
+    .await;
+    crate::antigravity::hold_untaken_task("earlier-generation", "delivery:task");
+    let preparing = Arc::new(Notify::new());
+    let data = tempfile::tempdir().unwrap();
+    let result = run_managed_connection(
+        &client,
+        azami_config::WorkerDeployment::default().resolve().unwrap(),
+        Box::new(WaitingObservation(preparing.clone())),
+        (preparing.notified(), |_| {}),
+        async |_, _, _| panic!("no offers in the fixture"),
+        ManagedConnection {
+            ready: tokio::sync::mpsc::channel(1).0,
+            retirements: tokio::sync::mpsc::channel(1).1,
+            admission: None,
+            receipt_data_directory: data.path().into(),
+        },
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    let bodies = tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .expect("the stop must report the untaken Task")
+        .unwrap();
+    assert!(bodies[1].windows(13).any(|part| part == b"delivery:task"));
+}
+
 #[test]
 fn transient_connection_loss_reconnects_but_retirement_refusal_does_not() {
     use azami_client::MemberBindingFailure as Binding;

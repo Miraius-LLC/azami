@@ -582,7 +582,9 @@ async fn run_connections(
                     };
                     let ready = tokio::select! {
                         biased;
-                        () = &mut shutdown => return Ok(()),
+                        () = &mut shutdown => {
+                            return withdraw_after(&worker, std::future::ready(Ok(()))).await;
+                        }
                         result = initialize => result.inspect_err(|error| prior_reason = Some(error.code())),
                     };
                     if let Err(error) = ready {
