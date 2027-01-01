@@ -48,6 +48,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | Diagnosis | Count full process listings behind seated commands on macOS | Declined | Seated Claude Code commands caused no full process list. Antigravity commands make three, but the later two belong to replacement checks. | [Record](../worker/seated-command-process-enumeration.md) |
 | 2026-12-30 | Latency | Reuse the macOS process table for foreground verification | Declined | At about 1,400 PIDs, retaining the table raised warm enumeration p95 from 16.07 to 17.65 ms and concurrent p95 from 20.22 to 38.52 ms. | [Record](../worker/macos-pid-enumeration.md) |
 | 2026-12-21 | Memory | Compare managed and single-process Workers | Declined | Single-process PSS fell by 17.02 MiB, but a stopped Worker lost all six Receipts offered during replacement. | [Record](../worker/single-process-worker.md) |
 | 2026-12-21 | Memory | Measure the managed single-process Worker | Declined | Reverted in 57301d8f to restore the managed parent and delivery child. | [Record](../worker/single-worker-stage1.md) |
@@ -102,6 +103,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Count full process listings behind seated commands on macOS** — Reopen when a safe API can list PIDs alone or by terminal, or when unmanaged Codex or Antigravity windows become common on macOS. Count lists per command first. ([Record](../worker/seated-command-process-enumeration.md))
 - **Compare Claude and Codex delivery after resuming** — Capture the Codex close notification on the isolated two-to-one transition and reproduce the Claude wait with the observation and SessionStart order controlled. ([Record](../worker/agent-resume-timing-comparison.md))
 - **Measure Message arrival after Claude resumes in another terminal** — Observe the resumed conversation before releasing SessionStart, then compare time from releasing the hook to the first exact Message body in repeated and alternating pairs. ([Record](../worker/claude-resume-message-latency.md))
 - **Compare active-turn Message delivery across Codex launch modes** — Repeat the paired resume fixture after an embedded server exposes an authenticated active-turn endpoint, and require the same turn and one input across reply loss. ([Record](../worker/codex-active-turn-launch-modes.md))

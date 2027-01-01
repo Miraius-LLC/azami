@@ -100,6 +100,10 @@ at the measured median. Four of those calls spent 284–319 ms in local work wit
 the same two lookups. PID listing therefore explains only part of that delay.
 The saving is an estimate from the single-call timings.
 
+Correction, 2027-01-01: this estimate does not apply to Claude Code windows.
+A [later count](seated-command-process-enumeration.md) found that their two
+lookups make no full list. Unmanaged Codex windows still make one per lookup.
+
 ## Decision
 
 Decline process-table reuse. Its 17.65 ms warm p95 missed the 5 ms limit.
