@@ -226,6 +226,25 @@ fn check_rules_are_typed_and_exclusive_with_a_selector() {
 }
 
 #[test]
+fn user_check_rules_are_exclusive_with_a_selector() {
+    let xdg = tempdir().unwrap();
+    let path = xdg.path().join("azami/config.toml");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "version = 1\n[shipping.checks]\nselector = 'pick-checks'\nrules = []\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        load_user_config(Some(xdg.path()), None),
+        Err(ConfigError::Invalid {
+            kind: InvalidConfig::Schema,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn rejects_duplicate_and_malformed_toml() {
     let repo = tempdir().unwrap();
     let path = repo.path().join(".azami.toml");
