@@ -230,6 +230,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | check | Run the PostgreSQL recovery soak beside the other full-check stages | On hold | The overlapped run was 315 seconds shorter but failed one PostgreSQL test on a timing race. | [Record](../check/postgres-soak-overlap.md) |
 | 2027-01-01 | herdr | Time a renamed Herdr window until Azami lists it | On hold | Herdr 0.9.5 publishes no event for pane.rename, so the new name waits for the five-second reconciliation (median 2,632 ms, maximum 4,834 ms). | [Record](../herdr/pane-rename-notice-gap.md) |
 | 2027-01-01 | storage | Process listing for one Antigravity window | On hold | Each lookup took 17 to 18 ms with three windows because it listed every process to find shared daemons. | [Record](../storage/repeated-work-at-everyday-scale.md#one-window-lookup) |
 | 2027-01-01 | storage | Separate seat reads for a changed window | On hold | One changed window spent 6.2 ms in separate seat reads on PostgreSQL. SQLite took 0.4 ms. | [Record](../storage/repeated-work-at-everyday-scale.md#changed-window-seat-checks) |
@@ -499,6 +500,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Run the PostgreSQL recovery soak beside the other full-check stages** — Fix the event race in the Team reference test, then repeat the overlapped run against the registered criteria. ([Record](../check/postgres-soak-overlap.md))
 - **Time a renamed Herdr window until Azami lists it** — Repeat the same trials when Herdr publishes pane.updated for an accepted pane.rename. ([Record](../herdr/pane-rename-notice-gap.md))
 - **Skip Events without a deferral in the shared-window Task order** — A form of the lookup keeps the same query plan on PostgreSQL. Repeat this trial with the same points and criterion. ([Record](../storage/repeated-history-work-in-writer.md#shared-window-order-prefix))
 - **Seven history passes in the Team status projection** — A Team in daily use passes 50,000 Events, or the projection alone reaches a 5 ms median in the same status read. ([Record](../storage/repeated-work-at-everyday-scale.md#team-status-projection))
