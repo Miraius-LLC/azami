@@ -88,6 +88,11 @@ struct Launch {
     tui_start: NonZeroU64,
     server_start: NonZeroU64,
     selection: Option<std::ffi::OsString>,
+    /// The window started without the variable that Claude Code sets for its commands.
+    ///
+    /// Windows from older versions do not say so, and can pass on an inherited one.
+    #[serde(default)]
+    without_claude: bool,
 }
 
 pub(super) fn publish(
@@ -113,6 +118,7 @@ pub(super) fn publish(
         tui_start: stamp(tui)?,
         server_start: stamp(server)?,
         selection,
+        without_claude: std::env::var_os("CLAUDE_CODE_SESSION_ID").is_none(),
     };
     let mut file = OpenOptions::new()
         .write(true)
@@ -236,6 +242,13 @@ pub(super) fn caller(root: Option<&Path>, pid: u32) -> Option<Option<Route>> {
     })
 }
 
+/// Whether the managed Codex window that `pid` runs in started without a Claude Code variable.
+pub(super) fn opened_without_claude(pid: u32) -> bool {
+    caller_guardian(pid)
+        .and_then(|(args, _)| read_record(Path::new(args.get(2)?)))
+        .is_some_and(|launch| launch.without_claude)
+}
+
 /// The App Server of the managed Codex window that `pid` runs in.
 fn caller_socket(pid: u32) -> Option<NativeSocket> {
     let (args, child) = caller_guardian(pid)?;
@@ -350,6 +363,15 @@ pub(super) fn socket_selection(
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     super::codex_placement::LaunchSelection::from_guardian(&args)
+}
+
+#[cfg(test)]
+#[test]
+fn a_window_from_an_older_version_does_not_rule_out_an_inherited_claude() {
+    let older =
+        r#"{"guardian":1,"tui":2,"server":3,"tui_start":4,"server_start":5,"selection":null}"#;
+    let launch: Launch = serde_json::from_str(older).unwrap();
+    assert!(!launch.without_claude);
 }
 
 #[cfg(test)]

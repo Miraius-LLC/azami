@@ -3344,9 +3344,12 @@ async fn observe_member_connection(
                         }
                         None => None,
                     };
-                    // Azami removes the variable when it opens Codex, so a Claude Code below
-                    // it set it.
-                    if session.is_some() && caller.is_some() {
+                    // A Claude Code inside the window set the variable, unless the window
+                    // inherited it.
+                    if session.is_some()
+                        && caller.is_some()
+                        && azami_worker::claude::codex_opened_without_claude()
+                    {
                         return Err(Failure::MemberConnection(ClientError::MemberBinding(
                             MemberBindingFailure::CallerSessionMismatch,
                         )));

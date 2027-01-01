@@ -124,6 +124,11 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         .map(SessionId)
 }
 
+/// Whether a Claude Code variable in this command must come from inside its Codex window.
+pub fn codex_opened_without_claude() -> bool {
+    native_codex::opened_without_claude(std::process::id())
+}
+
 /// Whether another Codex, started inside a managed Codex window, runs this command.
 ///
 /// Codex gives its commands the root session, which child agents share. Only a session
