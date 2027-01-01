@@ -4508,6 +4508,10 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     tx.finish(Ok(())).await.unwrap();
 
     let recipient = &lead.placement.seat.member;
+    let authority = || RebindAuthority::EnrolledCoordinator {
+        origin: ORIGIN,
+        digest: &lead.digest,
+    };
     let destination = SeatBinding {
         window_id: None,
         session_id: "replacement".into(),
@@ -4515,12 +4519,12 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     };
     assert!(matches!(
         storage
-            .read_rebind_placement(&team, &RebindAuthority::Owner("another-owner"), recipient)
+            .read_rebind_placement(&team, &authority(), &member.placement.seat.member)
             .await,
         Err(LedgerError::RunActorRequired)
     ));
     let (before, _) = storage
-        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .read_rebind_placement(&team, &authority(), recipient)
         .await
         .unwrap();
     let retry = before.message_notice_attempt(&pending_id).unwrap();
@@ -4538,7 +4542,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         storage
             .rebind_member_with_delivery(
                 command("rejected-rebind"),
-                RebindAuthority::Owner("owner"),
+                authority(),
                 crate::RebindDelivery::Native,
                 {
                     let confirm = async |_| Ok(((), Err(LedgerError::TargetSessionIneligible)));
@@ -4551,11 +4555,10 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
-    let authority = RebindAuthority::Owner("owner");
     let outcome = storage
         .rebind_member_with_delivery(
             command("confirmed-rebind"),
-            authority,
+            authority(),
             crate::RebindDelivery::Native,
             async |_, _| Ok(((), Ok(None))),
         )
@@ -4706,7 +4709,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     };
     let middle_bind = reserve_and_bind(successor, "middle-generation", &destination).await;
     let (_, current_event) = storage
-        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .read_rebind_placement(&team, &authority(), recipient)
         .await
         .unwrap();
     let final_destination = SeatBinding {
@@ -4722,7 +4725,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 binding_revision: "final-revision",
                 ..command("final-rebind")
             },
-            RebindAuthority::Owner("owner"),
+            authority(),
             crate::RebindDelivery::Native,
             {
                 let confirm = async |_| Ok(((), Ok(())));
@@ -4844,9 +4847,19 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     assert_eq!(message.notice, MessageNotice::State("turn_started"));
 
     storage.sweep_messages_dispatching(|_| {}).await.unwrap();
-    assert_eq!(
+    let recorded_in = async |team: &RunId,
+                             digest: &[u8; 32],
+                             destination: &SeatBinding,
+                             command_id: &str| {
         storage
-            .recorded_owner_rebind(&team, recipient, "owner", "confirmed-rebind")
+            .recorded_coordinator_move(team, recipient, (ORIGIN, digest), destination, command_id)
+            .await
+    };
+    let recorded = async |digest: &[u8; 32], destination: &SeatBinding, command_id: &str| {
+        recorded_in(&team, digest, destination, command_id).await
+    };
+    assert_eq!(
+        recorded(&lead.digest, &destination, "confirmed-rebind")
             .await
             .unwrap()
             .projection
@@ -4854,22 +4867,25 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         Some(retry)
     );
     assert!(matches!(
-        storage
-            .recorded_owner_rebind(&team, recipient, "another-owner", "confirmed-rebind")
-            .await,
+        recorded(&[0; 32], &destination, "confirmed-rebind").await,
+        Err(LedgerError::WorkerCredentialRejected)
+    ));
+    assert!(matches!(
+        recorded(&lead.digest, &final_destination, "confirmed-rebind").await,
         Err(LedgerError::RunActorRequired)
     ));
-    seed_team(storage, "run:private-rebind", "another-owner", node, 91).await;
-    for command_id in ["unrecorded-command", "run:private-rebind-start"] {
+    let [other, _] = seed_team(storage, "run:private-rebind", "another-owner", node, 91).await;
+    for (team, command_id) in [
+        (&team, "unrecorded-command"),
+        (&other.team(), "confirmed-rebind"),
+    ] {
         assert!(matches!(
-            storage
-                .recorded_owner_rebind(&team, recipient, "owner", command_id)
-                .await,
+            recorded_in(team, &lead.digest, &destination, command_id).await,
             Err(LedgerError::CommitUnknown)
         ));
     }
     let (_, current_event) = storage
-        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .read_rebind_placement(&team, &authority(), recipient)
         .await
         .unwrap();
     storage.revoke_worker_registration(node).await.unwrap();
@@ -4881,7 +4897,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                     destination: &lead.binding,
                     ..command("revoked-node")
                 },
-                RebindAuthority::Owner("owner"),
+                authority(),
                 crate::RebindDelivery::Native,
                 {
                     let confirm = async |_| Ok(((), Ok(())));
@@ -4892,7 +4908,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 }
             )
             .await,
-        Err(LedgerError::TargetSessionIneligible)
+        Err(LedgerError::WorkerCredentialRejected)
     ));
 }
 

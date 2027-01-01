@@ -553,50 +553,6 @@ impl Storage {
         tx.finish(result).await
     }
 
-    /// Look up a committed owner recovery without using the current placement.
-    /// # Errors
-    /// Rejects foreign Teams and Command IDs that did not record this recovery.
-    pub async fn recorded_owner_rebind(
-        &self,
-        team: &RunId,
-        member: &MemberId,
-        owner: &str,
-        command_id: &str,
-    ) -> Result<RebindOutcome, LedgerError> {
-        let mut tx = self.begin_team_history_read(Some(team), None).await?;
-        let result = async {
-            let history =
-                tx.0.team_history(team)
-                    .await?
-                    .ok_or(LedgerError::RunActorRequired)?;
-            if history.projection()?.operator_id() != Some(owner) {
-                return Err(LedgerError::RunActorRequired);
-            }
-            if !history
-                .events()
-                .iter()
-                .any(|row| row.entry.command_id.as_deref() == Some(command_id))
-            {
-                return Err(LedgerError::CommitUnknown);
-            }
-            let range = recorded_range(tx.connection(), command_id)
-                .await?
-                .filter(|range| range.run_id == team.0)
-                .ok_or(LedgerError::CommitUnknown)?;
-            recorded_rebind(
-                &history,
-                &range,
-                &SeatingActor::Operator {
-                    operator_id: owner.into(),
-                },
-                member,
-                None,
-            )
-        }
-        .await;
-        tx.finish(result).await
-    }
-
     /// Apply the observed move and record its Command ID.
     /// # Errors
     /// Rejects changed placements and ineligible observations.
