@@ -1319,6 +1319,15 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
     );
 }
 
+fn available_port() -> String {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string()
+}
+
 /// Run a Server that fails at its Ledger. It opens the health port first and refuses port
 /// zero, so another process can take a free port before the Server binds it. Try another then.
 fn failed_server_output(command: &mut Command) -> std::process::Output {
@@ -1330,13 +1339,8 @@ fn failed_server_output(command: &mut Command) -> std::process::Output {
     // A Ledger that accepts the connection starts a Server that never exits.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let mut server = command
-            .env("AZAMI_HEALTH_PORT", port.to_string())
+            .env("AZAMI_HEALTH_PORT", available_port())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1742,8 +1746,8 @@ fn server_start_identifies_the_port_that_is_in_use() {
         );
     };
     let held_port = held_port.to_string();
-    write("api.toml", &held_port, &available_health_port());
-    write("health.toml", &available_health_port(), &held_port);
+    write("api.toml", &held_port, &available_port());
+    write("health.toml", &available_port(), &held_port);
     for (file, english, japanese) in [
         ("api.toml", "API port", "API のポート"),
         ("health.toml", "Health check port", "ヘルスチェックのポート"),
@@ -1757,8 +1761,8 @@ fn server_start_identifies_the_port_that_is_in_use() {
         );
     }
 
-    let health = available_health_port();
-    write("server.toml", &available_health_port(), &health);
+    let health = available_port();
+    write("server.toml", &available_port(), &health);
     let running = fixture
         .azami()
         .args(["server", "start", "--config", "server.toml"])
