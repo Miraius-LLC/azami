@@ -1317,6 +1317,7 @@ async fn close_submission(
         message_savepoint(tx, "ROLLBACK TO SAVEPOINT message_submission")
             .await
             .map_err(|_| MessageError::CommitUnknown)?;
+        tx.0.forget_writer_reads();
     }
     message_savepoint(tx, "RELEASE SAVEPOINT message_submission")
         .await
@@ -1917,6 +1918,7 @@ async fn try_formation_notice(
         message_savepoint(tx, "ROLLBACK TO SAVEPOINT formation_notice")
             .await
             .map_err(|_| LedgerError::Write)?;
+        tx.0.forget_writer_reads();
     }
     message_savepoint(tx, "RELEASE SAVEPOINT formation_notice")
         .await

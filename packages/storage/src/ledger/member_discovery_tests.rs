@@ -2080,7 +2080,7 @@ async fn read_discovery_payload(storage: &Storage, id: &str) -> String {
     tx.finish(Ok(payload)).await.unwrap()
 }
 
-async fn replace_discovery_payload(storage: &Storage, id: &str, payload: &str) {
+pub(super) async fn replace_discovery_payload(storage: &Storage, id: &str, payload: &str) {
     let mut tx = storage.begin_ledger_write().await.unwrap();
     const SQL: &str = "UPDATE azami_ledger_events SET transition = $1 WHERE event_id = $2";
     match tx.connection() {

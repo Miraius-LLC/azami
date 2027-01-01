@@ -20,6 +20,7 @@ const SMALL_CHUNK: usize = 32;
 #[derive(Clone)]
 pub(crate) struct WriterHistories {
     entries: Arc<Mutex<VecDeque<Arc<TeamHistory>>>>,
+    unreadable: Arc<Mutex<Vec<UnreadableTeam>>>,
     replay_slots: Arc<Semaphore>,
 }
 
@@ -27,17 +28,42 @@ impl Default for WriterHistories {
     fn default() -> Self {
         Self {
             entries: Arc::default(),
+            unreadable: Arc::default(),
             replay_slots: Arc::new(Semaphore::new(2)),
         }
     }
 }
 
+/// A Team whose stored Events a writer could not read through `latest`.
+#[derive(Clone)]
+struct UnreadableTeam {
+    id: RunId,
+    latest: i64,
+    error: LedgerError,
+    reported: bool,
+}
+
+fn warn_active_eviction() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            event = "ledger_history_active_eviction",
+            budget_bytes = MAX_WEIGHT,
+            "Evicted an active Team history"
+        );
+    });
+}
+
 impl WriterHistories {
     fn remember(&self, history: Arc<TeamHistory>) {
-        let Some(id) = history.run.as_deref().map(Run::id) else {
+        let Some(run) = history.run.as_deref() else {
             return;
         };
+        let id = run.id();
         if history.weight > MAX_WEIGHT {
+            if !run.is_ended() {
+                warn_active_eviction();
+            }
             return;
         }
         let mut discarded = Vec::new();
@@ -71,15 +97,26 @@ impl WriterHistories {
         drop(entries);
         drop(discarded);
         if evicted_active {
-            static WARNED: std::sync::Once = std::sync::Once::new();
-            WARNED.call_once(|| {
-                tracing::warn!(
-                    event = "ledger_history_active_eviction",
-                    budget_bytes = MAX_WEIGHT,
-                    "Evicted an active Team history"
-                );
-            });
+            warn_active_eviction();
         }
+    }
+
+    fn known_unreadable(&self, id: &RunId) -> Option<UnreadableTeam> {
+        self.unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|team| &team.id == id)
+            .cloned()
+    }
+
+    fn remember_unreadable(&self, id: &RunId, team: Option<UnreadableTeam>) {
+        let mut unreadable = self
+            .unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        unreadable.retain(|known| &known.id != id);
+        unreadable.extend(team);
     }
 
     #[cfg(test)]
@@ -204,9 +241,12 @@ impl TeamHistory {
     }
 }
 
+/// Teams that one writer has read. They reach the cache only after COMMIT.
 pub(super) struct WriterHistory {
     cache: WriterHistories,
-    pending: Option<PendingHistory>,
+    /// The Team read last is at the end.
+    pending: Vec<PendingHistory>,
+    unreadable: Vec<UnreadableTeam>,
 }
 
 impl WriterHistories {
@@ -488,43 +528,51 @@ impl WriterHistory {
     pub(super) fn new(cache: WriterHistories) -> Self {
         Self {
             cache,
-            pending: None,
+            pending: Vec::new(),
+            unreadable: Vec::new(),
         }
     }
 
     fn open(&mut self, id: &RunId) -> i64 {
-        if !self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| &pending.id == id)
-        {
-            let history = self.cache.prefix(id, i64::MAX).unwrap_or_else(|| {
-                Arc::new(TeamHistory {
-                    run: None,
-                    chunks: Vec::new(),
-                    weight: 0,
-                })
-            });
-            self.pending = Some(PendingHistory {
+        let pending = match self.pending.iter().position(|pending| &pending.id == id) {
+            Some(index) => self.pending.remove(index),
+            None => PendingHistory {
                 id: id.clone(),
-                history,
-            });
-        }
-        self.pending
-            .as_ref()
-            .expect("opened writer history")
-            .history
-            .sequence()
+                history: self.cache.prefix(id, i64::MAX).unwrap_or_else(|| {
+                    Arc::new(TeamHistory {
+                        run: None,
+                        chunks: Vec::new(),
+                        weight: 0,
+                    })
+                }),
+            },
+        };
+        let sequence = pending.history.sequence();
+        self.pending.push(pending);
+        sequence
     }
 
-    pub(super) fn publish(mut self) {
-        if let Some(PendingHistory { mut history, .. }) = self.pending.take()
-            && history.weight <= MAX_WEIGHT
-        {
+    /// The failure of an earlier read, unless the Team has changed since.
+    fn known_unreadable(&mut self, id: &RunId) -> Option<&mut UnreadableTeam> {
+        if !self.unreadable.iter().any(|team| &team.id == id) {
+            self.unreadable.extend(self.cache.known_unreadable(id));
+        }
+        self.unreadable.iter_mut().find(|team| &team.id == id)
+    }
+
+    pub(super) fn publish(self) {
+        for PendingHistory { id, mut history } in self.pending {
             if let Some(history) = Arc::get_mut(&mut history) {
                 history.compact_tail();
             }
+            if history.run.is_some() {
+                self.cache.remember_unreadable(&id, None);
+            }
             self.cache.remember(history);
+        }
+        for team in self.unreadable {
+            let id = team.id.clone();
+            self.cache.remember_unreadable(&id, Some(team));
         }
     }
 }
@@ -535,9 +583,25 @@ impl LedgerTransaction {
         self.writer_history
             .as_ref()?
             .pending
-            .as_ref()
+            .last()
             .filter(|pending| &pending.id == id)
             .map(|pending| pending.history.clone())
+    }
+
+    /// Drop reads that may include Events removed by a savepoint rollback.
+    pub(super) fn forget_writer_reads(&mut self) {
+        if let Some(writer) = &mut self.writer_history {
+            writer.pending.clear();
+            writer.unreadable.clear();
+        }
+    }
+
+    /// Whether this unreadable Team still needs its one log entry.
+    pub(super) fn report_unreadable(&mut self, id: &RunId) -> bool {
+        self.writer_history
+            .as_mut()
+            .and_then(|writer| writer.known_unreadable(id))
+            .is_none_or(|team| !std::mem::replace(&mut team.reported, true))
     }
 
     /// Read one Team from its kept history plus any newer Events, or return
@@ -574,12 +638,17 @@ impl LedgerTransaction {
     }
 
     /// Read a Team that holds a recorded command. An unreadable later Event
-    /// must not hide the result, so this falls back to the Events through it.
+    /// must not hide the result, so this needs only the Events through it.
     pub(super) async fn recorded_history(
         &mut self,
         id: &RunId,
         last: i64,
     ) -> Result<Arc<TeamHistory>, LedgerError> {
+        if let Some(history) = self.committed_histories.prefix(id, i64::MAX)
+            && history.sequence() >= last
+        {
+            return Ok(history);
+        }
         match self.team_history(id).await {
             Ok(Some(history)) => return Ok(history),
             Ok(None)
@@ -603,6 +672,15 @@ impl LedgerTransaction {
         id: &RunId,
     ) -> Result<Arc<TeamHistory>, LedgerError> {
         let writer = self.writer_history.as_mut().ok_or(LedgerError::Write)?;
+        if let Some(known) = writer.known_unreadable(id) {
+            let (latest, error) = (known.latest, known.error.clone());
+            if latest_run_sequence(self.connection(), id).await? == Some(latest) {
+                return Err(error);
+            }
+            let writer = self.writer_history.as_mut().expect("writer history");
+            writer.unreadable.retain(|team| &team.id != id);
+        }
+        let writer = self.writer_history.as_mut().expect("writer history");
         let first = writer.open(id).saturating_add(1);
         let connection = self.connection();
         macro_rules! fetch {
@@ -623,25 +701,22 @@ impl LedgerTransaction {
         }
         .map_err(|_| LedgerError::Read)?;
         let writer = self.writer_history.as_mut().expect("writer history");
-        if !rows.is_empty() {
+        if let Some(latest) = rows.last().map(|row| row.sequence) {
             let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
-            let rows = decode_history(rows)?;
-            let update = writer
-                .pending
-                .as_mut()
-                .expect("opened writer history")
-                .extend(rows, weight);
-            if let Err(error) = update {
-                writer.pending = None;
+            let pending = writer.pending.last_mut().expect("opened writer history");
+            if let Err(error) = decode_history(rows).and_then(|rows| pending.extend(rows, weight)) {
+                writer.pending.pop();
+                writer.unreadable.push(UnreadableTeam {
+                    id: id.clone(),
+                    latest,
+                    error: error.clone(),
+                    reported: false,
+                });
                 return Err(error);
             }
         }
-        Ok(writer
-            .pending
-            .as_ref()
-            .expect("opened writer history")
-            .history
-            .clone())
+        let pending = writer.pending.last().expect("opened writer history");
+        Ok(pending.history.clone())
     }
 }
 

@@ -292,6 +292,7 @@ pub(super) async fn try_register_coordinator_guide(
             |c| sqlx::query("ROLLBACK TO SAVEPOINT coordinator_guide").execute(c),
             LedgerError::Write
         )?;
+        tx.0.forget_writer_reads();
     }
     write!(
         tx,

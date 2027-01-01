@@ -334,7 +334,10 @@ impl Storage {
                         error @ (LedgerError::InvalidEvent
                         | LedgerError::UnsupportedSchemaVersion(_)),
                     ) => {
-                        tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during a window update");
+                        // The heartbeat repeats this while the seat waits.
+                        if tx.0.report_unreadable(&team) {
+                            tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during a window update");
+                        }
                         continue;
                     }
                     Err(error) => return Err(error),

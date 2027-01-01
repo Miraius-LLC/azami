@@ -6498,6 +6498,8 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
         );
         tx.finish(Ok(())).await.unwrap();
     }
+    // Count a cold read, without what the setup commands kept.
+    storage.writer_histories.forget_fixture_prefixes();
 
     let seats = ["lead", "worker"].map(|role| Seat {
         placement: MemberPlacement {

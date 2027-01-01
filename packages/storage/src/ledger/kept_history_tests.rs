@@ -5,7 +5,9 @@ use crate::{
 
 use super::{
     delivery_scan_tests::{append_events, scan_binding, scan_storage},
-    member_discovery_tests::{counted, counted_rows, directory_trial, seed, seed_placement},
+    member_discovery_tests::{
+        counted, counted_rows, directory_trial, replace_discovery_payload, seed, seed_placement,
+    },
     *,
 };
 
@@ -692,4 +694,158 @@ async fn writer_sees_a_commit_made_while_it_waited(url: &str) {
         let admitted = commit_while_waiting(&other, &team, id, entry).await;
         assert_eq!(admitted.unwrap(), (1, true), "{id} used an older history");
     }
+}
+
+#[tokio::test]
+async fn sqlite_repeated_writes_reuse_what_they_read() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    repeated_writes_reuse_what_they_read(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_repeated_writes_reuse_what_they_read() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    repeated_writes_reuse_what_they_read(database.url()).await;
+}
+
+async fn repeated_writes_reuse_what_they_read(url: &str) {
+    let setup = scan_storage(url).await;
+    let _reader = setup.register_ledger_reader().await.unwrap();
+    crate::test_fixtures::seed_enrolled_worker(&setup, "node", ORIGIN, &CREDENTIAL)
+        .await
+        .unwrap();
+    let binding = scan_binding("node", "pane");
+    let [broken, first, second] = ["a-broken", "b-first", "c-second"].map(|id| RunId(id.into()));
+    for team in [&broken, &first, &second] {
+        seed(&setup, &team.0, &binding, false).await;
+        let messages = (0..50).map(|index| {
+            let by = MemberId("member".into());
+            (
+                format!("{}-message-{index}", team.0),
+                RunTransition::RecordMessage { by },
+            )
+        });
+        append_events(&setup, &team.0, &binding, messages).await;
+    }
+    setup
+        .remember_direct_window("node", "pane", &binding.session_id, "window")
+        .await
+        .unwrap();
+    crate::test_fixtures::replace_first_event_schema(&setup, &broken, 999)
+        .await
+        .unwrap();
+
+    let storage = Storage::connect(url).await.unwrap();
+    let rebind = async |session: &str| {
+        let destination = SeatBinding {
+            session_id: session.into(),
+            ..binding.clone()
+        };
+        let source = ObservedRebindSource::Native {
+            continues: Some(|_, _| true),
+            current_windows: None,
+            checked_snapshot: false,
+        };
+        let moved = storage.rebind_observed_window(
+            &destination,
+            (Some("window"), session, source),
+            (ORIGIN, &CREDENTIAL),
+            |_| async { Some(()) },
+        );
+        let (moved, _, rows) = counted_rows(moved).await;
+        (moved.unwrap().retired_placements.len(), rows)
+    };
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let _capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .json()
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .finish(),
+    );
+    let warnings = || {
+        std::fs::read_to_string(log.path())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("Skipping unreadable Team"))
+            .count()
+    };
+
+    let (moved, rows) = rebind("second-session").await;
+    assert_eq!(moved, 2);
+    assert!(
+        rows > 150,
+        "a new Storage reads every Team, but read {rows}"
+    );
+    // The heartbeat repeats this while the unreadable Team keeps its seat.
+    let (moved, rows) = rebind("second-session").await;
+    assert_eq!(moved, 0);
+    assert_eq!(rows, 0, "an unchanged unreadable Team was read again");
+    assert_eq!(warnings(), 1);
+    let (moved, rows) = rebind("third-session").await;
+    assert_eq!(moved, 2);
+    assert!(rows < 20, "a write forgot all but its last Team: {rows}");
+    assert_eq!(warnings(), 1);
+
+    // A newer Event is a reason to read the Team again.
+    append_events(
+        &setup,
+        &broken.0,
+        &binding,
+        [(
+            "after-damage".into(),
+            RunTransition::RecordMessage {
+                by: MemberId("member".into()),
+            },
+        )],
+    )
+    .await;
+    let (moved, rows) = rebind("third-session").await;
+    assert_eq!(moved, 0);
+    assert!(rows > 50, "the changed Team was not read again: {rows}");
+    assert_eq!(warnings(), 2);
+}
+
+#[tokio::test]
+async fn sqlite_recorded_command_survives_a_later_unreadable_event() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    recorded_command_survives_a_later_unreadable_event(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_recorded_command_survives_a_later_unreadable_event() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    recorded_command_survives_a_later_unreadable_event(database.url()).await;
+}
+
+async fn recorded_command_survives_a_later_unreadable_event(url: &str) {
+    let storage = scan_storage(url).await;
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let binding = scan_binding("node", "pane");
+    let team = RunId("retried".into());
+    seed(&storage, &team.0, &binding, false).await;
+    append_events(&storage, &team.0, &binding, [issue("retried")]).await;
+    let recorded = storage.read_run_events(&team).await.unwrap();
+    let entry = recorded.last().unwrap().entry.clone();
+    let mut tx = ledger_write!(&storage).await.unwrap();
+    let sequence = recorded.last().unwrap().sequence;
+    record_command_range(tx.connection(), "retried", &team, &[sequence])
+        .await
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let retry = std::slice::from_ref(&entry);
+    let answer = storage.append_run_command(retry).await.unwrap();
+
+    // Another Storage adds an Event that this version cannot read.
+    let other = Storage::connect(url).await.unwrap();
+    append_events(&other, &team.0, &binding, [issue("later")]).await;
+    replace_discovery_payload(&other, "later", "{").await;
+    assert!(storage.read_run_events(&team).await.is_err());
+
+    let (kept, _, rows) = counted_rows(storage.append_run_command(retry)).await;
+    assert_eq!(kept.unwrap(), answer);
+    assert_eq!(rows, 0, "the kept history already holds the command");
+    let cold = Storage::connect(url).await.unwrap();
+    assert_eq!(cold.append_run_command(retry).await.unwrap(), answer);
 }
