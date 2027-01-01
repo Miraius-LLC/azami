@@ -27,7 +27,7 @@ failure kind. Exit status 0 is reserved for successful outcomes.
 
 #### Scenario: Correct an unusable port setting
 
-- **WHEN** a Server port setting holds something other than a port from 1 to 65535
+- **WHEN** a Server port setting holds something other than a port from 1 to 65535, or a listener host has no port
 - **THEN** the CLI and the server log report `invalid_port`, exit with status 78, and name the setting without its value
 - **AND** the next command is `azami server show config` with the original settings
 

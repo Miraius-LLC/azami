@@ -1794,6 +1794,13 @@ fn server_start_names_the_port_setting_to_correct() {
             &["listen", "1 から 65535"][..],
         ),
         (
+            "no-port.toml",
+            "listen = 'private-value'\n",
+            "invalid_port",
+            &["listen", "from 1 to 65535"],
+            &["listen", "1 から 65535"],
+        ),
+        (
             "health.toml",
             "health_port = 0\n",
             "invalid_port",

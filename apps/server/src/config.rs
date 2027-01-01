@@ -413,10 +413,14 @@ impl Config {
     }
 
     pub(crate) async fn api_addresses(&self) -> io::Result<Vec<SocketAddr>> {
-        let (host, configured_port) = self
-            .listen
-            .rsplit_once(':')
-            .ok_or_else(|| invalid("Configure the API listener with an address and port"))?;
+        let (host, configured_port) = self.listen.rsplit_once(':').ok_or_else(|| {
+            // Without a host, adding only a port would not correct the value.
+            if self.listen.is_empty() || self.listen.parse::<u16>().is_ok() {
+                invalid("Configure the API listener with an address and port")
+            } else {
+                ListenerConfigError::InvalidPort("listen").into()
+            }
+        })?;
         let port = match self.port {
             Some(port) => port.get(),
             None => parse_port("listen", configured_port)?.get(),
@@ -667,6 +671,34 @@ mod tests {
             ["0.0.0.0:8120".parse::<SocketAddr>().unwrap()]
         );
         assert_eq!(config.health_address().port(), 8121);
+    }
+
+    #[tokio::test]
+    async fn only_a_listener_host_without_a_port_is_a_port_problem() {
+        for (listen, port_problem) in [
+            ("localhost", true),
+            ("localhost:", true),
+            ("[::1]", true),
+            ("7420", false),
+            ("", false),
+        ] {
+            let config = Config::resolve(
+                ServerFileConfig::default(),
+                Some(listen.into()),
+                None,
+                |_| Ok(None),
+            )
+            .unwrap();
+            let error = config.api_addresses().await.unwrap_err();
+            assert_eq!(
+                error
+                    .get_ref()
+                    .and_then(|error| error.downcast_ref::<ListenerConfigError>())
+                    == Some(&ListenerConfigError::InvalidPort("listen")),
+                port_problem,
+                "{listen}"
+            );
+        }
     }
 
     #[test]
