@@ -722,6 +722,10 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::WorkerCredentialStore,
         Failure::WorkerEnrollmentMissing,
         Failure::WorkerSavedCredentialRejected,
+        Failure::Enrollment {
+            error: crate::EnrollmentFailure::WorkerCredentialSave,
+            next: "azami node add https://fixture.example".into(),
+        },
         Failure::HookInstallFailed,
         Failure::CodexHookInstallFailedAfterClaude,
         Failure::HookUninstallFailed,
@@ -1338,109 +1342,28 @@ fn readiness_guidance_points_to_the_target_server_environment() {
 }
 
 #[test]
-fn macos_keychain_save_identifies_the_failed_stage_and_status() {
-    let failure = Failure::NodeCredentialSave {
-        error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
-            stage: azami_config::MacKeychainStage::Find,
-            status: -25308,
-        }),
-        resume: None,
+fn unconfirmed_worker_credential_save_guides_resume_in_both_languages() {
+    let command = "azami node add https://fixture.example";
+    let failure = Failure::Enrollment {
+        error: crate::EnrollmentFailure::WorkerCredentialSave,
+        next: command.into(),
     };
-
-    assert_eq!(
-        serde_json::to_value(failure.report()).unwrap()["keychain"],
-        serde_json::json!({
-            "stage": "find",
-            "os_status": -25308,
-            "reason": "interaction_denied",
-        })
-    );
-    for (language, stage, reason) in [
+    for (language, expected_text) in [
         (
             Language::English,
-            "looking up the entry",
-            "did not allow user interaction",
+            "Credential Manager could not confirm the Worker credential.",
         ),
         (
             Language::Japanese,
-            "項目を検索する",
-            "対話を許可しませんでした",
+            "資格情報マネージャーで Worker の資格情報を確認できませんでした。",
         ),
     ] {
         let report = failure.terminal_report(language);
-        assert_eq!(report.code, "node_credential_save_unconfirmed");
-        assert_eq!(report.exit_code, 78);
-        assert!(!report.retry_safe);
-        assert_eq!(report.next_commands, ["azami config show"]);
-        assert!(report.message.contains(stage));
-        assert!(report.message.contains(reason));
-        assert!(report.message.contains("-25308"));
-    }
-}
-
-#[test]
-fn macos_keychain_save_distinguishes_authentication_from_permissions() {
-    use azami_config::{CredentialError, KeyringError, MacKeychainStage};
-
-    for (stage, status, reason) in [
-        (MacKeychainStage::Update, -25293, "authentication_failed"),
-        (MacKeychainStage::Add, -61, "permission_denied"),
-        (MacKeychainStage::Open, -25244, "permission_denied"),
-        (MacKeychainStage::Find, -25292, "permission_denied"),
-        (MacKeychainStage::Update, -34018, "permission_denied"),
-    ] {
-        let failure = Failure::NodeCredentialSave {
-            error: CredentialError::Keyring(KeyringError::MacWrite { stage, status }),
-            resume: None,
-        };
-        let (english, japanese) = if reason == "authentication_failed" {
-            (
-                "Check the default Keychain's lock state",
-                "既定のキーチェーンのロック状態",
-            )
-        } else {
-            ("macOS denied access", "macOS がアクセスを拒否しました")
-        };
-        let report = failure.report();
-        assert!(report.message.contains(english), "{}", report.message);
-        let localized = failure.terminal_report(Language::Japanese);
-        assert!(
-            localized.message.contains(japanese),
-            "{}",
-            localized.message
-        );
-        assert_eq!(
-            serde_json::to_value(report).unwrap()["keychain"],
-            serde_json::json!({"stage": stage.as_str(), "os_status": status, "reason": reason})
-        );
-    }
-}
-
-#[test]
-fn missing_default_keychain_guides_registration_back_to_the_same_command() {
-    let command = "azami node add https://fixture.example";
-    let failure = Failure::NodeCredentialSave {
-        error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
-            stage: azami_config::MacKeychainStage::Open,
-            status: -25307,
-        }),
-        resume: Some(command.into()),
-    };
-    for (language, expected) in [
-        (Language::English, "Could not save the Node credentials."),
-        (
-            Language::Japanese,
-            "Node の資格情報を保存できませんでした。",
-        ),
-    ] {
-        let report = failure.terminal_report(language);
-        assert_eq!(report.code, "node_credential_save_unconfirmed");
-        assert_eq!(report.exit_code, 78);
-        assert!(!report.retry_safe);
+        assert_eq!(report.code, "enrollment_worker_credential_save_unconfirmed");
+        assert_eq!(report.exit_code, 5);
+        assert!(report.retry_safe);
         assert_eq!(report.next_commands, [command]);
-        assert!(report.message.contains("-25307"));
-        assert!(report.message.contains("HOME"));
-        assert!(report.message.contains(expected));
+        assert!(report.message.contains(expected_text), "{}", report.message);
     }
 }
 

@@ -1240,6 +1240,8 @@ struct HookReceiptQueue {
     pending: Arc<Mutex<VecDeque<PendingHookReceipt>>>,
     #[cfg(unix)]
     store: Mutex<Option<ReceiptStore>>,
+    #[cfg(all(test, unix))]
+    after_store_pause: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     ready: Notify,
     settled: Notify,
 }
@@ -1286,12 +1288,22 @@ impl HookReceiptQueue {
         })
     }
 
+    #[cfg(test)]
     fn push(&self, request: RecordDeliveryReceiptRequest) {
         self.pending
             .lock()
             .expect("hook Receipt queue")
             .push_back(PendingHookReceipt::new(request));
         self.ready.notify_one();
+    }
+
+    fn push_if_absent(&self, request: RecordDeliveryReceiptRequest) {
+        let mut pending = self.pending.lock().expect("hook Receipt queue");
+        if !pending.iter().any(|item| item.request == request) {
+            pending.push_back(PendingHookReceipt::new(request));
+            drop(pending);
+            self.ready.notify_one();
+        }
     }
 
     async fn collect(
@@ -1327,13 +1339,8 @@ impl HookReceiptQueue {
             } = request;
             #[cfg(unix)]
             {
-                let saved = self
-                    .store
-                    .lock()
-                    .expect("hook Receipt store")
-                    .as_ref()
-                    .map_or(Ok(()), |store| store.save(&request));
-                if let Err(error) = saved {
+                let store = self.store.lock().expect("hook Receipt store");
+                if let Err(error) = store.as_ref().map_or(Ok(()), |store| store.save(&request)) {
                     log_intake_failure(
                         "persist",
                         "store_unavailable",
@@ -1342,16 +1349,18 @@ impl HookReceiptQueue {
                     );
                     continue;
                 }
+                self.push_if_absent(request);
             }
-            let duplicate = self
-                .pending
-                .lock()
-                .expect("hook Receipt queue")
-                .iter()
-                .any(|item| item.request == request);
-            if !duplicate {
-                self.push(request);
+            #[cfg(all(test, unix))]
+            {
+                let pause = self.after_store_pause.lock().unwrap().take();
+                if let Some((saved, resume)) = pause {
+                    saved.notify_one();
+                    resume.notified().await;
+                }
             }
+            #[cfg(not(unix))]
+            self.push_if_absent(request);
             #[cfg(unix)]
             if let Some(mut peer) = peer {
                 // A lost ACK leaves the original saved evidence pending.

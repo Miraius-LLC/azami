@@ -1,227 +1,87 @@
-use std::cell::RefCell;
+#[cfg(windows)]
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 #[cfg(unix)]
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    io::Write as _,
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _, symlink},
 };
 
 use azami_config::{
-    ConfigExplanation, CredentialKeyring, CredentialScope, CredentialSource, CredentialStore,
-    CredentialTarget, ExposeSecret, KeyringError, SecretString, credential_directory,
+    ConfigExplanation, CredentialScope, CredentialSource, CredentialStore, CredentialTarget,
+    credential_directory,
 };
+#[cfg(any(unix, windows))]
+use azami_config::{CredentialError, ExposeSecret};
+#[cfg(windows)]
+use azami_config::{CredentialKeyring, KeyringError, SecretString};
 #[cfg(unix)]
-use azami_config::{CredentialError, EnrollmentRejected, RemovalStatus};
+use azami_config::{EnrollmentRejected, OsKeyring, load_worker_origin, worker_origin_path};
 
 const ORIGIN: &str = "https://example.test";
 const ORIGINAL: &str = "test-credential-original";
 
+#[cfg(windows)]
 #[derive(Default)]
 struct FakeKeyring {
-    unavailable: bool,
-    read_denied: bool,
     write_unconfirmed: bool,
-    entry: RefCell<Option<(String, SecretString)>>,
+    shadowed: BTreeMap<String, SecretString>,
+    entries: Rc<RefCell<BTreeMap<String, SecretString>>>,
 }
 
-#[cfg(unix)]
-impl FakeKeyring {
-    fn headless() -> Self {
-        Self {
-            unavailable: true,
-            ..Self::default()
-        }
-    }
-}
-
+#[cfg(windows)]
 impl CredentialKeyring for FakeKeyring {
     fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
-        assert_eq!(target.scope(), CredentialScope::Client);
-        if self.unavailable || self.read_denied {
-            return Err(KeyringError::Unavailable);
+        let account = target.account();
+        if let Some(secret) = self.shadowed.get(&account) {
+            return Ok(Some(secret.clone()));
         }
-        Ok(self
-            .entry
-            .borrow()
-            .as_ref()
-            .filter(|(origin, _)| origin == target.origin().as_str())
-            .map(|(_, secret)| secret.clone()))
+        Ok(self.entries.borrow().get(&account).cloned())
     }
 
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
-        assert_eq!(target.scope(), CredentialScope::Client);
-        if self.unavailable {
-            return Err(KeyringError::Unavailable);
-        }
         if self.write_unconfirmed {
             return Err(KeyringError::WriteUnconfirmed);
         }
-        *self.entry.borrow_mut() = Some((target.origin().to_string(), secret.clone()));
+        self.entries
+            .borrow_mut()
+            .insert(target.account(), secret.clone());
         Ok(())
     }
 
     fn forget(&self, target: &CredentialTarget) -> Result<(), KeyringError> {
-        if self.unavailable {
-            return Err(KeyringError::Unavailable);
-        }
-        let mut entry = self.entry.borrow_mut();
-        if entry
-            .as_ref()
-            .is_some_and(|(origin, _)| origin == target.origin().as_str())
-        {
-            *entry = None;
-        }
+        self.entries.borrow_mut().remove(&target.account());
         Ok(())
     }
 }
 
-#[cfg(unix)]
+#[allow(dead_code)]
+fn target(scope: CredentialScope) -> CredentialTarget {
+    CredentialTarget::new(ORIGIN, scope).unwrap()
+}
+
+#[cfg(windows)]
 #[test]
-fn manual_keychain_operations_survive_an_unusable_protected_directory() {
+fn windows_store_uses_the_keyring_for_the_exact_origin() {
     let root = tempfile::tempdir().unwrap();
-    let invalid = root.path().join("credentials");
-    fs::write(&invalid, []).unwrap();
-    let store = CredentialStore::new(Some(invalid), FakeKeyring::default());
-    assert!(store.lock_manual_operator(ORIGIN).unwrap().is_none());
+    let directory = credential_directory(Some(root.path()), None).unwrap();
+    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::default());
+    let worker = target(CredentialScope::Worker);
     assert_eq!(
-        store.save_client(ORIGIN, ORIGINAL.into()).unwrap().source,
+        store.save_enrollment(&worker, Ok(ORIGINAL.into())).unwrap(),
         CredentialSource::Keyring
     );
-}
+    assert!(!directory.exists());
 
-#[cfg(unix)]
-#[test]
-fn manual_keychain_operations_respect_an_active_registration_lock() {
-    let root = tempfile::tempdir().unwrap();
-    let store = CredentialStore::new(
-        Some(root.path().join("credentials")),
-        FakeKeyring::default(),
-    );
-    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
-    assert!(matches!(
-        store.lock_manual_operator(ORIGIN),
-        Err(CredentialError::EnrollmentBusy)
-    ));
-    drop(slot);
-    assert!(store.lock_manual_operator(ORIGIN).unwrap().is_some());
-}
-
-#[cfg(unix)]
-#[test]
-fn keyring_recovery_clears_the_fallback_after_a_confirmed_save() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = Some(root.path().join("credentials"));
-    let available = CredentialStore::new(directory.clone(), FakeKeyring::default());
-    let unavailable = CredentialStore::new(directory, FakeKeyring::headless());
-    let client = target(CredentialScope::Client);
-    assert_eq!(
-        available
-            .save_client(ORIGIN, ORIGINAL.into())
-            .unwrap()
-            .source,
-        CredentialSource::Keyring
-    );
-    let replacement = "fixture-replacement";
-    assert_eq!(
-        unavailable
-            .save_client(ORIGIN, replacement.into())
-            .unwrap()
-            .source,
-        CredentialSource::ProtectedFile
-    );
-    let resolve =
-        |store: &CredentialStore<FakeKeyring>| store.resolve(&client).unwrap().unwrap().secret;
-    assert_eq!(resolve(&unavailable).expose_secret(), replacement);
-    assert_eq!(resolve(&available).expose_secret(), ORIGINAL);
-    let newest = "fixture-keyring-refresh";
-    let saved = available.save_client(ORIGIN, newest.into()).unwrap();
-    assert_eq!(saved.source, CredentialSource::Keyring);
-    assert_eq!(saved.protected_file_cleanup, Some(RemovalStatus::Cleared));
-    assert_eq!(resolve(&available).expose_secret(), newest);
-    assert!(unavailable.resolve(&client).unwrap().is_none());
-}
-
-#[cfg(unix)]
-#[test]
-fn confirmed_keyring_save_reports_an_unsafe_fallback_as_unconfirmed() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("credentials");
-    symlink(root.path(), &directory).unwrap();
-    let store = CredentialStore::new(Some(directory), FakeKeyring::default());
-    let saved = store.save_client(ORIGIN, ORIGINAL.into()).unwrap();
-    assert_eq!(saved.source, CredentialSource::Keyring);
-    assert_eq!(
-        saved.protected_file_cleanup,
-        Some(RemovalStatus::Unconfirmed)
-    );
-    let credential = store
-        .resolve(&target(CredentialScope::Client))
-        .unwrap()
-        .unwrap();
-    assert_eq!(credential.secret.expose_secret(), ORIGINAL);
-}
-
-#[cfg(unix)]
-#[test]
-fn successful_keyring_write_keeps_the_fallback_when_read_access_is_denied() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = Some(root.path().join("credentials"));
-    let headless = CredentialStore::new(directory.clone(), FakeKeyring::headless());
-    headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
-
-    let store = CredentialStore::new(
-        directory,
-        FakeKeyring {
-            read_denied: true,
-            ..FakeKeyring::default()
-        },
-    );
-    let saved = store
-        .save_client(ORIGIN, "fixture-keyring-replacement".into())
-        .unwrap();
-    assert_eq!(saved.source, CredentialSource::Keyring);
-    assert_eq!(
-        saved.protected_file_cleanup,
-        Some(RemovalStatus::Unconfirmed)
-    );
-    let selected = store
-        .resolve(&target(CredentialScope::Client))
-        .unwrap()
-        .unwrap();
-    assert_eq!(selected.source, CredentialSource::ProtectedFile);
+    let selected = store.resolve(&worker).unwrap().unwrap();
+    assert_eq!(selected.source, CredentialSource::Keyring);
     assert_eq!(selected.secret.expose_secret(), ORIGINAL);
-}
+    assert!(!format!("{selected:?}").contains(ORIGINAL));
+    let different =
+        CredentialTarget::new("https://other.example.test", CredentialScope::Worker).unwrap();
+    assert!(store.resolve(&different).unwrap().is_none());
 
-#[cfg(unix)]
-#[test]
-fn unconfirmed_keyring_save_keeps_the_existing_fallback() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = Some(root.path().join("credentials"));
-    let headless = CredentialStore::new(directory.clone(), FakeKeyring::headless());
-    headless.save_client(ORIGIN, ORIGINAL.into()).unwrap();
-    let store = CredentialStore::new(
-        directory,
-        FakeKeyring {
-            write_unconfirmed: true,
-            ..FakeKeyring::default()
-        },
-    );
-    assert!(matches!(
-        store.save_client(ORIGIN, "fixture-replacement".into()),
-        Err(CredentialError::Keyring(KeyringError::WriteUnconfirmed))
-    ));
-    let fallback = headless
-        .resolve(&target(CredentialScope::Client))
-        .unwrap()
-        .unwrap();
-    assert_eq!(fallback.secret.expose_secret(), ORIGINAL);
-}
-
-#[cfg(unix)]
-#[test]
-fn unconfirmed_native_write_does_not_save_a_fallback_copy() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("credentials");
-    let store = CredentialStore::new(
+    let unconfirmed = CredentialStore::new(
         Some(directory.clone()),
         FakeKeyring {
             write_unconfirmed: true,
@@ -229,204 +89,191 @@ fn unconfirmed_native_write_does_not_save_a_fallback_copy() {
         },
     );
     assert!(matches!(
-        store.save_enrollment(&target(CredentialScope::Client), Ok(ORIGINAL.into())),
+        unconfirmed.save_enrollment(&worker, Ok(ORIGINAL.into())),
         Err(CredentialError::Keyring(KeyringError::WriteUnconfirmed))
     ));
     assert!(!directory.exists());
 }
 
-#[cfg(target_os = "macos")]
-fn require_disposable_macos_keychain() {
-    use std::{env, path::Path, process::Command};
-
-    assert!(
-        env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
-            && env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
-            && env::var("RUNNER_OS").as_deref() == Ok("macOS"),
-        "The native Keychain fixture requires GitHub-hosted macOS CI"
-    );
-    let runner_temp = fs::canonicalize(env::var_os("RUNNER_TEMP").expect("Missing runner temp"))
-        .expect("Could not resolve runner temp");
-    let expected = fs::canonicalize(
-        env::var_os("AZAMI_TEST_KEYRING_PATH").expect("Run the CI Keychain setup first"),
-    )
-    .expect("Could not resolve the temporary Keychain");
-    assert!(
-        expected.is_file()
-            && expected
-                .file_name()
-                .is_some_and(|name| name == "fixture.keychain-db")
-            && expected.parent().is_some_and(|parent| {
-                parent.parent() == Some(runner_temp.as_path())
-                    && parent
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.starts_with("azami-keyring."))
-            }),
-        "Expected this run's temporary Keychain under RUNNER_TEMP"
-    );
-
-    let output = Command::new("/usr/bin/security")
-        .args(["default-keychain", "-d", "user"])
-        .output()
-        .expect("Could not inspect the default Keychain");
-    let default_path = std::str::from_utf8(&output.stdout)
-        .ok()
-        .map(str::trim)
-        .and_then(|path| path.strip_prefix('"'))
-        .and_then(|path| path.strip_suffix('"'))
-        .filter(|path| !path.contains('"') && Path::new(path).is_absolute())
-        .and_then(|path| fs::canonicalize(path).ok());
-    assert!(
-        output.status.success() && default_path.as_ref() == Some(&expected),
-        "The default Keychain is not this run's temporary Keychain"
-    );
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(windows)]
 #[test]
-#[ignore = "requires hosted macOS CI or a disposable Linux session"]
-fn disposable_native_credential_round_trip() {
-    const CHILD: &str = "AZAMI_TEST_KEYRING_CHILD";
-    const OVERWRITTEN: &str = "fixture-overwritten";
-    let source = match std::env::var("AZAMI_TEST_DISPOSABLE_KEYRING").as_deref() {
-        Ok("keyring") => CredentialSource::Keyring,
-        Ok("protected_file") if cfg!(target_os = "linux") => CredentialSource::ProtectedFile,
-        _ => {
-            panic!("Set AZAMI_TEST_DISPOSABLE_KEYRING only inside a disposable keyring environment")
-        }
-    };
-    #[cfg(target_os = "macos")]
-    require_disposable_macos_keychain();
-
-    let setup = std::env::var_os(CHILD).is_none();
-    let root = setup.then(|| {
-        tempfile::Builder::new()
-            .prefix("azami-keyring-")
-            .tempdir()
-            .unwrap()
-    });
-    let directory = root.as_ref().map_or_else(
-        || std::path::PathBuf::from(std::env::var_os(CHILD).unwrap()),
-        |root| root.path().join("credentials"),
-    );
-    let namespace = directory
-        .parent()
-        .unwrap()
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let target_for = |label: &str| {
-        CredentialTarget::new(
-            &format!("https://{label}-{namespace}.example.test"),
-            CredentialScope::Client,
-        )
-        .unwrap()
-    };
-    let old = target_for("old");
-    let new = target_for("new");
-    let store = CredentialStore::new(Some(directory.clone()), azami_config::OsKeyring);
-    if setup {
-        assert_eq!(
-            store.save_enrollment(&old, Ok(ORIGINAL.into())).unwrap(),
-            source
-        );
-        assert!(store.resolve(&new).unwrap().is_none());
-        assert_eq!(
-            store
-                .save_enrollment(&new, Ok("fixture-replacement".into()))
-                .unwrap(),
-            source
-        );
-        if source == CredentialSource::ProtectedFile {
-            assert_eq!(
-                fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
-                0o700
-            );
-            for file in fs::read_dir(&directory).unwrap() {
-                assert_eq!(
-                    file.unwrap().metadata().unwrap().permissions().mode() & 0o777,
-                    0o600
-                );
-            }
-        } else {
-            assert!(!directory.exists());
-        }
-        assert!(
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--ignored",
-                    "--exact",
-                    "disposable_native_credential_round_trip"
-                ])
-                .env(CHILD, &directory)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let loaded = store.resolve(&new).unwrap().unwrap();
-        assert_eq!(loaded.source, source);
-        assert!(loaded.secret.expose_secret() == OVERWRITTEN);
-    } else {
-        for (target, expected) in [(&old, ORIGINAL), (&new, "fixture-replacement")] {
-            let loaded = store.resolve(target).unwrap().unwrap();
-            assert_eq!(loaded.source, source);
-            assert!(loaded.secret.expose_secret() == expected);
-        }
-        #[cfg(target_os = "macos")]
-        require_disposable_macos_keychain();
-        assert_eq!(
-            store.save_enrollment(&new, Ok(OVERWRITTEN.into())).unwrap(),
-            source
-        );
-    }
-}
-
-fn target(scope: CredentialScope) -> CredentialTarget {
-    CredentialTarget::new(ORIGIN, scope).unwrap()
-}
-
-#[test]
-fn client_uses_saved_credentials_for_the_exact_origin() {
+fn windows_promotion_check_stops_when_shadowed_and_keeps_active_credential() {
     let root = tempfile::tempdir().unwrap();
     let directory = credential_directory(Some(root.path()), None).unwrap();
-    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::default());
-    let target = target(CredentialScope::Client);
-    #[cfg(any(unix, windows))]
-    assert_eq!(
-        store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap(),
-        CredentialSource::Keyring
-    );
-    assert!(!directory.exists());
+    let worker = target(CredentialScope::Worker);
+    let staged_account = format!("pending-{}", worker.account());
 
-    #[cfg(any(unix, windows))]
-    {
-        let selected = store.resolve(&target).unwrap().unwrap();
-        assert_eq!(selected.source, CredentialSource::Keyring);
-        assert_eq!(selected.secret.expose_secret(), ORIGINAL);
-        assert!(!format!("{selected:?}").contains(ORIGINAL));
-        let different =
-            CredentialTarget::new("https://other.example.test", CredentialScope::Client).unwrap();
-        assert!(store.resolve(&different).unwrap().is_none());
-    }
-    #[cfg(not(any(unix, windows)))]
+    let healthy_entries = Rc::new(RefCell::new(BTreeMap::new()));
+    let healthy = CredentialStore::new(
+        Some(directory.clone()),
+        FakeKeyring {
+            entries: Rc::clone(&healthy_entries),
+            ..FakeKeyring::default()
+        },
+    );
+    healthy
+        .save_enrollment(&worker, Ok(ORIGINAL.into()))
+        .unwrap();
+    healthy
+        .check_enrollment_promotion(&worker, &SecretString::from("test-candidate"))
+        .unwrap();
+    assert_eq!(
+        healthy
+            .resolve(&worker)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        ORIGINAL
+    );
+    assert!(!healthy_entries.borrow().contains_key(&staged_account));
+
+    let entries = Rc::new(RefCell::new(BTreeMap::new()));
+    let store = CredentialStore::new(
+        Some(directory.clone()),
+        FakeKeyring {
+            shadowed: BTreeMap::from([(
+                staged_account.clone(),
+                SecretString::from("shadowed-credential"),
+            )]),
+            entries: Rc::clone(&entries),
+            ..FakeKeyring::default()
+        },
+    );
+    store.save_enrollment(&worker, Ok(ORIGINAL.into())).unwrap();
     assert!(matches!(
-        store.resolve(&target),
-        Err(CredentialError::ProtectedStorageUnsupported)
+        store.check_enrollment_promotion(&worker, &SecretString::from("test-replacement")),
+        Err(CredentialError::EnrollmentShadowed)
     ));
+    let selected = store.resolve(&worker).unwrap().unwrap();
+    assert_eq!(selected.source, CredentialSource::Keyring);
+    assert_eq!(selected.secret.expose_secret(), ORIGINAL);
+    assert!(!entries.borrow().contains_key(&staged_account));
+    assert!(!directory.exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn workers_and_headless_clients_use_the_default_owner_only_store() {
+fn existing_unix_registration_and_pending_enrollment_files_remain_readable() {
+    const EXISTING_WORKER_FILE: &str =
+        "worker-43b4bf7b28d26cc871fd6bed5c53cc9b23f02721381e74ca80820c02e0bb6c9b";
+    const EXISTING_PENDING_FILE: &str =
+        "enrollment-client-f70b864ced4938a3fb3846acfd70f3f96db966e18b9decd940b2277e968bc18a";
+    const EXISTING_WORKER_TOKEN: &str = "existing-registered-worker-token";
+    const EXISTING_PENDING_RECORD: &str = r#"{"attempt_id":"existing-pending-attempt"}"#;
+    const CHILD_HOME: &str = "AZAMI_TEST_EXISTING_REGISTRATION_HOME";
+
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        let home = std::path::PathBuf::from(home);
+        let origin_file = worker_origin_path(None, Some(&home)).unwrap();
+        assert_eq!(load_worker_origin(&origin_file).unwrap(), ORIGIN);
+        let store = CredentialStore::from_environment();
+        let resolved = store
+            .resolve(&target(CredentialScope::Worker))
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.source, CredentialSource::ProtectedFile);
+        assert_eq!(resolved.secret.expose_secret(), EXISTING_WORKER_TOKEN);
+        assert_eq!(
+            store
+                .pending_enrollment(ORIGIN)
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
+            EXISTING_PENDING_RECORD
+        );
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join(".config/azami");
+    let credentials_dir = home.path().join(".local/share/azami/credentials");
+    for directory in [&config_dir, &credentials_dir] {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+            .unwrap();
+    }
+    let write_private = |path: &std::path::Path, contents: &str| {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .unwrap();
+        file.write_all(contents.as_bytes()).unwrap();
+    };
+    write_private(&config_dir.join("worker-origin"), &format!("{ORIGIN}\n"));
+    let worker_path = credentials_dir.join(EXISTING_WORKER_FILE);
+    let pending_path = credentials_dir.join(EXISTING_PENDING_FILE);
+    write_private(&worker_path, EXISTING_WORKER_TOKEN);
+    write_private(&pending_path, EXISTING_PENDING_RECORD);
+
+    assert_eq!(
+        load_worker_origin(&worker_origin_path(None, Some(home.path())).unwrap()).unwrap(),
+        ORIGIN
+    );
+    let store = CredentialStore::new(credential_directory(None, Some(home.path())), OsKeyring);
+    for url in [ORIGIN, "https://EXAMPLE.test:443/"] {
+        let worker = CredentialTarget::new(url, CredentialScope::Worker).unwrap();
+        let selected = store.resolve(&worker).unwrap().unwrap();
+        assert_eq!(selected.source, CredentialSource::ProtectedFile);
+        assert_eq!(selected.secret.expose_secret(), EXISTING_WORKER_TOKEN);
+        assert!(!format!("{selected:?}").contains(EXISTING_WORKER_TOKEN));
+    }
+    assert_eq!(
+        store
+            .pending_enrollment(ORIGIN)
+            .unwrap()
+            .unwrap()
+            .expose_secret(),
+        EXISTING_PENDING_RECORD
+    );
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "existing_unix_registration_and_pending_enrollment_files_remain_readable",
+        ])
+        .env_clear()
+        .env(CHILD_HOME, home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let slot = store.lock_pending_enrollment(ORIGIN).unwrap();
+    assert_eq!(
+        slot.load().unwrap().unwrap().expose_secret(),
+        EXISTING_PENDING_RECORD
+    );
+    let updated_pending = r#"{"attempt_id":"resumed-pending-attempt"}"#;
+    slot.save(&updated_pending.into()).unwrap();
+    assert_eq!(fs::read_to_string(&pending_path).unwrap(), updated_pending);
+    slot.clear().unwrap();
+    assert!(!pending_path.exists());
+    assert_eq!(
+        fs::read_to_string(&worker_path).unwrap(),
+        EXISTING_WORKER_TOKEN
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_credentials_use_the_default_owner_only_store() {
     let home = tempfile::tempdir().unwrap();
     let directory = credential_directory(None, Some(home.path())).unwrap();
     assert_eq!(
         directory,
         home.path().join(".local/share/azami/credentials")
     );
-    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::headless());
+    let store = CredentialStore::new(Some(directory.clone()), OsKeyring);
     for (scope, token) in [
         (CredentialScope::Client, "test-client"),
         (CredentialScope::Worker, "test-worker"),
@@ -485,7 +332,7 @@ fn workers_and_headless_clients_use_the_default_owner_only_store() {
 fn rejected_enrollment_keeps_the_saved_file_and_replacement_is_atomic() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("credentials");
-    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::headless());
+    let store = CredentialStore::new(Some(directory.clone()), OsKeyring);
     let target = target(CredentialScope::Worker);
 
     store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap();
@@ -524,7 +371,7 @@ fn rejected_enrollment_keeps_the_saved_file_and_replacement_is_atomic() {
 fn refuses_unsafe_files_and_never_follows_a_symlink() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("credentials");
-    let store = CredentialStore::new(Some(directory.clone()), FakeKeyring::headless());
+    let store = CredentialStore::new(Some(directory.clone()), OsKeyring);
     let target = target(CredentialScope::Worker);
     store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap();
     let path = fs::read_dir(&directory)
@@ -560,6 +407,24 @@ fn refuses_unsafe_files_and_never_follows_a_symlink() {
     assert_eq!(fs::read_to_string(outside).unwrap(), ORIGINAL);
 }
 
+#[cfg(unix)]
+#[test]
+fn pending_enrollment_lock_rejects_second_holder_until_released() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    let store = CredentialStore::new(Some(directory), OsKeyring);
+
+    let first = store.lock_pending_enrollment(ORIGIN).unwrap();
+    assert!(matches!(
+        store.lock_pending_enrollment(ORIGIN),
+        Err(CredentialError::EnrollmentBusy)
+    ));
+    drop(first);
+
+    let second = store.lock_pending_enrollment(ORIGIN).unwrap();
+    assert!(second.load().unwrap().is_none());
+}
+
 #[test]
 fn explanation_serializes_only_the_source_kind() {
     let public = ConfigExplanation {
@@ -571,51 +436,4 @@ fn explanation_serializes_only_the_source_kind() {
     assert!(!output.contains(ORIGINAL));
     assert!(!output.contains("identifier"));
     assert!(!output.contains("path"));
-}
-
-#[cfg(target_os = "linux")]
-#[cfg(unix)]
-#[test]
-fn native_linux_without_a_session_keyring_uses_the_default_file() {
-    const CHILD: &str = "AZAMI_TEST_HEADLESS_CREDENTIAL_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        let store = CredentialStore::from_environment();
-        let target = target(CredentialScope::Client);
-        assert_eq!(
-            store.save_enrollment(&target, Ok(ORIGINAL.into())).unwrap(),
-            CredentialSource::ProtectedFile
-        );
-        let reopened = CredentialStore::from_environment();
-        let saved = reopened.resolve(&target).unwrap().unwrap();
-        assert_eq!(saved.source, CredentialSource::ProtectedFile);
-        assert_eq!(saved.secret.expose_secret(), ORIGINAL);
-        return;
-    }
-
-    for stale_bus in [false, true] {
-        let home = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child
-            .args([
-                "--exact",
-                "native_linux_without_a_session_keyring_uses_the_default_file",
-            ])
-            .env_clear()
-            .env(CHILD, "1")
-            .env("HOME", home.path());
-        if stale_bus {
-            child.env(
-                "DBUS_SESSION_BUS_ADDRESS",
-                format!("unix:path={}", home.path().join("absent-bus").display()),
-            );
-        }
-        let output = child.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(home.path().join(".local/share/azami/credentials").is_dir());
-    }
 }

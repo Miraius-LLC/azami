@@ -201,12 +201,6 @@ pub enum Failure {
     InvalidArguments,
     ManagedCodexProfile,
     ParseArguments(Box<crate::ParseDiagnostic>),
-    #[error("Could not save the Node credential.")]
-    NodeCredentialSave {
-        #[source]
-        error: azami_config::CredentialError,
-        resume: Option<String>,
-    },
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,
@@ -245,7 +239,7 @@ pub enum Failure {
     InvalidSeatingSelection {
         subcommand: &'static str,
     },
-    MemberDeleteTargetNotFound {
+    SeatedMemberNotFound {
         target: String,
         inspect: String,
     },
@@ -499,8 +493,6 @@ pub struct FailureReport<'a> {
     pub credential_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub keychain: Option<azami_config::MacKeychainDiagnostic>,
     #[serde(skip)]
     terminal_message: Option<String>,
     #[serde(skip)]
@@ -870,7 +862,6 @@ impl Failure {
                 } => outcome_command_id,
                 _ => None,
             },
-            keychain: self.macos_keychain_save(),
             recovery_action: match self {
                 Self::ServerMigrationRequired { .. } => Some("run_migration"),
                 Self::ServerMigrationTimedOut { .. } => Some("retry_after_contention"),
@@ -1080,9 +1071,7 @@ impl Failure {
             Self::SeatingSharedServerDisconnected => {
                 "cli-pane-shared-server-disconnected".to_owned()
             }
-            Self::MemberDeleteTargetNotFound { .. } => {
-                "cli-error-member-delete-target-not-found".to_owned()
-            }
+            Self::SeatedMemberNotFound { .. } => "cli-error-seated-member-not-found".to_owned(),
             Self::RunWrite {
                 subcommand: "member-rebind",
                 ..
@@ -1170,8 +1159,8 @@ impl Failure {
                 "cli-error-positional-team-selection-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
             )),
-            Self::MemberDeleteTargetNotFound { target, .. } => Some((
-                "cli-error-member-delete-target-not-found",
+            Self::SeatedMemberNotFound { target, .. } => Some((
+                "cli-error-seated-member-not-found",
                 vec![("target", MessageValue::Text(target))],
             )),
             Self::TeamNameAmbiguous { candidates } => Some((
@@ -1291,16 +1280,6 @@ impl Failure {
         }
     }
 
-    fn macos_keychain_save(&self) -> Option<azami_config::MacKeychainDiagnostic> {
-        match self {
-            Self::NodeCredentialSave {
-                error: azami_config::CredentialError::Keyring(error),
-                ..
-            } => error.macos_diagnostic(),
-            _ => None,
-        }
-    }
-
     fn message(&self, code: &str, language: Language) -> String {
         if let Self::Reconnect {
             error, no_response, ..
@@ -1316,23 +1295,6 @@ impl Failure {
                 &format!("cli-error-{}", error.code().replace('_', "-")),
             )
             .unwrap_or_else(|| error.to_string());
-        }
-        if let Self::NodeCredentialSave { resume, .. } = self
-            && let Some(keychain) = self.macos_keychain_save()
-        {
-            return crate::team_messages::render(
-                language,
-                "cli-error-macos-keychain-save",
-                &[
-                    ("stage", MessageValue::Text(keychain.stage.as_str())),
-                    (
-                        "status",
-                        MessageValue::Text(&keychain.os_status.to_string()),
-                    ),
-                    ("cause", MessageValue::Text(keychain.reason.as_str())),
-                    ("registration", MessageValue::Boolean(resume.is_some())),
-                ],
-            );
         }
         if matches!(self, Self::MessageRecordedOutput { .. }) {
             return crate::team_messages::render(language, "cli-message-recorded-output", &[]);

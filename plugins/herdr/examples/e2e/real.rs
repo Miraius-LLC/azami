@@ -274,29 +274,66 @@ impl Session {
                     .await?
             }
         };
-        if self.codex_start == HostedCodexStart::Resume && provider.hosted_substitute_resumes() {
+        if matches!(
+            self.codex_start,
+            HostedCodexStart::Resume | HostedCodexStart::Ordinary
+        ) && provider.hosted_substitute_resumes()
+        {
             // This substitute resumes an existing conversation without sending a prompt.
             let session = member
                 .session_id()
                 .ok_or_else(|| io::Error::other("missing resumed substitute conversation"))?;
-            let agent = provider.terminal_agent();
-            let source = format!("herdr:{agent}");
-            self.invoke(&[
-                "pane",
-                "report-agent-session",
-                pane,
-                "--source",
-                &source,
-                "--agent",
-                agent,
-                "--agent-session-id",
-                session,
-                "--session-start-source",
-                "startup",
-            ])
-            .await?;
+            self.report_substitute_session(pane, provider, session)
+                .await?;
         }
         Ok(member)
+    }
+
+    pub(super) async fn start_ordinary_codex_with_held_pickup(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn azami_e2e::providers::HeldTurn>)> {
+        let launch = |command: Command| -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<()>> + '_>,
+        > { Box::pin(self.launch_substitute(pane, command)) };
+        let (member, gate) = provider
+            .start_in_ordinary_codex_with_held_pickup(world, name, &launch, prefix)
+            .await?;
+        let session = member
+            .session_id()
+            .ok_or_else(|| io::Error::other("missing ordinary Codex substitute conversation"))?;
+        self.report_substitute_session(pane, provider, session)
+            .await?;
+        Ok((member, gate))
+    }
+
+    async fn report_substitute_session(
+        &self,
+        pane: &str,
+        provider: &Provider,
+        session: &str,
+    ) -> io::Result<()> {
+        let agent = provider.terminal_agent();
+        let source = format!("herdr:{agent}");
+        self.invoke(&[
+            "pane",
+            "report-agent-session",
+            pane,
+            "--source",
+            &source,
+            "--agent",
+            agent,
+            "--agent-session-id",
+            session,
+            "--session-start-source",
+            "startup",
+        ])
+        .await
+        .map(drop)
     }
 
     pub(super) async fn resume_member(

@@ -3,11 +3,6 @@ targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-window
 
 [advisories]
 unmaintained = "all"
-ignore = [
-    { id = "RUSTSEC-2026-0370", reason = "Only the unused zbus 5 dependency branch in the lockfile uses this version. Shipped Linux builds use zbus 6.10.0.", expiry = "2027-01-18" },
-    { id = "RUSTSEC-2026-0371", reason = "Only the unused zbus 5 dependency branch in the lockfile uses this version. Shipped Linux builds use zbus 6.10.0.", expiry = "2027-01-18" },
-    { id = "RUSTSEC-2026-0372", reason = "Only the unused zbus 5 dependency branch in the lockfile uses this version. Shipped Linux builds use zbus 6.10.0.", expiry = "2027-01-18" },
-]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "Zlib"]

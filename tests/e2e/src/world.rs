@@ -155,7 +155,7 @@ impl SceneDeadline {
         self.budget.lock().unwrap().deadline
     }
 
-    pub(crate) fn within(&self, duration: Duration) -> Instant {
+    pub fn within(&self, duration: Duration) -> Instant {
         self.at().min(Instant::now() + duration)
     }
 
@@ -2229,7 +2229,7 @@ impl Member {
         }
     }
 
-    pub(crate) fn inputs(&self) -> Result<Vec<String>> {
+    pub fn inputs(&self) -> Result<Vec<String>> {
         if let MemberWindow::Substitute(window) = &self.window {
             return conversation_inputs(&window.transcript);
         }

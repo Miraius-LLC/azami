@@ -308,7 +308,7 @@ cli-error-team-create-seats-without-formation = Use --formation with --seat, or 
 cli-error-team-create-window-seated = This window is already seated on { $seats }. Open a new, unseated window and use the command below.
 cli-error-invalid-seating-selection = The window name or ID was not found, or several windows have that name. Use azami pane list (with --node for another Node). If names overlap, rename the window on that Node.
 cli-error-invalid-window-selection = { cli-error-invalid-seating-selection }
-cli-error-member-delete-target-not-found = No seated Member in this Team matches { $target }. Use the suggested azami team show command and choose a current Role, eight-digit reference, or Member ID.
+cli-error-seated-member-not-found = No seated Member in this Team matches { $target }. Use the suggested azami team show command and choose a current Role, eight-digit reference, or Member ID.
 cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. Use azami pane list from a registered Node to check labels. For a window on another Node, use its name.
 cli-error-seat-write-outcome-unknown = The result of command { $command } is unknown. Check the Team and its seats with the suggested read command. If the change is absent, verify the windows before running the operation again.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
@@ -515,7 +515,7 @@ cli-error-member-selection-candidates = Several seats match. Candidates include 
 cli-error-positional-team-selection-candidates = Several seats match. Give the intended Team as a positional argument. Candidates include { $candidates }.
 
 cli-member-added = Added { $count } Members.
-cli-member-added-awaiting-conversation = The conversation in this window has not started: { $roles }. Send a first message there, and Tasks and Messages arrive automatically.
+cli-member-added-awaiting-conversation = The conversation has not started in the window of each of these roles: { $roles }. Send a first message there, and Tasks and Messages arrive automatically.
 cli-error-member-add-role-unavailable = That Role already has a Member. Use azami team show and choose a vacant Role.
 cli-error-member-add-role-unknown = That Role does not exist in the selected Team. Use azami team show to check the Role name.
 cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE[@LABEL] fill existing vacant Roles. Invoke the two modes separately.
@@ -1022,28 +1022,6 @@ cli-error-managed-child-running = Claude Code is still running in this Member's 
 cli-error-managed-parent-unavailable = Azami cannot verify a managed terminal waiting after exit. Check the terminal and azami node show. If you want to seat a different conversation, open it, then use azami member delete for the old Member and azami member add for the new window.
 cli-error-managed-restart-work-unresolved = This seat has unfinished work, unconfirmed input, or a pending Message. Check the Team and settle what remains before restarting.
 cli-details-agent = Targets and authority: agent create starts Claude Code or Codex in your current terminal; a Team seat is optional.
-
-cli-error-node-credential-invalid = Enter a token without whitespace or control characters.
-cli-error-node-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
-cli-error-node-credential-save-failed = The Node credential could not be saved. Check keyring access and the permissions of the local credential directory.
-
-cli-error-macos-keychain-save =
-    Could not save the Node credentials. Keychain failed while { $stage ->
-        [open] opening the default keychain
-        [find] looking up the entry
-        [add] creating the entry
-       *[update] updating the entry
-    } (OSStatus { $status }). { $cause ->
-        [interaction_denied] macOS did not allow user interaction. Check that the default Keychain is unlocked, then retry from a terminal in your macOS login session.
-        [missing_default] Use your usual macOS account with its normal HOME and a default Keychain.
-        [authentication_failed] Keychain authentication failed. Check the default Keychain's lock state and any macOS authentication prompt.
-        [permission_denied] macOS denied access. Check that this Azami process has permission to access the Keychain and its entry.
-        [cancelled] The Keychain request was cancelled. Retry from a terminal and respond to the macOS prompt.
-       *[other] Check Keychain access in this session.
-    } { $registration ->
-        [true] Then repeat the registration command to resume.
-       *[false] Check the selected credential with azami config show before retrying.
-    }
 
 worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
 worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.

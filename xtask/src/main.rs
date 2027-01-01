@@ -465,10 +465,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "stock_claude_receives_reports_once_with_a_waiting_coordinator",
     ),
     (
-        "azami-config::credentials",
-        "disposable_native_credential_round_trip",
-    ),
-    (
         "azami::bin/azami",
         "worker_service::tests::disposable_launchd_lifecycle_and_binary_replacement",
     ),

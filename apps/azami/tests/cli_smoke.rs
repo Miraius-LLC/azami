@@ -7370,7 +7370,7 @@ mod worker_connection {
         let counts = sql.0.lock().unwrap();
         let binds = counts
             .iter()
-            .map(|count| count.connection_binds)
+            .map(|count| count.entry.connection_binds + count.body.connection_binds)
             .collect::<Vec<_>>();
         assert_eq!(binds, [1, 1]);
     }
@@ -7386,7 +7386,6 @@ mod worker_connection {
         decoded_rows: u64,
         worker_name_lookups: usize,
         window_notice_reads: usize,
-        connection_binds: usize,
         entry: SqlPhaseCounts,
         body: SqlPhaseCounts,
     }
@@ -7399,6 +7398,7 @@ mod worker_connection {
         nonempty_history_ranges: usize,
         largest_history_range: u64,
         direct_report_inserts: usize,
+        connection_binds: usize,
         commits: usize,
         rollbacks: usize,
     }
@@ -7422,7 +7422,6 @@ mod worker_connection {
                 decoded_rows: 0,
                 worker_name_lookups: 0,
                 window_notice_reads: 0,
-                connection_binds: 0,
                 entry: SqlPhaseCounts::default(),
                 body: SqlPhaseCounts::default(),
             });
@@ -7437,7 +7436,8 @@ mod worker_connection {
                 // the direct Report insert and one reusable admission history read.
                 ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
-                ("task read", 11, 4),
+                // The history suffix is counted separately.
+                ("task read", 10, 4),
                 ("task list", 5, 2),
                 ("member show", 7, 3),
                 ("team show", 5, 2),
@@ -7468,22 +7468,25 @@ mod worker_connection {
                 assert_eq!(count.command, command);
                 let entry = count.entry.successful_exchanges();
                 let body = count.body.successful_exchanges();
+                // A new pooled connection adds one bind to whichever phase opens it.
+                let connection_binds = count.entry.connection_binds + count.body.connection_binds;
                 let actual_statements =
-                    count.entry.statements + count.body.statements - count.connection_binds;
+                    count.entry.statements + count.body.statements - connection_binds;
                 let actual_commits = count.entry.commits + count.body.commits;
                 eprintln!(
                     "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]"
                 );
                 assert_eq!(
                     entry + body,
-                    actual_statements + count.connection_binds + 2 * actual_commits
+                    actual_statements + connection_binds + 2 * actual_commits
                 );
                 let name_lookups = usize::from(matches!(command, "member show" | "team show"));
                 assert_eq!(count.worker_name_lookups, name_lookups, "{command}");
                 // Team status reads notice evidence in the same authorized snapshot.
                 let notice_reads = usize::from(matches!(command, "team show"));
                 assert_eq!(count.window_notice_reads, notice_reads, "{command}");
-                let history_refreshes = if matches!(command, "task create" | "task write") {
+                let warms_history = matches!(command, "task create" | "task write" | "task read");
+                let history_refreshes = if warms_history {
                     // Prepare reads the named Team suffix only when it is missing from cache.
                     let prepare = count.entry.history_ranges;
                     assert!(prepare <= 1, "{command}: Prepare ranges");
@@ -7496,8 +7499,12 @@ mod worker_connection {
                         if warm_task_write {
                             assert_eq!(prepare, 0, "{command}: warmed Prepare");
                         }
-                        assert_eq!(entry, 5 + prepare, "{command}");
-                        assert_eq!(body, 12, "{command}");
+                        assert_eq!(
+                            entry - count.entry.connection_binds,
+                            5 + prepare,
+                            "{command}"
+                        );
+                        assert_eq!(body - count.body.connection_binds, 12, "{command}");
                     }
                     prepare
                 } else if keep_active && command == "member show" {
@@ -7597,9 +7604,6 @@ mod worker_connection {
                 if fields.worker_name_lookup {
                     command.worker_name_lookups += 1;
                 }
-                if fields.connection_bind {
-                    command.connection_binds += 1;
-                }
                 if fields.window_notice_read {
                     command.window_notice_reads += 1;
                 }
@@ -7608,6 +7612,9 @@ mod worker_connection {
                 } else {
                     &mut command.body
                 };
+                if fields.connection_bind {
+                    counts.connection_binds += 1;
+                }
                 if fields.history_range {
                     counts.history_ranges += 1;
                     counts.largest_history_range = counts.largest_history_range.max(fields.rows);

@@ -327,7 +327,7 @@ async fn macos_default_rejects_an_unknown_ca_and_honors_the_file_override() {
             .unwrap();
     azami_config::CredentialStore::new(
         Some(home.join("data/azami/credentials")),
-        code_enrollment::FileOnly,
+        azami_config::OsKeyring,
     )
     .save_enrollment(&target, Ok(bearer.into()))
     .unwrap();
@@ -414,7 +414,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
     .await;
     let node = attempt.effects[0].node_id.as_deref().unwrap();
     let store_root = home.join("data/azami/credentials");
-    let store = CredentialStore::new(Some(store_root.clone()), code_enrollment::FileOnly);
+    let store = CredentialStore::new(Some(store_root.clone()), azami_config::OsKeyring);
     for origin in [
         &server.origin,
         &wrong_port.origin,

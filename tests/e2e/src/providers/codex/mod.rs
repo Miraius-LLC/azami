@@ -1,5 +1,6 @@
 pub(super) mod confined;
 pub mod ordinary;
+mod store;
 
 pub mod real;
 
@@ -86,9 +87,9 @@ pub(super) const PROVIDER: Provider = Provider {
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
     match args.first()?.to_str()? {
         "app-server" if args.get(1).is_some_and(|arg| arg == "--stdio") => {
-            Some(Box::pin(relay_ordinary_input()))
+            Some(Box::pin(store::serve_stdio()))
         }
-        "--no-daemon" => Some(Box::pin(ordinary_window())),
+        "--no-daemon" => Some(Box::pin(store::ordinary_window(&args[1..]))),
         "app-server" => Some(Box::pin(async {
             let address = args
                 .get(2)
@@ -114,72 +115,6 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
         })),
         _ => None,
     }
-}
-
-/// Codex opened without a dedicated App Server. Its conversation starts with
-/// the first input, and later input arrives through `codex app-server --stdio`.
-async fn ordinary_window() -> io::Result<()> {
-    let thread = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
-    let path = ordinary_socket(&thread)?;
-    let path = path.to_str().ok_or_else(invalid)?;
-    let address = format!("unix://{path}");
-    let window = async {
-        let mut socket = connect_client(path).await?;
-        peer_request(&mut socket, json!({"id":1,"method":"initialize"})).await?;
-        crate::peer::cli_control_with(configure_child_process, async |event| {
-            if event != "first-input" {
-                return Err(invalid());
-            }
-            peer_request(&mut socket, json!({"id":2,"method":"thread/start"})).await?;
-            peer_request(&mut socket, json!({
-                "id":3, "method":"turn/start",
-                "params":{
-                    "threadId":thread, "clientUserMessageId":"picker-first-input",
-                    "input":[{"type":"text","text":"Begin the first conversation."}]
-                }
-            })).await?;
-            Ok(json!({"accepted":true}))
-        }).await
-    };
-    tokio::select! {
-        // The first poll binds the socket before the window connects to it.
-        biased;
-        result = serve(&address) => result,
-        result = window => result,
-    }
-}
-
-/// Carry the Worker's requests to the window that owns the thread. The real
-/// command reaches that window through the shared Codex store.
-async fn relay_ordinary_input() -> io::Result<()> {
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut output = tokio::io::stdout();
-    let mut window = None;
-    while let Some(line) = lines.next_line().await? {
-        let request: Value = serde_json::from_str(&line)?;
-        let reply = match request["method"].as_str().ok_or_else(invalid)? {
-            "initialized" => continue,
-            "initialize" => json!({"id":request["id"],"result":{}}).to_string(),
-            _ => {
-                if window.is_none() {
-                    let thread = request["params"]["threadId"].as_str().ok_or_else(invalid)?;
-                    let path = ordinary_socket(thread)?;
-                    window = Some(connect_client(path.to_str().ok_or_else(invalid)?).await?);
-                }
-                let socket = window.as_mut().expect("connected Codex window");
-                socket.send(Message::Text(line.into())).await.map_err(io::Error::other)?;
-                let reply = socket.next().await.ok_or_else(invalid)?.map_err(io::Error::other)?;
-                reply.into_text().map_err(io::Error::other)?.to_string()
-            }
-        };
-        output.write_all(format!("{reply}\n").as_bytes()).await?;
-        output.flush().await?;
-    }
-    Ok(())
-}
-
-fn ordinary_socket(thread: &str) -> io::Result<PathBuf> {
-    Ok(variable("HOME")?.join(format!("{thread}.sock")))
 }
 
 async fn connect_client(
@@ -208,7 +143,7 @@ async fn peer_request(
     }
 }
 
-fn configure_child_process(command: &mut Command) {
+pub(super) fn configure_child_process(command: &mut Command) {
     // Codex starts tools and hooks in their own process groups.
     command.process_group(0);
     if let Some(thread) = env::var_os("AZAMI_E2E_THREAD") {
@@ -227,7 +162,7 @@ fn active_turn_index(turns: &[Value]) -> Option<usize> {
 
 pub(crate) const QUEUED_REASON: &str = "codex_queued";
 
-const FRESH: &str = "AZAMI_E2E_FRESH_CODEX";
+pub(super) const FRESH: &str = "AZAMI_E2E_FRESH_CODEX";
 const ORDINARY: &str = "AZAMI_E2E_ORDINARY_CODEX";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -235,6 +170,8 @@ pub enum HostedCodexStart {
     New,
     /// Open Codex without Azami's launcher and wait for its first input.
     FirstInput,
+    /// Open Codex without Azami's launcher on an established conversation.
+    Ordinary,
     #[default]
     Resume,
 }
@@ -244,6 +181,7 @@ impl HostedCodexStart {
         match self {
             Self::New => &[(FRESH, "1")],
             Self::FirstInput => &[(FRESH, "1"), (ORDINARY, "1")],
+            Self::Ordinary => &[(ORDINARY, "1")],
             Self::Resume => &[],
         }
     }
@@ -511,12 +449,6 @@ async fn respond(
                 inventory.loaded.send_if_modified(|loaded| !std::mem::replace(loaded, true));
                 json!({"thread":{"id":session}})
             }
-            "turn/start" if env::var_os(ORDINARY).is_some() => {
-                let thread = params["threadId"].as_str().ok_or_else(invalid)?;
-                run_first_input_hook(&first_input, thread).await?;
-                add_turn(&turns, params).await?;
-                json!({})
-            }
             "thread/loaded/list" => json!({"data":threads}),
             "thread/read" => {
                 let turns = turns.lock().await;
@@ -663,7 +595,11 @@ async fn start_queued_input(
     add_turn(turns, params).await
 }
 
-async fn submit_receipt(session: &str, body: &str, first_input: &OnceCell<()>) -> io::Result<()> {
+pub(super) async fn submit_receipt(
+    session: &str,
+    body: &str,
+    first_input: &OnceCell<()>,
+) -> io::Result<()> {
     run_first_input_hook(first_input, session).await?;
     // Codex starts a shell in a new session before running the prompt hook.
     let mut command = Command::new("/bin/sh");
@@ -821,7 +757,23 @@ async fn start_with_selection(
     Ok(member.with_identity("codex", session))
 }
 
-async fn run_first_input_hook(first_input: &OnceCell<()>, session: &str) -> io::Result<()> {
+pub(super) async fn start_in_ordinary_with_held_pickup<'a>(
+    world: &'a World,
+    name: &'a str,
+    launcher: &'a crate::world::TerminalLauncher<'a>,
+    prefix: &'a str,
+) -> Result<(Member, Box<dyn super::HeldTurn>)> {
+    let gate = InputGate::new(world, name, QueueReply::Send)?;
+    let mut environment = gate.environment(prefix)?;
+    environment.push((ORDINARY, "1"));
+    let launch = |command| launcher(command);
+    let member = PROVIDER
+        .start_in_with(world, name, &launch, &environment)
+        .await?;
+    Ok((member, Box::new(gate)))
+}
+
+pub(super) async fn run_first_input_hook(first_input: &OnceCell<()>, session: &str) -> io::Result<()> {
     first_input
         .get_or_try_init(|| async {
             let Some(hook) = env::var_os("AZAMI_E2E_CODEX_FIRST_INPUT_HOOK") else {

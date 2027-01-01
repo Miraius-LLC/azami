@@ -1435,8 +1435,9 @@ pub fn write_task_create_result(
     let values = [("reason", MessageValue::Text(deferral_reason))];
     let language = if json { Language::English } else { language };
     let mut message = render_run_message(language, key, &values).unwrap_or_else(|| status.into());
-    if status == "deferred"
-        && arrives_when_ready(result.delivery_deferral_reason.as_known())
+    let arrives_later =
+        status == "deferred" && arrives_when_ready(result.delivery_deferral_reason.as_known());
+    if arrives_later
         && let Some(later) = render_run_message(language, "cli-task-create-arrives-later", &[])
     {
         if language == Language::English {
@@ -1444,8 +1445,11 @@ pub fn write_task_create_result(
         }
         message.push_str(&later);
     }
-    let guidance =
-        render_run_message(language, "cli-task-create-retry-guidance", &[]).unwrap_or_default();
+    let guidance = if arrives_later {
+        None
+    } else {
+        render_run_message(language, "cli-task-create-retry-guidance", &[])
+    };
     if json {
         write_json(
             output,
@@ -1472,7 +1476,8 @@ pub fn write_task_create_result(
         language,
     )
     .and_then(|()| {
-        writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
+        let guidance = guidance.map(|text| format!("{text}\n")).unwrap_or_default();
+        writeln!(output, "{message}\n{guidance}next: {next}").map_err(Failure::OutputFailed)
     })
     .map_err(|failure| recorded.output_failure(failure))?;
     Ok(recorded)
@@ -3925,36 +3930,14 @@ async fn seat_run_in_view(
         }
         return Ok(run);
     }
-    let occupant = |role: &str| {
-        seating
-            .seats
-            .iter()
-            .find(|seat| seat.member_id == role)
-            .ok_or(Failure::InvalidSeatingSelection { subcommand })
+    let not_seated = |target| Failure::SeatedMemberNotFound {
+        target,
+        inspect: status_command(&run),
     };
     let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
     for target in vacate {
-        let (selector, exact) = azami_formation::split_member_selector(&target);
-        let selected = if exact {
-            seating.seats.iter().find(|seat| seat.member_id == selector)
-        } else {
-            azami_formation::select_member(
-                selector,
-                seating
-                    .seats
-                    .iter()
-                    .map(|seat| (seat.member_id.as_str(), seat.role_id.as_str(), seat)),
-            )
-        };
-        let Some(member) = selected else {
-            return Err(if deleting {
-                Failure::MemberDeleteTargetNotFound {
-                    target,
-                    inspect: status_command(&run),
-                }
-            } else {
-                Failure::InvalidSeatingSelection { subcommand }
-            });
+        let Some(member) = select_seated_member(&target, &seating.seats) else {
+            return Err(not_seated(target));
         };
         changes.push(SeatingChange {
             action: SeatVacate {
@@ -3973,7 +3956,8 @@ async fn seat_run_in_view(
         });
     }
     for selection in reseat {
-        let source = occupant(&selection.source)?;
+        let source = select_seated_member(&selection.source, &seating.seats)
+            .ok_or_else(|| not_seated(selection.source.clone()))?;
         changes.push(SeatingChange {
             action: selection.resolve(&view, source, subcommand)?.into(),
             ..Default::default()
@@ -3996,6 +3980,23 @@ async fn seat_run_in_view(
         TaskCompletionError::Client(error) => failure(error, &run),
         error => task_completion_failure(error, subcommand, command_id, status_command(&run)),
     })
+}
+
+fn select_seated_member<'a>(
+    target: &str,
+    seats: &'a [azami_client::PickerSeat],
+) -> Option<&'a azami_client::PickerSeat> {
+    let (selector, exact) = azami_formation::split_member_selector(target);
+    if exact {
+        seats.iter().find(|seat| seat.member_id == selector)
+    } else {
+        azami_formation::select_member(
+            selector,
+            seats
+                .iter()
+                .map(|seat| (seat.member_id.as_str(), seat.role_id.as_str(), seat)),
+        )
+    }
 }
 
 fn seating_intent(
@@ -4448,11 +4449,15 @@ mod tests {
                 terminal.contains(japanese) && terminal.contains(next),
                 "{terminal}"
             );
+            let arrives = expected == "deferred" && arrives_when_ready(Some(deferral_reason));
             assert_eq!(
                 terminal.contains("自動で届きます。送り直さないでください"),
-                expected == "deferred" && arrives_when_ready(Some(deferral_reason)),
+                arrives,
                 "{terminal}"
             );
+            assert_eq!(terminal.contains("再試行の前に"), !arrives, "{terminal}");
+            assert!(!terminal.contains("\n\n"), "{terminal}");
+            assert_eq!(value["result"]["guidance"].is_null(), arrives, "{value}");
         }
     }
 
@@ -4488,7 +4493,7 @@ mod tests {
         let mixed = render(&[seat("started", false), seat("fresh", true)]);
         assert!(
             mixed.ends_with(
-                "この窓の会話はまだ始まっていません（fresh）。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。\n"
+                "次の役の窓では、会話がまだ始まっていません：fresh。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。\n"
             ),
             "{mixed}"
         );
@@ -5060,6 +5065,43 @@ name'"
         );
         view.panes[0].binding_revision = None;
         assert!(explicit.resolve(&view, "member-add", true).is_err());
+    }
+
+    #[test]
+    fn select_seated_member_accepts_references_and_rejects_ambiguous_or_absent_targets() {
+        let seat = |role: &str, member: &str| PickerSeat {
+            role_id: role.into(),
+            member_id: member.into(),
+            ..Default::default()
+        };
+        let first = format!("member-deadbeef{}1", "0".repeat(55));
+        let second = format!("member-deadbeef{}2", "0".repeat(55));
+        let unique = format!("member-12345678{}", "0".repeat(56));
+        let seats = vec![
+            seat("review", &unique),
+            seat("docs", &first),
+            seat("audit", &second),
+        ];
+
+        assert_eq!(
+            super::select_seated_member("12345678", &seats).map(|row| row.role_id.as_str()),
+            Some("review")
+        );
+        assert_eq!(
+            super::select_seated_member("review", &seats).map(|row| row.member_id.as_str()),
+            Some(unique.as_str())
+        );
+        assert_eq!(
+            super::select_seated_member(&format!("id={first}"), &seats)
+                .map(|row| row.role_id.as_str()),
+            Some("docs")
+        );
+        for rejected in ["deadbeef", "missing", "id=review", "id=12345678"] {
+            assert!(
+                super::select_seated_member(rejected, &seats).is_none(),
+                "{rejected}"
+            );
+        }
     }
 
     #[test]

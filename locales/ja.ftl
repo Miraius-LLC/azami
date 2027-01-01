@@ -308,7 +308,7 @@ cli-error-team-create-seats-without-formation = --seat には --formation を指
 cli-error-team-create-window-seated = この窓にはすでに Team の席があります（{ $seats }）。まだ席のない新しい窓で、下のコマンドを実行してください。
 cli-error-invalid-seating-selection = その名前か ID の窓が無いか、同じ名前が複数あります。azami pane list（別の機械なら --node）で確かめ、重なっていればその機械で名前を変えてください。
 cli-error-invalid-window-selection = { cli-error-invalid-seating-selection }
-cli-error-member-delete-target-not-found = この Team に { $target } と一致する着席済み Member はいません。下の azami team show で現在の Role・8 桁参照・Member ID を選んでください。
+cli-error-seated-member-not-found = この Team に { $target } と一致する着席済み Member はいません。下の azami team show で現在の Role・8 桁参照・Member ID を選んでください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。登録済みの Node で azami pane list を実行するとラベルを確認できます。別の機械の窓は名前で指定してください。
 cli-error-seat-write-outcome-unknown = コマンド { $command } の結果を確認できません。案内された読み取りコマンドでチームと席を確認してください。変更が載っていなければ、窓を確かめてからもう一度実行できます。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
@@ -515,7 +515,7 @@ cli-error-member-selection-candidates = 一致する席が複数あります。�
 cli-error-positional-team-selection-candidates = 一致する席が複数あります。目的の Team を位置引数で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
-cli-member-added-awaiting-conversation = この窓の会話はまだ始まっていません（{ $roles }）。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。
+cli-member-added-awaiting-conversation = 次の役の窓では、会話がまだ始まっていません：{ $roles }。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。
 cli-error-member-add-role-unavailable = その Role にはすでに Member がいます。azami team show で空いている Role を選んでください。
 cli-error-member-add-role-unknown = 選んだ Team にその Role はありません。azami team show で Role 名を確認してください。
 cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE[@LABEL] は既存の空き Role を埋めます。別々に実行してください。
@@ -1022,28 +1022,6 @@ cli-error-managed-child-running = この Member の端末で Claude Code が動�
 cli-error-managed-parent-unavailable = 終了後に待機している管理端末を確認できません。端末と azami node show を確認してください。別の会話に席を渡す場合は、その会話を開き、azami member delete で元の Member を外してから、azami member add で新しい窓を席に着けてください。
 cli-error-managed-restart-work-unresolved = この席には未完了の仕事、確認できていない入力、または行方の決まっていない便りが残っています。Team を確認し、残っているものを解決してから再起動してください。
 cli-details-agent = 対象と権限: agent create は今の端末で Claude Code または Codex を起動します。Team の席がなくても起動できます。
-
-cli-error-node-credential-invalid = 空白や制御文字を含まないトークンを入力してください。
-cli-error-node-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
-cli-error-node-credential-save-failed = Node の資格情報を保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
-
-cli-error-macos-keychain-save =
-    Node の資格情報を保存できませんでした。{ $stage ->
-        [open] 既定のキーリングを開く
-        [find] 項目を検索する
-        [add] 項目を追加する
-       *[update] 項目を更新する
-    }段階で失敗しました（OSStatus { $status }）。{ $cause ->
-        [interaction_denied] macOS が対話を許可しませんでした。既定のキーチェーンのロックを確認し、macOS にログインしている端末からやり直してください。
-        [missing_default] 普段の macOS アカウントと通常の HOME、既定のキーチェーンが使える端末で実行してください。
-        [authentication_failed] キーチェーンの認証に失敗しました。既定のキーチェーンのロック状態と、macOS の認証要求を確認してください。
-        [permission_denied] macOS がアクセスを拒否しました。この Azami プロセスにキーチェーンとその項目へのアクセス権限があるか確認してください。
-        [cancelled] キーチェーンの要求がキャンセルされました。端末でやり直し、macOS の確認画面に応答してください。
-       *[other] このセッションからキーリングを利用できるか確認してください。
-    } { $registration ->
-        [true] その後、同じコマンドで登録を再開してください。
-       *[false] 再試行する前に azami config show で選ばれる資格情報を確認してください。
-    }
 
 worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
 worker-continuation-conflict = 使用中の Claude の会話ブランチには別のメンバーがいるため、Azami は { $address } の席を維持しました。
