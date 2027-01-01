@@ -13,6 +13,7 @@
   [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Update scripts and Formation files.** Use the Team, Member, Task, and
   Message commands and rename the Formation table to `[task_defaults]`.
+  Remove `AZAMI_TOKEN` from scripts and shells. v0.0.3 ignores it.
   See the [command and JSON migration](docs/operations/upgrade-v0-0-3.md#4-install-matching-v003-builds).
 
 ### Teams and windows
@@ -34,9 +35,14 @@
 - **Read Team status quickly and clearly.** Status shows seats, open Tasks,
   and unresolved delivery, and stays fast in Teams with long histories.
   From a registered Node, `team show` accepts an eight-digit Team reference
-  before you take a seat. Member status and the Picker distinguish a window
+  before you take a seat, and answers while the Server is reading other
+  Teams' histories. Member status and the Picker distinguish a window
   that cannot be checked from a confirmed conversation change. Status JSON
   includes Task start Receipts after a seat move or Team closure.
+- **Keep long-running Teams fast.** Moving a seat after a conversation or
+  window change, creating a Team from another Team, and choosing the first
+  Task or Message for a window no longer slow down with the full history.
+  See the [seat recovery measurements](docs/experiments/storage/repeated-history-work-in-writer.md#results).
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. A
   coordinator's seat returns when the same live conversation moves to a new
@@ -90,8 +96,8 @@
   up, or when a Claude Code conversation reopens in another window. This
   includes Nodes with long delivery histories. An unanswered check in one
   window leaves work in other windows free to proceed. A Worker
-  replacement that is called off no longer leaves a waiting Task idle for
-  up to a minute. A Herdr window
+  replacement that is called off no longer leaves a waiting Task
+  idle for up to a minute, even if the Server misses the first notice. A Herdr window
   receives its first input only after its eligibility is verified.
 - **Keep new input moving during recovery.** Read-only checks of earlier
   Messages no longer hold up new Messages to the same window. A Worker can
