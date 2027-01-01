@@ -9,7 +9,7 @@ use azami_formation::{
     is_reserved_member_id,
 };
 
-use super::{LedgerError, LedgerEvent, LedgerWriteTx, NewLedgerEvent, read_run_events_through, v1};
+use super::{LedgerError, LedgerEvent, LedgerWriteTx, NewLedgerEvent, v1};
 
 pub(super) const INTENT_VERSION: i64 = 3;
 
@@ -145,13 +145,8 @@ pub(super) async fn validate_seating(
                         })
                 }
                 (SeatingActor::Member { member, .. }, Some(source)) => {
-                    let source_history: Vec<_> =
-                        read_run_events_through(transaction.connection(), source, i64::MAX)
-                            .await?
-                            .into_iter()
-                            .map(|row| row.entry.event)
-                            .collect();
-                    Run::replay(&source_history).is_ok_and(|run| {
+                    let source_history = transaction.0.current_writer_history(source).await?;
+                    source_history.projection().is_ok_and(|run| {
                         run.operator_id() == Some(operator_id)
                             && run.start_facts().definition.id == start.definition.id
                             && run.can_manage_seating(preconditions.actor)
