@@ -50,7 +50,8 @@
   seat unavailable until the Worker restarts.
 - **Change a seat by the name you see.** `azami member delete` and
   `azami member move` accept a Role or an eight-digit Member reference. Use
-  `id=` to select an exact Member ID.
+  `id=` to select an exact Member ID. This includes a move to the window you
+  run it from, `--fresh`, and looking up a move by its Command ID.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.

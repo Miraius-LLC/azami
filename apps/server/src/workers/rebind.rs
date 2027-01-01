@@ -1,6 +1,6 @@
 //! Preview and commit the exact bindings of a Member recovery.
 
-use azami_formation::{MemberId, RunId, SeatBinding};
+use azami_formation::{MemberId, Run, RunId, SeatBinding};
 use azami_protocol::azami::v1::{
     MemberRebindResult, PickerSeat, RebindMember, RegisteredRebindDelivery,
 };
@@ -359,17 +359,19 @@ impl WorkerTransport {
             {
                 return Err(unobserved());
             }
+            let member = seated_member(&outcome.projection, member);
             return rebind_result(outcome, &member);
         }
         let authority = RebindAuthority::EnrolledCoordinator {
             origin,
             digest: &digest,
         };
-        let (_, previous) = self
+        let (run, previous) = self
             .storage
             .read_rebind_placement(&team, &authority, &member)
             .await
             .map_err(rebind_error)?;
+        let member = seated_member(&run, member);
         let target = Target {
             previous,
             binding: destination,
@@ -378,6 +380,13 @@ impl WorkerTransport {
         self.commit_rebind(&team, &member, &request.command_id, authority, target)
             .await
     }
+}
+
+/// Replace a Role or short reference with the Member that the Ledger selected.
+fn seated_member(run: &Run, selector: MemberId) -> MemberId {
+    run.select_seated_member(&selector.0)
+        .cloned()
+        .unwrap_or(selector)
 }
 
 pub(super) fn rebind_result(

@@ -1126,14 +1126,20 @@ fn validate_recorded_intent(
             destination,
             outcome,
             ..
-        } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
+        } if scope.route == Route::MemberRebind
+            && scope.targets.first().is_none_or(|selector| {
+                outcome.projection.select_seated_member(selector) == Some(&member)
+            }) =>
+        {
+            // A lookup repeats the selector that the caller typed.
+            let selector = scope.targets.first().unwrap_or(&member.0);
             let target = destination.pane_id;
             let intent = Intent::MemberRebind {
-                member: &member.0,
+                member: selector,
                 target: &target,
             };
             let lookup = Intent::MemberRebind {
-                member: &member.0,
+                member: selector,
                 target: "",
             };
             if scope.payload_digest == intent.payload_digest()

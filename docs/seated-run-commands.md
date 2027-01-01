@@ -188,11 +188,12 @@ From the new foreground Claude Code conversation on macOS or Linux, run:
 azami member move MEMBER
 ```
 
-Use the exact Member ID. This can restore a coordinator or Member when the enrolled Worker observed
-the old Claude in the same live Herdr pane and can verify its exit. If
-multiple Teams qualify, select one with `--team TEAM-ID`. Use a different
-pane for unrelated work. A later Claude in the same pane can inherit the
-seat, including its retained Messages and coordinator authority.
+Name the Member by Role, eight-digit reference, or Member ID. This can
+restore a coordinator or Member when the enrolled Worker observed the old
+Claude in the same live Herdr pane and can verify its exit. If multiple
+Teams qualify, select one with `--team TEAM-ID`. Use a different pane for
+unrelated work. A later Claude in the same pane can inherit the seat,
+including its retained Messages and coordinator authority.
 
 If the command gives an uncertain result, use
 `azami member move MEMBER --command-id COMMAND-ID` to inspect the original
