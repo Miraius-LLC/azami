@@ -91,6 +91,9 @@ pub struct WorkerConnections {
     pub(super) recovery_initial_scan_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     #[cfg(test)]
+    pub(super) deferred_page_pause:
+        Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    #[cfg(test)]
     pub(super) cancellation_reservation_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
@@ -533,6 +536,8 @@ impl WorkerConnections {
             #[cfg(test)]
             recovery_initial_scan_pause: Mutex::default(),
             #[cfg(test)]
+            deferred_page_pause: Mutex::default(),
+            #[cfg(test)]
             cancellation_reservation_pause: Mutex::default(),
         }
     }
@@ -913,15 +918,10 @@ impl WorkerConnections {
         };
         let after = sequence.saturating_sub(1);
         let ready = connection.matching_task_observation(&node.projection, destination);
-        if scan_generation.is_some()
-            && ready
-            && connection
-                .retirement
-                .as_ref()
-                .is_some_and(|pause| pause.active(Instant::now()))
-        {
-            return;
-        }
+        let paused = connection
+            .retirement
+            .as_ref()
+            .is_some_and(|pause| pause.active(Instant::now()));
         if !ready {
             connection
                 .observation_task_waits
@@ -933,7 +933,9 @@ impl WorkerConnections {
         // between a failed scan and recording its hint. In both cases recheck.
         if scan_generation.is_none() || ready {
             connection.observation_scan_positions.insert(after);
-            connection.observations_changed.send_replace(());
+            if !(scan_generation.is_some() && paused) {
+                connection.observations_changed.send_replace(());
+            }
         }
     }
 

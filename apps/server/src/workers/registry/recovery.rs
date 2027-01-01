@@ -499,6 +499,16 @@ impl DeliveryRecovery {
                 connection.observation_scan_positions.insert(after);
                 connection.observations_changed.send_replace(());
             }
+            if connection
+                .retirement
+                .as_ref()
+                .is_some_and(|pause| pause.active(Instant::now()))
+            {
+                connection
+                    .observation_scan_positions
+                    .append(&mut self.deferred.observation_scan_positions);
+                return Ok(None);
+            }
             let room = connection
                 .deliveries
                 .as_ref()
@@ -538,6 +548,9 @@ impl DeliveryRecovery {
                     .await?
                 {
                     return Ok(Some(offer));
+                }
+                if self.restore_paused_observation_scans() {
+                    return Ok(None);
                 }
             }
         }
@@ -625,6 +638,17 @@ impl DeliveryRecovery {
             }
             (cursor, candidates)
         };
+        #[cfg(test)]
+        if matches!(scan, DeferredScan::Observation(_)) {
+            let pause = self.connections.deferred_page_pause.lock().unwrap().take();
+            if let Some((scanned, resume)) = pause {
+                scanned.notify_one();
+                resume.notified().await;
+            }
+        }
+        if self.restore_paused_observation_scans() {
+            return Ok(None);
+        }
         let mut next_cursor = cursor;
         for mut candidate in candidates {
             let after = candidate.registration_sequence.saturating_sub(1);
@@ -711,10 +735,11 @@ impl DeliveryRecovery {
             if subscription_full && !subscription_has_room {
                 continue;
             }
+            let had_due = self.deferred.due.contains_key(&candidate.delivery);
             let first_observed_retry = candidate.last_outcome
                 == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
                 && !is_capacity_wait
-                && !self.deferred.due.contains_key(&candidate.delivery)
+                && !had_due
                 && matches!(scan, DeferredScan::Observation(_))
                 && self.deferred.observation_scan_positions.contains(&after);
             let due = self
@@ -789,19 +814,35 @@ impl DeliveryRecovery {
                         && candidate.last_outcome
                             == Some(DeliveryRecoveryOutcome::ObservationUnavailable))
             });
-            let revision =
-                if waits_for_order || (early && window.is_none() && !first_observed_retry) {
-                    None
-                } else {
-                    self.connections
-                        .input_binding(
-                            binding,
-                            &self.generation,
-                            super::InputBinding::TaskOffer { window },
-                        )
-                        .ok()
-                        .filter(|revision| !early || Some(revision) != due.early_revision.as_ref())
-                };
+            let revision = if waits_for_order
+                || (early && window.is_none() && !first_observed_retry)
+            {
+                None
+            } else {
+                match self.connections.input_binding(
+                    binding,
+                    &self.generation,
+                    super::InputBinding::TaskOffer { window },
+                ) {
+                    Ok(revision) if !early || Some(&revision) != due.early_revision.as_ref() => {
+                        Some(revision)
+                    }
+                    Ok(_) => None,
+                    Err(LedgerError::DeliveryWorkerMaintenance) => {
+                        if !had_due {
+                            self.deferred.due.remove(&candidate.delivery);
+                            self.connections
+                                .recovery_schedule
+                                .lock()
+                                .unwrap()
+                                .remove(&candidate.delivery);
+                        }
+                        self.restore_paused_observation_scans();
+                        return Ok(None);
+                    }
+                    Err(_) => None,
+                }
+            };
             let Some(revision) = revision else {
                 if candidate.last_outcome.is_some()
                     && before_retry
@@ -935,6 +976,23 @@ impl DeliveryRecovery {
             self.connections.recovery_due_scan_finished.notify_one();
         }
         Ok(None)
+    }
+
+    fn restore_paused_observation_scans(&mut self) -> bool {
+        let mut nodes = self.connections.nodes();
+        let Ok(connection) = current(&mut nodes, &self.node, &self.generation) else {
+            return false;
+        };
+        let paused = connection
+            .retirement
+            .as_ref()
+            .is_some_and(|pause| pause.active(Instant::now()));
+        if paused {
+            connection
+                .observation_scan_positions
+                .append(&mut self.deferred.observation_scan_positions);
+        }
+        paused
     }
 }
 

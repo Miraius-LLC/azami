@@ -1421,6 +1421,206 @@ async fn a_delayed_observation_check_does_not_disconnect_the_worker() {
     task_recovery_after_returned_observation(Restoration::DelayedCheck).await;
 }
 
+#[tokio::test]
+async fn retirement_pause_during_an_observation_scan_resumes_immediately_after_release() {
+    use azami_protocol::{WORKER_RETIREMENT_CAPABILITY, azami::v1::worker_retirement::Action};
+
+    for initial_deferral in [false, true] {
+        Fixture::sqlite(async |fixture| {
+            let run = RunId("a".into());
+            let window = "recipient-window";
+            fixture
+                .seed_team(&run.0, "owner", "a", "node", Some(window), None)
+                .await;
+            let generation = "paused-observation-scan";
+            let credential = digest("directory-worker");
+            connect(
+                fixture,
+                generation,
+                &[
+                    azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+                    WORKER_RETIREMENT_CAPABILITY,
+                ],
+            )
+            .await;
+            let transport = &fixture.transport;
+            let connections = &transport.connections;
+            let observe = async |sequence, session: Option<&str>| {
+                fixture
+                    .rpc("WorkerService/ReportObservations", "directory-worker")
+                    .body(
+                        encode_proto(&ReportObservationsRequest {
+                            connection_generation: generation.into(),
+                            sequence,
+                            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                                ObservationSnapshot {
+                                    panes: vec![ObservedPane {
+                                        pane_id: "a".into(),
+                                        window_id: Some(window.into()),
+                                        session: session
+                                            .map(|session| ObservedSession {
+                                                session_id: session.into(),
+                                                agent_runtime_id: Some("codex".into()),
+                                                ..Default::default()
+                                            })
+                                            .into(),
+                                        ..Default::default()
+                                    }],
+                                    ..Default::default()
+                                },
+                            ))),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            };
+
+            let mut source = principal(&run);
+            if let RunPrincipal::Member { binding, .. } = &mut source {
+                binding.window_id = Some(window.into());
+            }
+            let initial_reason = if initial_deferral {
+                observe(2, None).await;
+                DeliveryDeferralReason::ObservationUnavailable
+            } else {
+                observe(2, Some("a")).await;
+                DeliveryDeferralReason::WorkerUnavailable
+            };
+            transport
+                .lifecycle
+                .create_task_with_fenced_delivery(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "pause-race",
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    &source,
+                    Task {
+                        id: TaskId("task:pause-race".into()),
+                        member: MemberId("leader".into()),
+                        summary: "Task reoffered after RetirementPause releases".into(),
+                        touching: vec![],
+                        acceptance: vec!["One result".into()],
+                    },
+                    |_, _| Err(initial_reason),
+                )
+                .await
+                .unwrap();
+
+            let clock = Instant::now();
+            let set_clock = |seconds| {
+                *connections.recovery_clock.lock().unwrap() =
+                    Some(clock + Duration::from_secs(seconds));
+            };
+            set_clock(0);
+            let _subscription = connections.subscribe("node", generation).unwrap();
+            let mut step = connections.step_deferred_recovery(
+                Arc::clone(&transport.storage),
+                Arc::clone(&transport.lifecycle),
+                generation,
+            );
+
+            if !initial_deferral {
+                assert!(step().await.unwrap().is_none());
+                set_clock(1);
+                let first = step().await.unwrap().expect("initial scheduled check");
+                assert_eq!(first.action.as_known(), Some(DeliveryAction::CheckRecovery));
+                let sequence = transport
+                    .storage
+                    .delivery_registration_sequence(&DeliveryId(first.delivery_id.clone()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let destination = SeatBinding {
+                    window_id: Some(window.into()),
+                    node_id: "node".into(),
+                    pane_id: "a".into(),
+                    session_id: "a".into(),
+                };
+                connections
+                    .complete_recovery_check(
+                        &transport.storage,
+                        "node",
+                        (generation, &first.recovery_check_id, &first.delivery_id),
+                        azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable,
+                        (&fixture.origin, &credential),
+                    )
+                    .await
+                    .unwrap();
+                // Simulate a fresh recovery stream discovering the startup observation hint.
+                step = connections.step_deferred_recovery(
+                    Arc::clone(&transport.storage),
+                    Arc::clone(&transport.lifecycle),
+                    generation,
+                );
+                connections.wake_observation_task_recovery(&destination, sequence);
+            } else {
+                // Record the initial observation wait and consume next_first_check
+                // while the destination is still absent.
+                assert!(step().await.unwrap().is_none());
+                set_clock(1);
+                assert!(step().await.unwrap().is_none());
+                observe(3, Some("a")).await;
+            }
+
+            let scanned = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            *connections.deferred_page_pause.lock().unwrap() =
+                Some((Arc::clone(&scanned), Arc::clone(&resume)));
+
+            let (during_pause, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(step(), async {
+                    scanned.notified().await;
+                    connections
+                        .update_retirement("node", generation, "switch", Action::Pause)
+                        .unwrap();
+                    resume.notify_one();
+                })
+            })
+            .await
+            .expect("paused observation scan timed out");
+            assert!(
+                during_pause.unwrap().is_none(),
+                "RetirementPause must withhold recovery offers while active"
+            );
+
+            connections
+                .update_retirement("node", generation, "switch", Action::Release)
+                .unwrap();
+            let reads_before_release = connections
+                .deferred_page_reads
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let reoffered = timeout(Duration::from_secs(5), step())
+                .await
+                .expect("post-release recovery step timed out")
+                .unwrap()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "releasing RetirementPause stalled observation recovery (initial_deferral={initial_deferral})"
+                    )
+                });
+            assert_eq!(
+                reoffered.action.as_known(),
+                Some(DeliveryAction::CheckRecovery)
+            );
+            assert_eq!(
+                connections
+                    .deferred_page_reads
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    - reads_before_release,
+                1,
+                "post-release recovery must resume directly from the saved observation position"
+            );
+        })
+        .await;
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Restoration {
     Early,
