@@ -26,8 +26,8 @@
   missing. A window without a verified shared-server connection shows why
   it cannot take a seat. Tasks and Messages wait while the window is working.
   If the window leaves three notices of a Task unanswered, Azami stops
-  offering the Task there and tells the coordinator. Testing with the real Antigravity CLI on Linux is
-  pending.
+  offering the Task there and tells the coordinator. Testing with the real
+  Antigravity CLI on Linux is pending.
   See [Antigravity setup](docs/getting-started.md#open-antigravity-cli-for-seating).
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. When only one
