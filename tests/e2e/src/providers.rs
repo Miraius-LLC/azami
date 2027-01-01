@@ -418,6 +418,22 @@ impl Provider {
             .await
     }
 
+    /// Start an ordinary hosted Codex substitute whose shared-store pickup is held.
+    pub async fn start_in_ordinary_codex_with_held_pickup<'a>(
+        &'a self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        prefix: &'a str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        if self.id != "codex" || world.agents() != AgentMode::Substitute {
+            return Err(
+                io::Error::other("the shared-store pickup gate requires substitute Codex").into(),
+            );
+        }
+        codex::start_in_ordinary_with_held_pickup(world, name, launcher, prefix).await
+    }
+
     pub fn terminal_agent(&self) -> &'static str {
         self.substitute
     }

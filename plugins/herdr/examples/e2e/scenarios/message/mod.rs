@@ -6,7 +6,10 @@ use azami_e2e::{Result, World, scenarios::message};
 
 use crate::real::Session;
 
+mod ordinary_codex;
 pub(super) mod write;
+
+pub(crate) use ordinary_codex::run as ordinary_codex_store;
 
 pub(super) async fn run(binary: &Path, peer: &Path, herdr: &Path, action: &str) -> Result<()> {
     let mode = azami_e2e::world::AgentMode::selected()?;
