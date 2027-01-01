@@ -1,5 +1,5 @@
 #[cfg(windows)]
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 #[cfg(unix)]
 use std::{
     fs,
@@ -9,14 +9,14 @@ use std::{
 
 use azami_config::{
     ConfigExplanation, CredentialScope, CredentialSource, CredentialStore, CredentialTarget,
-    OsKeyring, credential_directory,
+    credential_directory,
 };
 #[cfg(any(unix, windows))]
 use azami_config::{CredentialError, ExposeSecret};
 #[cfg(windows)]
 use azami_config::{CredentialKeyring, KeyringError, SecretString};
 #[cfg(unix)]
-use azami_config::{EnrollmentRejected, load_worker_origin, worker_origin_path};
+use azami_config::{EnrollmentRejected, OsKeyring, load_worker_origin, worker_origin_path};
 
 const ORIGIN: &str = "https://example.test";
 const ORIGINAL: &str = "test-credential-original";
@@ -25,36 +25,32 @@ const ORIGINAL: &str = "test-credential-original";
 #[derive(Default)]
 struct FakeKeyring {
     write_unconfirmed: bool,
-    entry: RefCell<Option<(String, SecretString)>>,
+    shadowed: BTreeMap<String, SecretString>,
+    entries: Rc<RefCell<BTreeMap<String, SecretString>>>,
 }
 
 #[cfg(windows)]
 impl CredentialKeyring for FakeKeyring {
     fn read(&self, target: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
-        Ok(self
-            .entry
-            .borrow()
-            .as_ref()
-            .filter(|(origin, _)| origin == target.origin().as_str())
-            .map(|(_, secret)| secret.clone()))
+        let account = target.account();
+        if let Some(secret) = self.shadowed.get(&account) {
+            return Ok(Some(secret.clone()));
+        }
+        Ok(self.entries.borrow().get(&account).cloned())
     }
 
     fn write(&self, target: &CredentialTarget, secret: &SecretString) -> Result<(), KeyringError> {
         if self.write_unconfirmed {
             return Err(KeyringError::WriteUnconfirmed);
         }
-        *self.entry.borrow_mut() = Some((target.origin().to_string(), secret.clone()));
+        self.entries
+            .borrow_mut()
+            .insert(target.account(), secret.clone());
         Ok(())
     }
 
     fn forget(&self, target: &CredentialTarget) -> Result<(), KeyringError> {
-        let mut entry = self.entry.borrow_mut();
-        if entry
-            .as_ref()
-            .is_some_and(|(origin, _)| origin == target.origin().as_str())
-        {
-            *entry = None;
-        }
+        self.entries.borrow_mut().remove(&target.account());
         Ok(())
     }
 }
@@ -96,6 +92,63 @@ fn windows_store_uses_the_keyring_for_the_exact_origin() {
         unconfirmed.save_enrollment(&worker, Ok(ORIGINAL.into())),
         Err(CredentialError::Keyring(KeyringError::WriteUnconfirmed))
     ));
+    assert!(!directory.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_promotion_check_stops_when_shadowed_and_keeps_active_credential() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = credential_directory(Some(root.path()), None).unwrap();
+    let worker = target(CredentialScope::Worker);
+    let staged_account = format!("pending-{}", worker.account());
+
+    let healthy_entries = Rc::new(RefCell::new(BTreeMap::new()));
+    let healthy = CredentialStore::new(
+        Some(directory.clone()),
+        FakeKeyring {
+            entries: Rc::clone(&healthy_entries),
+            ..FakeKeyring::default()
+        },
+    );
+    healthy
+        .save_enrollment(&worker, Ok(ORIGINAL.into()))
+        .unwrap();
+    healthy
+        .check_enrollment_promotion(&worker, &SecretString::from("test-candidate"))
+        .unwrap();
+    assert_eq!(
+        healthy
+            .resolve(&worker)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        ORIGINAL
+    );
+    assert!(!healthy_entries.borrow().contains_key(&staged_account));
+
+    let entries = Rc::new(RefCell::new(BTreeMap::new()));
+    let store = CredentialStore::new(
+        Some(directory.clone()),
+        FakeKeyring {
+            shadowed: BTreeMap::from([(
+                staged_account.clone(),
+                SecretString::from("shadowed-credential"),
+            )]),
+            entries: Rc::clone(&entries),
+            ..FakeKeyring::default()
+        },
+    );
+    store.save_enrollment(&worker, Ok(ORIGINAL.into())).unwrap();
+    assert!(matches!(
+        store.check_enrollment_promotion(&worker, &SecretString::from("test-replacement")),
+        Err(CredentialError::EnrollmentShadowed)
+    ));
+    let selected = store.resolve(&worker).unwrap().unwrap();
+    assert_eq!(selected.source, CredentialSource::Keyring);
+    assert_eq!(selected.secret.expose_secret(), ORIGINAL);
+    assert!(!entries.borrow().contains_key(&staged_account));
     assert!(!directory.exists());
 }
 
@@ -352,6 +405,24 @@ fn refuses_unsafe_files_and_never_follows_a_symlink() {
         Err(CredentialError::UnsafeFile)
     ));
     assert_eq!(fs::read_to_string(outside).unwrap(), ORIGINAL);
+}
+
+#[cfg(unix)]
+#[test]
+fn pending_enrollment_lock_rejects_second_holder_until_released() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("credentials");
+    let store = CredentialStore::new(Some(directory), OsKeyring);
+
+    let first = store.lock_pending_enrollment(ORIGIN).unwrap();
+    assert!(matches!(
+        store.lock_pending_enrollment(ORIGIN),
+        Err(CredentialError::EnrollmentBusy)
+    ));
+    drop(first);
+
+    let second = store.lock_pending_enrollment(ORIGIN).unwrap();
+    assert!(second.load().unwrap().is_none());
 }
 
 #[test]
