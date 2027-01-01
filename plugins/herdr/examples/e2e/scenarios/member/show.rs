@@ -56,6 +56,8 @@ pub(super) enum Reopen {
     SamePane,
     NewPane,
     NewPaneWhileWorkerStopped,
+    /// The first pane stays open until a Worker that never saw it alone has started.
+    BesideOpenPane,
 }
 
 pub(super) async fn resume(
@@ -67,6 +69,7 @@ pub(super) async fn resume(
 ) -> Result<()> {
     let same_pane = reopen == Reopen::SamePane;
     let worker_stopped = reopen == Reopen::NewPaneWhileWorkerStopped;
+    let beside = reopen == Reopen::BesideOpenPane;
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
             let mut world = World::start(binary, peer).await?;
@@ -96,6 +99,8 @@ pub(super) async fn resume(
                         .await?;
                     await_shell(&host, &old.pane, &world).await?;
                     old.pane.clone()
+                } else if beside {
+                    host.workspace_pane(world.root()).await?
                 } else {
                     if worker_stopped {
                         world.stop_worker().await?;
@@ -116,7 +121,10 @@ pub(super) async fn resume(
                     let lead = main.lead.label.clone();
                     main.lead.member.await_target_labels(&[&lead]).await?;
                 }
-                let message_id = main.lead.member.sends_to(&recipient, &body).await?;
+                let mut message_id = None;
+                if !beside {
+                    message_id = Some(main.lead.member.sends_to(&recipient, &body).await?);
+                }
                 if worker_stopped {
                     world.stop_worker().await?;
                 }
@@ -129,6 +137,22 @@ pub(super) async fn resume(
                 }
                 host.invoke(&["pane", "rename", &pane, &label]).await?;
                 main.lead.member.await_target_labels(&[&label]).await?;
+                if beside {
+                    world.stop_worker().await?;
+                    world.start_worker().await?;
+                    let lead = main.lead.label.clone();
+                    main.lead
+                        .member
+                        .await_target_labels(&[&lead, &label])
+                        .await?;
+                    host.invoke(&["pane", "close", &old.pane]).await?;
+                    wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
+                        .await?;
+                }
+                let message_id = match message_id {
+                    Some(sent) => sent,
+                    None => main.lead.member.sends_to(&recipient, &body).await?,
+                };
                 println!("Published resumed pane {pane} (previous label {old_label})");
                 let previous = std::mem::replace(
                     old,

@@ -69,6 +69,7 @@ const MEMBER_SHOW: &str = "member/show";
 const PANE_LIST: &str = "pane/list";
 const MEMBER_RESUME: &str = "member/resume-elsewhere";
 const MEMBER_RESUME_STOPPED: &str = "member/resume-while-worker-stopped";
+const MEMBER_RESUME_BESIDE: &str = "member/resume-before-worker-restart";
 const MEMBER_NESTED: &str = "member/reject-nested-agent";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
 const AGENT_REPLACE: &str = "member/replace-agent";
@@ -127,6 +128,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | PANE_LIST
                     | MEMBER_RESUME
                     | MEMBER_RESUME_STOPPED
+                    | MEMBER_RESUME_BESIDE
                     | MEMBER_NESTED
                     | COORDINATOR_RESUME
                     | AGENT_REPLACE
@@ -179,15 +181,11 @@ async fn main() -> azami_e2e::Result<()> {
                     member_show::resume(binary, &peer, &herdr, &providers, reopen).await
                 }
                 MEMBER_RESUME_STOPPED => {
-                    // Only Claude Code leaves a record that outlives the Worker.
-                    let mut members = providers.iter().skip(1);
-                    if members.any(|member| member.terminal_agent() != "claude") {
-                        println!(
-                            "SKIP {MEMBER_RESUME_STOPPED}: only a Claude Code seat in Herdr follows a pane that closed while the Worker was stopped"
-                        );
-                        std::process::exit(77);
-                    }
                     let reopen = member_show::Reopen::NewPaneWhileWorkerStopped;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                MEMBER_RESUME_BESIDE => {
+                    let reopen = member_show::Reopen::BesideOpenPane;
                     member_show::resume(binary, &peer, &herdr, &providers, reopen).await
                 }
                 AGENT_REPLACE => {
@@ -320,6 +318,7 @@ fn list_scenarios() {
     println!("{PANE_LIST}\t@substitute");
     println!("{MEMBER_RESUME}\t@substitute");
     println!("{MEMBER_RESUME_STOPPED}\t@substitute");
+    println!("{MEMBER_RESUME_BESIDE}\t@substitute");
     println!("{MEMBER_NESTED}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
     println!("{AGENT_REPLACE}\t@substitute");
