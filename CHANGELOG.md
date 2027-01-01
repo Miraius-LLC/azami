@@ -124,7 +124,8 @@
   delivery supports helper agents and `/side`. Input accepted into a running
   Codex turn can stay pending until the turn ends, then reports an
   unconfirmed result if it cannot be verified by the deadline. An internal
-  Codex error after submission no longer causes a second copy. Unsent Messages and
+  Codex error after submission no longer causes a second copy. Many Codex
+  notifications before its answer no longer leave the result unknown. Unsent Messages and
   Reports are preserved when a Worker registers again. Use the original
   Command ID to look up uncertain writes.
 - **Know whether to wait.** Task creation says when a waiting Task will arrive
