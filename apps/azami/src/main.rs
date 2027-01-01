@@ -3022,7 +3022,7 @@ impl MemberConfiguration {
         {
             use azami_worker::antigravity::SharedCaller;
             let conversation = antigravity_tool_conversation();
-            match local_antigravity_caller().await {
+            match reported_antigravity_caller().await? {
                 Some(SharedCaller::Receiver(receiver))
                     if receiver.attached()
                         && conversation.as_deref().is_none_or(|reported| {
@@ -3140,6 +3140,30 @@ async fn local_antigravity_caller() -> Option<azami_worker::antigravity::SharedC
     tokio::task::spawn_blocking(move || azami_worker::antigravity::caller(conversation.as_deref()))
         .await
         .ok()?
+}
+
+/// Wait while the calling conversation may still be reported by its own window.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn reported_antigravity_caller()
+-> Result<Option<azami_worker::antigravity::SharedCaller>, Failure> {
+    use azami_worker::antigravity::SharedCaller;
+
+    let caller = local_antigravity_caller().await;
+    if !matches!(caller, Some(SharedCaller::Unreported)) {
+        return Ok(caller);
+    }
+    let configuration = LocalWorkerConfiguration::load()?;
+    let deadline = member_phase_deadline(&configuration.resolve()?)?;
+    azami_client::retry_unavailable(deadline, async |_| match local_antigravity_caller().await {
+        Some(SharedCaller::Unreported) => Err(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable(Some(
+                azami_client::MemberObservationStage::LocalObservation,
+            )),
+        )),
+        caller => Ok(caller),
+    })
+    .await
+    .map_err(Failure::MemberConnection)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

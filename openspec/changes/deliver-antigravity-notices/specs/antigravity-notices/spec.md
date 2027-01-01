@@ -71,6 +71,14 @@ conversation and the admitted placement and offer.
 - **AND** it verifies the receiver's foreground process generation, matching title observation newer than the daemon, live attachment and current Member placement
 - **AND** it repeats the receiver verification before exchanging Member credentials
 
+#### Scenario: A command starts before its window reports the conversation
+
+- **WHEN** a conversation's command runs while a foreground receiver attached to the same daemon has not reported any conversation
+- **THEN** Azami waits within the existing preparation deadline for a receiver to report that exact conversation
+- **AND** an unreported receiver never authorizes the command, even when it is the only one
+- **AND** if no conversation is reported in time, the refusal says that the command is safe to retry
+- **AND** a missing title observation, or a receiver that reports a different conversation, causes an immediate refusal
+
 #### Scenario: The shared daemon caller cannot be matched
 
 - **WHEN** the hint is missing, the current receiver cannot be verified, or more than one receiver matches

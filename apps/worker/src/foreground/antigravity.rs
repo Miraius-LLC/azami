@@ -466,6 +466,9 @@ pub enum SharedCaller {
     Receiver(SharedReceiver),
     /// The command belongs to another agent, which must prove its own seat.
     OtherAgent,
+    /// A receiver attached to the calling daemon has not reported a conversation yet.
+    /// It may later prove to be the caller, but it is not evidence of a seat.
+    Unreported,
     Unverified,
 }
 
@@ -477,15 +480,14 @@ pub fn caller(conversation: Option<&std::ffi::OsStr>) -> Option<SharedCaller> {
         return Some(SharedCaller::OtherAgent);
     }
     let verified = scope().and_then(|directory| match ancestor {
-        CallerAncestor::Receiver(receiver) => {
-            observed(receiver, &directory, &daemons(uid), uid).map(|(receiver, _)| receiver)
-        }
+        CallerAncestor::Receiver(receiver) => observed(receiver, &directory, &daemons(uid), uid)
+            .map(|(receiver, _)| SharedCaller::Receiver(receiver)),
         CallerAncestor::Daemon(daemon) => {
             daemon_receiver(daemon, &directory, uid, conversation?.to_str()?)
         }
         CallerAncestor::OtherAgent | CallerAncestor::Unverified => None,
     });
-    Some(verified.map_or(SharedCaller::Unverified, SharedCaller::Receiver))
+    Some(verified.unwrap_or(SharedCaller::Unverified))
 }
 
 fn status_process(name: &str) -> Option<shared::Process> {
@@ -501,24 +503,30 @@ fn daemon_receiver(
     directory: &Path,
     uid: u32,
     conversation: &str,
-) -> Option<SharedReceiver> {
+) -> Option<SharedCaller> {
     let daemons = daemons(uid);
     if !daemons.contains(&daemon) {
         return None;
     }
     let mut matched = None;
+    let mut unreported = Vec::new();
     for entry in directory.read_dir().ok()? {
         let name = entry.ok()?.file_name();
         let Some(receiver) = name.to_str().and_then(status_process) else {
             continue;
         };
-        let reports_conversation = || {
-            read_status(directory, receiver, uid).is_some_and(|status| {
-                status.callback_started > daemon.generation
-                    && status.conversation_id.as_deref() == Some(conversation)
-            })
+        let reports = |status: &StoredStatus| {
+            status.callback_started > daemon.generation
+                && status.conversation_id.as_deref() == Some(conversation)
         };
-        if !reports_conversation() || role(receiver.pid) != Some(false) {
+        let Some(status) = read_status(directory, receiver, uid) else {
+            continue;
+        };
+        if status.conversation_id.is_none() {
+            unreported.push(receiver);
+            continue;
+        }
+        if !reports(&status) || role(receiver.pid) != Some(false) {
             continue;
         }
         let Some((current, _)) = observed(receiver, directory, &daemons, uid) else {
@@ -532,11 +540,23 @@ fn daemon_receiver(
         {
             continue;
         }
-        if !reports_conversation() || matched.replace(current).is_some() {
+        if !read_status(directory, receiver, uid).is_some_and(|status| reports(&status))
+            || matched.replace(current).is_some()
+        {
             return None;
         }
     }
-    matched
+    matched.map(SharedCaller::Receiver).or_else(|| {
+        unreported
+            .into_iter()
+            .any(|receiver| {
+                role(receiver.pid) == Some(false)
+                    && foreground(receiver.pid, uid)
+                    && attachment(receiver, &daemons, uid)
+                        .is_some_and(|connection| connection.daemon == daemon)
+            })
+            .then_some(SharedCaller::Unreported)
+    })
 }
 
 fn status_directory() -> Option<PathBuf> {

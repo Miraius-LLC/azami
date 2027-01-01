@@ -944,6 +944,126 @@ mod antigravity_herdr_seat {
         }
     }
 
+    /// The record published by the receiver's title callback.
+    struct WindowStatus {
+        path: PathBuf,
+        reported: Value,
+    }
+
+    impl WindowStatus {
+        fn of(fixture: &CallerFixture) -> Self {
+            let directory = fixture
+                .root
+                .path()
+                .join("runtime/azami-hooks/receipt.sock.agy");
+            let path = fs::read_dir(directory)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+                .unwrap();
+            let reported = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            Self { path, reported }
+        }
+
+        /// Publish atomically, as the callback does.
+        fn report(&self, conversation: Option<&str>) {
+            let mut status = self.reported.clone();
+            status["conversation_id"] = conversation.into();
+            status["fresh_window"] = conversation.is_none().into();
+            let next = self.path.with_extension("next");
+            fs::write(&next, status.to_string()).unwrap();
+            fs::set_permissions(&next, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::rename(&next, &self.path).unwrap();
+        }
+    }
+
+    /// Run a daemon command and report `conversation` while it is still waiting.
+    fn show_member_before_report(
+        fixture: &CallerFixture,
+        status: &WindowStatus,
+        conversation: &str,
+    ) -> (Option<i32>, Value) {
+        status.report(None);
+        std::thread::scope(|scope| {
+            let (reply, replies) = std::sync::mpsc::channel();
+            scope.spawn(move || reply.send(show_member_from_daemon(fixture)));
+            let early = replies.recv_timeout(Duration::from_millis(500));
+            status.report(Some(conversation));
+            assert!(
+                early.is_err(),
+                "the command was refused before its window reported the conversation: {early:?}"
+            );
+            replies.recv_timeout(Duration::from_secs(20)).unwrap()
+        })
+    }
+
+    fn show_member_from_daemon(fixture: &CallerFixture) -> (Option<i32>, Value) {
+        fixture.invoke_via(
+            &fixture.daemon_cmd,
+            &["member", "show"],
+            &[("ANTIGRAVITY_CONVERSATION_ID", AGY_SESSION)],
+        )
+    }
+
+    #[tokio::test]
+    async fn antigravity_command_waits_for_its_window_to_report_the_conversation() {
+        let _guard = FIXTURE_LOCK.lock().await;
+        let fixture = CallerFixture::start().await;
+        let status = WindowStatus::of(&fixture);
+        let (code, shown) = show_member_before_report(&fixture, &status, AGY_SESSION);
+        assert_eq!(code, Some(0), "member show after the report: {shown}");
+        assert_eq!(shown_role(&shown), Some("lead"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn antigravity_command_never_borrows_an_unreported_or_different_window() {
+        const OTHER_SESSION: &str = "0d9b6c1e-2f47-4a83-8c15-7e6a5b4c3d21";
+        let _guard = FIXTURE_LOCK.lock().await;
+        let fixture = CallerFixture::start().await;
+        let status = WindowStatus::of(&fixture);
+        let assert_refused = |label: &str, (code, output): (Option<i32>, Value), reason, retry| {
+            assert_ne!(code, Some(0), "{label}: {output}");
+            assert_eq!(output["diagnostic"]["reason"], reason, "{label}: {output}");
+            assert_eq!(output["retry_safe"], retry, "{label}: {output}");
+        };
+        let missing = "member_pane_context_missing";
+
+        // The only window reports another conversation by the end of the wait.
+        assert_refused(
+            "late different conversation",
+            show_member_before_report(&fixture, &status, OTHER_SESSION),
+            missing,
+            false,
+        );
+        // Nothing can still arrive, so these are refused without waiting.
+        assert_refused(
+            "different conversation",
+            show_member_from_daemon(&fixture),
+            missing,
+            false,
+        );
+        fs::remove_file(&status.path).unwrap();
+        assert_refused(
+            "no title callback",
+            show_member_from_daemon(&fixture),
+            missing,
+            false,
+        );
+
+        // A lone unreported window is not proof that it is the caller.
+        let config = fixture.root.path().join("config/azami/config.toml");
+        let mut settings = fs::read_to_string(&config).unwrap();
+        settings.push_str("\n[client]\nunary_deadline_ms = 1000\n");
+        fs::write(&config, settings).unwrap();
+        status.report(None);
+        assert_refused(
+            "unreported",
+            show_member_from_daemon(&fixture),
+            "member_observation_unavailable",
+            true,
+        );
+    }
+
     #[tokio::test]
     async fn herdr_claude_seat_still_authorizes_member_commands() {
         let _guard = FIXTURE_LOCK.lock().await;
