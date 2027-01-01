@@ -4611,8 +4611,9 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     ));
     let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     let (committed, resume) = f.storage.pause_owned_commit_completion();
+    let selector = MemberId(format!("id={}", f.worker.0));
     let reservation = f.storage.managed_restart_request(
-        ("restart", &f.worker),
+        ("restart", &selector),
         actor,
         Some(intent()),
         Some(&gate),
@@ -4671,10 +4672,11 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
             .await,
         Err(LedgerError::RunActorRequired)
     ));
+    assert_eq!(first.member_id, f.worker.0);
     let replay = f
         .storage
         .managed_restart_request(
-            ("restart", &f.worker),
+            ("restart", &selector),
             actor,
             Some(intent()),
             None,
@@ -4872,6 +4874,26 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
         .await
         .unwrap();
     assert_eq!(late_disposition.phase, "seated");
+    // The command still names the Member that it replaced.
+    for (target, found) in [
+        (&f.worker, true),
+        (&selector, true),
+        (&MemberId("replacement".into()), false),
+    ] {
+        let inspected = f
+            .storage
+            .managed_restart_request(
+                ("renewed", target),
+                actor,
+                None,
+                None,
+                |_| Err(LedgerError::ManagedParentUnavailable),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inspected.is_some(), found, "{target:?}");
+    }
     let history = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         history

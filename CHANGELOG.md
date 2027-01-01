@@ -56,7 +56,8 @@
   seat unavailable until the Worker restarts.
 - **Change a seat by the name you see.** `azami member delete` and
   `azami member move` accept a Role or an eight-digit Member reference. Use
-  `id=` to select an exact Member ID.
+  `id=` to select an exact Member ID. This includes a move to the window you
+  run it from, `--fresh`, and looking up a move by its Command ID.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
@@ -171,6 +172,9 @@
   and enrollment socket path without opening the Ledger. If a second Server
   tries to use the same enrollment directory, startup points you to
   `azami server show`.
+- **Verify your window while a Mac is busy.** The Worker service no longer runs
+  at the reduced priority that launchd gives a job by default. Run
+  `azami worker restart` once to apply this to an installed service.
 - **Keep the Server responsive under load.** PostgreSQL reads stay
   responsive while many Ledger writes wait. Health probes keep answering
   while the Server prepares its Ledger after migrations, and readiness

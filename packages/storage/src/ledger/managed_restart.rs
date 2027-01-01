@@ -54,6 +54,13 @@ impl RestartReservation {
         }
     }
 
+    /// Whether the selector names the replaced Member, who may no longer hold a seat.
+    fn replaces(&self, selector: &MemberId) -> bool {
+        let (selector, exact) = azami_formation::split_member_selector(&selector.0);
+        let role = if exact { "" } else { self.role_id.as_str() };
+        azami_formation::select_member(selector, [(self.member_id.as_str(), role, ())]).is_some()
+    }
+
     fn matches_placement(&self, projection: &Run, rows: &[LedgerEvent]) -> bool {
         let member = MemberId(self.member_id.clone());
         !projection.is_ended()
@@ -156,7 +163,7 @@ impl Storage {
             }
             let coordinator_placement = placement_event_id(&rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
             if let Some(mut existing) = by_command(&mut tx, command).await? {
-                if existing.run_id != team.0 || existing.member_id != target.0 {
+                if existing.run_id != team.0 || !existing.replaces(target) {
                     return Ok((None, coordinator_placement.to_owned()));
                 }
                 if existing.phase == "claimed" && database_time_ms(&mut tx).await? >= existing.expires_at {
@@ -176,6 +183,7 @@ impl Storage {
             let Some(intent) = intent else {
                 return Ok((None, coordinator_placement.to_owned()));
             };
+            let target = run.select_seated_member(&target.0).unwrap_or(target);
             if recorded_range(tx.connection(), command).await?.is_some() || target == coordinator {
                 return Err(LedgerError::InvalidCommand);
             }

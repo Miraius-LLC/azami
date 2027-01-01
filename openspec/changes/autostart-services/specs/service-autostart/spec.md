@@ -235,6 +235,18 @@ Partial failures SHALL identify the recovery directory.
 - **THEN** uninstall retains the moved file and reports its recovery path
 - **AND** edits through an open descriptor after the move also remain intact
 
+### Requirement: Keep the macOS Worker responsive while the machine is busy
+
+Commands wait for the Worker to verify the calling window. The LaunchAgent
+SHALL therefore use the launchd `Interactive` process type, which applies no
+resource limits, instead of the throttled default.
+
+#### Scenario: An installed definition predates the process type
+
+- **WHEN** a build that uses the process type manages a definition without it
+- **THEN** status and managed start accept the installed definition unchanged
+- **AND** the next `azami worker restart` replaces the definition once and starts the same executable and configuration
+
 ### Requirement: Bound managed Worker diagnostics independently of build evidence
 
 macOS Worker logs SHALL retain at most a 1 MiB current and a 1 MiB previous

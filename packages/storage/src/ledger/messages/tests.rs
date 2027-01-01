@@ -889,14 +889,24 @@ async fn seed_team_with_roles<const N: usize>(
     name: Option<TeamName>,
     roles: [(&str, &str, u8); N],
 ) -> [Seat; N] {
+    let seats = team_seats(id, name.as_ref(), roles);
+    seed_team_seats(storage, &RunId(id.into()), owner, name, &seats).await;
+    seats
+}
+
+fn team_seats<const N: usize>(
+    id: &str,
+    name: Option<&TeamName>,
+    roles: [(&str, &str, u8); N],
+) -> [Seat; N] {
     let team = RunId(id.into());
-    let seats = roles.map(|(role, node, worker_id)| Seat {
+    roles.map(|(role, node, worker_id)| Seat {
         placement: MemberPlacement {
             seat: ActiveMemberSeat {
                 run: team.clone(),
                 member: MemberId(role.into()),
                 role: RoleId(role.into()),
-                team_name: name.clone(),
+                team_name: name.cloned(),
             },
             event_id: format!("{id}-{role}"),
             ended: false,
@@ -909,9 +919,7 @@ async fn seed_team_with_roles<const N: usize>(
             session_id: format!("session-{id}-{role}"),
         },
         digest: [worker_id + 64; 32],
-    });
-    seed_team_seats(storage, &team, owner, name, &seats).await;
-    seats
+    })
 }
 
 async fn seed_team_seats(
@@ -6178,8 +6186,15 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "reconnect-node";
     worker(&storage, node, 55).await;
-    let [lead, member] = seed_team(&storage, "run:reconnect", "owner", node, 55).await;
-    let team = lead.team();
+    let mut seats = team_seats(
+        "run:reconnect",
+        None,
+        [("lead", node, 55), ("worker", node, 55)],
+    );
+    seats[0].placement.seat.member = MemberId(format!("member-{}", "0123abcd".repeat(8)));
+    let team = seats[0].team();
+    seed_team_seats(&storage, &team, "owner", None, &seats).await;
+    let [lead, member] = seats;
     let lead_id = &lead.placement.seat.member;
     let source = lead.binding.session_id.clone();
     let destination = SeatBinding {
@@ -6381,15 +6396,36 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         .unwrap()
         .unwrap();
 
+    // The window names its seat as the seated commands do.
+    let by_role = MemberId(lead.placement.seat.role.0.clone());
+    let by_reference = MemberId("0123abcd".into());
+    let exact_role = MemberId(format!("id={}", by_role.0));
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                request(&team, &exact_role, "exact", &destination, &both_ended),
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::NoPlacement,
+    );
     let (first, second) = tokio::join!(
         storage.reconnect_member(
             credential,
-            request(&team, lead_id, "reconnect-a", &destination, &both_ended),
+            request(&team, &by_role, "reconnect-a", &destination, &both_ended),
             async || ((), Ok(()))
         ),
         storage.reconnect_member(
             credential,
-            request(&team, lead_id, "reconnect-b", &destination, &both_ended),
+            request(
+                &team,
+                &by_reference,
+                "reconnect-b",
+                &destination,
+                &both_ended
+            ),
             async || ((), Ok(()))
         ),
     );
@@ -6408,13 +6444,17 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     };
     // Simulate losing the reply. Lookup uses no old bindings or observation
     // generation, and the same command is private to the recorded placement.
-    assert_eq!(
-        storage
-            .recorded_reconnect(credential, command, &destination, None, lead_id)
-            .await
-            .unwrap(),
-        Some(moved)
-    );
+    for selector in [lead_id, &by_role, &by_reference] {
+        assert_eq!(
+            storage
+                .recorded_reconnect(credential, command, &destination, None, selector)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&moved),
+            "{selector:?}"
+        );
+    }
     assert_eq!(
         storage
             .recorded_reconnect(credential, command, &other_pane, None, lead_id)

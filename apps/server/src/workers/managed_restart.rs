@@ -136,9 +136,14 @@ impl WorkerTransport {
             )
             .await
             .map_err(ledger_error)?;
-        let mut response = saved.map_or_else(|| phase("missing"), status);
+        let mut response = saved.map_or_else(
+            || ManagedRestartStatus {
+                member_id: target.0,
+                ..phase("missing")
+            },
+            status,
+        );
         response.team_id = seat.run.0.clone();
-        response.member_id = target.0;
         response.command_id = request.command_id;
         Ok(response)
     }

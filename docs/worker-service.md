@@ -74,6 +74,9 @@ A new installation starts it now and enables it at each GUI login. It
 requires login and leaves Herdr startup and hook installation to you.
 If the service supervisor exits, launchd leaves it stopped until you restart
 it or log in again.
+The service runs without launchd's default throttling so that commands can
+verify their window while the machine is busy. A service installed by an
+earlier build gains this setting on its next `azami worker restart`.
 Repeating install for an owned registration preserves its executable entry,
 configuration, working directory, and Herdr socket. It refreshes the saved
 PATH from the invoking terminal. Use `azami worker restart` to start a stopped

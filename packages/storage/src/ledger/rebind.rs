@@ -451,6 +451,7 @@ impl Storage {
         target: &MemberId,
     ) -> Result<(Run, String), LedgerError> {
         self.with_run_history(team, |run, rows| {
+            let target = run.select_seated_member(&target.0).unwrap_or(target);
             if run.is_ended() || !authority.permits(run, rows, target) {
                 return Err(LedgerError::RunActorRequired);
             }
@@ -491,8 +492,19 @@ impl Storage {
             let actor = SeatingActor::EnrolledWorker {
                 node_id: destination.node_id.clone(),
             };
-            let outcome = recorded_rebind(&rows, &range, &actor, member, None)?;
-            let binding = outcome.projection.seat_binding(member);
+            let recorded = rows
+                .iter()
+                .find(|row| row.sequence == range.first_sequence)
+                .and_then(|row| match &row.entry.event.transition {
+                    RunTransition::MemberRebound { member, .. } => Some(member),
+                    _ => None,
+                })
+                .ok_or(LedgerError::CommandConflict)?;
+            let outcome = recorded_rebind(&rows, &range, &actor, recorded, None)?;
+            if outcome.projection.select_seated_member(&member.0) != Some(recorded) {
+                return Err(LedgerError::CommandConflict);
+            }
+            let binding = outcome.projection.seat_binding(recorded);
             if !binding.is_some_and(|saved| {
                 saved.node_id == destination.node_id
                     && saved.pane_id == destination.pane_id
