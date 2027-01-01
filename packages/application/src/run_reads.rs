@@ -711,17 +711,22 @@ impl RunLifecycle {
         if matches!(selection, TaskReportSelection::History { after, .. } if after < 0) {
             return Err(ReadRunError::InvalidCursor);
         }
-        let page = self
-            .inspect_read_projection(
-                principal,
-                id,
-                RunIntent::ReadReports { task },
-                entry,
-                |_, events| Self::select_task_reports(events, task, selection),
-            )
-            .await?;
-        self.read_selected_report_bodies(principal, id, task, page, entry)
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        let (mut page, mut bodies) = self
+            .storage
+            .with_report_bodies_history(id, entry, |run, events| {
+                Self::authorize_read_projection(principal, RunIntent::ReadReports { task }, run)?;
+                let page = Self::select_task_reports(events, task, selection)?;
+                let sequences = page.entries.iter().map(|entry| entry.sequence).collect();
+                Ok::<_, ReadRunError>((page, sequences))
+            })
             .await
+            .map_err(LoadRunError::from)?
+            .ok_or(ReadRunError::NotFound)??;
+        for entry in &mut page.entries {
+            entry.body = bodies.remove(&entry.sequence);
+        }
+        Ok(page)
     }
 
     fn select_task_reports(
@@ -769,35 +774,6 @@ impl RunLifecycle {
             entries,
             next_after,
         })
-    }
-
-    async fn read_selected_report_bodies(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-        task: &TaskId,
-        mut page: TaskReportPage,
-        entry: Option<MemberReadScope<'_>>,
-    ) -> Result<TaskReportPage, ReadRunError> {
-        let sequences: Vec<_> = page.entries.iter().map(|entry| entry.sequence).collect();
-        let mut bodies = match entry {
-            Some(scope) => {
-                self.storage
-                    .read_member_entry_report_bodies(id, &sequences, scope, |current| {
-                        principal
-                            .authorize(current, RunIntent::ReadReports { task })
-                            .map(|_| ())
-                            .map_err(|_| LedgerError::SeatBindingChanged)
-                    })
-                    .await
-            }
-            None => self.storage.read_report_bodies(id, &sequences).await,
-        }
-        .map_err(LoadRunError::from)?;
-        for entry in &mut page.entries {
-            entry.body = bodies.remove(&entry.sequence);
-        }
-        Ok(page)
     }
 
     /// Read an authorized prefix of metadata pages in one ledger snapshot.
@@ -1372,4 +1348,542 @@ fn inbox_assignment_entry(
         task_cancellation,
         delivery_receipts: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use azami_formation::{
+        DeliveryDeferralReason, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, RunId,
+        RunStart, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
+    };
+    use azami_storage::{
+        LedgerError, MemberEntryQuery, MemberPlacement, MemberReadScope, MigrationMode, Storage,
+        test_fixtures::{count_member_read_snapshots, ledger_read_count, seed_enrolled_worker},
+    };
+
+    use crate::{
+        InitialSeating, LoadRunError, ReadRunError, RunAuthorizationError, RunCommand,
+        RunLifecycle, RunPrincipal, SeatingCommand, authorization::count_authorizations,
+    };
+
+    async fn count_read_passes<T>(
+        storage: &Storage,
+        live_checks: &AtomicUsize,
+        operation: impl std::future::Future<Output = T>,
+    ) -> (T, (u64, usize, usize, usize)) {
+        live_checks.store(0, Ordering::SeqCst);
+        let before_reads = ledger_read_count(storage);
+        let ((result, authorizations), snapshots) =
+            count_member_read_snapshots(count_authorizations(operation)).await;
+        let reads = ledger_read_count(storage) - before_reads;
+        (
+            result,
+            (
+                reads,
+                snapshots,
+                authorizations,
+                live_checks.load(Ordering::SeqCst),
+            ),
+        )
+    }
+
+    async fn placement_for(
+        storage: &Storage,
+        run: &RunId,
+        binding: &SeatBinding,
+        credential: (&str, &[u8; 32]),
+    ) -> MemberPlacement {
+        let mut placements = storage
+            .with_member_entry(
+                MemberEntryQuery {
+                    binding,
+                    team: Some(run),
+                    team_name: None,
+                    authorize: None,
+                    allow_ended_coordinator: false,
+                    infer_task: false,
+                },
+                credential,
+                Ok,
+            )
+            .await
+            .unwrap();
+        assert_eq!(placements.len(), 1);
+        placements.remove(0)
+    }
+
+    async fn assert_task_read_single_snapshot_and_guards(storage: Arc<Storage>) {
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+        let origin = "http://127.0.0.1:8000";
+        let worker_digest = [41u8; 32];
+        seed_enrolled_worker(&storage, "node", origin, &worker_digest)
+            .await
+            .unwrap();
+
+        let run = RunId("run:task-read-snapshot".into());
+        let lead = MemberId("lead-member".into());
+        let worker = MemberId("worker-member".into());
+        let bystander = MemberId("bystander-member".into());
+        let binding = |pane: &str| SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: pane.into(),
+            session_id: format!("session-{pane}"),
+        };
+        let lead_binding = binding("lead");
+        let worker_binding = binding("worker");
+        let bystander_binding = binding("bystander");
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+
+        lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "start",
+                    occurred_at: now_ms,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'work'\n[[roles]]\nid = 'peer'\n",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture-digest".into(),
+                        azami_version: "0.0.3".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![
+                        SeatingChange::Add {
+                            role: RoleId("lead".into()),
+                            member: lead.clone(),
+                            binding: lead_binding.clone(),
+                        },
+                        SeatingChange::Add {
+                            role: RoleId("work".into()),
+                            member: worker.clone(),
+                            binding: worker_binding.clone(),
+                        },
+                        SeatingChange::Add {
+                            role: RoleId("peer".into()),
+                            member: bystander.clone(),
+                            binding: bystander_binding.clone(),
+                        },
+                    ],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+
+        let lead_principal = RunPrincipal {
+            run: run.clone(),
+            member: lead.clone(),
+            role: RoleId("lead".into()),
+            binding: lead_binding.clone(),
+            placement_event: None,
+        };
+        let worker_principal = RunPrincipal {
+            run: run.clone(),
+            member: worker.clone(),
+            role: RoleId("work".into()),
+            binding: worker_binding.clone(),
+            placement_event: None,
+        };
+        let bystander_principal = RunPrincipal {
+            run: run.clone(),
+            member: bystander.clone(),
+            role: RoleId("peer".into()),
+            binding: bystander_binding.clone(),
+            placement_event: None,
+        };
+
+        let task_work = TaskId("task:work".into());
+        let task_open = TaskId("task:open".into());
+        let task_empty = TaskId("task:empty".into());
+        for (index, id) in [(1, &task_work), (2, &task_open), (3, &task_empty)] {
+            lifecycle
+                .create_task_with_fenced_delivery_ordered(
+                    &RunCommand {
+                        run: &run,
+                        command_id: &format!("issue-{index}"),
+                        occurred_at: now_ms + index,
+                    },
+                    &lead_principal,
+                    Task {
+                        id: id.clone(),
+                        member: worker.clone(),
+                        summary: "Deliver the fixture".into(),
+                        touching: vec![],
+                        acceptance: vec!["Verify report read".into()],
+                    },
+                    azami_storage::TaskOfferChecks::default(),
+                    |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+                )
+                .await
+                .unwrap();
+        }
+
+        for (offset, task, report_id, kind, body) in [
+            (
+                10,
+                &task_work,
+                "report:work-1",
+                ReportKind::Progress,
+                "first body",
+            ),
+            (
+                11,
+                &task_work,
+                "report:work-2",
+                ReportKind::Result,
+                "final body",
+            ),
+            (
+                12,
+                &task_open,
+                "report:open-1",
+                ReportKind::Progress,
+                "open progress",
+            ),
+        ] {
+            lifecycle
+                .report_with_notification(
+                    &RunCommand {
+                        run: &run,
+                        command_id: report_id,
+                        occurred_at: now_ms + offset,
+                    },
+                    &worker_principal,
+                    task,
+                    ReportId(report_id.into()),
+                    kind,
+                    body,
+                )
+                .await
+                .unwrap();
+        }
+
+        let credential = (origin, &worker_digest);
+        let lead_placement = placement_for(&storage, &run, &lead_binding, credential).await;
+        let worker_placement = placement_for(&storage, &run, &worker_binding, credential).await;
+        let bystander_placement =
+            placement_for(&storage, &run, &bystander_binding, credential).await;
+
+        let live_checks = AtomicUsize::new(0);
+        let confirm_live = || {
+            live_checks.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let scope = |placement, binding| MemberReadScope {
+            placement,
+            binding,
+            credential,
+            confirm_live: &confirm_live,
+            proof_access: None,
+        };
+
+        let (page, counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(
+                &lead_principal,
+                &run,
+                &task_work,
+                0,
+                0,
+                Some(scope(&lead_placement, &lead_binding)),
+            ),
+        )
+        .await;
+        let page = page.unwrap();
+        let bodies: Vec<_> = page.entries.iter().map(|e| e.body.as_deref()).collect();
+        assert_eq!(bodies, [Some("first body"), Some("final body")]);
+        assert_eq!(page.next_after, None);
+        assert_eq!(
+            counts,
+            (1, 1, 1, 1),
+            "read_task_reports_with_entry (reads, member_snapshots, authorizations, confirm_live)"
+        );
+
+        let (latest, latest_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_latest_task_report(
+                &worker_principal,
+                &run,
+                &task_work,
+                Some(scope(&worker_placement, &worker_binding)),
+            ),
+        )
+        .await;
+        let latest = latest.unwrap();
+        assert_eq!(latest.entries.len(), 1);
+        assert_eq!(latest.entries[0].body.as_deref(), Some("final body"));
+        assert_eq!(
+            latest_counts,
+            (1, 1, 1, 1),
+            "read_latest_task_report (reads, member_snapshots, authorizations, confirm_live)"
+        );
+
+        let (unscoped_page, unscoped_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(&lead_principal, &run, &task_work, 0, 0, None),
+        )
+        .await;
+        let unscoped_page = unscoped_page.unwrap();
+        assert_eq!(unscoped_page.entries.len(), 2);
+        assert_eq!(unscoped_page.entries[0].body.as_deref(), Some("first body"));
+        assert_eq!(unscoped_page.entries[1].body.as_deref(), Some("final body"));
+        assert_eq!(
+            unscoped_counts,
+            (1, 0, 1, 0),
+            "read_task_reports_with_entry without a scope (reads, member_snapshots, authorizations, confirm_live)"
+        );
+
+        let (first_page, first_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(
+                &lead_principal,
+                &run,
+                &task_work,
+                0,
+                1,
+                Some(scope(&lead_placement, &lead_binding)),
+            ),
+        )
+        .await;
+        let first_page = first_page.unwrap();
+        assert_eq!(first_page.entries.len(), 1);
+        assert_eq!(first_page.entries[0].body.as_deref(), Some("first body"));
+        let cursor = first_page.next_after.expect("second page cursor");
+        assert_eq!(first_counts, (1, 1, 1, 1));
+
+        let (second_page, second_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(
+                &lead_principal,
+                &run,
+                &task_work,
+                cursor,
+                1,
+                Some(scope(&lead_placement, &lead_binding)),
+            ),
+        )
+        .await;
+        let second_page = second_page.unwrap();
+        assert_eq!(second_page.entries.len(), 1);
+        assert_eq!(second_page.entries[0].body.as_deref(), Some("final body"));
+        assert_eq!(second_page.next_after, None);
+        assert_eq!(second_counts, (1, 1, 1, 1));
+
+        let (empty_page, empty_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(
+                &lead_principal,
+                &run,
+                &task_empty,
+                0,
+                0,
+                Some(scope(&lead_placement, &lead_binding)),
+            ),
+        )
+        .await;
+        assert!(empty_page.unwrap().entries.is_empty());
+        assert_eq!(empty_counts, (1, 1, 1, 1));
+
+        // Targetless task wait must keep its separate authority recheck before reading the body.
+        let (wait_snapshot, wait_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_open_task_wait(
+                &lead_principal,
+                &run,
+                0,
+                true,
+                None,
+                scope(&lead_placement, &lead_binding),
+            ),
+        )
+        .await;
+        let matched = wait_snapshot
+            .unwrap()
+            .matched
+            .expect("first open Task report");
+        assert_eq!(matched.0, task_work);
+        assert_eq!(matched.1.body.as_deref(), Some("first body"));
+        assert_eq!(
+            wait_counts,
+            (2, 2, 3, 2),
+            "read_open_task_wait must retain its separate recheck transaction"
+        );
+
+        // Unauthorized peer Member must still be denied without exposing bodies.
+        let (denied, denied_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(
+                &bystander_principal,
+                &run,
+                &task_work,
+                0,
+                0,
+                Some(scope(&bystander_placement, &bystander_binding)),
+            ),
+        )
+        .await;
+        assert!(matches!(
+            denied,
+            Err(ReadRunError::Load(LoadRunError::Authorization(
+                RunAuthorizationError::Denied
+            )))
+        ));
+        assert_eq!(denied_counts, (1, 1, 1, 1));
+
+        // Live seat failure must still take precedence even for an unauthorized peer Member.
+        let dead_live = || Err(LedgerError::MemberObservationUnavailable);
+        let dead_scope = MemberReadScope {
+            placement: &bystander_placement,
+            binding: &bystander_binding,
+            credential,
+            confirm_live: &dead_live,
+            proof_access: None,
+        };
+        let dead = lifecycle
+            .read_task_reports_with_entry(
+                &bystander_principal,
+                &run,
+                &task_work,
+                0,
+                0,
+                Some(dead_scope),
+            )
+            .await;
+        assert!(matches!(
+            dead,
+            Err(ReadRunError::Load(LoadRunError::Ledger(
+                LedgerError::MemberObservationUnavailable
+            )))
+        ));
+
+        // Invalid worker credential and stale placement must reject before confirm_live.
+        let bad_digest = [99u8; 32];
+        let (bad_cred, bad_cred_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(
+                &lead_principal,
+                &run,
+                &task_work,
+                0,
+                0,
+                Some(MemberReadScope {
+                    placement: &lead_placement,
+                    binding: &lead_binding,
+                    credential: (origin, &bad_digest),
+                    confirm_live: &confirm_live,
+                    proof_access: None,
+                }),
+            ),
+        )
+        .await;
+        assert!(matches!(
+            bad_cred,
+            Err(ReadRunError::Load(LoadRunError::Ledger(
+                LedgerError::WorkerCredentialRejected
+            )))
+        ));
+        assert_eq!(bad_cred_counts, (1, 1, 0, 0));
+
+        let mut stale_placement = lead_placement.clone();
+        stale_placement.event_id = "stale-placement-event".into();
+        let (stale, stale_counts) = count_read_passes(
+            &storage,
+            &live_checks,
+            lifecycle.read_task_reports_with_entry(
+                &lead_principal,
+                &run,
+                &task_work,
+                0,
+                0,
+                Some(scope(&stale_placement, &lead_binding)),
+            ),
+        )
+        .await;
+        assert!(matches!(
+            stale,
+            Err(ReadRunError::Load(LoadRunError::Ledger(
+                LedgerError::SeatBindingChanged
+            )))
+        ));
+        assert_eq!(stale_counts, (1, 1, 0, 0));
+
+        assert!(matches!(
+            lifecycle
+                .read_task_reports_with_entry(
+                    &lead_principal,
+                    &run,
+                    &task_work,
+                    -1,
+                    0,
+                    Some(scope(&lead_placement, &lead_binding)),
+                )
+                .await,
+            Err(ReadRunError::InvalidCursor)
+        ));
+        assert!(matches!(
+            lifecycle
+                .read_task_reports_with_entry(
+                    &lead_principal,
+                    &run,
+                    &task_work,
+                    1,
+                    0,
+                    Some(scope(&lead_placement, &lead_binding)),
+                )
+                .await,
+            Err(ReadRunError::InvalidCursor)
+        ));
+    }
+
+    #[tokio::test]
+    async fn task_read_uses_one_read_transaction_and_single_authority_pass() {
+        let sqlite = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Arc::new(Storage::connect(sqlite.url()).await.unwrap());
+        assert_task_read_single_snapshot_and_guards(storage).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL cluster"]
+    async fn postgres_task_read_uses_one_read_transaction_and_single_authority_pass() {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+        assert_task_read_single_snapshot_and_guards(storage).await;
+    }
 }

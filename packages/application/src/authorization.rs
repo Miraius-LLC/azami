@@ -41,6 +41,23 @@ pub enum RunAuthorizationError {
     SourceFormationMismatch,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static AUTHORIZATION_CHECKS: std::cell::Cell<usize>;
+}
+
+#[cfg(test)]
+pub(crate) async fn count_authorizations<T>(
+    operation: impl std::future::Future<Output = T>,
+) -> (T, usize) {
+    AUTHORIZATION_CHECKS
+        .scope(std::cell::Cell::new(0), async {
+            let result = operation.await;
+            (result, AUTHORIZATION_CHECKS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
 /// The actor and owner to preserve when starting a Run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartAuthority {
@@ -73,6 +90,8 @@ impl RunPrincipal {
         run: &Run,
         intent: RunIntent<'_>,
     ) -> Result<SeatingActor, RunAuthorizationError> {
+        #[cfg(test)]
+        let _ = AUTHORIZATION_CHECKS.try_with(|count| count.set(count.get() + 1));
         self.check_run_scope(run.id())?;
         if run.occupant(&self.role) != Some(&self.member)
             || run.seat_binding(&self.member) != Some(&self.binding)

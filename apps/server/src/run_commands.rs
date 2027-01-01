@@ -1358,11 +1358,7 @@ pub(crate) async fn cancel_task_with_authority(
         Err(other) => return Err(command_error(other)),
     };
     wake_observation_order_after_task_change(workers, &result, &task);
-    let notice = result
-        .projection
-        .cancellation_notice_summaries()
-        .into_iter()
-        .find(|notice| notice.task_id == task.0);
+    let notice = cancellation_response_notice(&result.projection, &task);
     Ok(Response::new(CancelAssignmentResponse {
         notice: notice
             .map(crate::formation_reads::wire_cancellation_notice)
@@ -1371,6 +1367,13 @@ pub(crate) async fn cancel_task_with_authority(
         assignment_id: task.0,
         ..Default::default()
     }))
+}
+
+fn cancellation_response_notice(
+    run: &azami_formation::Run,
+    task: &TaskId,
+) -> Option<azami_formation::CancellationNoticeSummary> {
+    run.cancellation_notice_summary(task)
 }
 
 fn wake_observation_order_after_task_change(
@@ -3504,6 +3507,208 @@ id = 'lead'
             RunTransition::End
         );
         server.abort();
+    }
+
+    async fn assert_cancel_task_projects_only_selected_notice(storage: Arc<Storage>) {
+        use azami_formation::{
+            DeliveryDeferralReason, Task, begin_cancellation_summary_projection_count,
+            take_cancellation_summary_projection_count,
+        };
+        use azami_storage::{MemberEntryQuery, MemberWriteAdmission};
+
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+        let workers = WorkerConnections::new(std::time::Duration::from_secs(30));
+        let origin = "http://127.0.0.1:8000";
+        let worker_digest: [u8; 32] = Sha256::digest("cancel-notice-projection-worker").into();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "node",
+            origin,
+            &worker_digest,
+        )
+        .await
+        .unwrap();
+
+        let run = RunId("run:cancel-single-projection".into());
+        let lead = MemberId("lead-member".into());
+        let worker = MemberId("worker-member".into());
+        let lead_binding = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "lead".into(),
+            session_id: "lead-session".into(),
+        };
+        let worker_binding = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "worker".into(),
+            session_id: "worker-session".into(),
+        };
+        lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "start",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'work'\n",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture-digest".into(),
+                        azami_version: "0.0.3".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![
+                        SeatingChange::Add {
+                            role: RoleId("lead".into()),
+                            member: lead.clone(),
+                            binding: lead_binding.clone(),
+                        },
+                        SeatingChange::Add {
+                            role: RoleId("work".into()),
+                            member: worker.clone(),
+                            binding: worker_binding,
+                        },
+                    ],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+
+        let principal = RunPrincipal {
+            run: run.clone(),
+            member: lead.clone(),
+            role: RoleId("lead".into()),
+            binding: lead_binding.clone(),
+            placement_event: None,
+        };
+
+        for index in 0..32usize {
+            let task_id = TaskId(format!("task:cancel-{index}"));
+            lifecycle
+                .create_task_with_fenced_delivery_ordered(
+                    &RunCommand {
+                        run: &run,
+                        command_id: &format!("issue-{index}"),
+                        occurred_at: i64::try_from(10 + index).unwrap(),
+                    },
+                    &principal,
+                    Task {
+                        id: task_id.clone(),
+                        member: worker.clone(),
+                        summary: "Bounded work".into(),
+                        touching: vec![],
+                        acceptance: vec!["Check cancellation".into()],
+                    },
+                    azami_storage::TaskOfferChecks::default(),
+                    |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+                )
+                .await
+                .unwrap();
+            if index < 31 {
+                lifecycle
+                    .cancel_task_with_entry(
+                        &RunCommand {
+                            run: &run,
+                            command_id: &format!("cancel-{index}"),
+                            occurred_at: i64::try_from(100 + index).unwrap(),
+                        },
+                        &principal,
+                        task_id,
+                        "Superseded".into(),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let consume = |placements: &[azami_storage::MemberPlacement]| {
+            if placements.len() == 1 {
+                Ok(())
+            } else {
+                Err(LedgerError::SeatBindingChanged)
+            }
+        };
+        let confirm_live = || Ok(());
+        let record_outcome = |_: azami_storage::MemberWriteOutcome| {};
+        let admission = MemberWriteAdmission {
+            query: MemberEntryQuery {
+                binding: &lead_binding,
+                team: Some(&run),
+                team_name: None,
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            credential: (origin, &worker_digest),
+            consume: &consume,
+            confirm_live: &confirm_live,
+            commit_gate: None,
+            record_outcome: &record_outcome,
+        };
+
+        begin_cancellation_summary_projection_count();
+        let response = cancel_task_with_authority(
+            &lifecycle,
+            &workers,
+            principal,
+            CancelAssignmentRequest {
+                run_id: run.0.clone(),
+                assignment_id: "task:cancel-31".into(),
+                command_id: "cancel-31".into(),
+                reason: "Final cancellation".into(),
+                ..Default::default()
+            },
+            admission,
+        )
+        .await
+        .unwrap()
+        .body;
+        let projected = take_cancellation_summary_projection_count();
+
+        assert_eq!(response.run_id, run.0);
+        assert_eq!(response.assignment_id, "task:cancel-31");
+        let notice = response.notice.into_option().expect("cancellation notice");
+        assert_eq!(notice.task_id, "task:cancel-31");
+        assert_eq!(notice.member_id, worker.0);
+        assert_eq!(notice.delivery_id, "delivery:cancel:cancel-31");
+        assert_eq!(notice.message_id, "message:delivery:cancel:cancel-31");
+        assert_eq!(notice.state, "pending");
+        assert_eq!(
+            projected, 1,
+            "cancellation notice summaries assembled for cancel_task_with_authority"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_task_projects_only_the_canceled_task_notice() {
+        let sqlite = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Arc::new(Storage::connect(sqlite.url()).await.unwrap());
+        assert_cancel_task_projects_only_selected_notice(storage).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL cluster"]
+    async fn postgres_cancel_task_projects_only_the_canceled_task_notice() {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+        assert_cancel_task_projects_only_selected_notice(storage).await;
     }
 }
 

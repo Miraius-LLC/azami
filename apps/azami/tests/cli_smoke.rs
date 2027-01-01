@@ -7437,21 +7437,21 @@ mod worker_connection {
                 ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 // The history suffix is counted separately.
-                ("task read", 10, 4),
+                ("task read", 8, 3),
                 ("task list", 5, 2),
                 ("member show", 7, 3),
                 ("team show", 5, 2),
-                ("task wait", 12, 5),
+                ("task wait", 10, 4),
             ];
             if keep_active {
                 // Name lookup and any indexed history ranges are checked separately.
                 budgets[4] = ("member show", 11, 5);
-                budgets.push(("task wait with continuation", 14, 6));
+                budgets.push(("task wait with continuation", 12, 5));
                 budgets.extend([
                     ("wait one empty", 7, 3),
-                    ("wait one Result", 12, 5),
+                    ("wait one Result", 10, 4),
                     ("wait eight empty", 7, 3),
-                    ("wait eight, last Result", 12, 5),
+                    ("wait eight, last Result", 10, 4),
                 ]);
                 if std::env::var_os("AZAMI_WAIT_BATCH_BASELINE_BIN").is_some() {
                     budgets.extend([

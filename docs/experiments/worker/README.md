@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | Latency | Settle an abandoned Claude restart once | Adopted | An abandoned replacement sends one Unseated report instead of two. On PostgreSQL 19 the paired median saving was 2.512 ms. SQLite stayed within its A/A variation. | [Record](../worker/abandoned-claude-restart.md) |
 | 2026-12-31 | I/O | Cost of Antigravity status discovery without active windows | Adopted | Missing directories skip the blocking scan, and one sweep removes every ended callback in the fixture. | [Record](../worker/antigravity-status-discovery.md) |
 | 2026-12-31 | Latency | Advance Codex observation when a loaded thread closes | Adopted | In one quiet run per build, the close-triggered probe observed the restored conversation 1 ms after it became the sole eligible thread, with one exact delivery. | [Record](../worker/codex-thread-close-observation.md) |
 | 2026-12-31 | Latency | Separate old Message rechecks from fresh input after reconnection | Adopted | Both simulated routes started fresh input with zero virtual wait while preserving FIFO and checking every old offer. | [Record](../worker/message-reconnect-input-order.md#preregistration) |

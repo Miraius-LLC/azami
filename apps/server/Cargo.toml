@@ -38,6 +38,7 @@ nix = { version = "0.32", features = ["user"] }
 
 [dev-dependencies]
 azami-application = { workspace = true, features = ["test-fixtures"] }
+azami-formation = { workspace = true, features = ["test-fixtures"] }
 azami-storage = { workspace = true, features = ["test-fixtures"] }
 reqwest.workspace = true
 tempfile = "3"
