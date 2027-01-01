@@ -81,7 +81,7 @@ trait TestLifecycleExt: AsLifecycle {
                 command,
                 generation,
                 reason,
-                (non_submission, None),
+                (non_submission, None, None),
                 || Ok(()),
             )
             .await

@@ -221,6 +221,22 @@ impl Run {
         Some((state, task))
     }
 
+    /// The current seat of an input that was proven unsent only after its seat moved.
+    /// The move itself could not continue this Delivery without that proof.
+    pub fn unsent_delivery_moved_seat(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<(&MemberId, &SeatBinding)> {
+        let (state, task) = self.rebind_head(delivery)?;
+        if !state.retired
+            || self.delivery_recovery_proof(delivery)
+                != Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+        {
+            return None;
+        }
+        self.seat_bindings.get_key_value(&task.task.member)
+    }
+
     /// Return eligible heads for the original placement, before replacing it.
     pub fn rebind_delivery_heads(&self, member: &MemberId) -> Vec<DeliveryId> {
         let mut heads: Vec<_> = self
@@ -260,7 +276,9 @@ impl Run {
         let (prior, task) = self
             .rebind_head(predecessor)
             .ok_or(TransitionError::InvalidReceiptEvidence)?;
-        if !prior.retired || &prior.destination == destination {
+        // A seat may return to its first conversation before the input is proven
+        // unsent, so a retired predecessor can name the same destination.
+        if !prior.retired {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         let task = task.task.id.clone();
@@ -273,11 +291,10 @@ impl Run {
             state.task.is_some()
                 && state.offered_generation.is_none()
                 && state.deferred.is_none()
-                && state.predecessor.as_ref().is_some_and(|id| {
-                    self.deliveries
-                        .get(id)
-                        .is_some_and(|prior| prior.destination != state.destination)
-                })
+                && state
+                    .predecessor
+                    .as_ref()
+                    .is_some_and(|id| self.deliveries.get(id).is_some_and(|prior| prior.retired))
         })
     }
 
@@ -1194,6 +1211,139 @@ mod tests {
                 assert_eq!(run.delivery_destination(&continuation), Some(&destination));
             }
         }
+    }
+
+    #[test]
+    fn an_unsent_input_follows_its_moved_seat_only_while_the_task_still_needs_it() {
+        let member = MemberId("lead".into());
+        let move_to = |run: &mut Run, session: &str| {
+            let destination = SeatBinding {
+                session_id: session.into(),
+                ..run.seat_binding(&member).unwrap().clone()
+            };
+            apply(
+                run,
+                RunTransition::MemberRebound {
+                    member: member.clone(),
+                    previous_placement: "old".into(),
+                    coordinator_placement: "coordinator".into(),
+                    destination: destination.clone(),
+                    binding_revision: "checked".into(),
+                    administrator_recovery: false,
+                },
+            )
+            .unwrap();
+            destination
+        };
+        let unsent = |delivery: &DeliveryId| RunTransition::ConfirmDeliveryNoInput {
+            delivery: delivery.clone(),
+            generation: "generation".into(),
+            admission_event_id: Some("admission".into()),
+            details: DeliveryNonSubmission {
+                reason: DeliveryNonSubmissionReason::DeadlineExpired,
+                route: DeliveryNativeRoute::SessionQueue,
+            },
+        };
+
+        // Without a move, the normal recovery path owns the Delivery.
+        let (mut run, original) = fixture();
+        admit(&mut run, &original);
+        let mut unmoved = run.clone();
+        apply(&mut unmoved, unsent(&original)).unwrap();
+        assert_eq!(unmoved.unsent_delivery_moved_seat(&original), None);
+
+        // The move alone proves nothing about an unresolved input.
+        move_to(&mut run, "second");
+        assert_eq!(run.unsent_delivery_moved_seat(&original), None);
+
+        let mut uncertain = run.clone();
+        apply(
+            &mut uncertain,
+            RunTransition::AbandonDeliveryInput {
+                delivery: original.clone(),
+                reason: "unknown after disconnect".into(),
+                checked_at_ms: 1000,
+            },
+        )
+        .unwrap();
+        let _ = apply(&mut uncertain, unsent(&original));
+        assert_eq!(uncertain.unsent_delivery_moved_seat(&original), None);
+
+        let destination = move_to(&mut run, "session");
+        apply(&mut run, unsent(&original)).unwrap();
+        assert_eq!(
+            run.unsent_delivery_moved_seat(&original),
+            Some((&member, &destination)),
+            "a seat that returned still needs the Task"
+        );
+        let task = TaskId("task".into());
+        let changes: [fn(&mut Run, &TaskId, &MemberId); 4] = [
+            |run, task, _| run.tasks.get_mut(task).unwrap().closed = true,
+            |run, task, _| run.tasks.get_mut(task).unwrap().generation += 1,
+            |run, _, member| drop(run.seat_bindings.remove(member)),
+            |run, _, _| run.ended = true,
+        ];
+        for change in changes {
+            let mut stopped = run.clone();
+            change(&mut stopped, &task, &member);
+            assert_eq!(stopped.unsent_delivery_moved_seat(&original), None);
+        }
+
+        let rebound = DeliveryId("delivery:rebound".into());
+        let registration = |delivery: &DeliveryId| RunTransition::RegisterReboundDelivery {
+            delivery: delivery.clone(),
+            predecessor: original.clone(),
+            destination: destination.clone(),
+            before_admission: false,
+        };
+        apply(&mut run, registration(&rebound)).unwrap();
+        assert!(run.rebound_delivery_awaits_first_offer(&rebound));
+        assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+        assert_eq!(run.unsent_delivery_moved_seat(&original), None);
+        assert!(apply(&mut run, registration(&DeliveryId("delivery:other".into()))).is_err());
+
+        // A third expired notice reported after the seat left and returned
+        // continues there instead of counting against the earlier visit.
+        let (mut run, mut delivery) = fixture();
+        for _ in 0..2 {
+            expire(
+                &mut run,
+                &delivery,
+                DeliveryNonSubmissionReason::NoticeExpired,
+            );
+            delivery = offer_again(&mut run, &delivery);
+        }
+        admit(&mut run, &delivery);
+        move_to(&mut run, "second");
+        let destination = move_to(&mut run, "session");
+        apply(
+            &mut run,
+            RunTransition::ConfirmDeliveryNoInput {
+                delivery: delivery.clone(),
+                generation: "generation".into(),
+                admission_event_id: Some("admission".into()),
+                details: DeliveryNonSubmission {
+                    reason: DeliveryNonSubmissionReason::NoticeExpired,
+                    route: DeliveryNativeRoute::SessionSocket,
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            run.unsent_delivery_moved_seat(&delivery),
+            Some((&member, &destination))
+        );
+        apply(
+            &mut run,
+            RunTransition::RegisterReboundDelivery {
+                delivery: rebound.clone(),
+                predecessor: delivery,
+                destination: destination.clone(),
+                before_admission: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
     }
 
     #[test]

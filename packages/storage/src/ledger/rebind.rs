@@ -768,6 +768,9 @@ pub enum RebindDelivery {
     OwnedTask,
 }
 
+/// How a seat can continue a Delivery, given whether an administrator relocated it.
+pub type ReboundSeatSupport<'a> = &'a (dyn Fn(&SeatBinding, bool) -> RebindDelivery + Sync);
+
 /// Append a move from a placement pinned under this writer transaction.
 pub(super) async fn append_rebind(
     tx: &mut LedgerWriteTx,
@@ -969,6 +972,48 @@ async fn append_rebound_delivery(
         .map_err(LedgerError::DeliveryTransition)?;
     let sequence = append(tx.connection(), &successor, None, None, None).await?;
     Ok((sequence, task, delivery))
+}
+
+/// Continue an input proven unsent only after its seat moved. The move could not
+/// do so itself, and no other path offers a retired Delivery again.
+pub(super) async fn continue_unsent_delivery(
+    tx: &mut LedgerWriteTx,
+    run: &mut Run,
+    events: HistoryEvents<'_>,
+    (delivery, report): (&DeliveryId, &NewLedgerEvent),
+    seat_support: Option<ReboundSeatSupport<'_>>,
+) -> Result<(), LedgerError> {
+    let Some((member, destination)) = run.unsent_delivery_moved_seat(delivery) else {
+        return Ok(());
+    };
+    let relocated = events
+        .iter()
+        .rev()
+        .find_map(|row| match &row.entry.event.transition {
+            RunTransition::MemberRebound {
+                member: moved,
+                administrator_recovery,
+                ..
+            } if moved == member => Some(*administrator_recovery),
+            _ => None,
+        })
+        .unwrap_or(false);
+    if seat_support
+        .is_some_and(|support| support(destination, relocated) == RebindDelivery::OwnedManual)
+    {
+        return Ok(());
+    }
+    let destination = destination.clone();
+    append_rebound_delivery(
+        tx,
+        run,
+        delivery.clone(),
+        &destination,
+        false,
+        (report.occurred_at, None, &report.event_id),
+    )
+    .await?;
+    Ok(())
 }
 
 pub(super) fn worker_rebind_event(

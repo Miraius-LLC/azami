@@ -49,7 +49,9 @@
   window and the old address is gone. A Member can recover at a new address
   without taking the seat from a live conversation. Use a window ID for a
   move across Nodes. Pending Tasks whose input has not started can follow
-  the coordinator to the new Node. Use the original Command ID to look up
+  the coordinator to the new Node. A Task also follows its moved
+  seat when the Worker confirms afterward that the earlier window never
+  received it. Use the original Command ID to look up
   an uncertain move, including one that deferred a Task offer. See
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
   A window update during an observation no longer leaves a Claude Code

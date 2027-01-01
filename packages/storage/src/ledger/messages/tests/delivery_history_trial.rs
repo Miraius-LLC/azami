@@ -106,7 +106,7 @@ async fn trial(url: &str) {
         (NODE, "original"),
         DeliveryDeferralReason::NoEligibleNativeRoute,
         10,
-        (None, Some((ORIGIN, &seats[0].digest)), None),
+        (None, Some((ORIGIN, &seats[0].digest)), None, None),
         || Ok(()),
     ))
     .await;
