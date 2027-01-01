@@ -74,6 +74,8 @@ mod owned_codex;
 mod owned_mcp;
 #[cfg(windows)]
 mod owned_worker;
+#[cfg(test)]
+mod windows_claude;
 #[cfg(all(test, windows))]
 mod windows_formation_cli;
 #[cfg(windows)]
