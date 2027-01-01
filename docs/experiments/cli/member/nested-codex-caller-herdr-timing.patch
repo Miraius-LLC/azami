@@ -1,0 +1,62 @@
+diff --git a/plugins/herdr/examples/e2e/scenarios/member/show.rs b/plugins/herdr/examples/e2e/scenarios/member/show.rs
+index c5118b427..7b5c4a0e9 100644
+--- a/plugins/herdr/examples/e2e/scenarios/member/show.rs
++++ b/plugins/herdr/examples/e2e/scenarios/member/show.rs
+@@ -151,6 +151,31 @@ pub(super) async fn reject_nested_agent(
+     let roles = ["reviewer", "verifier"];
+     let team = main.form_as("outer", roles).await?;
+ 
++    let seated = &mut main.members[0].member;
++    let own = seated.session_id().unwrap().to_owned();
++    let side = String::from("0190d8a0-0000-7000-8000-00000000abcd");
++    let mut folders = vec![world.root().to_owned()];
++    while let Some(folder) = folders.pop() {
++        for entry in std::fs::read_dir(&folder)?.flatten() {
++            if entry.file_type()?.is_dir() { folders.push(entry.path()); }
++            if entry.file_name() == "provider-socket" { std::fs::write(folder.join("side-threads.json"), serde_json::to_vec(&[&side])?)?; }
++        }
++    }
++    for round in 0..21 {
++        for (form, session) in [("own", &own), ("side", &side)] {
++            let mut order = [("first", "AZ_FIRST"), ("second", "AZ_SECOND")];
++            if round % 2 == 1 { order.reverse(); }
++            for (name, variable) in order {
++                let request = serde_json::json!({"args":["member","show"], "binary": std::env::var(variable).unwrap(),
++                    "env": {"CODEX_THREAD_ID": session, "CODEX_SESSION_ID": session}});
++                let started = std::time::Instant::now();
++                let reply = seated.invoke_inside(request).await?;
++                assert_eq!(reply["status"], 0, "{name} {form} {reply}");
++                if round > 0 { println!("LAT {round} {form} {name} {}", started.elapsed().as_micros()); }
++            }
++        }
++    }
++
+     let terminal = host.workspace_pane(world.root()).await?;
+     let mut inner = host
+         .start_member_inside(&world, second, "inner", &terminal, &main.members[0].pane)
+diff --git a/tests/e2e/src/peer.rs b/tests/e2e/src/peer.rs
+index 7a0277a8a..a66bf0db3 100644
+--- a/tests/e2e/src/peer.rs
++++ b/tests/e2e/src/peer.rs
+@@ -209,7 +209,7 @@ pub(super) async fn invoke_cli(
+     configure: &impl Fn(&mut Command),
+ ) -> io::Result<Value> {
+     let args = request["args"].as_array().ok_or_else(invalid)?;
+-    let binary = variable("AZAMI_E2E_BINARY")?;
++    let binary = match request["binary"].as_str() { Some(path) => path.into(), None => variable("AZAMI_E2E_BINARY")? };
+     // An agent started by this process can run the command instead.
+     let mut command = match request["through"].as_str() {
+         Some(agent) => {
+diff --git a/tests/e2e/src/world.rs b/tests/e2e/src/world.rs
+index 02de8e474..63aa7c3bf 100644
+--- a/tests/e2e/src/world.rs
++++ b/tests/e2e/src/world.rs
+@@ -1503,7 +1503,7 @@ impl Member {
+     }
+ 
+     /// Run a command from inside this window with the process and environment of `request`.
+-    pub(crate) async fn invoke_inside(&mut self, request: Value) -> Result<Value> {
++    pub async fn invoke_inside(&mut self, request: Value) -> Result<Value> {
+         let MemberWindow::Substitute(window) = &mut self.window else {
+             return Err(io::Error::other("only a substitute runs a chosen command").into());
+         };
