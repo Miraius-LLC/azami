@@ -1,13 +1,15 @@
 //! Interactive use of the server-local enrollment management endpoint.
 
-use std::{cell::OnceCell, io, path::Path};
+use std::{cell::OnceCell, io, path::Path, time::Duration};
 
 use azami_cli::{Failure, Language, ServerNodeCommand, SuccessReport, write_json};
+use azami_config::{Environment, Invocation, ResolveInputs, resolve};
 use azami_server::{
     Config, ProcessAction,
-    enrollment_admin::{self, Request, Response, SelectedEndpoint},
+    enrollment_admin::{self, Connection, Request, Response, SelectedEndpoint},
 };
 use azami_storage::code_enrollment::Refusal;
+use tokio::time::{Instant, timeout_at};
 
 use super::{
     ApprovalRegistry, ClientError, CodeEnrollmentApprovalStatusRequest, CodeEnrollmentAttempt,
@@ -216,13 +218,13 @@ async fn list_nodes(
     language: Language,
     mut output: impl io::Write,
 ) -> std::result::Result<(), Failure> {
-    let selected = SelectedEndpoint::select(config).map_err(configuration)?;
     let mut after = String::new();
     let mut nodes = Vec::new();
     let mut requests = Vec::new();
     let mut next_commands = Vec::new();
     loop {
-        let response = decode_response(selected.request(Request::ListNodes { after }).await)
+        let response = call(config, Request::ListNodes { after })
+            .await
             .map_err(|error| error.failure(HELP.into()))?;
         let Response::Nodes(page) = response else {
             return Err(Failure::OperatorConnection(
@@ -310,7 +312,38 @@ fn configuration(error: impl std::fmt::Display) -> Failure {
 }
 
 async fn call(config: &Config, request: Request) -> Result<Response> {
-    decode_response(enrollment_admin::request(config, request).await)
+    let connection = connect(config, administration_deadline()?).await?;
+    decode_response(connection.request(request).await.1)
+}
+
+/// Use the same budget as a seated command that waits for a Server replacement.
+fn administration_deadline() -> Result<Instant> {
+    let environment = Environment::default();
+    let budget = resolve(
+        ResolveInputs::default(),
+        &environment,
+        &Invocation::default(),
+    )
+    .map_err(|_| ClientError::DeadlineExceeded)?
+    .non_replayable_unary_deadline_ms();
+    Ok(azami_client::formation_entry::deadline_within_invocation(
+        Duration::from_millis(budget.get()),
+    )?)
+}
+
+/// Select the running process again while the chosen deployment is replacing it.
+///
+/// Only the connection is repeated. A request is sent once, after the process is verified.
+async fn connect(config: &Config, deadline: Instant) -> Result<Connection> {
+    azami_client::retry_unavailable(deadline, async |deadline| {
+        match timeout_at(deadline, Connection::open(config)).await {
+            Ok(Err(enrollment_admin::Error::Unreachable)) | Err(_) => Err(ClientError::Unavailable),
+            Ok(settled) => Ok(settled),
+        }
+    })
+    .await
+    .map_err(|_| ClientError::Unavailable)?
+    .map_err(super::Error::Administration)
 }
 
 fn decode_response(
@@ -358,13 +391,11 @@ impl ApprovalRegistry for LocalApproval<'_> {
         &self,
         request: PreviewCodeEnrollmentRequest,
     ) -> Result<CodeEnrollmentPreview> {
-        let endpoint =
-            SelectedEndpoint::select(self.config).map_err(super::Error::Administration)?;
-        let preview = decode_response(
-            endpoint
-                .request(Request::Preview { code: request.code })
-                .await,
-        )?;
+        let (endpoint, preview) = connect(self.config, administration_deadline()?)
+            .await?
+            .request(Request::Preview { code: request.code })
+            .await;
+        let preview = decode_response(preview)?;
         self.endpoint
             .set(endpoint)
             .map_err(|_| ClientError::ProtocolIncompatible)?;
@@ -428,6 +459,61 @@ fn projection(response: Response) -> Result<CodeEnrollmentAttempt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_the_selected_deployment_is_awaited_and_the_wait_ends_with_a_retry() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let runtime = root.join("run");
+        std::fs::create_dir(&runtime).unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.join("server.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "tls_cert = 'fixture.pem'\ntls_key = 'fixture.key'\n[enrollment_admin]\nruntime_directory = '{}'\nhttps_origin = 'https://server.example'\nbootstrap_sha256 = '{}'\n",
+                runtime.display(),
+                "12".repeat(32),
+            ),
+        )
+        .unwrap();
+        let config = Config::load(Some(&path), None, None).unwrap();
+        let attempt = async || {
+            let deadline = Instant::now() + Duration::from_millis(120);
+            let Err(error) = connect(&config, deadline).await else {
+                panic!("no Server is running")
+            };
+            let report = serde_json::to_value(error.failure(HELP.into()).report()).unwrap();
+            (report, Instant::now() >= deadline)
+        };
+
+        let (absent, waited) = attempt().await;
+        assert!(waited, "{absent}");
+        assert_eq!(absent["code"], "client_unavailable");
+        assert_eq!(absent["retry_safe"], true);
+
+        let identity = runtime.join("enrollment.instance");
+        std::fs::write(
+            &identity,
+            serde_json::json!({
+                "origin": "https://other.example",
+                "instance": "fixture",
+                "deployment": path,
+                "ledger": vec![0_u8; 32],
+                "device": 0,
+                "inode": 0,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let (other, waited) = attempt().await;
+        assert!(!waited, "{other}");
+        assert_eq!(other["code"], "invalid_configuration");
+        assert_eq!(other["retry_safe"], false);
+    }
 
     #[test]
     fn node_revocation_output_gives_the_same_recovery_commands_in_both_languages_and_json() {

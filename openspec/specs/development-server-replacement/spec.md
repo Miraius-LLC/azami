@@ -38,6 +38,14 @@ remain read-only.
 - **AND** no retry changes the Command ID or bypasses the caller and placement checks
 - **AND** if the Server stays unreachable, the final diagnostic identifies the Server connection
 
+#### Scenario: Administer the local Server during replacement
+
+- **WHEN** a server-local management command finds that the selected deployment has no running process, or that its process changed before the request was sent
+- **THEN** the command selects the process again within the same default preparation deadline and sends the request once
+- **AND** a process or file that names another deployment, origin or Ledger is refused at once
+- **AND** an approval already reviewed on one process is refused if that process is replaced
+- **AND** if no process returns before the deadline, the diagnostic reports that the Server is unavailable and that the command can be retried
+
 #### Scenario: Wait for the invoking agent window to be observed
 
 - **WHEN** the local Worker returns no observation for the invoking agent window

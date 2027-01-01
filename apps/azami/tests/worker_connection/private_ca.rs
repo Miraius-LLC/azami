@@ -219,14 +219,11 @@ async fn exercise_local_server_restart(replace_executable: bool) {
     let first = wait_for_ready(None).await;
     let other = path.join("other.toml");
     fs::copy(&config, &other).unwrap();
-    assert!(
-        !command("stop", &other)
-            .output()
-            .await
-            .unwrap()
-            .status
-            .success()
-    );
+    let refused = command("stop", &other).output().await.unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let diagnostic: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "invalid_configuration");
+    assert_eq!(diagnostic["retry_safe"], false);
     assert_eq!(fs::read(&instance).unwrap(), first);
     if replace_executable {
         use std::os::unix::fs::PermissionsExt as _;
@@ -287,6 +284,65 @@ async fn exercise_local_server_restart(replace_executable: bool) {
             .await
             .unwrap()
             .status
+            .success()
+    );
+}
+
+/// A command already waiting must reach the next Server of the same deployment, whether the
+/// previous process removed its endpoint or left it behind.
+#[tokio::test]
+async fn local_administration_waits_for_the_selected_server_to_return() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let path = scratch.path().join("server");
+    let (ports, config, _) = server_fixture(&path, &FixtureCa::new(), false).await;
+    drop(ports);
+    let command = |args: &[&str]| {
+        let mut command = azami(scratch.path());
+        command
+            .arg("server")
+            .args(args)
+            .arg("--config")
+            .arg(&config)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    let start = || {
+        command(&["start"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let settled = async |early: &[&str]| {
+        let output = timeout(Duration::from_secs(20), command(early).output());
+        let (output, server) = tokio::join!(output, async { start() });
+        (output.expect("the command settles").unwrap(), server)
+    };
+
+    let (listed, mut server) = settled(&["node", "list"]).await;
+    assert_eq!(success(listed)["result"]["nodes"], serde_json::json!([]));
+    success(command(&["stop"]).output().await.unwrap());
+    timeout(Duration::from_secs(15), server.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!path.join("run/enrollment.instance").exists());
+
+    let (listed, mut server) = settled(&["node", "list"]).await;
+    success(listed);
+    server.kill().await.unwrap();
+    assert!(path.join("run/enrollment.instance").exists());
+    assert!(path.join("run/enrollment.sock").exists());
+
+    // The process that receives this request exits, so the next one starts it again.
+    let (stopped, mut server) = settled(&["stop"]).await;
+    assert_eq!(success(stopped)["result"]["action"], "stop");
+    assert!(
+        timeout(Duration::from_secs(15), server.wait())
+            .await
+            .unwrap()
+            .unwrap()
             .success()
     );
 }
