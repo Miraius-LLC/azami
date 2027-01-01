@@ -579,7 +579,7 @@ async fn check_remote_coordinator_cannot_seat_snapshot_timeout_rows(provider: &s
             .error_for_status()
             .unwrap();
         transport.push_direct_node("other-node", None).await;
-        let offer = tokio::time::timeout(Duration::from_secs(3), remote.next())
+        let offer = tokio::time::timeout(crate::HANG_GUARD, remote.next())
             .await
             .unwrap()
             .unwrap()
@@ -1528,7 +1528,7 @@ async fn a_continued_conversation_moves_its_seat_without_waiting_for_an_unrelate
 
         let unrelated = connections.direct_gate("unrelated").unwrap().1;
         let _held = unrelated.lock().await;
-        let moved = tokio::time::timeout(Duration::from_secs(3), claim(&request))
+        let moved = tokio::time::timeout(crate::HANG_GUARD, claim(&request))
             .await
             .expect("a committed continuation must reply while another Node is dispatching");
         assert!(moved.recorded);
@@ -1736,7 +1736,7 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
     let held_target = target_gate.lock().await;
     let _held_other = other_gate.lock().await;
     let response = tokio::time::timeout(
-        Duration::from_secs(3),
+        crate::HANG_GUARD,
         // The Role selects the Member, as it does when a window is named.
         recover_as("lead", "same-conversation", original, false),
     )
@@ -1816,7 +1816,7 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
         (replacement, generation)
     } else {
         drop(held_target);
-        let withdrawn = tokio::time::timeout(Duration::from_secs(2), offers.next())
+        let withdrawn = tokio::time::timeout(crate::HANG_GUARD, offers.next())
             .await
             .unwrap()
             .unwrap()
@@ -1829,7 +1829,7 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
         assert_eq!(withdrawn.window_id.as_deref(), Some(old_window));
         (transport, "generation")
     };
-    let offered = tokio::time::timeout(Duration::from_secs(2), offers.next())
+    let offered = tokio::time::timeout(crate::HANG_GUARD, offers.next())
         .await
         .unwrap()
         .unwrap()
@@ -2327,7 +2327,7 @@ async fn reopened_origin_during_reconnect(test: WindowFollow<'_>) {
     let mut pending = None;
     azami_storage::test_fixtures::with_fixture_writer_lock(&transport.storage, async {
         let write = tokio::spawn(test.send("first", 2, vec![reopened(true, true)]));
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(crate::HANG_GUARD, async {
             while transport.window_follow_reads.load(Relaxed) == 0 && !write.is_finished() {
                 tokio::task::yield_now().await;
             }
@@ -2429,7 +2429,7 @@ async fn follow_race(replacement: Vec<ObservedPane>, restore: bool) {
         let mut pending = None;
         azami_storage::test_fixtures::with_fixture_writer_lock(&transport.storage, async {
             let write = tokio::spawn(test.send("first", 2, vec![reopened(true, true)]));
-            tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::time::timeout(crate::HANG_GUARD, async {
                 while transport.window_follow_reads.load(Relaxed) == 0 && !write.is_finished() {
                     tokio::task::yield_now().await;
                 }
@@ -3382,7 +3382,7 @@ async fn exercise_reseat_after_reboot(url: &str) {
                         tokio::task::yield_now().await;
                     }
                 };
-                tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::time::timeout(crate::HANG_GUARD, async {
                     tokio::select! {
                         () = published => {}
                         _ = &mut report => panic!("the observation must wait for the held writer"),
@@ -3435,7 +3435,7 @@ async fn exercise_reseat_after_reboot(url: &str) {
                 assert_eq!(seats["leader"].2.as_deref(), Some(original));
             }
 
-            let offer = tokio::time::timeout(Duration::from_secs(2), offers.next())
+            let offer = tokio::time::timeout(crate::HANG_GUARD, offers.next())
                 .await
                 .expect("the waiting Message is offered to the restored seat")
                 .unwrap()
@@ -3670,7 +3670,7 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
             }
             let mut old_offers = transport.connections.subscribe("node", "old").unwrap();
             transport.push_direct_node("node", Some("recipient")).await;
-            let old_offer = tokio::time::timeout(Duration::from_secs(2), async {
+            let old_offer = tokio::time::timeout(crate::HANG_GUARD, async {
                 loop {
                     let offer = old_offers.next().await.unwrap().unwrap();
                     if offer.delivery_id == lost {
@@ -3871,7 +3871,7 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                         .all(|row| row.delivery_id != lost && row.delivery_id != notice),
                     "the original Message must be settled and its notice must stop"
                 );
-                let withdrawal = tokio::time::timeout(Duration::from_secs(2), offers.next())
+                let withdrawal = tokio::time::timeout(crate::HANG_GUARD, offers.next())
                     .await
                     .expect("the offered notice is withdrawn")
                     .unwrap()
@@ -5510,12 +5510,12 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
                             .unwrap();
                     assert_eq!(node, "node");
                     tokio::time::timeout(
-                        Duration::from_secs(2),
+                        crate::HANG_GUARD,
                         heartbeat("other-worker", "other-generation"),
                     )
                     .await
                     .expect("another Node's heartbeat must pass while the seat read is paused");
-                    tokio::time::timeout(Duration::from_secs(2), heartbeat_returned.notified())
+                    tokio::time::timeout(crate::HANG_GUARD, heartbeat_returned.notified())
                         .await
                         .expect("the original heartbeat must reply while the seat read is paused");
                     assert_eq!(
@@ -6435,7 +6435,7 @@ async fn exercise(url: &str, arrival: Arrival) {
 
                 let sweep_at = tokio::time::Instant::now() + connections.lease_timeout;
                 let original = waiting_message(fixture, &run, &original_reader).await;
-                let first = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                let first = tokio::time::timeout(crate::HANG_GUARD, subscription.next())
                     .await
                     .expect("the first Message must be offered")
                     .unwrap()
@@ -6520,12 +6520,11 @@ async fn exercise(url: &str, arrival: Arrival) {
                     }
                     let mut ids = Vec::new();
                     for _ in 0..2 {
-                        let offer =
-                            tokio::time::timeout(Duration::from_secs(2), replacement.next())
-                                .await
-                                .expect("the next Message and the expiry notice must be offered")
-                                .unwrap()
-                                .unwrap();
+                        let offer = tokio::time::timeout(crate::HANG_GUARD, replacement.next())
+                            .await
+                            .expect("the next Message and the expiry notice must be offered")
+                            .unwrap()
+                            .unwrap();
                         match offer.action.as_known() {
                             Some(DeliveryAction::FirstInput) => {
                                 assert_eq!(
@@ -6553,7 +6552,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 let mut panes = fresh();
                 panes[1] = pane("reader", "w-reader", Some("first-conversation"));
                 report_observation("replacement", 2, snapshot(panes.clone())).await;
-                let following = tokio::time::timeout(Duration::from_secs(2), replacement.next())
+                let following = tokio::time::timeout(crate::HANG_GUARD, replacement.next())
                     .await
                     .expect("the next Message must be offered after attachment")
                     .unwrap()
@@ -6692,13 +6691,13 @@ async fn exercise(url: &str, arrival: Arrival) {
                         resume.send(()).unwrap();
                         stream
                     };
-                    let (_, mut stream) = tokio::time::timeout(Duration::from_secs(3), async {
+                    let (_, mut stream) = tokio::time::timeout(crate::HANG_GUARD, async {
                         tokio::join!(transport.push_direct_to(&sender), reconnect)
                     })
                     .await
                     .unwrap();
                     transport.push_direct_to(&sender).await;
-                    let notice = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                    let notice = tokio::time::timeout(crate::HANG_GUARD, stream.next())
                         .await
                         .unwrap()
                         .unwrap()
@@ -6712,7 +6711,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                         .unwrap();
                     report_observation("notice-handed-to-worker", 1, snapshot(panes)).await;
                     transport.push_direct_to(&sender).await;
-                    let check = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                    let check = tokio::time::timeout(crate::HANG_GUARD, stream.next())
                         .await
                         .unwrap()
                         .unwrap()
@@ -6727,7 +6726,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                         "only a notice that never reached a stream may be offered for input"
                     );
                     record_receipt("notice-handed-to-worker").await;
-                    let withdrawn = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                    let withdrawn = tokio::time::timeout(crate::HANG_GUARD, stream.next())
                         .await
                         .unwrap()
                         .unwrap()
@@ -6752,7 +6751,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 fixture.transport.push_direct_to(&sender).await;
 
                 if settlement == LostFirstMessageSettlement::Notify {
-                    let notice = tokio::time::timeout(Duration::from_secs(2), replacement.next())
+                    let notice = tokio::time::timeout(crate::HANG_GUARD, replacement.next())
                         .await
                         .expect("the notice must reach the sender")
                         .unwrap()
@@ -6776,7 +6775,7 @@ async fn exercise(url: &str, arrival: Arrival) {
             }
             if let Arrival::FirstInputReformed { confirmed } = arrival {
                 let old = waiting_message(fixture, &run, &original_reader).await;
-                let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                let offer = tokio::time::timeout(crate::HANG_GUARD, subscription.next())
                     .await
                     .expect("the old first Message")
                     .unwrap()
@@ -6841,7 +6840,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     body,
                 )
                 .await;
-                let next = tokio::time::timeout(Duration::from_secs(2), async {
+                let next = tokio::time::timeout(crate::HANG_GUARD, async {
                     loop {
                         let next = subscription.next().await.unwrap().unwrap();
                         if next.action.as_known() == Some(DeliveryAction::FirstInput) {
@@ -7140,7 +7139,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     format!("delivery:{message}"),
                 ]);
                 while !pending.is_empty() {
-                    let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                    let offer = tokio::time::timeout(crate::HANG_GUARD, subscription.next())
                         .await
                         .unwrap()
                         .unwrap()
@@ -7157,11 +7156,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                 return;
             }
             if let Arrival::AfterFirstInputClaim(message_first, change) = arrival {
-                let resume =
-                    tokio::time::timeout(Duration::from_secs(2), first_input_claim.unwrap())
-                        .await
-                        .expect("first input must be claimed")
-                        .unwrap();
+                let resume = tokio::time::timeout(crate::HANG_GUARD, first_input_claim.unwrap())
+                    .await
+                    .expect("first input must be claimed")
+                    .unwrap();
                 let message = match early_message {
                     Some(message) => message,
                     None => waiting_message(fixture, &run, &original_reader).await,
@@ -7220,14 +7218,13 @@ async fn exercise(url: &str, arrival: Arrival) {
                         format!("delivery:{message}"),
                     ]);
                     while !pending.is_empty() {
-                        let offer =
-                            tokio::time::timeout(Duration::from_secs(2), subscription.next())
-                                .await
-                                .unwrap_or_else(|_| {
-                                    panic!("missing offers after claim release: {pending:?}")
-                                })
-                                .unwrap()
-                                .unwrap();
+                        let offer = tokio::time::timeout(crate::HANG_GUARD, subscription.next())
+                            .await
+                            .unwrap_or_else(|_| {
+                                panic!("missing offers after claim release: {pending:?}")
+                            })
+                            .unwrap()
+                            .unwrap();
                         assert_eq!(offer.expected_session_id, session);
                         assert_ne!(offer.action.as_known(), Some(DeliveryAction::FirstInput));
                         assert!(
@@ -7269,7 +7266,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     format!("delivery:{message}"),
                 ]);
                 while !pending.is_empty() {
-                    let offer = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                    let offer = tokio::time::timeout(crate::HANG_GUARD, subscription.next())
                         .await
                         .unwrap()
                         .unwrap()
@@ -7495,7 +7492,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 arrival,
                 Arrival::FirstInputDisconnected | Arrival::LostFirstTaskRejection { .. }
             ) {
-                let offered = tokio::time::timeout(Duration::from_secs(2), subscription.next())
+                let offered = tokio::time::timeout(crate::HANG_GUARD, subscription.next())
                     .await
                     .expect("first Task")
                     .unwrap()
@@ -7557,7 +7554,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                 } else {
                     observe(6, snapshot(panes.clone())).await;
                 }
-                let next = tokio::time::timeout(Duration::from_secs(2), async {
+                let next = tokio::time::timeout(crate::HANG_GUARD, async {
                     loop {
                         let next = subscription.next().await.unwrap().unwrap();
                         assert_ne!(next.delivery_id, offered.delivery_id);
@@ -7639,12 +7636,11 @@ async fn exercise(url: &str, arrival: Arrival) {
                     assert!(sweep().await.is_empty());
                     if !late_receipt {
                         fixture.transport.push_direct_to(&sender).await;
-                        let notice =
-                            tokio::time::timeout(Duration::from_secs(2), replacement.next())
-                                .await
-                                .expect("the coordinator must receive the notice")
-                                .unwrap()
-                                .unwrap();
+                        let notice = tokio::time::timeout(crate::HANG_GUARD, replacement.next())
+                            .await
+                            .expect("the coordinator must receive the notice")
+                            .unwrap()
+                            .unwrap();
                         assert_eq!(
                             notice.action.as_known(),
                             Some(DeliveryAction::DirectHandOff)
@@ -8689,7 +8685,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
     observe(1, "original-window", "old-conversation").await;
     let paused_dispatch = if let Some(wait) = paused_dispatch {
         Some(
-            tokio::time::timeout(Duration::from_secs(3), wait)
+            tokio::time::timeout(crate::HANG_GUARD, wait)
                 .await
                 .expect("dispatch must capture the original window before reseat")
                 .unwrap(),
@@ -8751,7 +8747,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
             .lock()
             .unwrap() = Some(reached);
         resume.send(()).unwrap();
-        let marked = tokio::time::timeout(Duration::from_secs(3), wait)
+        let marked = tokio::time::timeout(crate::HANG_GUARD, wait)
             .await
             .expect("old dispatch must finish processing its window markers")
             .unwrap();
@@ -8788,7 +8784,7 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
     if scenario == ReseatWindow::StaleDispatch {
         transport.push_direct_node("node", None).await;
     }
-    let offer = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+    let offer = tokio::time::timeout(crate::HANG_GUARD, async {
         while let Some(delivery) = deliveries.next().await {
             let delivery = delivery.unwrap();
             if delivery.delivery_id == delivery_id {

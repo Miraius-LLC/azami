@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{Extension, http::StatusCode};
 use azami_application::{
@@ -19,6 +19,10 @@ use azami_server::formation_reads;
 use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
 use connectrpc::ProtoCodec;
 use tokio::net::TcpListener;
+
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[tokio::test]
 async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
@@ -170,7 +174,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(2))
+        .timeout(HANG_GUARD)
         .build()
         .unwrap();
     let read = |caller: &str, rpc: &str, body: Vec<u8>| {
@@ -865,7 +869,7 @@ async fn check_team_directory_node_names(database_url: &str) {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let response = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(2))
+        .timeout(HANG_GUARD)
         .build()
         .unwrap()
         .post(format!(

@@ -1,6 +1,11 @@
 //! Herdr integration for Formation. It associates Members with the agent
 //! sessions in Herdr panes.
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(all(test, unix))]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[cfg(unix)]
 mod connection;
 #[cfg(unix)]

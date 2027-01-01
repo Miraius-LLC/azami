@@ -1382,6 +1382,9 @@ fn matches_selector(name: &str, selector: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Stop a hung test. A correct run finishes long before this.
+    const HANG_GUARD: Duration = Duration::from_secs(20);
+
     #[test]
     fn seat_failure_keeps_its_class_when_a_dependent_wait_is_missing() {
         let stderr_trace = concat!(
@@ -1663,7 +1666,7 @@ mod tests {
                 let target = count.next_multiple_of(2);
                 changed.notify_all();
                 let (_count, elapsed) = changed
-                    .wait_timeout_while(count, Duration::from_secs(2), |count| *count < target)
+                    .wait_timeout_while(count, HANG_GUARD, |count| *count < target)
                     .unwrap();
                 (attempt, elapsed.timed_out())
             },

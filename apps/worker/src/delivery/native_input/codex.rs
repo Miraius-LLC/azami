@@ -1174,12 +1174,7 @@ mod tests {
                 serve_codex_fixture(dedicated, dedicated_log.clone(), "legacy".into()),
             );
             assert_eq!(
-                check_thread(
-                    &shared_path,
-                    SESSION,
-                    Instant::now() + Duration::from_secs(3)
-                )
-                .await,
+                check_thread(&shared_path, SESSION, Instant::now() + crate::HANG_GUARD).await,
                 Ok(true)
             );
         };

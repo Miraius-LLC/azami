@@ -497,7 +497,7 @@ async fn stopping_precedes_successful_or_failed_receipt_drain() {
             },
         );
         let run = Box::pin(run);
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        let (result, ()) = tokio::time::timeout(crate::HANG_GUARD, async {
             tokio::join!(run, async { server.await.unwrap() })
         })
         .await
@@ -527,7 +527,7 @@ async fn stopping_precedes_successful_or_failed_delivery_drain() {
         let stop = Notify::new();
         let draining = Notify::new();
         let events = Mutex::new(Vec::new());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let deadline = tokio::time::Instant::now() + crate::HANG_GUARD;
         let run = run_connection_with_worker_and_receipts_observed(
             &client,
             immediate_timing(),

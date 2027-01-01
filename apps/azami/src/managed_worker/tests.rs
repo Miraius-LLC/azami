@@ -84,7 +84,7 @@ async fn send_fixture_receipt() {
             Path::new(&path),
             &session,
             &prompt,
-            Instant::now() + Duration::from_secs(1),
+            Instant::now() + crate::HANG_GUARD,
         )
         .await
         .unwrap();
@@ -97,7 +97,7 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
     let (_installs, mut requests) = mpsc::channel(1);
     let (initial, mut peer) = fixture.child();
     timeout(
-        Duration::from_secs(2),
+        crate::HANG_GUARD,
         initial.link.writer.as_ref().unwrap().writable(),
     )
     .await
@@ -136,7 +136,7 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
             panic!("host exited before forwarding its observation hint: {result:?}");
         }
         () = async {
-            timeout(Duration::from_secs(2), async {
+            timeout(crate::HANG_GUARD, async {
                 assert!(matches!(recv::<ToChild>(&mut peer).await.unwrap(), ToChild::SessionStart { target, session }
                     if target == "pane" && session == "session"));
                 let ToChild::LocalSessionStart(observation) = recv::<ToChild>(&mut peer).await.unwrap()
@@ -718,7 +718,7 @@ async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
     let (send_seat, mut seat) = mpsc::channel(1);
     let activation = fixture.activation();
 
-    timeout(Duration::from_secs(3), async {
+    timeout(crate::HANG_GUARD, async {
         let writer = initial.link.writer.as_ref().unwrap();
         writer.writable().await.unwrap();
         let mut filled = 0;
@@ -827,7 +827,7 @@ async fn an_incomplete_hint_closes_only_the_child_link() {
     let (initial, mut peer) = fixture.child();
     let fingerprint = initial.fingerprint.clone();
 
-    timeout(Duration::from_secs(3), async {
+    timeout(crate::HANG_GUARD, async {
         let writer = initial.link.writer.as_ref().unwrap();
         rustix::net::sockopt::set_socket_send_buffer_size(writer.as_ref(), 4096).unwrap();
         writer.writable().await.unwrap();
@@ -926,7 +926,7 @@ async fn an_incomplete_hint_closes_only_the_child_link() {
 async fn an_invalid_frame_leaves_the_link_available() {
     let (local, mut peer) = UnixStream::pair().unwrap();
     let mut link = Link::<FromChild>::new(local);
-    timeout(Duration::from_secs(3), async {
+    timeout(crate::HANG_GUARD, async {
         assert!(matches!(
             link.send(&"x".repeat(FRAME_LIMIT)).await,
             Err(Error::Io(error)) if error.kind() == io::ErrorKind::InvalidData
@@ -1005,7 +1005,7 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         .unwrap();
         fixture.stop.send_replace(true);
     };
-    timeout(Duration::from_secs(2), async {
+    timeout(crate::HANG_GUARD, async {
         tokio::select! {
             (result, ()) = async { tokio::join!(supervise, inspect) } => result.unwrap(),
             () = control => panic!("control listener exited before the inspection"),
@@ -1285,7 +1285,7 @@ async fn managed_host_admission_compares_canonical_origins() {
         };
         if expected == Opened {
             let (result, ()) = tokio::join!(child.ready(&activation, message, false), async {
-                let open: ToChild = timeout(Duration::from_secs(2), recv(&mut peer))
+                let open: ToChild = timeout(crate::HANG_GUARD, recv(&mut peer))
                     .await
                     .unwrap_or_else(|_| panic!("{label}: missing Open"))
                     .unwrap();

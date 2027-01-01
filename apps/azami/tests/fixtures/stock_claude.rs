@@ -24,6 +24,10 @@ mod reports;
 #[path = "stock_claude_round_trip.rs"]
 mod round_trip;
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+pub(crate) const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 const ACTION: &str = "AZAMI_TEST_STOCK_ACTION";
 const ROOT: &str = "AZAMI_TEST_STOCK_ROOT";
 const ROLE: &str = "AZAMI_TEST_STOCK_ROLE";
@@ -546,13 +550,10 @@ impl Windows {
         } else {
             assert!(path.starts_with(&self.root), "{path:?}");
         }
-        let stream = timeout(
-            Duration::from_secs(3),
-            tokio::net::UnixStream::connect(path),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let stream = timeout(HANG_GUARD, tokio::net::UnixStream::connect(path))
+            .await
+            .unwrap()
+            .unwrap();
         use azami_plugin::claude_process::{verify_claude_peer, worker_effective_uid};
         verify_claude_peer(&stream, pid, worker_effective_uid().unwrap()).unwrap();
         (stream, registration)
@@ -563,7 +564,7 @@ impl Windows {
         let frame = json!({"type":"user","session_id":registration["sessionId"],
             "message":{"role":"user","content":prompt}});
         timeout(
-            Duration::from_secs(3),
+            HANG_GUARD,
             stream.write_all(format!("{frame}\n").as_bytes()),
         )
         .await

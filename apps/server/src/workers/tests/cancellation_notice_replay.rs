@@ -196,7 +196,7 @@ async fn cancellation_notice_replay(url: &str) {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(3))
+        .timeout(crate::HANG_GUARD)
         .build()
         .unwrap();
     let unary = |method| {

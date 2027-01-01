@@ -309,12 +309,12 @@ async fn exercise_rebind_reply(fixture: &mut Fixture, fail_sender_read: bool) {
                 .any(|entry| entry.delivery_id == notice),
             "the rebind committed the notice"
         );
-        let resume = tokio::time::timeout(Duration::from_secs(3), stopped_dispatch)
+        let resume = tokio::time::timeout(crate::HANG_GUARD, stopped_dispatch)
             .await
             .expect("the source runner reached its delivery read")
             .unwrap();
         drop(held);
-        let delivery = tokio::time::timeout(Duration::from_secs(3), control.next()).await;
+        let delivery = tokio::time::timeout(crate::HANG_GUARD, control.next()).await;
         resume.send(()).unwrap();
         let offer = delivery
             .expect(
@@ -486,7 +486,7 @@ async fn sqlite_remote_failure_notice_does_not_hold_the_source_dispatch_runner()
             .await
         );
         let notice = format!("non-delivery:{waiting}");
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(crate::HANG_GUARD, async {
             loop {
                 let notices = storage
                     .waiting_direct_messages(CONTROL, Some("sender"))

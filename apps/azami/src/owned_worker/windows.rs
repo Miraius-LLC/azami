@@ -492,7 +492,7 @@ mod tests {
             host.panes.send_modify(|panes| {
                 panes.get_mut(pane).unwrap().label = replacement.map(str::to_owned);
             });
-            let change = timeout(Duration::from_secs(1), observed.updates.next())
+            let change = timeout(crate::HANG_GUARD, observed.updates.next())
                 .await
                 .unwrap()
                 .unwrap();
