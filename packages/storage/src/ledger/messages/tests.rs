@@ -596,6 +596,140 @@ async fn check_role_fanout(url: &str, backend: &str) {
     );
 }
 
+#[tokio::test]
+async fn coordinator_route_resolution_avoids_placement_point_reads() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    check_coordinator_route_fanout(fixture.url(), "sqlite").await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_coordinator_route_resolution_avoids_placement_point_reads() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    check_coordinator_route_fanout(database.url(), "postgres").await;
+}
+
+async fn check_coordinator_route_fanout(url: &str, backend: &str) {
+    let cohort = std::env::var("J28_COORDINATOR_ROUTE_MEASURE").ok();
+    let warmups = if cohort.is_some() { 2 } else { 0 };
+    let samples = if cohort.is_some() { 15 } else { 7 };
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "coordinator-route-node", 7).await;
+    let mut extra_point_reads = 0;
+
+    for count in [3, 25] {
+        let team = RunId(format!("run:coordinator-fanout-{count}"));
+        let seats = (0..count)
+            .map(|index| {
+                let is_coordinator = index + 1 == count;
+                let role_name = if is_coordinator {
+                    "lead".to_owned()
+                } else {
+                    format!("role-{index}")
+                };
+                let member = format!("member-{count}-{index}");
+                Seat {
+                    placement: MemberPlacement {
+                        seat: ActiveMemberSeat {
+                            run: team.clone(),
+                            member: MemberId(member.clone()),
+                            role: RoleId(role_name),
+                            team_name: None,
+                        },
+                        event_id: format!("coordinator-fanout-{member}"),
+                        ended: false,
+                        inferred_task: None,
+                    },
+                    binding: SeatBinding {
+                        node_id: "coordinator-route-node".into(),
+                        pane_id: member.clone(),
+                        session_id: member,
+                        window_id: None,
+                    },
+                    digest: [71; 32],
+                }
+            })
+            .collect::<Vec<_>>();
+        seed_team_seats(&storage, &team, "owner", None, &seats).await;
+        let sender = MessagePlacement {
+            endpoint: MessageEndpoint {
+                team: team.clone(),
+                member: seats[0].placement.seat.member.clone(),
+            },
+            role: seats[0].placement.seat.role.clone(),
+            epoch: seats[0].placement.event_id.clone(),
+        };
+        let expected_coordinator = &seats[count - 1];
+        for step in 1..=(warmups + samples) {
+            let mut read = storage.begin_ledger_read().await.unwrap();
+            REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
+            let start = std::time::Instant::now();
+            let (destination, binding) =
+                projected_destination(&mut read.0, &sender, &MessageRoute::OwnCoordinator)
+                    .await
+                    .unwrap();
+            let elapsed = start.elapsed();
+            let measured = REPLAY_SAMPLE.take().unwrap();
+            assert_eq!(
+                destination.endpoint.member,
+                expected_coordinator.placement.seat.member
+            );
+            assert_eq!(destination.role, RoleId("lead".into()));
+            assert_eq!(binding, expected_coordinator.binding);
+            let extra = measured.point_events.saturating_sub(1);
+            if step > warmups {
+                let sample = step - warmups;
+                extra_point_reads += extra;
+                if let Some(label) = &cohort {
+                    println!(
+                        "coordinator_route_sample\t{backend}\t{label}\t{count}\t{sample}\t{}\t{extra}",
+                        elapsed.as_micros()
+                    );
+                }
+            }
+            read.finish(Ok(())).await.unwrap();
+        }
+    }
+
+    if cohort.is_none() {
+        let source_team = RunId("run:coordinator-fanout-3".into());
+        let target_team = RunId("run:coordinator-fanout-25".into());
+        let source_coordinator = MessagePlacement {
+            endpoint: MessageEndpoint {
+                team: source_team,
+                member: MemberId("member-3-2".into()),
+            },
+            role: RoleId("lead".into()),
+            epoch: "coordinator-fanout-member-3-2".into(),
+        };
+        let mut read = storage.begin_ledger_read().await.unwrap();
+        REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
+        let (destination, _) = projected_destination(
+            &mut read.0,
+            &source_coordinator,
+            &MessageRoute::TeamCoordinator(target_team),
+        )
+        .await
+        .unwrap();
+        let measured = REPLAY_SAMPLE.take().unwrap();
+        assert_eq!(destination.endpoint.member, MemberId("member-25-24".into()));
+        extra_point_reads += measured.point_events.saturating_sub(2);
+        read.finish(Ok(())).await.unwrap();
+    }
+
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+    assert_eq!(
+        extra_point_reads, 0,
+        "coordinator route resolution must reuse joined seat placements on {backend}"
+    );
+}
+
 async fn check_role_selector(url: &str) {
     let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
