@@ -365,6 +365,14 @@ supplies this default, honors
 explicit `-c` overrides passed after `--`, and leaves your file unchanged.
 For a named profile, [open Codex directly](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
 
+Open each agent in its own window to give it a seat. On macOS and Linux, Azami
+refuses commands from another Codex or Claude Code that runs inside a Codex
+window opened with `azami agent create codex`. It cannot recognize these, so
+their commands can use the seat of the window around them:
+
+- A `codex exec` that runs inside a seated Claude Code window.
+- Another agent inside a Codex that you opened without `azami agent create codex`.
+
 To return to an earlier seated Codex conversation on macOS or Linux, see
 [Resume managed Codex](seated-run-commands.md#resume-managed-codex-in-another-window).
 

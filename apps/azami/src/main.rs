@@ -3344,6 +3344,13 @@ async fn observe_member_connection(
                         }
                         None => None,
                     };
+                    // Azami removes the variable when it opens Codex, so a Claude Code below
+                    // it set it.
+                    if session.is_some() && caller.is_some() {
+                        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                            MemberBindingFailure::CallerSessionMismatch,
+                        )));
+                    }
                     Ok((host, session, String::new()))
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]

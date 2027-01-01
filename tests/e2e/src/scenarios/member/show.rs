@@ -327,7 +327,7 @@ async fn verify(
     checked.and(stopped)
 }
 
-/// Start another Codex inside the seated Codex window and run its commands.
+/// Start other agents inside the seated Codex window and run their commands.
 pub(crate) async fn reject_nested_agent(
     binary: &Path,
     peer: &Path,
@@ -343,10 +343,10 @@ pub(crate) async fn reject_nested_agent(
     )
     .await?;
     let other = uuid::Uuid::new_v4().to_string();
-    let report = |body: &str, env: serde_json::Value| {
+    let report = |body: &str, through: &str, env: serde_json::Value| {
         serde_json::json!({
             "args": ["task", "write", task, "-k", "progress"],
-            "stdin": body, "through": "codex", "env": env,
+            "stdin": body, "through": through, "env": env,
         })
     };
 
@@ -354,6 +354,7 @@ pub(crate) async fn reject_nested_agent(
     let child = reviewer
         .invoke_inside(report(
             "From a child.",
+            "codex",
             serde_json::json!({"CODEX_THREAD_ID": other}),
         ))
         .await?;
@@ -361,6 +362,7 @@ pub(crate) async fn reject_nested_agent(
     let unnamed = reviewer
         .invoke_inside(report(
             "From an older Codex.",
+            "codex",
             serde_json::json!({"CODEX_SESSION_ID": ""}),
         ))
         .await?;
@@ -369,18 +371,29 @@ pub(crate) async fn reject_nested_agent(
         "an unnamed session lost the seat: {unnamed}"
     );
 
-    let nested = reviewer
-        .invoke_inside(report(
-            "From another agent.",
+    for (agent, env) in [
+        (
+            "codex",
             serde_json::json!({"CODEX_THREAD_ID": other, "CODEX_SESSION_ID": other}),
-        ))
-        .await?;
-    assert_ne!(nested["status"], 0, "another agent used the seat: {nested}");
-    let refusal = format!("{}{}", nested["stdout"], nested["stderr"]);
-    assert!(
-        refusal.contains("member_caller_session_mismatch"),
-        "{nested}"
-    );
+        ),
+        (
+            "claude",
+            serde_json::json!({"CLAUDE_CODE_SESSION_ID": other}),
+        ),
+    ] {
+        let nested = reviewer
+            .invoke_inside(report("From another agent.", agent, env))
+            .await?;
+        assert_ne!(
+            nested["status"], 0,
+            "another {agent} used the seat: {nested}"
+        );
+        let refusal = format!("{}{}", nested["stdout"], nested["stderr"]);
+        assert!(
+            refusal.contains("member_caller_session_mismatch"),
+            "{nested}"
+        );
+    }
     verify(world, [lead, reviewer, verifier], team).await
 }
 

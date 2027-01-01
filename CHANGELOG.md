@@ -54,6 +54,9 @@
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
+- **Keep a Codex seat to its own conversation.** On macOS and Linux, a Codex or
+  Claude Code started inside a seated Codex window no longer acts from that
+  window's seat. Child agents and side conversations keep it.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
