@@ -6365,10 +6365,8 @@ async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
     assert_eq!(sample.rows, 20_000 * expected, "{label}");
     let point_events = match label {
         "message" => 0,
-        "message-named" => {
-            assert!((3..=4).contains(&sample.point_events), "{label}");
-            sample.point_events
-        }
+        // Name lookup and route resolution each read the Team start once.
+        "message-named" => 2,
         _ => 0,
     };
     assert_eq!(sample.point_events, point_events, "{label}");
