@@ -184,6 +184,9 @@
   Windows terminal. Concurrent Worker configuration changes are preserved.
   Linux setup can install agent integrations without a systemd user manager
   when no managed Worker is configured.
+- **Explain a Ledger that a newer Server has used.** Starting an earlier
+  Server on it now reports `ledger_reader_incompatible` and asks you to
+  update the Server. The Ledger is not changed.
 - **Recover the managed Worker on macOS and Linux.** It can recover its
   delivery process after a verified exit. Check `azami node show` for
   recovery guidance. A failed restart is reported even when plugin removal

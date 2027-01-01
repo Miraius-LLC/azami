@@ -4694,6 +4694,10 @@ fn log_server_failure(
         }
     } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
         classify_storage_failure(error, retry_command)
+    } else if let Some(azami_storage::LedgerError::ReaderIncompatible) =
+        cause.and_then(|cause| cause.downcast_ref::<azami_storage::LedgerError>())
+    {
+        Failure::LedgerReaderIncompatible
     } else {
         match cause.and_then(|cause| cause.downcast_ref::<ListenerConfigError>()) {
             Some(listener) => Failure::ServerListener {

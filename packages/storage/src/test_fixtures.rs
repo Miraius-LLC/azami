@@ -1268,6 +1268,26 @@ pub async fn fixture_active_event_versions(
     .map_err(|_| LedgerError::Read)
 }
 
+/// Activate an Event version that no released reader supports in a disposable Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if the activation cannot be recorded.
+pub async fn activate_future_event_version(storage: &Storage) -> Result<(), LedgerError> {
+    const SQL: &str = "INSERT INTO azami_ledger_active_events (event_type, schema_version)
+        VALUES ('future_fixture_event', 1)";
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let outcome = match tx.connection() {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query(SQL).execute(connection).await.map(|_| ())
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query(SQL).execute(connection).await.map(|_| ())
+        }
+    }
+    .map_err(|_| LedgerError::Write);
+    tx.finish(outcome).await
+}
+
 /// Seed an unkeyed Event in a disposable Ledger without replaying its history.
 ///
 /// Use this for malformed-history tests or a measured write workload
