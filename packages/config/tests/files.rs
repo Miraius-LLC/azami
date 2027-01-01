@@ -101,40 +101,45 @@ fn reports_located_schema_errors_without_echoing_input() {
             InvalidConfig::MissingVersion,
             1,
             1,
+            None,
         ),
         (
             "# header\nversion = 2\nunknown = true\n",
             InvalidConfig::UnsupportedVersion,
             2,
             11,
+            Some("version"),
         ),
         (
             "version = 1\n[language]\nartifcat = 'private-example'\n",
             InvalidConfig::Schema,
             3,
             1,
+            Some("language.artifcat"),
         ),
         (
             "version = 1\n[language]\nartifact = true\n",
             InvalidConfig::Schema,
             3,
             12,
+            Some("language.artifact"),
         ),
         (
             "version = 1\nlang = 'private-example'\n",
             InvalidConfig::Schema,
             2,
             1,
+            Some("lang"),
         ),
     ];
-    for (source, expected_kind, expected_line, expected_column) in cases {
+    for (source, expected_kind, expected_line, expected_column, expected_setting) in cases {
         fs::write(&path, source).unwrap();
         let error = load_repository_config(repo.path()).unwrap_err();
         assert!(
             matches!(
                 &error,
-                ConfigError::Invalid { path: found, kind, line, column }
-                    if found == &path && *kind == expected_kind && *line == expected_line && *column == expected_column
+                ConfigError::Invalid { path: found, kind, line, column, setting }
+                    if found == &path && *kind == expected_kind && *line == expected_line && *column == expected_column && setting.as_deref() == expected_setting
             ),
             "{error} for {expected_kind:?}"
         );
