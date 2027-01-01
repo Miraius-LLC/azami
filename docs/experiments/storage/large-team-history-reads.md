@@ -166,6 +166,29 @@ refused move then loses what it read. None of the arms above measures it.
   if the warm everyday median of the whole call rises by more than 5% and 1 ms.
   The stop rule applies to the two D halves.
 
+### Fourth amendment, for the SQLite light write
+
+Registered on 2027-01-02, after all runs above and before any run below. Arm B
+gave the SQLite light write a 95th percentile of 96 ms at the large point and
+120 ms at the everyday point, against 0.3 ms in arm A. The suspected cause is
+the probe: its background loop claims again at once, so a faster claim writes
+far more often.
+
+- **Arms.** Arm A is `56ea5bb92`. Arm F is the current `develop`, commit
+  `b90686b34`. SQLite only, at both points.
+- **Conditions.** Each run takes 100 light writes, 50 ms apart, under four
+  background loads. *Alone* has none. *Back to back* is the loop used above.
+  *Spaced* starts the same claim every 410 ms at the large point and every
+  135 ms at the everyday point in both arms, about one claim of arm A.
+  *Other writes* repeats only the two statements that reset the claim. Neither
+  arm changes those statements.
+- **Order.** A, F, F, A. Record the number of background loops, the median, the
+  95th percentile, and the maximum. Other builds may run.
+- **Decision.** The probe is the cause if the 95th percentile of *spaced* in
+  arm F is at most twice that of arm A or within 1 ms of it, and *other writes*
+  raises the 95th percentile of arm A to at least 10 ms. If *spaced* stays slow
+  in arm F, the product is the cause and needs a fix first.
+
 ## Conditions
 
 - **Revisions.** Arm A is `56ea5bb92`. Arm B is `188ec4447`, and arm C is arm B
