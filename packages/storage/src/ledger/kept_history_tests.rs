@@ -52,6 +52,21 @@ async fn assert_history_is_current(storage: &Storage, team: &RunId, binding: &Se
         .unwrap();
 }
 
+/// Reach a log statement before a test counts what it writes.
+///
+/// The first thread that reaches a statement decides whether it is enabled. A
+/// thread of another test has no subscriber and would disable it. Adding the
+/// counting subscriber afterwards enables every statement reached so far, but
+/// tracing registers a statement only while some subscriber exists.
+async fn with_log_statement_registered<T>(operation: impl Future<Output = T>) -> T {
+    let _registering = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .finish(),
+    );
+    operation.await
+}
+
 #[tokio::test]
 async fn sqlite_observed_rebind_reads_only_new_events() {
     let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
@@ -140,9 +155,7 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
         .await
         .unwrap();
     let cold = Storage::connect(url).await.unwrap();
-    // Reach the warning before the capture, as another test thread without a
-    // subscriber could otherwise leave it disabled.
-    let refused = rebind(&other, "third-session", false).await;
+    let refused = with_log_statement_registered(rebind(&other, "third-session", false)).await;
     assert!(matches!(refused, Err(LedgerError::TargetSessionIneligible)));
     let log = tempfile::NamedTempFile::new().unwrap();
     let unreadable = {
@@ -152,7 +165,6 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
             .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
             .finish();
         let _capture = tracing::subscriber::set_default(subscriber);
-        tracing::callsite::rebuild_interest_cache();
         rebind(&cold, "third-session", true).await
     };
     assert!(unreadable.unwrap().retired_placements.is_empty());
@@ -1039,15 +1051,9 @@ async fn repeated_writes_reuse_what_they_read(url: &str) {
         let (moved, _, rows) = counted_rows(moved).await;
         (moved.unwrap().retired_placements.len(), rows)
     };
-    // A refused move reaches the warning once before the capture. Another test
-    // thread without a subscriber could otherwise leave the warning disabled.
     let first = Storage::connect(url).await.unwrap();
-    assert_eq!(
-        rebind_with(&first, "other-window", "second-session")
-            .await
-            .0,
-        0
-    );
+    let refused = rebind_with(&first, "other-window", "second-session");
+    assert_eq!(with_log_statement_registered(refused).await.0, 0);
     let storage = Storage::connect(url).await.unwrap();
     let rebind = async |session: &str| rebind_with(&storage, "window", session).await;
     let log = tempfile::NamedTempFile::new().unwrap();
@@ -1057,7 +1063,6 @@ async fn repeated_writes_reuse_what_they_read(url: &str) {
             .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
             .finish(),
     );
-    tracing::callsite::rebuild_interest_cache();
     let warnings = || {
         std::fs::read_to_string(log.path())
             .unwrap()
