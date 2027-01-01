@@ -106,14 +106,19 @@ pub(super) async fn resume(
                     }
                     wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
                         .await?;
-                    if worker_stopped {
-                        world.stop_worker().await?;
-                    }
                     host.workspace_pane(world.root()).await?
                 };
 
                 let body = format!("Message {round} sent while the conversation is offline.");
+                if worker_stopped {
+                    // A command from a pane needs the Worker, so send between the two restarts.
+                    let lead = main.lead.label.clone();
+                    main.lead.member.await_target_labels(&[&lead]).await?;
+                }
                 let message_id = main.lead.member.sends_to(&recipient, &body).await?;
+                if worker_stopped {
+                    world.stop_worker().await?;
+                }
                 let label = format!("resumed-{round}");
                 let reopened = host
                     .resume_member(&world, second, &label, &pane, &session)
