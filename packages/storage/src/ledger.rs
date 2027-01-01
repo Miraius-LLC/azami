@@ -1841,7 +1841,7 @@ impl Storage {
         worker: (&str, &str),
         reason: DeliveryDeferralReason,
         occurred_at: i64,
-        (non_submission, credential, check_route): WorkerDeferralEvidence<'_>,
+        (non_submission, credential, check_route, seat_support): WorkerDeferralEvidence<'_>,
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Option<(String, Option<azami_formation::message::MessageEndpoint>)>, LedgerError>
     {
@@ -1955,6 +1955,14 @@ impl Storage {
                     .apply(&entry.event)
                     .map_err(LedgerError::DeliveryTransition)?;
                 append_worker_event_in_write(&mut transaction, &entry).await?;
+                rebind::continue_unsent_delivery(
+                    &mut transaction,
+                    &mut projection,
+                    events,
+                    (delivery, &entry),
+                    seat_support,
+                )
+                .await?;
                 notice = messages::direct::register_task_failure(
                     &mut transaction,
                     &projection,
@@ -3332,6 +3340,7 @@ type WorkerDeferralEvidence<'a> = (
     Option<DeliveryNonSubmissionReport<'a>>,
     Option<WorkerCredential<'a>>,
     Option<DeliveryRouteCheck<'a>>,
+    Option<rebind::ReboundSeatSupport<'a>>,
 );
 
 type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
@@ -7502,7 +7511,7 @@ async fn worker_delivery_fence_contract(url: &str) {
                 (&binding.node_id, "old"),
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 2,
-                (None, credential, None),
+                (None, credential, None, None),
                 || Ok(()),
             )
             .await,
@@ -7645,7 +7654,7 @@ async fn worker_delivery_fence_contract(url: &str) {
             (&binding.node_id, "generation"),
             DeliveryDeferralReason::PayloadTooLarge,
             3,
-            (None, credential, None),
+            (None, credential, None, None),
             || Ok(()),
         )
     };
@@ -7673,7 +7682,7 @@ async fn worker_delivery_fence_contract(url: &str) {
             (&binding.node_id, "generation"),
             reason,
             3,
-            (None, credential, None),
+            (None, credential, None, None),
             || Ok(()),
         )
     };
@@ -7721,7 +7730,7 @@ async fn worker_delivery_fence_contract(url: &str) {
             (&binding.node_id, "generation"),
             DeliveryDeferralReason::CodexThreadMissing,
             3,
-            (None, credential, None),
+            (None, credential, None, None),
             || Ok(()),
         )
         .await
@@ -8192,7 +8201,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                     ("node", "wrong-generation"),
                     reason,
                     2,
-                    (None, None, None),
+                    (None, None, None, None),
                     || Ok(()),
                 )
                 .await
@@ -8215,7 +8224,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                     ("node", "original-generation"),
                     reason,
                     3,
-                    (None, None, None),
+                    (None, None, None, None),
                     || Ok(())
                 )
                 .await

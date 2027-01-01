@@ -1035,7 +1035,7 @@ async fn exercise_explicit_rebind_source(url: &str) {
         let caller = "lead-session";
         let source = "source";
         let target = "destination";
-        let member = "reader";
+        let member = "held-reader";
         let original = r#"["herdr:claude","claude","original"]"#;
         let later = r#"["herdr:claude","claude","later"]"#;
         let replacement = r#"["herdr:claude","claude","replacement"]"#;
@@ -1117,17 +1117,20 @@ async fn exercise_explicit_rebind_source(url: &str) {
                 )
                 .unwrap();
         };
-        let rebind = async |command: &str, target: &str| {
+        let rebind_as = async |selector: &str, command: &str, target: &str| {
             write_for_window(
                 fixture,
                 &run,
                 (coordinator, caller),
-                Intent::MemberRebind { member, target },
-                Some(member),
+                Intent::MemberRebind {
+                    member: selector,
+                    target,
+                },
+                Some(selector),
                 command,
                 RebindMember {
                     team_id: run.0.clone(),
-                    member_id: member.into(),
+                    member_id: selector.into(),
                     target: target.into(),
                     command_id: command.into(),
                     ..Default::default()
@@ -1136,6 +1139,7 @@ async fn exercise_explicit_rebind_source(url: &str) {
             )
             .await
         };
+        let rebind = async |command: &str, target: &str| rebind_as(member, command, target).await;
         observe(1, source, original, false, target);
         observe(2, source, later, false, target);
         // The original conversation can reopen while Herdr cannot read this window.
@@ -1171,6 +1175,12 @@ async fn exercise_explicit_rebind_source(url: &str) {
         let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
         assert_eq!(placements[member].1, target);
         assert_eq!(placements[member].2.as_deref(), Some("destination-window"));
+        for (selector, found) in [(member, true), ("reader", true), ("lead", false)] {
+            let lookup = rebind_as(selector, "after-fresh-observation", "").await;
+            let status = lookup.status();
+            let body = lookup.text().await.unwrap();
+            assert_eq!(status.is_success(), found, "{selector}: {status}: {body}");
+        }
 
         // The same conversation can still recover its seat at a new address.
         let recovered = "destination-new-address";
@@ -1398,16 +1408,17 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
             })),
         )
     };
-    let recover = async |command: &str, session: &str| {
+    let recover_as = async |member: &str, command: &str, session: &str, lookup: bool| {
         fixture
             .rpc("WorkerService/MoveCoordinator", "directory-worker")
             .body(
                 encode_proto(&MoveCoordinatorRequest {
                     team_id: team.into(),
-                    member_id: "leader".into(),
+                    member_id: member.into(),
                     pane_id: destination.into(),
                     session_id: session.into(),
                     command_id: command.into(),
+                    lookup,
                     ..Default::default()
                 })
                 .unwrap(),
@@ -1417,7 +1428,7 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
             .unwrap()
     };
     let refuse = async |command: &str, session: &str| {
-        let response = recover(command, session).await;
+        let response = recover_as("leader", command, session, false).await;
         let status = response.status();
         let body = response.text().await.unwrap();
         assert!(
@@ -1520,7 +1531,8 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
     let _held_other = other_gate.lock().await;
     let response = tokio::time::timeout(
         Duration::from_secs(3),
-        recover("same-conversation", original),
+        // The Role selects the Member, as it does when a window is named.
+        recover_as("lead", "same-conversation", original, false),
     )
     .await
     .expect("seat recovery must reply before delivery resumes");
@@ -1530,6 +1542,15 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
         "unique same-conversation recovery returned {status}: {}",
         response.text().await.unwrap()
     );
+    for selector in ["leader", "lead"] {
+        let response = recover_as(selector, "same-conversation", original, true).await;
+        let status = response.status();
+        assert!(
+            status.is_success(),
+            "looking up {selector} returned {status}: {}",
+            response.text().await.unwrap()
+        );
+    }
     let seats = fixture
         .transport
         .storage
@@ -7765,6 +7786,7 @@ pub(super) async fn write_for_window(
                 target_ids: target.into_iter().map(str::to_owned).collect(),
                 command_id: command_id.into(),
                 payload_digest: intent.payload_digest().to_vec(),
+                reconcile_only: matches!(intent, Intent::MemberRebind { target: "", .. }),
                 ..Default::default()
             })
             .unwrap(),

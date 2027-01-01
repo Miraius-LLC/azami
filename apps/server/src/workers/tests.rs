@@ -142,6 +142,7 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
     let mut subscription = connections.subscribe("node", "generation").unwrap();
     let delivery = "delivery:notice";
     let mut window_a_reference = None;
+    let mut previous: Option<Delivery> = None;
     for (placement, window, legacy_matches) in [
         ("first", "window-a", true),
         ("moved", "window-b", true),
@@ -161,7 +162,20 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
             },
             None,
         );
+        if let Some(previous) = previous {
+            let withdrawn = subscription.next().await.unwrap().unwrap();
+            assert_eq!(
+                withdrawn.action.as_known(),
+                Some(azami_protocol::azami::v1::DeliveryAction::WithdrawDirect)
+            );
+            assert_eq!(withdrawn.window_id, previous.window_id);
+            assert_eq!(
+                withdrawn.direct_offer_reference,
+                previous.direct_offer_reference
+            );
+        }
         let offer = subscription.next().await.unwrap().unwrap();
+        previous = Some(offer.clone());
         assert_eq!(
             connections
                 .direct_offer_placement("node", "generation", delivery, window, (None, false))
@@ -4375,6 +4389,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     }),
                     None,
                     None,
+                    None,
                 ),
                 || Ok(()),
             )
@@ -6570,7 +6585,7 @@ id = 'other'
                     } else {
                         DeliveryDeferralReason::WorkerAtCapacity
                     },
-                    (None, None),
+                    (None, None, None),
                     || Ok(()),
                 )
                 .await

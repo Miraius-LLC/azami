@@ -33,11 +33,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
+use crate::claude_start::{FRAME_BUDGET, HOOK, launch_session};
+
 const CHILD: &str = "--azami-managed-claude-child";
-const HOOK: &str = "--azami-managed-claude-start";
 const SOCKET_ENV: &str = "AZAMI_MANAGED_CLAUDE_START_SOCKET";
 const STARTUP_BUDGET: Duration = Duration::from_secs(15);
-const FRAME_BUDGET: Duration = Duration::from_millis(500);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
@@ -92,12 +92,6 @@ fn child_entry(
         .exec();
     let _ = writeln!(io::stderr().lock(), "Could not start Claude Code: {error}");
     std::process::ExitCode::FAILURE
-}
-
-fn launch_session(bytes: &[u8]) -> Option<String> {
-    let session = azami_cli::read_claude_launch_start(bytes)?;
-    Uuid::parse_str(&session).ok()?;
-    Some(session)
 }
 
 fn report_start() -> io::Result<()> {
@@ -1033,32 +1027,6 @@ pub(super) async fn request_restart(
 mod tests {
     use super::*;
 
-    #[test]
-    fn launch_session_start_and_resume_require_a_concrete_conversation() {
-        let session = Uuid::new_v4().to_string();
-        let hook = |event: &str, source: &str, id: &str| {
-            serde_json::json!({"hook_event_name": event, "source": source, "session_id": id})
-                .to_string()
-        };
-        for source in ["startup", "resume"] {
-            let payload = hook("SessionStart", source, &session);
-            assert_eq!(
-                launch_session(payload.as_bytes()),
-                Some(session.clone()),
-                "{source}"
-            );
-        }
-        for (event, source, id) in [
-            ("SessionStart", "clear", session.as_str()),
-            ("SessionStart", "fork", session.as_str()),
-            ("UserPromptSubmit", "startup", session.as_str()),
-            ("SessionStart", "resume", ""),
-            ("SessionStart", "startup", "unknown"),
-        ] {
-            assert!(launch_session(hook(event, source, id).as_bytes()).is_none());
-        }
-    }
-
     #[tokio::test]
     async fn a_start_report_requires_the_current_launch_and_conversation() {
         let stem = tempfile::tempdir_in("/tmp").unwrap();
@@ -1156,6 +1124,7 @@ mod tests {
         let path = private.path().join("start.sock");
         let reports = UnixListener::bind(&path).unwrap();
         let (socket, mut worker) = UnixStream::pair().unwrap();
+        let answers = socket.as_fd().try_clone_to_owned().unwrap();
         let mut managed = Some(ManagedTerminal {
             stream: Mutex::new(Some(socket)),
             pane: azami_plugin::TargetId("fixture".into()),
@@ -1215,6 +1184,10 @@ mod tests {
                         ..Default::default()
                     };
                     write_frame(&mut worker, &response).await.unwrap();
+                }
+                // An exit seen before the last answer would hide the registration.
+                while rustix::io::ioctl_fionread(&answers).unwrap() > 0 {
+                    tokio::task::yield_now().await;
                 }
             }
             drop(stdin);

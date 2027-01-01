@@ -93,7 +93,7 @@ pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
                     role: seat.role,
                     window: seat.window,
                     activity: match seat.activity {
-                        Some("idle") => Activity::Idle,
+                        Some("idle" | "quota_exhausted") => Activity::Idle,
                         Some("working") => Activity::Working,
                         Some("blocked") => Activity::Blocked,
                         Some("done") => Activity::Done,
@@ -282,6 +282,29 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seat_at_zero_quota_is_listed_like_an_idle_seat() {
+        let notice = |activity| {
+            for_server(
+                "en",
+                FormationNoticeCopy::Coordinator {
+                    team: "team",
+                    coordinator: "lead",
+                    seats: &[azami_server::FormationNoticeSeat {
+                        member: "reader",
+                        role: "reviewer",
+                        window: None,
+                        activity: Some(activity),
+                    }],
+                    addition: false,
+                },
+            )
+            .unwrap()
+        };
+        assert_ne!(notice("idle"), notice("unreported"));
+        assert_eq!(notice("quota_exhausted"), notice("idle"));
+    }
 
     #[test]
     fn missing_window_notice_describes_pending_delivery_in_both_languages() {

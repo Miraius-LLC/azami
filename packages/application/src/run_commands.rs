@@ -188,9 +188,10 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         generation: &str,
         reason: DeliveryDeferralReason,
-        (non_submission, check_route): (
+        (non_submission, check_route, seat_support): (
             Option<DeliveryNonSubmissionReport<'_>>,
             Option<azami_storage::DeliveryRouteCheck<'_>>,
+            Option<azami_storage::ReboundSeatSupport<'_>>,
         ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<(String, Option<azami_formation::message::MessageEndpoint>), DeliveryReceiptError>
@@ -204,7 +205,7 @@ impl RunLifecycle {
                 (node_id, generation),
                 reason,
                 command.occurred_at,
-                (non_submission, credential, check_route),
+                (non_submission, credential, check_route, seat_support),
                 confirm_connection,
             )
             .await?

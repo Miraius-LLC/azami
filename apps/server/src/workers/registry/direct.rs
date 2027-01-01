@@ -71,10 +71,28 @@ impl DirectOffer {
                 delivery_id: delivery.to_owned(),
                 pane_id: self.pane.clone(),
                 window_id: self.window_id.clone(),
+                expected_session_id: self.session.clone(),
+                direct_offer_reference: self.reference.clone(),
                 action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
                 ..Default::default()
             });
             self.withdrawn = true;
+        }
+    }
+
+    /// Withdraw an offer that the Worker received for another seat or window. A dispatch can read
+    /// a moved seat before it learns of the move, so call this before recording the new one.
+    fn withdraw_superseded(
+        &mut self,
+        delivery: &str,
+        sender: &mpsc::UnboundedSender<Delivery>,
+        placement: &str,
+        window: Option<&str>,
+    ) {
+        if self.reference.is_some()
+            && (self.placement != placement || self.window_id.as_deref() != window)
+        {
+            self.withdraw(delivery, sender);
         }
     }
 
@@ -545,6 +563,14 @@ impl WorkerConnections {
             let codex_retry = !offer.recovery_check_id.is_empty();
             let reference = uuid::Uuid::new_v4().to_string();
             offer.direct_offer_reference = Some(reference.clone());
+            if let Some(previous) = direct.offered.get_mut(&delivery_id) {
+                previous.withdraw_superseded(
+                    &delivery_id,
+                    &direct.sender,
+                    &placement,
+                    window_id.as_deref(),
+                );
+            }
             if direct.sender.send(offer).is_ok() {
                 let current = direct.offered.entry(delivery_id).or_default();
                 current.window_reused = window_id.as_ref().is_some_and(|window| {
@@ -844,6 +870,14 @@ impl WorkerConnections {
         if !offer.withdrawn && offer.outcome.is_none() && offer.window_id.is_some() {
             return false;
         }
+        offer.withdraw_superseded(
+            &item.delivery_id,
+            &direct.sender,
+            &item.placement_event_id,
+            Some(window),
+        );
+        offer.reference = None;
+        offer.placement.clone_from(&item.placement_event_id);
         if let Some(previous) = offer.window_id.replace(window.to_owned())
             && previous != window
         {
@@ -1175,5 +1209,148 @@ mod selected_window_tests {
             ],
         );
         assert!(connections.direct_window("node", "window-0").is_none());
+    }
+
+    const HELD: &str = "delivery:message:held";
+
+    fn subscribed_windows(count: usize) -> (WorkerConnections, mpsc::UnboundedReceiver<Delivery>) {
+        let connections = observed_windows(count, false);
+        let offers = connections
+            .nodes()
+            .get_mut("node")
+            .unwrap()
+            .connection
+            .as_mut()
+            .unwrap()
+            .subscribe_direct()
+            .unwrap();
+        (connections, offers)
+    }
+
+    fn offer(pane: &str, window: &str, session: &str) -> Delivery {
+        Delivery {
+            delivery_id: HELD.into(),
+            pane_id: pane.into(),
+            window_id: Some(window.into()),
+            expected_session_id: session.into(),
+            action: DeliveryAction::DirectHandOff.into(),
+            ..Default::default()
+        }
+    }
+
+    fn send(connections: &WorkerConnections, placement: &str, offer: Delivery) {
+        assert!(connections.send_direct("node", "generation", placement.into(), offer, None));
+    }
+
+    fn finish(connections: &WorkerConnections, window: &str, outcome: DirectOfferOutcome) {
+        connections.finish_direct_offer(
+            "node",
+            "generation",
+            HELD,
+            window,
+            (outcome, None, false, false),
+        );
+    }
+
+    fn assert_withdraws(withdrawn: &Delivery, sent: &Delivery) {
+        assert_eq!(withdrawn.action, DeliveryAction::WithdrawDirect);
+        assert_eq!(withdrawn.delivery_id, sent.delivery_id);
+        assert_eq!(withdrawn.window_id, sent.window_id);
+        assert_eq!(withdrawn.expected_session_id, sent.expected_session_id);
+        assert_eq!(
+            withdrawn.direct_offer_reference,
+            sent.direct_offer_reference
+        );
+    }
+
+    /// Hold the Message until Codex loads the conversation in this window.
+    fn hold(connections: &WorkerConnections, index: usize) -> bool {
+        let held = azami_storage::messages::DirectMessage {
+            delivery_id: HELD.into(),
+            recipient: azami_formation::message::MessageEndpoint {
+                team: RunId("run:team".into()),
+                member: azami_formation::MemberId("leader".into()),
+            },
+            pane_id: format!("pane-{index}"),
+            window_id: Some(format!("window-{index}")),
+            placement_event_id: format!("seat-{index}"),
+            message_id: "message:held".into(),
+            source_team: String::new(),
+            source_member: String::new(),
+            announcement: false,
+            body: String::new(),
+            report: None,
+            notice: None,
+            socket_start_notice: None,
+            first_input_notice: false,
+            require_loaded_codex: true,
+            waiting_for_codex_load: true,
+            message_needs_reconciliation: false,
+            agent_unavailable_ms: None,
+            expires_ms: None,
+        };
+        connections.codex_ready_to_claim(
+            ("node", "generation"),
+            &held,
+            (
+                &held.pane_id,
+                held.window_id.as_deref().unwrap(),
+                &format!("session-{index}"),
+            ),
+            None,
+        )
+    }
+
+    #[test]
+    fn holding_a_moved_codex_message_withdraws_only_the_offer_its_worker_received() {
+        let (connections, mut offers) = subscribed_windows(3);
+        send(
+            &connections,
+            "seat-0",
+            offer("pane-0", "window-0", "session-0"),
+        );
+        let sent = offers.try_recv().unwrap();
+        finish(&connections, "window-0", DirectOfferOutcome::Failed);
+
+        assert!(!hold(&connections, 1));
+        assert_withdraws(&offers.try_recv().unwrap(), &sent);
+        // The Worker never received an offer for the second seat.
+        assert!(!hold(&connections, 2));
+        assert!(offers.try_recv().is_err());
+
+        connections.retry_loaded_codex("node", "generation", HELD, "window-2", "session-2");
+        assert!(hold(&connections, 2));
+        send(
+            &connections,
+            "seat-2",
+            offer("pane-2", "window-2", "session-2"),
+        );
+        let moved = offers.try_recv().unwrap();
+        assert_eq!(moved.action, DeliveryAction::DirectHandOff);
+        assert_eq!(moved.window_id.as_deref(), Some("window-2"));
+        assert!(offers.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_new_seat_in_the_same_window_withdraws_the_old_offer_first() {
+        let (connections, mut offers) = subscribed_windows(1);
+        send(
+            &connections,
+            "seat-0",
+            offer("pane-0", "window-0", "session-0"),
+        );
+        let sent = offers.try_recv().unwrap();
+        finish(&connections, "window-0", DirectOfferOutcome::Failed);
+
+        send(
+            &connections,
+            "seat-1",
+            offer("pane-0", "window-0", "session-1"),
+        );
+        assert_withdraws(&offers.try_recv().unwrap(), &sent);
+        let moved = offers.try_recv().unwrap();
+        assert_eq!(moved.action, DeliveryAction::DirectHandOff);
+        assert_eq!(moved.expected_session_id, "session-1");
+        assert!(offers.try_recv().is_err());
     }
 }

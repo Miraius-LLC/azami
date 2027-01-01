@@ -58,6 +58,13 @@ conversation and the admitted placement and offer.
 - **THEN** Azami can seat the window and keep work recorded while waiting for its first verified conversation
 - **AND** Azami sends no notice while conversation identity is unresolved
 
+#### Scenario: An idle window has no model quota left
+
+- **WHEN** the title callback reports an idle turn and no remaining quota for the current model before its reset time
+- **THEN** Team status shows the seat's activity as `quota_exhausted`, and the seat receives work like any other idle seat
+- **AND** the activity returns to `idle` after the reset time without another callback
+- **AND** a working turn, a missing or unfamiliar quota value, or another model's exhausted quota leaves the activity unchanged
+
 #### Scenario: An embedded or detached window is visible
 
 - **WHEN** an Antigravity window has no verified live shared attachment
@@ -129,6 +136,14 @@ command ID, belongs in the matching hook response.
 - **AND** the sender sees a Message as waiting with no delivery problem, and receives no failure notice for it
 - **WHEN** the outstanding notice is resolved and the current receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
+
+#### Scenario: The callback that ends a turn is lost
+
+- **WHEN** a window last reported work more than 60 seconds ago without a pending tool approval
+- **AND** the public status of the connected server, matched by PID and address, reports no active turns
+- **THEN** Azami treats the window as idle and delivers each waiting item once
+- **AND** asks each server at most once per minute
+- **AND** keeps the window busy when the server reports an active turn, its status cannot be read, the last callback showed a pending approval, or a newer callback arrives during the check
 
 #### Scenario: The notice expires without confirmed start
 

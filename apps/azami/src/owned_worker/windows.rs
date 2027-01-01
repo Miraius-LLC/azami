@@ -1,8 +1,8 @@
 //! Windows private rendezvous and ownership evidence for native launches.
 
-use winsafe::{HPROCESSLIST, co};
-
 pub use azami_plugin::windows_process::{LocalPipe as OwnedPipe, Process, image};
+
+use crate::windows_launch::parent_processes;
 
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
@@ -355,16 +355,6 @@ impl Ownership {
         }
         Ok(foreground_evidence(&info, provider.pid))
     }
-}
-
-fn parent_processes() -> io::Result<BTreeMap<u32, u32>> {
-    let mut snapshot = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
-        .map_err(|_| denied())?;
-    snapshot
-        .iter_processes()
-        .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
-        .collect::<Result<_, _>>()
-        .map_err(|_| denied())
 }
 
 struct Changes {

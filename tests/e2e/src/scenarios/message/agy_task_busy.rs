@@ -64,7 +64,7 @@ pub async fn run(
             fixture::invoke_notice_hook(&world, &session, &starter_notice, true).await?;
             await_message_input(&receiver, work_starter).await?;
             receiver.provider_event("turn-busy").await?;
-            await_working(&world, &mut lead, &team, &member).await?;
+            await_activity(&world, &mut lead, &team, &member, "working").await?;
 
             let summary = if hook_takes_and_loses_body {
                 "Do not redeliver a Task after its hook already took the body."
@@ -250,7 +250,7 @@ pub async fn run(
             // already writes a Report before ending that turn, recovery stops and
             // does NOT redeliver a duplicate turn.
             receiver.provider_event("turn-busy").await?;
-            await_working(&world, &mut lead, &team, &member).await?;
+            await_activity(&world, &mut lead, &team, &member, "working").await?;
             let manual_summary = "Stop automatic redelivery once reported from task list.";
             let manual_created = lead
                 .invoke(
@@ -507,11 +507,12 @@ pub(super) async fn await_task_recovery_state(
     })?
 }
 
-async fn await_working(
+pub(super) async fn await_activity(
     world: &World,
     coordinator: &mut Member,
     team: &str,
     member: &str,
+    expected: &str,
 ) -> Result<()> {
     let mut polls = tokio::time::interval(Duration::from_millis(50));
     tokio::time::timeout_at(world.deadline.within(Duration::from_secs(8)), async {
@@ -519,7 +520,7 @@ async fn await_working(
             polls.tick().await;
             let shown = coordinator.invoke(&["team", "show", team], None).await?;
             let contexts = shown["result"]["contexts"].as_array().into_iter().flatten();
-            let working = contexts
+            let shown = contexts
                 .filter(|context| context["actor"]["team_id"] == team)
                 .flat_map(|context| {
                     context["result"]["member_overview"]["members"]
@@ -528,13 +529,13 @@ async fn await_working(
                         .flatten()
                 })
                 .any(|row| {
-                    row["member_id"] == member && row["observation"]["activity"] == "working"
+                    row["member_id"] == member && row["observation"]["activity"] == expected
                 });
-            if working {
+            if shown {
                 return Ok(());
             }
         }
     })
     .await
-    .map_err(|_| io::Error::other("the receiver was not observed working"))?
+    .map_err(|_| io::Error::other(format!("the receiver was not observed {expected}")))?
 }

@@ -53,6 +53,13 @@ SHALL remain associated with the original attempt.
 - **THEN** the replacement receives no repeated input
 - **AND** later evidence is reconciled with the original attempt and its recorded destination
 
+#### Scenario: Input is confirmed unsubmitted after the placement changed
+
+- **WHEN** the Worker reports definitive non-submission for an admitted Task input after the Member's placement changed
+- **THEN** the Server registers one linked attempt at the Member's current placement in the same transaction and checks that placement without waiting for the next scan
+- **AND** a repeated report, a later placement change, or a return to the original conversation keeps the Task on that single chain of attempts
+- **AND** no attempt is added when the Task is closed, canceled, reassigned, or already reported, the seat is gone, or the input was accepted or its outcome is unknown
+
 ### Requirement: Preserve managed Claude Code seats during a restart
 
 The seating writer SHALL preserve the recorded seat when work remains

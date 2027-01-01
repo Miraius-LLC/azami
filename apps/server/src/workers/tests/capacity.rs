@@ -542,7 +542,7 @@ async fn capacity_burst(
                 },
                 generation,
                 DeliveryDeferralReason::WorkerAtCapacity,
-                (None, None),
+                (None, None, None),
                 || Ok(()),
             )
             .await
@@ -648,7 +648,7 @@ async fn capacity_burst(
                             },
                             generation,
                             DeliveryDeferralReason::WorkerAtCapacity,
-                            (None, None),
+                            (None, None, None),
                             || Ok(()),
                         )
                         .await

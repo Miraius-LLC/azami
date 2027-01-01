@@ -28,6 +28,7 @@ for the source format.
 | 2027-01-01 | storage | Run copies for stale first input candidates | Adopted | Two stale Tasks added 2.3 ms on SQLite and 3.3 ms on PostgreSQL to the writer transaction at 30,000 Events. The follow-up trial adopted one read per claim. | [Record](../storage/repeated-work-at-everyday-scale.md#first-input-candidates) |
 | 2027-01-01 | storage | Full history replay while a moved window is rebound | Adopted | An unregistered observation: rebinding three Teams of 30,000 Events took 382 ms on SQLite and 190 ms on PostgreSQL and read 90,000 Event rows in the writer. The follow-up trial adopted the kept history. | [Record](../storage/repeated-work-at-everyday-scale.md#rebind-history-replay) |
 | 2027-01-01 | worker | Settle an abandoned Claude restart once | Adopted | An abandoned replacement sends one Unseated report instead of two. On PostgreSQL 19 the paired median saving was 2.512 ms. SQLite stayed within its A/A variation. | [Record](../worker/abandoned-claude-restart.md) |
+| 2027-01-01 | worker | Run the macOS Worker service without launchd throttling | Adopted | Under 40 busy processes, throttled lookups were refused 548 of 570 times and unthrottled lookups 0 of 1,538 times. | [Record](../worker/service-process-type.md#preregistration) |
 | 2026-12-31 | server | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
 | 2026-12-31 | server | Exercise Task recovery and cancellation for ten minutes | Adopted | The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-31 | server | Overlap a snapshot backup with Server replacement | Adopted | The pinned no-migration pair recovered a new backup after snapshot loss and rolled back on the current Ledger with all four writes preserved. | [Record](../server/server-replacement-snapshot-backup.md) |
@@ -229,6 +230,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | check | Run the PostgreSQL recovery soak beside the other full-check stages | On hold | The overlapped run was 315 seconds shorter but failed one PostgreSQL test on a timing race. | [Record](../check/postgres-soak-overlap.md) |
 | 2027-01-01 | herdr | Time a renamed Herdr window until Azami lists it | On hold | Herdr 0.9.5 publishes no event for pane.rename, so the new name waits for the five-second reconciliation (median 2,632 ms, maximum 4,834 ms). | [Record](../herdr/pane-rename-notice-gap.md) |
 | 2027-01-01 | storage | Process listing for one Antigravity window | On hold | Each lookup took 17 to 18 ms with three windows because it listed every process to find shared daemons. | [Record](../storage/repeated-work-at-everyday-scale.md#one-window-lookup) |
 | 2027-01-01 | storage | Separate seat reads for a changed window | On hold | One changed window spent 6.2 ms in separate seat reads on PostgreSQL. SQLite took 0.4 ms. | [Record](../storage/repeated-work-at-everyday-scale.md#changed-window-seat-checks) |
@@ -498,6 +500,7 @@ for the source format.
 
 ## Revisit conditions
 
+- **Run the PostgreSQL recovery soak beside the other full-check stages** — Fix the event race in the Team reference test, then repeat the overlapped run against the registered criteria. ([Record](../check/postgres-soak-overlap.md))
 - **Time a renamed Herdr window until Azami lists it** — Repeat the same trials when Herdr publishes pane.updated for an accepted pane.rename. ([Record](../herdr/pane-rename-notice-gap.md))
 - **Skip Events without a deferral in the shared-window Task order** — A form of the lookup keeps the same query plan on PostgreSQL. Repeat this trial with the same points and criterion. ([Record](../storage/repeated-history-work-in-writer.md#shared-window-order-prefix))
 - **Seven history passes in the Team status projection** — A Team in daily use passes 50,000 Events, or the projection alone reaches a 5 ms median in the same status read. ([Record](../storage/repeated-work-at-everyday-scale.md#team-status-projection))

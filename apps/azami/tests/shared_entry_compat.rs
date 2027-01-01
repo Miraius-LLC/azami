@@ -11168,6 +11168,7 @@ async fn seed_rebind_admission(
                     },
                 }),
                 None,
+                None,
             ),
             || Ok(()),
         )
@@ -12219,17 +12220,30 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notice() {
-    check_message_with_lost_queue_reply(true).await;
+    check_unconfirmed_queue_input(QueueFailure::LostReply, true).await;
 }
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn worker_delivers_one_unknown_notice_to_sender_after_lost_queue_reply() {
-    check_message_with_lost_queue_reply(false).await;
+    check_unconfirmed_queue_input(QueueFailure::LostReply, false).await;
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn worker_delivers_one_unknown_notice_to_sender_after_codex_internal_error() {
+    check_unconfirmed_queue_input(QueueFailure::InternalError, false).await;
 }
 
 #[cfg(feature = "bundled-herdr")]
-async fn check_message_with_lost_queue_reply(withdraw_notice: bool) {
+enum QueueFailure {
+    LostReply,
+    /// Codex can report this after it stores the input.
+    InternalError,
+}
+
+#[cfg(feature = "bundled-herdr")]
+async fn check_unconfirmed_queue_input(failure: QueueFailure, withdraw_notice: bool) {
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;
     let root = fixture.directory.path().to_owned();
@@ -12241,10 +12255,15 @@ async fn check_message_with_lost_queue_reply(withdraw_notice: bool) {
         &root.join("native-delivery-windows"),
         &root.join("home/track-reviewer-queue"),
         &root.join("home/hide-reviewer-queue"),
-        &root.join("home/lose-native-reply"),
-        &root.join("home/drop-native-reply"),
     ] {
         std::fs::write(file, b"").unwrap();
+    }
+    let failure_markers = match failure {
+        QueueFailure::LostReply => &["lose-native-reply", "drop-native-reply"][..],
+        QueueFailure::InternalError => &["fail-reviewer-queue"],
+    };
+    for marker in failure_markers {
+        std::fs::write(root.join("home").join(marker), b"").unwrap();
     }
     std::fs::write(
         root.join("fixture-leader-session"),
@@ -12270,7 +12289,9 @@ async fn check_message_with_lost_queue_reply(withdraw_notice: bool) {
     await_fixture_native_input(&capture, body).await;
 
     if !withdraw_notice {
-        std::fs::remove_file(root.join("home/lose-native-reply")).unwrap();
+        if matches!(failure, QueueFailure::LostReply) {
+            std::fs::remove_file(root.join("home/lose-native-reply")).unwrap();
+        }
         await_fixture_native_input(&capture, &notice).await;
         let sent = successful_member(
             &fixture,
@@ -12904,6 +12925,10 @@ case "$*" in
       # Replace the fixture process so parent EOF also ends the withheld reply.
       AZAMI_TEST_HELD_REPLY_HOME="$HOME" HOME=/var/empty \
         exec "${0%/*}/hold-reply" --exact withheld_native_reply_fixture >/dev/null
+    fi
+    if [ "$thread" = 6e688cde-8d18-440c-9a85-b77809b99a24 ] && [ -f "$HOME/fail-reviewer-queue" ]; then
+      printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"queued submission operation failed"}}'
+      exit 0
     fi
     printf '%s\n' '{"id":2,"result":{}}'
     ;;

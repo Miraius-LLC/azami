@@ -889,14 +889,24 @@ async fn seed_team_with_roles<const N: usize>(
     name: Option<TeamName>,
     roles: [(&str, &str, u8); N],
 ) -> [Seat; N] {
+    let seats = team_seats(id, name.as_ref(), roles);
+    seed_team_seats(storage, &RunId(id.into()), owner, name, &seats).await;
+    seats
+}
+
+fn team_seats<const N: usize>(
+    id: &str,
+    name: Option<&TeamName>,
+    roles: [(&str, &str, u8); N],
+) -> [Seat; N] {
     let team = RunId(id.into());
-    let seats = roles.map(|(role, node, worker_id)| Seat {
+    roles.map(|(role, node, worker_id)| Seat {
         placement: MemberPlacement {
             seat: ActiveMemberSeat {
                 run: team.clone(),
                 member: MemberId(role.into()),
                 role: RoleId(role.into()),
-                team_name: name.clone(),
+                team_name: name.cloned(),
             },
             event_id: format!("{id}-{role}"),
             ended: false,
@@ -909,9 +919,7 @@ async fn seed_team_with_roles<const N: usize>(
             session_id: format!("session-{id}-{role}"),
         },
         digest: [worker_id + 64; 32],
-    });
-    seed_team_seats(storage, &team, owner, name, &seats).await;
-    seats
+    })
 }
 
 async fn seed_team_seats(
@@ -1013,6 +1021,111 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
         .await
         .unwrap()
         .receipt
+}
+
+#[tokio::test]
+async fn sqlite_a_new_conversation_cannot_take_input_offered_to_the_previous_one() {
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
+    a_new_conversation_cannot_take_input_offered_to_the_previous_one(&storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_a_new_conversation_cannot_take_input_offered_to_the_previous_one() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let storage = Storage::connect(database.url()).await.unwrap();
+    a_new_conversation_cannot_take_input_offered_to_the_previous_one(&storage).await;
+}
+
+async fn a_new_conversation_cannot_take_input_offered_to_the_previous_one(storage: &Storage) {
+    use direct::DirectMessageOutcome;
+
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "new-conversation-node";
+    worker(storage, node, 3).await;
+    let [lead, recipient] =
+        seed_team_with_name(storage, "run:new-conversation", "owner", node, 3, None).await;
+    let member = &recipient.placement.seat.member;
+    let previous = SeatBinding {
+        window_id: Some("window".into()),
+        ..recipient.binding.clone()
+    };
+    let next = SeatBinding {
+        session_id: "next-conversation".into(),
+        ..previous.clone()
+    };
+    let occupy = async |binding: &SeatBinding| {
+        crate::test_fixtures::place_direct_notice_sender(
+            storage,
+            &recipient.team().0,
+            &member.0,
+            binding,
+        )
+        .await
+        .unwrap();
+    };
+    let claim = async |delivery: &str, binding: &SeatBinding, reference: &str| {
+        storage
+            .claim_direct_offer(
+                delivery,
+                node,
+                "window",
+                &binding.session_id,
+                member,
+                reference,
+            )
+            .await
+            .unwrap()
+    };
+    for (index, outcome, moves) in [
+        // Codex still holds this input in the previous conversation's queue.
+        (1, DirectMessageOutcome::CodexAwaitingPickup, false),
+        (2, DirectMessageOutcome::InputUnknown("No reply"), false),
+        (3, DirectMessageOutcome::NotHandedOff("Refused"), true),
+    ] {
+        occupy(&previous).await;
+        let body = format!("Input {index}");
+        let route = MessageRoute::OwnMember(member.clone());
+        let prepared = existing_prepare(storage, &lead, route, &body).await;
+        let sent = storage
+            .submit_direct_message(lead.scope(), &prepared.command_id, body.as_bytes(), || {
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", sent.receipt.id);
+        let reference = format!("aabbcc0{index}");
+        assert_eq!(
+            claim(&delivery, &previous, &reference).await,
+            Some((reference.clone(), false))
+        );
+        let recorded = storage
+            .record_direct_message_outcome(
+                &delivery,
+                node,
+                ("window", None),
+                (ORIGIN, &recipient.digest),
+                outcome,
+            )
+            .await
+            .unwrap();
+        assert!(recorded.0);
+
+        // The user starts another conversation in the same window.
+        occupy(&next).await;
+        let offered = claim(&delivery, &next, &format!("aabbdd0{index}")).await;
+        assert_eq!(offered.is_some(), moves, "input {index}");
+        // Returning allows the Worker to check the original input, not to send it again.
+        if !moves {
+            occupy(&previous).await;
+            assert_eq!(
+                claim(&delivery, &previous, "aabbee00").await,
+                Some((reference, true))
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -6178,8 +6291,15 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "reconnect-node";
     worker(&storage, node, 55).await;
-    let [lead, member] = seed_team(&storage, "run:reconnect", "owner", node, 55).await;
-    let team = lead.team();
+    let mut seats = team_seats(
+        "run:reconnect",
+        None,
+        [("lead", node, 55), ("worker", node, 55)],
+    );
+    seats[0].placement.seat.member = MemberId(format!("member-{}", "0123abcd".repeat(8)));
+    let team = seats[0].team();
+    seed_team_seats(&storage, &team, "owner", None, &seats).await;
+    let [lead, member] = seats;
     let lead_id = &lead.placement.seat.member;
     let source = lead.binding.session_id.clone();
     let destination = SeatBinding {
@@ -6381,15 +6501,36 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         .unwrap()
         .unwrap();
 
+    // The window names its seat as the seated commands do.
+    let by_role = MemberId(lead.placement.seat.role.0.clone());
+    let by_reference = MemberId("0123abcd".into());
+    let exact_role = MemberId(format!("id={}", by_role.0));
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                request(&team, &exact_role, "exact", &destination, &both_ended),
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::NoPlacement,
+    );
     let (first, second) = tokio::join!(
         storage.reconnect_member(
             credential,
-            request(&team, lead_id, "reconnect-a", &destination, &both_ended),
+            request(&team, &by_role, "reconnect-a", &destination, &both_ended),
             async || ((), Ok(()))
         ),
         storage.reconnect_member(
             credential,
-            request(&team, lead_id, "reconnect-b", &destination, &both_ended),
+            request(
+                &team,
+                &by_reference,
+                "reconnect-b",
+                &destination,
+                &both_ended
+            ),
             async || ((), Ok(()))
         ),
     );
@@ -6408,13 +6549,17 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     };
     // Simulate losing the reply. Lookup uses no old bindings or observation
     // generation, and the same command is private to the recorded placement.
-    assert_eq!(
-        storage
-            .recorded_reconnect(credential, command, &destination, None, lead_id)
-            .await
-            .unwrap(),
-        Some(moved)
-    );
+    for selector in [lead_id, &by_role, &by_reference] {
+        assert_eq!(
+            storage
+                .recorded_reconnect(credential, command, &destination, None, selector)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&moved),
+            "{selector:?}"
+        );
+    }
     assert_eq!(
         storage
             .recorded_reconnect(credential, command, &other_pane, None, lead_id)

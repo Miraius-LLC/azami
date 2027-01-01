@@ -18,8 +18,8 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
-    sync::LazyLock,
-    time::Duration,
+    sync::{LazyLock, Mutex},
+    time::{Duration, SystemTime},
 };
 
 use azami_agent_runtime::{AgentDefinition, agy::StatusObservation, bundled_definitions};
@@ -30,7 +30,7 @@ use azami_plugin::{
     worker::{NativeSessionIdentity, TargetKind, TerminalHost},
 };
 use rustix::fs::{self as unix, AtFlags, Dir, FileType, Mode, OFlags};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{process_terminal, shared};
 
@@ -61,12 +61,31 @@ struct SharedAttachment {
     peer: SocketAddrV4,
 }
 
+/// What the receiver reports about its turn, for display and readiness.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Activity {
+    Working,
+    Idle,
+    /// Ready for input, although none of the current model's quota remains.
+    QuotaExhausted,
+}
+
+impl Activity {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::QuotaExhausted => "quota_exhausted",
+        }
+    }
+}
+
 impl SharedReceiver {
     pub fn attached(&self) -> bool {
         self.connection.is_some()
     }
 
-    fn observation(&self, runtime: &AgentDefinition, idle: bool) -> PaneObservation {
+    fn observation(&self, runtime: &AgentDefinition, activity: Activity) -> PaneObservation {
         PaneObservation {
             alternate_target_id: None,
             kind: if !self.attached() {
@@ -86,7 +105,7 @@ impl SharedReceiver {
                 .map(|session| SessionObservation {
                     id: SessionId(session.clone()),
                     agent_label: Some(runtime.id.as_str().into()),
-                    activity: Some(if idle { "idle" } else { "working" }.into()),
+                    activity: Some(activity.as_str().into()),
                     window_rebind_verified: false,
                     ended_predecessor: None,
                 }),
@@ -281,7 +300,7 @@ fn status_name(process: shared::Process) -> String {
     format!("{}-{}.json", process.pid, process.generation)
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 struct StoredStatus {
     callback_started: NonZeroU64,
     #[serde(default)]
@@ -289,6 +308,11 @@ struct StoredStatus {
     conversation_id: Option<String>,
     #[serde(default)]
     idle: bool,
+    #[serde(default)]
+    approval_shown: bool,
+    // Callbacks can stop until the next turn, so readers compare this time.
+    #[serde(default)]
+    quota_resets_at: Option<SystemTime>,
     // A valid empty callback proves a fresh window only until this receiver
     // has reported a conversation. Invalid callbacks cannot prove either.
     #[serde(default)]
@@ -338,24 +362,14 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
     {
         return None;
     }
-    let info = directory.symlink_metadata().ok()?;
-    if !info.is_dir() || !private(&info, uid) {
-        return None;
-    }
-    let lock = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(directory.join("publish.lock"))
-        .ok()?;
-    let lock_metadata = lock.metadata().ok()?;
-    if !lock_metadata.is_file() || !private(&lock_metadata, uid) {
-        return None;
-    }
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).ok()?;
+    let _lock = lock_statuses(&directory, uid)?;
+    let approval_shown = observation
+        .as_ref()
+        .is_some_and(|status| status.approval_shown);
     let mut idle = observation.as_ref().is_some_and(|status| status.idle);
+    let quota_resets_at = observation
+        .as_ref()
+        .and_then(|status| SystemTime::now().checked_add(status.quota_resets_in?));
     let mut fresh_window = observation
         .as_ref()
         .map(|status| status.conversation_id.is_none());
@@ -377,24 +391,137 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
             fresh_window = Some(false);
         }
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(&directory).ok()?;
-    serde_json::to_writer(
-        &mut temporary,
-        &StoredStatus {
-            callback_started: callback.generation,
-            observed_at,
-            conversation_id,
-            idle,
-            fresh_window,
-        },
-    )
-    .ok()?;
+    let status = StoredStatus {
+        callback_started: callback.generation,
+        observed_at,
+        conversation_id,
+        idle,
+        approval_shown,
+        quota_resets_at,
+        fresh_window,
+    };
+    store_status(&directory, receiver, uid, &status)
+}
+
+fn lock_statuses(directory: &Path, uid: u32) -> Option<File> {
+    let info = directory.symlink_metadata().ok()?;
+    if !info.is_dir() || !private(&info, uid) {
+        return None;
+    }
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(directory.join("publish.lock"))
+        .ok()?;
+    let lock_metadata = lock.metadata().ok()?;
+    if !lock_metadata.is_file() || !private(&lock_metadata, uid) {
+        return None;
+    }
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).ok()?;
+    Some(lock)
+}
+
+fn store_status(
+    directory: &Path,
+    receiver: shared::Process,
+    uid: u32,
+    status: &StoredStatus,
+) -> Option<()> {
+    let mut temporary = tempfile::NamedTempFile::new_in(directory).ok()?;
+    serde_json::to_writer(&mut temporary, status).ok()?;
     temporary.flush().ok()?;
     (shared::Process::read(receiver.pid, uid) == Some(receiver)).then_some(())?;
     temporary
         .persist(directory.join(status_name(receiver)))
         .ok()?;
     Some(())
+}
+
+/// How old a busy status must be before Azami asks the server about it, and how
+/// long to wait before asking the same server again.
+const STALE_STATUS: Duration = Duration::from_secs(60);
+
+fn stale_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option<StoredStatus> {
+    let status = read_status(directory, receiver, uid)?;
+    let age = observation_time()?.checked_sub(status.observed_at?)?;
+    (!status.idle && !status.approval_shown && age >= STALE_STATUS).then_some(status)
+}
+
+/// The provider runs its status callback once per change, so one lost callback
+/// would leave a finished window busy. Ask its server whether any turn runs.
+fn recheck_stale_statuses(receivers: &[(SharedReceiver, Activity)]) {
+    static ASKED: LazyLock<Mutex<HashMap<shared::Process, Instant>>> =
+        LazyLock::new(Mutex::default);
+    let Some((directory, uid)) = status_directory().zip(worker_effective_uid()) else {
+        return;
+    };
+    let mut stale: HashMap<shared::Process, Vec<_>> = HashMap::new();
+    for (receiver, _) in receivers
+        .iter()
+        .filter(|(_, activity)| *activity == Activity::Working)
+    {
+        if let Some(connection) = &receiver.connection
+            && let Some(status) = stale_status(&directory, receiver.receiver, uid)
+        {
+            let windows = stale.entry(connection.daemon).or_default();
+            windows.push((receiver.clone(), status));
+        }
+    }
+    if stale.is_empty() {
+        return;
+    }
+    let mut asked = ASKED.lock().expect("stale status checks");
+    asked.retain(|_, at| at.elapsed() < STALE_STATUS);
+    for (daemon, windows) in stale {
+        if asked.contains_key(&daemon) {
+            continue;
+        }
+        asked.insert(daemon, Instant::now());
+        let directory = directory.clone();
+        tokio::spawn(crate::diagnostics::inherit_sink(async move {
+            let (receiver, _) = &windows[0];
+            let observed_at = observation_time();
+            let Some((executable, working_directory)) = receiver.sender_location().await else {
+                return;
+            };
+            let Some(server) = receiver.sender_server() else {
+                return;
+            };
+            let answer =
+                crate::native_input::server_has_no_turns(&executable, &working_directory, server);
+            if timeout(STALE_STATUS, answer).await != Ok(true) {
+                return;
+            }
+            let _ = tokio::task::spawn_blocking(move || {
+                for (receiver, status) in windows {
+                    publish_idle(&directory, receiver.receiver, uid, status, observed_at);
+                }
+            })
+            .await;
+        }));
+    }
+}
+
+/// Replace exactly the busy status that prompted the check. A callback that
+/// arrived since then knows better.
+fn publish_idle(
+    directory: &Path,
+    receiver: shared::Process,
+    uid: u32,
+    stale: StoredStatus,
+    observed_at: Option<Duration>,
+) -> Option<()> {
+    let _lock = lock_statuses(directory, uid)?;
+    (read_status(directory, receiver, uid)? == stale).then_some(())?;
+    let status = StoredStatus {
+        observed_at,
+        idle: true,
+        ..stale
+    };
+    store_status(directory, receiver, uid, &status)
 }
 
 fn daemons(uid: u32) -> Vec<shared::Process> {
@@ -423,7 +550,7 @@ fn observed(
     directory: &Path,
     daemons: &[shared::Process],
     uid: u32,
-) -> Option<(SharedReceiver, bool)> {
+) -> Option<(SharedReceiver, Activity)> {
     let status = read_status(directory, receiver, uid)?;
     let (target, _) = crate::claude::native_foreground(receiver.pid)?;
     let connection = attachment(receiver, daemons, uid);
@@ -442,8 +569,17 @@ fn observed(
         connection,
         fresh_window: status.fresh_window == Some(true),
     };
-    let idle = current.idle && !notice::blocks_observation(directory, &shared, uid);
-    Some((shared, idle))
+    let activity = if !current.idle || notice::blocks_observation(directory, &shared, uid) {
+        Activity::Working
+    } else if current
+        .quota_resets_at
+        .is_some_and(|reset| SystemTime::now() < reset)
+    {
+        Activity::QuotaExhausted
+    } else {
+        Activity::Idle
+    };
+    Some((shared, activity))
 }
 
 /// Verify the current Antigravity conversation for a selected foreground PID.
@@ -564,14 +700,14 @@ fn status_directory() -> Option<PathBuf> {
     scope().filter(|directory| directory.is_dir())
 }
 
-async fn receivers() -> Vec<(SharedReceiver, bool)> {
+async fn receivers() -> Vec<(SharedReceiver, Activity)> {
     let Some(directory) = status_directory() else {
         return Vec::new();
     };
     scan_receivers(directory).await
 }
 
-async fn scan_receivers(directory: PathBuf) -> Vec<(SharedReceiver, bool)> {
+async fn scan_receivers(directory: PathBuf) -> Vec<(SharedReceiver, Activity)> {
     tokio::task::spawn_blocking(move || {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let Some((cache, uid)) = unix::open(&directory, flags, Mode::empty())
@@ -667,8 +803,8 @@ pub(crate) fn ready_receiver(
             .await
             .into_iter()
             .filter(|(receiver, _)| receiver.target == target);
-        let (first, idle) = matches.next()?;
-        if matches.next().is_some() || !idle {
+        let (first, activity) = matches.next()?;
+        if matches.next().is_some() || activity == Activity::Working {
             return None;
         }
         (!notice::held_by_reservation(&first)).then_some(first)
@@ -682,15 +818,16 @@ pub(crate) async fn panes() -> Vec<(PaneObservation, (u32, NonZeroU64))> {
     if receivers.is_empty() {
         return Vec::new();
     }
+    recheck_stale_statuses(&receivers);
     let Some(runtime) = shared_runtime() else {
         return Vec::new();
     };
     receivers
         .iter()
-        .map(|(receiver, idle)| {
+        .map(|(receiver, activity)| {
             let process = receiver.receiver;
             (
-                receiver.observation(runtime, *idle),
+                receiver.observation(runtime, *activity),
                 (process.pid, process.generation),
             )
         })
@@ -743,7 +880,7 @@ pub(crate) async fn qualify_adapter_panes(
                 .any(|process| process.pid == receiver.receiver.pid)
                 && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
         });
-        let (Some((receiver, idle)), None) = (matches.next(), matches.next()) else {
+        let (Some((receiver, activity)), None) = (matches.next(), matches.next()) else {
             continue;
         };
         let Ok(Ok(Some(current))) = timeout_at(deadline, terminal.pane_at(&pane.target)).await
@@ -756,7 +893,7 @@ pub(crate) async fn qualify_adapter_panes(
         {
             continue;
         }
-        let observed = receiver.observation(runtime, *idle);
+        let observed = receiver.observation(runtime, *activity);
         if !observed.kind.is_shared_terminal() {
             continue;
         }
@@ -814,12 +951,12 @@ mod tests {
         let runtime = shared_runtime().unwrap();
         let mut fresh = receiver(true, None);
         assert_eq!(
-            fresh.observation(runtime, true).kind,
+            fresh.observation(runtime, Activity::Idle).kind,
             TargetKind::AttachedSharedTerminal,
         );
         fresh.fresh_window = false;
         assert_eq!(
-            fresh.observation(runtime, true).kind,
+            fresh.observation(runtime, Activity::Idle).kind,
             TargetKind::NativeTerminal
         );
         let reopened = receiver(true, Some("previous-conversation"))

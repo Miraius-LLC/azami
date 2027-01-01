@@ -8,6 +8,11 @@ $scheduler.Connect()
 $folder = $scheduler.GetFolder('\')
 $name = 'Azami Worker ' + $request.sid
 $entry = 'worker-login'
+# Task Scheduler defaults to 7, which puts the Worker and the processes it starts
+# below normal. 4 is the one level whose CPU, I/O and memory priorities are all
+# normal, as for a program the user starts.
+$priority = 4
+$priorityRefused = $false
 
 function Find-Task {
     try {
@@ -83,6 +88,7 @@ if (!$result.failure) {
             $definition.Settings.ExecutionTimeLimit = 'PT0S'
             $definition.Settings.DisallowStartIfOnBatteries = $false
             $definition.Settings.StopIfGoingOnBatteries = $false
+            $definition.Settings.Priority = $priority
             $trigger = $definition.Triggers.Create(9)
             $trigger.UserId = $request.sid
             $action = $definition.Actions.Create(0)
@@ -98,8 +104,20 @@ if (!$result.failure) {
                 $result = @{ failure = 'start_failed' }
                 break
             }
+            if ($task.Definition.Settings.Priority -ne $priority) {
+                # TASK_UPDATE. Earlier builds registered the task at the default priority.
+                $definition = $task.Definition
+                $definition.Settings.Priority = $priority
+                try {
+                    $task = $folder.RegisterTaskDefinition($name, $definition, 4, $request.sid, $null, 3, $null)
+                } catch {
+                    # A slower Worker still delivers. The next start tries again.
+                    $priorityRefused = $true
+                }
+            }
             $null = $task.Run($null)
             $result = Describe $task
+            if ($priorityRefused) { $result.priority_refused = $true }
         }
         'remove' {
             if (!$result.registered -or $result.active) {

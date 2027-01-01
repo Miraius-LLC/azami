@@ -1757,7 +1757,7 @@ impl WorkerConnections {
                 },
                 generation,
                 reason,
-                (None, None),
+                (None, None, None),
                 || self.confirm_delivery_generation(node, generation),
             )
             .await
@@ -2277,6 +2277,26 @@ impl WorkerConnections {
             observe(&node.projection, binding);
         }
         Ok(())
+    }
+
+    /// How a seat can continue a Delivery, now or after a late unsent report.
+    pub(super) fn rebind_delivery(
+        &self,
+        destination: &SeatBinding,
+        relocated: bool,
+    ) -> Option<azami_storage::RebindDelivery> {
+        use azami_storage::RebindDelivery;
+
+        match ExternalSession::classify(&destination.session_id) {
+            ExternalSession::Native => Some(RebindDelivery::Native),
+            ExternalSession::Owned { .. }
+                if !relocated && self.owned_rebind_delivery_ready(destination) =>
+            {
+                Some(RebindDelivery::OwnedTask)
+            }
+            ExternalSession::Owned { .. } => Some(RebindDelivery::OwnedManual),
+            ExternalSession::InvalidOwned => None,
+        }
     }
 
     pub(super) fn owned_rebind_delivery_ready(&self, destination: &SeatBinding) -> bool {
@@ -3884,6 +3904,11 @@ mod tests {
             Some(revision)
         );
         report(3, Some("idle"));
+        connections
+            .confirm_input_binding(&binding, "generation")
+            .unwrap();
+        report(4, Some("working"));
+        report(5, Some("quota_exhausted"));
         connections
             .confirm_input_binding(&binding, "generation")
             .unwrap();

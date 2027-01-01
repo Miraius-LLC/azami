@@ -58,33 +58,29 @@ impl Storage {
                 if run.is_ended() {
                     return Ok(());
                 }
-                for role in run.effective_roles() {
-                    let Some(member) = run.occupant(&role.id) else {
-                        continue;
-                    };
-                    if request.member != member {
-                        continue;
-                    }
-                    let Some(source) = run.seat_binding(member) else {
-                        continue;
-                    };
-                    if source.node_id != request.destination.node_id
-                        || source.pane_id != request.destination.pane_id
-                        || source.session_id == request.destination.session_id
-                    {
-                        continue;
-                    }
-                    match request.sources.get(&source.session_id) {
-                        Some(SourceState::Ended) => eligible.push((
-                            run.id().clone(),
-                            member.clone(),
-                            member_entry::placement_event_id(rows, member)
-                                .ok_or(LedgerError::InvalidEvent)?
-                                .to_owned(),
-                        )),
-                        Some(state) => blocked = blocked.max(Some(*state)),
-                        None => missing = true,
-                    }
+                // The window holds no seat yet, so only the Ledger can name the Member.
+                let Some(member) = run.select_seated_member(&request.member.0) else {
+                    return Ok(());
+                };
+                let Some(source) = run.seat_binding(member) else {
+                    return Ok(());
+                };
+                if source.node_id != request.destination.node_id
+                    || source.pane_id != request.destination.pane_id
+                    || source.session_id == request.destination.session_id
+                {
+                    return Ok(());
+                }
+                match request.sources.get(&source.session_id) {
+                    Some(SourceState::Ended) => eligible.push((
+                        run.id().clone(),
+                        member.clone(),
+                        member_entry::placement_event_id(rows, member)
+                            .ok_or(LedgerError::InvalidEvent)?
+                            .to_owned(),
+                    )),
+                    Some(state) => blocked = blocked.max(Some(*state)),
+                    None => missing = true,
                 }
                 Ok(())
             };
@@ -225,8 +221,7 @@ impl Storage {
             else {
                 return Ok(None);
             };
-            if member != recorded_member
-                || saved != destination
+            if saved != destination
                 || member_entry::placement_event_id(&rows, recorded_member)
                     != Some(expected.as_str())
             {
@@ -234,14 +229,13 @@ impl Storage {
             }
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            Ok(
-                (!run.is_ended() && run.seat_binding(recorded_member) == Some(destination)).then(
-                    || ReconnectOutcome::Moved {
-                        team,
-                        member: recorded_member.clone(),
-                    },
-                ),
-            )
+            Ok((!run.is_ended()
+                && run.select_seated_member(&member.0) == Some(recorded_member)
+                && run.seat_binding(recorded_member) == Some(destination))
+            .then(|| ReconnectOutcome::Moved {
+                team,
+                member: recorded_member.clone(),
+            }))
         }
         .await;
         tx.finish(result).await

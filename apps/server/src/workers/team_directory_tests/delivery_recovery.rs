@@ -4487,13 +4487,15 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool)
 
 #[tokio::test]
 async fn not_sent_agy_task_wakes_immediately_on_idle_across_historical_pages() {
-    Fixture::sqlite(async |fixture| {
-        verify_not_sent_agy_task_wakes_immediately_on_idle(fixture).await;
-    })
-    .await;
+    for ready in ["idle", "quota_exhausted"] {
+        Fixture::sqlite(async |fixture| {
+            verify_not_sent_agy_task_wakes_immediately_on_idle(fixture, ready).await;
+        })
+        .await;
+    }
 }
 
-async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture) {
+async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture, ready: &str) {
     use azami_protocol::azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
         BindDeliverySessionResponse, DeliveryDeferralReason, DeliveryNativeRoute,
@@ -4581,7 +4583,7 @@ async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture) {
         created.delivery_status.as_known(),
         Some(TaskCreateDeliveryStatus::Deferred)
     );
-    observe_agy(3, "idle");
+    observe_agy(3, ready);
     let first_check = timeout(NORMAL_WAIT, stream.next())
         .await
         .unwrap()
@@ -4704,7 +4706,7 @@ async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture) {
     let reads_before_idle = connections
         .deferred_page_reads
         .load(std::sync::atomic::Ordering::Relaxed);
-    observe_agy(5, "idle");
+    observe_agy(5, ready);
     let woke_check = timeout(Duration::from_millis(600), stream.next())
         .await
         .expect("idle observation must wake a not_sent Antigravity Task without waiting for the retry timer")
@@ -5204,6 +5206,222 @@ async fn await_scheduled(
     );
 }
 
+#[tokio::test]
+async fn sqlite_an_unsent_report_after_a_seat_move_wakes_the_current_seat() {
+    for agent in ["claude", "codex", "agy"] {
+        for returned in [false, true] {
+            Fixture::sqlite(async |fixture| {
+                verify_unsent_report_wakes_the_moved_seat(fixture, agent, returned).await;
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_an_unsent_report_after_a_seat_move_wakes_the_current_seat() {
+    for returned in [false, true] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        Fixture::with_database(database.url())
+            .await
+            .run(async |fixture| {
+                verify_unsent_report_wakes_the_moved_seat(fixture, "claude", returned).await;
+            })
+            .await;
+    }
+}
+
+/// The seat changes conversations between admission and the unsent report. The
+/// report alone must bring the Task to the current conversation.
+async fn verify_unsent_report_wakes_the_moved_seat(fixture: &Fixture, agent: &str, returned: bool) {
+    use azami_protocol::azami::v1::{DeliveryNativeRoute, DeliveryNonSubmissionReason};
+
+    // Keep the new attempt several pages behind the timed scan.
+    seed_completed_registrations(fixture, 0, 128).await;
+    let window = "moving-window";
+    fixture
+        .seed_team("a", "owner", "a", "node", Some(window), None)
+        .await;
+    let run = RunId("a".into());
+    let member = MemberId("leader".into());
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let credential = digest("directory-worker");
+    let generation = "unsent-after-move";
+    connect(
+        fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let observe = |sequence: u64, session: &str| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some(window.into()),
+                                session: ObservedSession {
+                                    session_id: session.into(),
+                                    agent_runtime_id: Some(agent.into()),
+                                    activity: Some("idle".into()),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    observe(2, "a");
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, credential),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+    let mut caller = principal(&run);
+    caller.binding.window_id = Some(window.into());
+    crate::run_commands::create_task_with_authority(
+        &transport.lifecycle,
+        connections,
+        caller,
+        CreateAssignmentRequest {
+            run_id: run.0.clone(),
+            command_id: "unsent-after-move".into(),
+            member_id: member.0.clone(),
+            summary: "Follow the seat after an unsent input".into(),
+            ..Default::default()
+        },
+        None,
+        Some(transport),
+    )
+    .await
+    .unwrap();
+    let offer = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    // With the clock stopped, only the report can schedule the Task again.
+    let now = Instant::now();
+    let set_clock = |now| *connections.recovery_clock.lock().unwrap() = Some(now);
+    set_clock(now);
+    let current = if returned { "a" } else { "b" };
+    let move_seats = async || {
+        let sessions: &[&str] = if returned { &["b", "a"] } else { &["b"] };
+        for (sequence, session) in (3..).zip(sessions.iter().copied()) {
+            observe(sequence, session);
+            let authority = azami_storage::RebindAuthority::Owner("owner");
+            let (_, previous) = transport
+                .storage
+                .read_rebind_placement(&run, &authority, &member)
+                .await
+                .unwrap();
+            let command = format!("move-{sequence}");
+            transport
+                .storage
+                .rebind_member_with_delivery(
+                    azami_storage::MemberRebind {
+                        run: &run,
+                        member: &member,
+                        previous_placement: &previous,
+                        destination: &SeatBinding {
+                            node_id: "node".into(),
+                            pane_id: "a".into(),
+                            session_id: session.into(),
+                            window_id: Some(window.into()),
+                        },
+                        binding_revision: &command,
+                        command_id: &command,
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    authority,
+                    azami_storage::RebindDelivery::Native,
+                    async |_, _| Ok(((), Ok(Some(window.into())))),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let refused = refuse_task_after(
+        fixture,
+        generation,
+        &mut stream,
+        offer,
+        (
+            DeliveryNativeRoute::SessionSocket,
+            DeliveryNonSubmissionReason::DeadlineExpired,
+        ),
+        move_seats,
+    )
+    .await;
+
+    let recorded = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+    let continued = recorded
+        .delivery_successor(&DeliveryId(refused.delivery_id.clone()))
+        .unwrap_or_else(|| {
+            panic!("{agent}, returned {returned}: the unsent report left the Task undelivered")
+        })
+        .clone();
+    timeout(Duration::from_millis(800), async {
+        while connections.recovery_next_retry(&continued.0).is_none() {
+            assert!(
+                timeout(Duration::from_millis(5), stream.next())
+                    .await
+                    .is_err()
+            );
+        }
+    })
+    .await
+    .expect("the report must wake the current seat without waiting for the next scan");
+    // The attempt keeps the delay earned by the refused one.
+    set_clock(now + Duration::from_secs(2));
+    connections.wake_delivery_recovery("node", Some(generation));
+    let check = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .expect("the current seat is checked when its delay ends")
+        .unwrap()
+        .unwrap();
+    assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(check.delivery_id, continued.0);
+    assert_eq!(check.expected_session_id, current);
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (generation, &check.recovery_check_id, &check.delivery_id),
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            (&fixture.origin, &credential),
+        )
+        .await
+        .unwrap();
+    let next = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.action.as_known(), Some(DeliveryAction::FencedHandOff));
+    assert_eq!(next.assignment_id, refused.assignment_id);
+    assert_eq!(next.delivery_id, check.delivery_id);
+    assert_eq!(next.expected_session_id, current);
+    assert_recovery_parked(connections, &mut stream).await;
+}
+
 /// Refuse a Task before input, after answering its recovery check if it has one.
 /// Return the refused offer, which the next check names.
 async fn refuse_task(
@@ -5215,6 +5433,29 @@ async fn refuse_task(
         azami_protocol::azami::v1::DeliveryNativeRoute,
         azami_protocol::azami::v1::DeliveryNonSubmissionReason,
     ),
+) -> Delivery {
+    refuse_task_after(
+        fixture,
+        generation,
+        stream,
+        next,
+        (route, reason),
+        async || {},
+    )
+    .await
+}
+
+/// Refuse a Task like `refuse_task`, acting between its admission and the report.
+async fn refuse_task_after(
+    fixture: &Fixture,
+    generation: &str,
+    stream: &mut ServiceStream<Delivery>,
+    next: Delivery,
+    (route, reason): (
+        azami_protocol::azami::v1::DeliveryNativeRoute,
+        azami_protocol::azami::v1::DeliveryNonSubmissionReason,
+    ),
+    before_report: impl AsyncFnOnce(),
 ) -> Delivery {
     use azami_protocol::azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
@@ -5290,6 +5531,7 @@ async fn refuse_task(
         .await,
     )
     .unwrap();
+    before_report().await;
     call(
         "ReportDeliveryDeferral",
         encode_proto(&ReportDeliveryDeferralRequest {

@@ -81,6 +81,11 @@ pub(crate) const SLOW_NOTICE_DELAY: std::time::Duration = std::time::Duration::f
 pub(crate) const LINGERING_SENDER: &str = "agy-lingering-sender";
 pub(crate) const SENDER_FINISHED: &str = "agy-sender-finished";
 pub(crate) const STARTUP_ATTEMPTS: &str = "agy-startup-attempts.jsonl";
+/// The number of turns `server status` reports, or 0 without this file.
+pub(crate) const ACTIVE_TURNS: &str = "agy-active-turns";
+/// Holds each `server status` reply while this file exists.
+pub(crate) const HOLD_SERVER_STATUS: &str = "agy-hold-server-status";
+const SERVER_STATUS_QUERIES: &str = "agy-server-status-queries";
 pub(crate) const FOREIGN_NOTICE: &str = "agy-foreign-notice.json";
 const FOREIGN_DAEMON: &str = "agy-foreign.sock";
 const REPLACE_NOTICE_DAEMON: &str = "agy-replace-notice-daemon";
@@ -89,6 +94,14 @@ pub(crate) fn enable_auto_start(world: &crate::World) -> io::Result<()> {
     let settings = world.root().join("home").join(SETTINGS);
     fs::create_dir_all(settings.parent().ok_or_else(crate::peer::invalid)?)?;
     fs::write(settings, br#"{"sharedServer":"auto-start"}"#)
+}
+
+pub(crate) fn server_status_queries(world: &crate::World) -> io::Result<usize> {
+    match fs::read_to_string(world.root().join(SERVER_STATUS_QUERIES)) {
+        Ok(queries) => Ok(queries.lines().count()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn assert_no_send(world: &crate::World) -> io::Result<()> {
@@ -387,8 +400,23 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
     match arguments.as_slice() {
         ["server", "run"] => shared::run_daemon(&socket).await,
         ["server", "status"] => {
+            let root = socket.parent().ok_or_else(crate::peer::invalid)?;
+            let turns = fs::read_to_string(root.join(ACTIVE_TURNS)).unwrap_or_else(|_| "0".into());
+            let mut queries = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(root.join(SERVER_STATUS_QUERIES))?;
+            std::io::Write::write_all(&mut queries, b"status\n")?;
+            let held = tokio::time::Instant::now();
+            while root.join(HOLD_SERVER_STATUS).exists()
+                && held.elapsed() < std::time::Duration::from_secs(5)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
             let (pid, address) = shared::discovered_daemon(&socket)?;
-            println!("Status: running\nPID: {pid}\nAddress: http://{address}");
+            println!(
+                "Status: running\nPID: {pid}\nAddress: http://{address}\nActive turns: {turns}"
+            );
             Ok(())
         }
         ["--server", "--resume", session, "-i", body] => {
@@ -573,6 +601,28 @@ async fn receive(
                 publish_status(None).await?;
                 Ok(json!({"reported":null}))
             }
+            event if event.starts_with("quota-") => {
+                let (state, reset) = event
+                    .strip_prefix("quota-")
+                    .and_then(|event| event.split_once(':'))
+                    .ok_or_else(crate::peer::invalid)?;
+                let state = match state {
+                    "idle" => "idle",
+                    "busy" => "working",
+                    _ => return Err(crate::peer::invalid()),
+                };
+                let reset: u64 = reset.parse().map_err(io::Error::other)?;
+                publish_hook(
+                    json!({
+                        "conversation_id":current, "agent_state":state,
+                        "model":{"quota_bucket":"gemini-5h"},
+                        "quota":{"gemini-5h":{"remaining_fraction":0,"reset_in_seconds":reset}}
+                    }),
+                    true,
+                )
+                .await?;
+                Ok(json!({"idle":state == "idle"}))
+            }
             "turn-idle" | "turn-busy" => {
                 let state = if event == "turn-idle" { "idle" } else { "working" };
                 publish_hook(
@@ -581,6 +631,15 @@ async fn receive(
                 )
                 .await?;
                 Ok(json!({"idle":state == "idle"}))
+            }
+            "approval-shown" => {
+                publish_hook(
+                    json!({"conversation_id":current, "agent_state":"tool_use",
+                        "tool_confirmation_pending":true}),
+                    true,
+                )
+                .await?;
+                Ok(json!({"idle":false}))
             }
             "approval-pending" | "hold-before-approval" | "receiver-allow" | "receiver-deny" => {
                 shared::request(

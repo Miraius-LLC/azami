@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod brand_logo;
 mod build_identity;
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
+mod claude_start;
 mod code_enrollment;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod codex_stdio;
@@ -59,6 +61,9 @@ use azami_server::{
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+#[cfg(all(test, windows))]
+#[path = "../../../tests/support/windows_socket.rs"]
+mod windows_socket;
 // Windows runs the tests before its managed launch uses this module.
 #[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
 mod codex_arguments;
@@ -66,6 +71,8 @@ mod codex_arguments;
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_codex;
+#[cfg(all(test, windows))]
+mod managed_codex_windows;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
 #[cfg(windows)]
@@ -74,10 +81,14 @@ mod owned_codex;
 mod owned_mcp;
 #[cfg(windows)]
 mod owned_worker;
+#[cfg(test)]
+mod windows_claude;
 #[cfg(all(test, windows))]
 mod windows_formation_cli;
 #[cfg(windows)]
 mod windows_launch;
+#[cfg(all(test, windows))]
+mod windows_registration;
 #[cfg(windows)]
 mod windows_worker_service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

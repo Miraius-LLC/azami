@@ -3790,6 +3790,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .transport
         .connections
         .send_direct("node", "unrelated", String::new(), reoffered, None);
+    let withdrawn = next(&mut unrelated).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(withdrawn.delivery_id, adopted.delivery_id);
+    assert_eq!(withdrawn.window_id.as_deref(), Some("legacy-window"));
     let reassigned = next(&mut unrelated).await;
     assert_eq!(reassigned.delivery_id, adopted.delivery_id);
     assert_eq!(reassigned.window_id.as_deref(), Some("reassigned-window"));
@@ -3831,6 +3838,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         adopted.clone(),
         None,
     );
+    let withdrawn = next(&mut unrelated).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(withdrawn.window_id, reassigned.window_id);
     assert_eq!(
         next(&mut unrelated).await.window_id.as_deref(),
         Some("legacy-window")
@@ -6490,6 +6503,15 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         .and_then(|item| item.notice.as_ref())
         .expect("the sender must be told that the Report outcome is unknown");
     assert!(lost_notice.report && lost_notice.input_unknown && !lost_notice.delivered);
+    let withdrawn = next_for(&mut subscription, &offer.delivery_id).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(
+        withdrawn.direct_offer_reference,
+        offer.direct_offer_reference
+    );
     let replacement = next_for(&mut subscription, &offer.delivery_id).await;
     assert_eq!(replacement.window_id, offer.window_id);
     assert_eq!(replacement.expected_session_id, next_session);

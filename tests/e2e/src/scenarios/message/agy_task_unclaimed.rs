@@ -26,6 +26,8 @@ pub enum Case {
     HookAbsent,
     /// The same conversation opens in a new window before the deadline.
     WindowResumed,
+    /// The seat moves to another conversation while the first notice is unclaimed.
+    SeatMoved,
     /// The first notice's sender is still starting when its deadline passes.
     SlowSender,
 }
@@ -35,9 +37,11 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
     let outcome = async {
         let config = world.root().join("config/azami");
         std::fs::create_dir_all(&config)?;
+        // Leave time to move the seat while the first notice is unclaimed.
+        let deadline_ms = if case == Case::SeatMoved { 12000 } else { 4000 };
         std::fs::write(
             config.join("config.toml"),
-            "version = 1\n[delivery]\ndeadline_ms = 4000\n",
+            format!("version = 1\n[delivery]\ndeadline_ms = {deadline_ms}\n"),
         )?;
         world.start_worker().await?;
         world.stop_shared_agent_server().await?;
@@ -216,6 +220,11 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                     _ => {}
                 }
             }
+            let session = if case == Case::SeatMoved {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                session.clone()
+            };
             let resumed = world
                 .member_in_terminal(
                     "agy-resumed",
@@ -226,18 +235,27 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                 )
                 .await?;
             let receiver = window.insert(resumed.with_identity("agy", session.clone()));
-            await_task_recovery_state(
-                &mut lead,
-                &team,
-                &task,
-                "waiting",
-                world.deadline.within(Duration::from_secs(8)),
-            )
-            .await?;
+            if case == Case::WindowResumed {
+                await_task_recovery_state(
+                    &mut lead,
+                    &team,
+                    &task,
+                    "waiting",
+                    world.deadline.within(Duration::from_secs(8)),
+                )
+                .await?;
+            }
             // The seat stays with the closed window until the coordinator moves it.
             let target = super::ready_seating_target(&world, receiver).await?;
             lead.invoke(&["member", "move", &member, &target, "--team", &team], None)
                 .await?;
+            if case == Case::SeatMoved {
+                let moved = team::task_delivery_status(&mut lead, &team, &task).await?;
+                assert_eq!(
+                    moved["delivery_recovery"][0]["state"], "confirming_input",
+                    "the first notice must still be open when the seat moves: {moved}"
+                );
+            }
             let second = await_distinct_task_notice(receiver, &first, world.deadline.at()).await?;
             fixture::invoke_notice_hook(&world, &session, &second, true).await?;
             receiver
@@ -254,6 +272,7 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                 team::TaskReceipt::STARTED,
             )
             .await?;
+            assert_eq!(count_task_startup_attempts(&world)?, 2);
             Ok(())
         })
         .await;

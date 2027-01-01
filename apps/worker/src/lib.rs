@@ -33,6 +33,8 @@ pub use connection::{
     run_connection_with_worker_and_receipts_observed, run_managed_connection,
     transient_worker_connection_failure,
 };
+#[cfg(windows)]
+pub use delivery::launched_codex;
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,
     codex_steer_refusal, defer_unroutable_offer, route_delivery, select_native_route,
