@@ -48,11 +48,12 @@
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
   A window update during an observation no longer leaves a Claude Code
   seat unavailable until the Worker restarts.
-- **Remove a seat by the name you see.** `azami member delete` accepts a Role
-  or an eight-digit Member reference. Use `id=` to select an exact Member ID.
+- **Change a seat by the name you see.** `azami member delete` and
+  `azami member move` accept a Role or an eight-digit Member reference. Use
+  `id=` to select an exact Member ID.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
-  an Antigravity window no longer acts from that window's seat. Open the agent
-  in its own window to give it a seat.
+  an Antigravity window, or a command detached from one, no longer acts from
+  that window's seat. Open the agent in its own window to give it a seat.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
