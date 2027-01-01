@@ -332,6 +332,9 @@ the runs of one round in file name order. Ask the maintainers for access.
 | PostgreSQL 2, repeated | `7717457889fa264c3d8dbc81337a431ddba1febcc4690aaf8a8075e4d73258a8` |
 | D and E, SQLite | `36122b069b9bcb30ef067b5093c44148418442577323b3a18e49f393126a374b` |
 | D and E, PostgreSQL | `629bb526430617ed06fc75fc1b7dd70b13abd1eb25cab2141906e0b76306c911` |
+| Light write check | `ae2d1569e9589b15b92c814171318ac82bbfc6c0fd16584195b2d5a1c5130ea0` |
+| Light write binary, arm A | `8255866df7744eecd73d1417c28ccf260f9602a2be2170b22561e282f16f9948` |
+| Light write binary, arm F | `3e7e0536905f61518032b10487cb21677552cc164d63a4d07cd3b1a0f2577a72` |
 | Probe binary, arm A | `8063c2997f1bef1a521825ca7f500b56c67ae431bbb07329d906786a845ca67f` |
 | Probe binary, arm B | `055e34dd81bf87b72ad8600cbbdd1acb710152084059bf16b6a702c7b89fd9ea` |
 | Probe binary, arm C | `aff118b5ea0827845745f346de6907bcbab1393ad19b87c76de98d16577c4445` |
