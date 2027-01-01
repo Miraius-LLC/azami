@@ -178,11 +178,8 @@ async fn main() -> azami_e2e::Result<()> {
                 }
                 MEMBER_RESUME_STOPPED => {
                     // Only Claude Code leaves a record that outlives the Worker.
-                    let agents = providers.iter().skip(1);
-                    if agents
-                        .clone()
-                        .any(|agent| agent.terminal_agent() != "claude")
-                    {
+                    let mut members = providers.iter().skip(1);
+                    if members.any(|member| member.terminal_agent() != "claude") {
                         println!(
                             "SKIP {MEMBER_RESUME_STOPPED}: only a Claude Code seat in Herdr follows a pane that closed while the Worker was stopped"
                         );
