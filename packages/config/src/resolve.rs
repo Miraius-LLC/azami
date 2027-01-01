@@ -70,17 +70,9 @@ pub struct WorkflowOptions {
     pub shipping: ShippingDefaults,
 }
 
-/// Shared values accepted from server-controlled deployment settings.
-#[derive(Default)]
-pub struct ServerDefaults {
-    pub shipping: ShippingDefaults,
-    pub locked_keys: Vec<String>,
-}
-
 #[derive(Clone, Copy)]
 pub enum Execution<'a> {
     Local(Option<&'a ConfigFile<UserConfig>>),
-    Server(Option<&'a ConfigFile<ServerDefaults>>),
 }
 
 impl Default for Execution<'_> {
@@ -188,10 +180,7 @@ pub fn resolve<'a>(
     environment: &Environment,
     invocation: &Invocation,
 ) -> Result<ResolvedSettings<'a>, ResolveError<'a>> {
-    let (user, deployment) = match inputs.execution {
-        Execution::Local(user) => (user, None),
-        Execution::Server(deployment) => (None, deployment),
-    };
+    let Execution::Local(user) = inputs.execution;
     let mut client = ClientValues::default();
     let mut workflow = WorkflowValues::default();
 
@@ -219,16 +208,6 @@ pub fn resolve<'a>(
         );
         workflow.set_definition(&config.formation, layer);
         workflow.set_locks(&config.policy.locked_keys, layer);
-    }
-    if let Some(file) = deployment {
-        let config = &file.settings;
-        let layer = Origin::File(FileLayer::Deployment, &file.path);
-        workflow.overlay_shipping(
-            config.shipping.automatic,
-            config.shipping.checks.as_ref(),
-            layer,
-        );
-        workflow.set_locks(&config.locked_keys, layer);
     }
     if let Some(file) = inputs.repository {
         let config = &file.settings;
@@ -271,10 +250,7 @@ pub fn resolve<'a>(
     }
     workflow.apply_invocation(invocation);
 
-    let lang = match inputs.execution {
-        Execution::Local(_) => presentation_preference(user, environment, invocation)?,
-        Execution::Server(_) => None,
-    };
+    let lang = presentation_preference(user, environment, invocation)?;
     client.apply_invocation(environment, invocation)?;
     Ok(ResolvedSettings {
         lang,

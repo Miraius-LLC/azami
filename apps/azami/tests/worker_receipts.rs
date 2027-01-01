@@ -48,8 +48,14 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
     let config = runtime.path().join("config");
     #[cfg(feature = "bundled-herdr")]
     {
-        azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-            .unwrap();
+        azami_config::prepare_worker_adapter(
+            &config.join("azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap()()
+        .unwrap();
         herdr_registration::register(&config);
     }
     let session = "10000000-0000-4000-8000-000000000000";
@@ -3277,12 +3283,13 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     #[cfg(feature = "bundled-herdr")]
     let adapter = {
         let path = root.join("adapter.sock");
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &config_home.join("azami/config.toml"),
             "herdr",
             true,
             Some(&path),
         )
+        .unwrap()()
         .unwrap();
         herdr_registration::register(&config_home);
         path

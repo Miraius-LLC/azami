@@ -357,8 +357,8 @@ fn versionless_server_timing_keys_keep_the_missing_version_diagnostic() {
 
 #[cfg(unix)]
 #[test]
-fn save_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
-    use azami_config::{load_user_config, save_worker_adapter};
+fn prepare_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
+    use azami_config::{load_user_config, prepare_worker_adapter};
     use std::{fs, path::Path};
 
     let xdg = tempfile::tempdir().unwrap();
@@ -370,8 +370,8 @@ fn save_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
     )
     .unwrap();
     let endpoint = Path::new("/example/herdr.sock");
-    save_worker_adapter(&path, "herdr", true, Some(endpoint)).unwrap();
-    save_worker_adapter(&path, "herdr", false, None).unwrap();
+    prepare_worker_adapter(&path, "herdr", true, Some(endpoint)).unwrap()().unwrap();
+    prepare_worker_adapter(&path, "herdr", false, None).unwrap()().unwrap();
     let disabled = fs::read_to_string(&path).unwrap();
     assert!(disabled.contains("lang = 'ja' # keep this preference"));
     assert!(
@@ -389,6 +389,8 @@ fn save_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
     let worker = settings.plugins["herdr"].worker.as_ref().unwrap();
     assert!(!worker.enabled);
     assert_eq!(worker.socket.as_deref(), Some(endpoint));
-    assert!(save_worker_adapter(&path, "herdr", true, Some(Path::new("relative.sock"))).is_err());
+    assert!(
+        prepare_worker_adapter(&path, "herdr", true, Some(Path::new("relative.sock"))).is_err()
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
 }

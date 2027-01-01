@@ -1659,7 +1659,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
         let path = config.join("azami/config.toml");
         std::fs::write(&path, "version = 1\n[client]\nunary_deadline_ms = 1000\n").unwrap();
         herdr_registration::register(&config);
-        azami_config::save_worker_adapter(&path, "herdr", true, None).unwrap();
+        azami_config::prepare_worker_adapter(&path, "herdr", true, None).unwrap()().unwrap();
         fixture.publish_local_terminal()
     };
     let herdr = start_fake_herdr_with_source(&fixture.socket, "herdr:claude");
@@ -1844,12 +1844,13 @@ async fn start_worker_with_view(
     mut observe: impl AsyncFnMut() -> Option<azami_client::ReadPickerViewResponse>,
 ) -> (Child, Vec<SeatAdd>) {
     if binary == Path::new(CURRENT) {
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &fixture.directory.path().join("config/azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
         #[cfg(feature = "bundled-herdr")]
         herdr_registration::register(&fixture.directory.path().join("config"));
@@ -14327,12 +14328,13 @@ async fn stock_claude_round_trip(mode: &str) {
         {
             let config = path.join("config");
             herdr_registration::register(&config);
-            azami_config::save_worker_adapter(
+            azami_config::prepare_worker_adapter(
                 &config.join("azami/config.toml"),
                 "herdr",
                 true,
                 None,
             )
+            .unwrap()()
             .unwrap();
         }
         let socket = path.join("config/herdr/herdr.sock");
@@ -15744,12 +15746,13 @@ async fn message_display_keeps_delivery_compatible_across_builds() {
         let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
         if worker != current {
             let config = fixture.directory.path().join("config");
-            azami_config::save_worker_adapter(
+            azami_config::prepare_worker_adapter(
                 &config.join("azami/config.toml"),
                 "herdr",
                 true,
                 None,
             )
+            .unwrap()()
             .unwrap();
             herdr_registration::register(&config);
         }

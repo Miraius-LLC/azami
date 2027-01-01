@@ -3560,7 +3560,9 @@ async fn member_status_does_not_contact_an_unapproved_terminal() {
         if registered {
             herdr_registration::register(&config);
         }
-        azami_config::save_worker_adapter(&config_file, "herdr", enabled, Some(&socket)).unwrap();
+        azami_config::prepare_worker_adapter(&config_file, "herdr", enabled, Some(&socket))
+            .unwrap()()
+        .unwrap();
         if published {
             worker.publish_provider_socket(&socket).unwrap();
         } else {
@@ -3594,8 +3596,9 @@ fn publish_fixture_terminal(
     config: &std::path::Path,
     socket: &std::path::Path,
 ) -> receipt_socket::FixtureTargets {
-    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-        .unwrap();
+    azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap()()
+    .unwrap();
     herdr_registration::register(config);
     let receipt = azami_worker::hook_receipts::socket_path_for_runtime(socket.parent()).unwrap();
     let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
@@ -13909,12 +13912,13 @@ mod worker_connection {
             &fixture.origin,
         )
         .unwrap();
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &socket_directory.join("azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
         let socket = socket_directory.join("herdr/herdr.sock");
         let default_listener = UnixListener::bind(&socket).unwrap();
@@ -13949,12 +13953,13 @@ mod worker_connection {
         let receipt =
             azami_worker::hook_receipts::socket_path_for_runtime(Some(socket_directory)).unwrap();
         for enabled in [true, false] {
-            azami_config::save_worker_adapter(
+            azami_config::prepare_worker_adapter(
                 &socket_directory.join("azami/config.toml"),
                 "herdr",
                 enabled,
                 None,
             )
+            .unwrap()()
             .unwrap();
             let mut command = tokio::process::Command::from(fixture.directory.azami());
             command
@@ -13983,12 +13988,13 @@ mod worker_connection {
                 crate::herdr_registration::register(socket_directory);
             }
         }
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &socket_directory.join("azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
 
         let absent = socket_directory.join("absent.sock");

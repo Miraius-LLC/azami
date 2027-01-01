@@ -108,12 +108,13 @@ impl Popup {
         command_path: std::ffi::OsString,
         pane: &str,
     ) -> Self {
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &fixture.directory.0.join("xdg/azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
         herdr_registration::register(&fixture.directory.0.join("xdg"));
         let runtime = opening.parent().unwrap();

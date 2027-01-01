@@ -1,9 +1,8 @@
 use std::{fs, path::PathBuf};
 
 use azami_config::{
-    ConfigFile, Environment, Execution, Invocation, Origin, ResolveInputs, Resolved,
-    ServerDefaults, ShippingDefaults, load_repository_config, load_user_config,
-    parse_formation_workflow, resolve,
+    ConfigFile, Environment, Execution, Invocation, LanguagePolicy, Origin, ResolveInputs,
+    Resolved, WorkflowOptions, load_repository_config, load_user_config, resolve,
 };
 use tempfile::tempdir;
 use toml::Value;
@@ -98,25 +97,29 @@ fn explains_workflow_sources_and_locks_separately() {
     .unwrap();
     let repo = load_repository_config(root.path()).unwrap().unwrap();
     let formation_path = root.path().join("formation.toml");
-    let formation = parse_formation_workflow(
-        &formation_path,
-        "version = 1\n[workflow.language]\ncommunication = 'ja'\n",
-    )
-    .unwrap()
-    .unwrap();
-    let deployment = ConfigFile {
-        path: root.path().join("deployment.toml"),
-        settings: ServerDefaults {
-            shipping: ShippingDefaults {
-                automatic: Some(false),
-                checks: None,
+    let formation = ConfigFile {
+        path: formation_path,
+        settings: WorkflowOptions {
+            language: LanguagePolicy {
+                communication: Some("ja".into()),
+                artifact: None,
             },
-            locked_keys: vec!["shipping.automatic".into()],
+            ..WorkflowOptions::default()
         },
     };
+    let user_path = root.path().join("xdg/azami/config.toml");
+    fs::create_dir_all(user_path.parent().unwrap()).unwrap();
+    fs::write(
+        &user_path,
+        "version = 1\n[shipping]\nautomatic = false\n[policy]\nlocked_keys = ['shipping.automatic']\n",
+    )
+    .unwrap();
+    let user = load_user_config(Some(&root.path().join("xdg")), None)
+        .unwrap()
+        .unwrap();
     let resolved = resolve(
         ResolveInputs {
-            execution: Execution::Server(Some(&deployment)),
+            execution: Execution::Local(Some(&user)),
             repository: Some(&repo),
             formation: Some(&formation),
             ..ResolveInputs::default()
@@ -133,7 +136,11 @@ fn explains_workflow_sources_and_locks_separately() {
     );
     assert_eq!(
         settings["shipping.automatic"]["source"]["kind"].as_str(),
-        Some("server")
+        Some("global")
+    );
+    assert_eq!(
+        settings["shipping.automatic"]["source"]["layer"].as_str(),
+        Some("user")
     );
     assert_eq!(
         settings["shipping.review.required_by_change_type.docs"]["source"]["kind"].as_str(),
@@ -149,8 +156,8 @@ fn explains_workflow_sources_and_locks_separately() {
     let lock = &report["locks"][0];
     assert_eq!(lock["key"].as_str(), Some("shipping.automatic"));
     assert_eq!(lock["source"]["kind"].as_str(), Some("lock"));
-    assert_eq!(lock["source"]["layer"].as_str(), Some("deployment"));
-    assert_eq!(lock["source"]["path"].as_str(), deployment.path.to_str());
+    assert_eq!(lock["source"]["layer"].as_str(), Some("user"));
+    assert_eq!(lock["source"]["path"].as_str(), user.path.to_str());
 }
 
 #[test]
