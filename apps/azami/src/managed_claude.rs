@@ -737,8 +737,12 @@ impl ManagedTerminal {
         }
     }
 
-    async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) {
-        self.report(claim.successor, phase, Some(claim), 0).await;
+    /// Report that the claimed launch has no seat. Returns whether the Server
+    /// answered, because the Worker also answers while it is disconnected.
+    async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) -> bool {
+        self.report(claim.successor, phase, Some(claim), 0)
+            .await
+            .is_some_and(|response| response.phase != "unobserved")
     }
 }
 
@@ -800,8 +804,7 @@ async fn supervise_launched_claude(
             if registered.is_none()
                 && let Some(claim) = claim
             {
-                managed.unseated(claim, ManagedClaudePhase::Unseated).await;
-                unseated_reported = true;
+                unseated_reported = managed.unseated(claim, ManagedClaudePhase::Unseated).await;
             }
         }
         (verified, registered, unseated_reported)
@@ -1218,8 +1221,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claimed_launch_reports_unseated_once_across_establish_and_exit() {
-        for establish_finishes_first in [true, false] {
+    async fn claimed_launch_reports_unseated_until_the_server_answers() {
+        for (establish_finishes_first, answers) in [
+            (true, ["unseated"].as_slice()),
+            (false, ["unseated"].as_slice()),
+            // The Worker answers alone while its Server connection is down.
+            (true, ["unobserved", "unseated"].as_slice()),
+        ] {
             let (socket, mut worker) = UnixStream::pair().unwrap();
             let mut managed = Some(ManagedTerminal {
                 stream: Mutex::new(Some(socket)),
@@ -1252,7 +1260,7 @@ mod tests {
                     write_frame(
                         &mut worker,
                         &ManagedRestartStatus {
-                            phase: "unseated".into(),
+                            phase: answers[unseated - 1].into(),
                             command_id: report.command_id,
                             ..Default::default()
                         },
@@ -1305,7 +1313,8 @@ mod tests {
             .await
             .expect("claimed unseated supervision completed within budget");
             assert_eq!(
-                unseated, 1,
+                unseated,
+                answers.len(),
                 "Unseated reports sent when establish_finishes_first={establish_finishes_first}"
             );
         }
