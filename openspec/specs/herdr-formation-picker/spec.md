@@ -149,6 +149,13 @@ windows from the shared read and keep their exact binding revisions for submissi
 - **AND** a local mismatch prevents submission before the Server call
 - **AND** refreshing retains unchanged choices and requires another review before writing
 
+#### Scenario: The selected windows cannot be checked in time
+
+- **WHEN** the user confirms the review and the check of the selected windows does not finish
+- **THEN** Picker submits no create, keeps the review open, and shows the reason
+- **AND** Enter checks the windows again and submits the same review
+- **AND** R returns to a refreshed window list with the choices kept
+
 #### Scenario: Another window changes while a seating review is confirmed
 
 - **WHEN** Picker is verifying the reviewed local windows for creation or addition
