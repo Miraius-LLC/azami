@@ -583,11 +583,14 @@ pub(super) async fn seats_before_window_change(
     tx: &mut LedgerTransaction,
     destination: &SeatBinding,
     replacement_window: Option<&str>,
+    replaced: Option<&SeatBinding>,
 ) -> Result<Vec<CurrentSeat>, LedgerError> {
+    // One window can have another address for its earlier agent.
     const SQL: &str = current_seats!(
-        "seat.node_id = $1 AND seat.pane_id = $2 AND seat.session_id <> ''
+        "seat.node_id = $1 AND (seat.pane_id = $2 OR seat.pane_id = $5) AND seat.session_id <> ''
         AND (seat.session_id <> $3 OR seat.window_id <> $4) ORDER BY seat.team_id, seat.member_id"
     );
+    let replaced_pane = replaced.map_or(&destination.pane_id, |old| &old.pane_id);
     macro_rules! read {
         ($conn:expr) => {
             sqlx::query_as(SQL)
@@ -595,7 +598,39 @@ pub(super) async fn seats_before_window_change(
                 .bind(&destination.pane_id)
                 .bind(&destination.session_id)
                 .bind(replacement_window)
+                .bind(replaced_pane)
                 .fetch_all($conn)
+                .await
+        };
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+/// Whether a new conversation or its window already holds a seat that the
+/// replaced conversation does not, including one that waits for a conversation.
+pub(super) async fn takeover_has_competing_seat(
+    tx: &mut LedgerTransaction,
+    conversation: &SeatBinding,
+    window: Option<&str>,
+    replaced: &SeatBinding,
+) -> Result<bool, LedgerError> {
+    const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_seats
+        WHERE node_id = $1 AND (session_id = $2
+            OR (pane_id IN ($3, $4) OR window_id = $5) AND session_id <> $6))";
+    macro_rules! read {
+        ($conn:expr) => {
+            sqlx::query_scalar(SQL)
+                .bind(&conversation.node_id)
+                .bind(&conversation.session_id)
+                .bind(&conversation.pane_id)
+                .bind(&replaced.pane_id)
+                .bind(window)
+                .bind(&replaced.session_id)
+                .fetch_one($conn)
                 .await
         };
     }

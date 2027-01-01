@@ -19,6 +19,7 @@ const SCENARIOS: &[&str] = &[
     "member/move",
     "member/show",
     "member/resume-elsewhere",
+    "member/replace-agent",
     "member/reject-nested-agent",
     "member/resume-before-closing",
     "member/resume-while-worker-stopped",
@@ -182,6 +183,7 @@ fn main() -> ExitCode {
                 "member/move"
                     | "member/show"
                     | "member/resume-elsewhere"
+                    | "member/replace-agent"
                     | "member/reject-nested-agent"
                     | "member/resume-before-closing"
                     | "member/resume-while-worker-stopped"

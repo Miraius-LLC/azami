@@ -242,6 +242,11 @@ pub(super) fn caller(root: Option<&Path>, pid: u32) -> Option<Option<Route>> {
     })
 }
 
+/// Whether `pid` runs inside a managed Codex window.
+pub(super) fn contains_caller(pid: u32) -> bool {
+    caller_guardian(pid).is_some()
+}
+
 /// Whether the managed Codex window that `pid` runs in started without a Claude Code variable.
 pub(super) fn opened_without_claude(pid: u32) -> bool {
     caller_guardian(pid)

@@ -534,6 +534,7 @@ impl PlainClaude {
                 &mut panes,
                 mixed,
             );
+            let processes = conversation_processes(&routes, &shared, &duplicates, &panes);
             self.publish_routes(&routes, pending);
             self.report_rebind_blocks(duplicates);
             #[cfg(target_os = "linux")]
@@ -549,6 +550,7 @@ impl PlainClaude {
                     panes: panes.values().cloned().collect(),
                 },
                 updates: Box::new(Updates {
+                    processes,
                     host: self.clone(),
                     mixed,
                     #[cfg(target_os = "linux")]
@@ -790,7 +792,35 @@ fn follow(
     }
 }
 
+/// Processes that alone own a published conversation.
+fn conversation_processes(
+    routes: &HashMap<TargetId, Route>,
+    shared: &SharedReceivers,
+    duplicates: &HashSet<String>,
+    panes: &HashMap<TargetId, PaneObservation>,
+) -> HashMap<TargetId, (u32, NonZeroU64)> {
+    panes
+        .iter()
+        .filter_map(|(target, pane)| {
+            pane.session.as_ref()?;
+            if let Some(process) = shared.get(target) {
+                return Some((target.clone(), *process));
+            }
+            let route = routes.get(target)?;
+            if duplicates.contains(&route.identity.id) {
+                return None;
+            }
+            let process = match &route.managed {
+                Some(foreground) => foreground.process,
+                None => route.claude.as_ref().map(|_| (route.pid, route.start))?,
+            };
+            Some((target.clone(), process))
+        })
+        .collect()
+}
+
 struct Updates {
+    processes: HashMap<TargetId, (u32, NonZeroU64)>,
     host: PlainClaude,
     mixed: bool,
     #[cfg(target_os = "linux")]
@@ -820,6 +850,10 @@ impl ObservationUpdates for Updates {
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
         let route = self.routes.get(target)?;
         route.claude.as_ref().map(|_| (route.pid, route.start))
+    }
+
+    fn conversation_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        self.processes.get(target).copied()
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -885,6 +919,8 @@ impl ObservationUpdates for Updates {
                     self.mixed,
                 );
 
+                let processes = conversation_processes(&next, &shared, &duplicates, &current);
+                let owners = std::mem::replace(&mut self.processes, processes);
                 self.host.publish_routes(&next, pending);
                 self.host.report_rebind_blocks(duplicates);
 
@@ -899,7 +935,10 @@ impl ObservationUpdates for Updates {
                 self.pending.extend(
                     self.panes
                         .iter()
-                        .filter(|(id, pane)| previous.get(*id) != Some(*pane))
+                        .filter(|(id, pane)| {
+                            previous.get(*id) != Some(*pane)
+                                || owners.get(*id) != self.processes.get(*id)
+                        })
                         .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone())),
                 );
                 self.routes = next;
@@ -1381,6 +1420,42 @@ mod tests {
         assert_eq!(ended.pane_id, original.target.0);
         assert_eq!(Some(ended.window_id), original.window_id);
         assert_eq!(ended.session_id, original.session.unwrap().id.0);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_is_reported_again_once_one_process_owns_it() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::create_dir(root.path().join("sessions")).unwrap();
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        let (_first, _) = register_terminal(root.path(), "first.sock", session);
+        let (second, _) = register_terminal(root.path(), "second.sock", session);
+        let host = PlainClaude::from_test_config(root.path().to_owned());
+        let mut subscription = host.observe(false).await.unwrap();
+        let panes = &subscription.initial.panes;
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            assert!(
+                subscription
+                    .updates
+                    .conversation_process(&pane.target)
+                    .is_none()
+            );
+        }
+
+        drop(second);
+        host.changed.notify_one();
+        let target = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let ObservationChange::PaneUpdated(pane) =
+                    subscription.updates.next().await.unwrap()
+                {
+                    break pane.target;
+                }
+            }
+        })
+        .await
+        .expect("the remaining process must report its conversation again");
+        assert!(subscription.updates.conversation_process(&target).is_some());
     }
 
     #[tokio::test]

@@ -121,6 +121,20 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         .map(SessionId)
 }
 
+/// Name the terminal whose foreground holds this exact process launch.
+pub(crate) fn foreground_terminal(
+    (pid, start): (u32, std::num::NonZeroU64),
+    uid: u32,
+) -> Option<String> {
+    let window = terminal::TerminalWindow::foreground(pid, uid)?;
+    window.still_hosts(pid, uid, start).then(|| window.id())
+}
+
+/// Whether this command runs inside a managed Codex window.
+pub fn inside_codex() -> bool {
+    native_codex::contains_caller(std::process::id())
+}
+
 /// Whether a Claude Code variable in this command must come from inside its Codex window.
 pub fn codex_opened_without_claude() -> bool {
     native_codex::opened_without_claude(std::process::id())
@@ -511,6 +525,12 @@ impl WorkerHost for ClaudeHost {
             Some((window, process))
         });
         self.plain.seed_terminals(terminals);
+    }
+
+    fn recorded_terminals(
+        &self,
+    ) -> HostFuture<'_, Vec<(String, azami_plugin::worker::WindowOccupant)>> {
+        Box::pin(self.windows.recorded_terminals())
     }
 
     fn supports_owned_observations(&self) -> bool {

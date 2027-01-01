@@ -13,7 +13,7 @@ use azami_plugin::{
     HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
     PaneObservation, SessionId, TargetId, WorkerHost,
     claude_process::{ProcessConversation, process_stamp, worker_effective_uid},
-    worker::{ContinuityLost, EndedWindow, ObservationUpdates},
+    worker::{ContinuityLost, EndedWindow, ObservationUpdates, WindowOccupant},
 };
 use tokio::sync::mpsc;
 
@@ -30,6 +30,7 @@ type Panes = HashMap<TargetId, Pane>;
 struct Pane {
     observation: PaneObservation,
     process: Option<Process>,
+    conversation_process: Option<Process>,
     conversation: Option<String>,
     terminal: Option<(TargetId, Leader)>,
     continuity_only: bool,
@@ -70,6 +71,7 @@ impl Pane {
             });
         Self {
             process,
+            conversation_process: updates.conversation_process(target),
             conversation,
             terminal,
             continuity_only: updates.continuity_only(target),
@@ -185,6 +187,7 @@ impl Choice {
         Pane {
             observation,
             process: self.process,
+            conversation_process: None,
             conversation: None,
             terminal: None,
             continuity_only: true,
@@ -219,6 +222,36 @@ impl Windows {
             publishes_observations,
             ..Self::default()
         }
+    }
+
+    /// Adapter conversations saved by an earlier Worker, keyed by terminal.
+    pub(super) async fn recorded_terminals(&self) -> Vec<(String, WindowOccupant)> {
+        let Some(pins) = self.pins.clone() else {
+            return Vec::new();
+        };
+        let pins = match tokio::task::spawn_blocking(move || pins.prepare()).await {
+            Ok(Ok(pins)) => pins,
+            Ok(Err(error)) => {
+                window_store_error(error);
+                return Vec::new();
+            }
+            Err(_) => return Vec::new(),
+        };
+        pins.into_iter()
+            .filter_map(|pin| {
+                let alias = pin.alias?;
+                let conversation = EndedWindow {
+                    destination_alias: None,
+                    pane_id: alias.target,
+                    session_id: alias.binding,
+                    window_id: alias.window,
+                };
+                Some((
+                    pin.terminal,
+                    WindowOccupant::new(alias.process, conversation),
+                ))
+            })
+            .collect()
     }
 
     fn restore_pins(&self, pins: Vec<Pin>) {
@@ -898,6 +931,7 @@ impl Windows {
                 if !session.window_rebind_verified || blocked.contains(&conversation) {
                     session.window_rebind_verified = false;
                     session.ended_predecessor = None;
+                    pane.conversation_process = None;
                     continue;
                 }
                 let ended = plain.follow_published(&conversation, process, || EndedWindow {
@@ -1049,6 +1083,10 @@ impl ObservationUpdates for Updates {
         self.current.get(target)?.process
     }
 
+    fn conversation_process(&self, target: &TargetId) -> Option<Process> {
+        self.current.get(target)?.conversation_process
+    }
+
     fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
         self.current.get(target)?.owned.clone()
     }
@@ -1143,6 +1181,7 @@ mod tests {
             Pane {
                 observation,
                 process: Some((pid, NonZeroU64::MIN)),
+                conversation_process: None,
                 conversation: Some("conversation".into()),
                 terminal: None,
                 continuity_only: false,

@@ -91,6 +91,13 @@ to the new conversation. A late start Receipt still belongs to the original
 conversation. Let in-flight Member commands finish before changing
 conversations.
 
+A Member's seat also follows a new agent that you open in the same window
+after the earlier one ends, even if it is a different kind of agent. Open
+Tasks stay with the Member. Input that the earlier agent may have received
+is not sent again. The seat waits if Azami cannot confirm that the earlier
+agent ended, if the window shows more than one conversation, or if the new
+conversation already has a seat.
+
 In v0.0.3, stock Claude Code can return to the same conversation ID after
 a switch. Azami cannot always detect the intervening change. Input that
 was already offered may be missed or arrive later than expected. After

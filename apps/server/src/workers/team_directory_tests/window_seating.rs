@@ -7851,7 +7851,7 @@ pub(super) async fn write_for_window(
         .unwrap()
 }
 
-async fn write_window_message(
+pub(super) async fn write_window_message(
     fixture: &Fixture,
     run: &RunId,
     member: &MemberId,

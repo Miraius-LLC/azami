@@ -8,6 +8,7 @@ use azami_e2e::{
     providers::Provider,
     scenarios::verify_reopened_member,
     team::await_task_delivery,
+    trace::Signal,
     world::{AgentMode, departure::wait_for_departure},
 };
 use tokio::time::timeout_at;
@@ -188,6 +189,90 @@ pub(super) async fn reject_nested_agent(
         refusal["diagnostic"]["reason"], "member_caller_session_mismatch",
         "{refusal}"
     );
+    main.check_roles(&team, None, None, &[], &[], roles).await?;
+
+    if first.terminal_agent() == "claude" {
+        // A stopped Codex still holds its seat while a Claude Code is open in its pane.
+        let pane = main.members[0].pane.clone();
+        host.invoke(&["pane", "send-keys", &pane, "ctrl+z"]).await?;
+        await_shell(&host, &pane, &world).await?;
+        let mut beside = host.start_member(&world, first, "beside", &pane).await?;
+        let refusal = beside.invoke_failure(&["member", "show"], None).await?;
+        println!("Claude Code in front of a stopped Codex: {refusal}");
+        host.invoke(&["pane", "send-keys", &pane, "ctrl+z"]).await?;
+        await_shell(&host, &pane, &world).await?;
+        host.invoke(&["pane", "run", &pane, "bg"]).await?;
+        let refusal = beside.invoke_failure(&["member", "show"], None).await?;
+        println!("Claude Code behind a stopped Codex: {refusal}");
+        host.invoke(&["pane", "run", &pane, "kill %2; fg %1"])
+            .await?;
+        main.check_roles(&team, None, None, &[], &[], roles).await?;
+    }
+    host.stop().await?;
+    world.finish().await
+}
+
+/// End agents and open new conversations in their panes, for a Member and then
+/// for the coordinator.
+pub(super) async fn replace_agents(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    first: &Provider,
+    second: &Provider,
+) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    let host = Session::start(herdr, &world).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let mut main = TeamPanes::start(&world, &host, "main", first, second).await?;
+    main.await_windows().await?;
+    let roles = ["reviewer", "verifier"];
+    let team = main.form_as("replaced", roles).await?;
+    let member = format!("id={}", team.members[0]);
+
+    // The same kind, another kind, and one exchange that no Worker observed.
+    for (round, (provider, unobserved)) in [(second, false), (first, false), (first, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let waiting = Signal::begin(format!("Member agent replacement {round}"));
+        let label = format!("next-member-{round}");
+        let old = &mut main.members[0];
+        if unobserved {
+            world.stop_worker().await?;
+        }
+        host.invoke(&["pane", "send-keys", &old.pane, "ctrl+c"])
+            .await?;
+        await_shell(&host, &old.pane, &world).await?;
+        let next = Window::start(&world, &host, provider, &label, &old.pane).await?;
+        let ended = std::mem::replace(old, next);
+        if unobserved {
+            world.start_worker().await?;
+        }
+        main.await_windows().await?;
+        let body = format!("Message {round} for the Member's new agent.");
+        main.lead.member.sends_to(&member, &body).await?;
+        if let Err(error) = main.members[0].member.conversation_shows_once(&body).await {
+            waiting.missing();
+            return Err(error);
+        }
+        if ended.member.has_input_line(&body)? {
+            return Err(io::Error::other("the ended agent received later input").into());
+        }
+        waiting.seen("the new agent received the Member's Message");
+        main.check_roles(&team, None, None, &[], &[], roles).await?;
+    }
+
+    host.invoke(&["pane", "send-keys", &main.lead.pane, "ctrl+c"])
+        .await?;
+    await_shell(&host, &main.lead.pane, &world).await?;
+    let pane = main.lead.pane.clone();
+    main.lead = Window::start(&world, &host, first, "next-lead", &pane).await?;
+    main.await_windows().await?;
+    let body = "Message for the coordinator's new agent.";
+    main.members[0].member.sends_to("id=lead", body).await?;
+    main.lead.member.conversation_shows_once(body).await?;
     main.check_roles(&team, None, None, &[], &[], roles).await?;
     host.stop().await?;
     world.finish().await

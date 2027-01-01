@@ -16,6 +16,7 @@ mod direct_delivery;
 mod enrolled_summary;
 mod observe_reply;
 mod seat_moves;
+mod seat_takeover;
 mod window_seating;
 
 struct Fixture {

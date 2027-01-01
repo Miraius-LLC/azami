@@ -43,15 +43,6 @@ pub async fn verify_reopened_member(
     crate::team::await_task_delivery(coordinator, reopened, team, &task, &summary).await
 }
 
-pub(crate) async fn close_window(
-    binary: &Path,
-    peer: &Path,
-    sender: &Provider,
-    receiver: &Provider,
-) -> Result<()> {
-    lose_conversation(binary, peer, sender, receiver, false).await
-}
-
 pub(crate) async fn end_agent(
     binary: &Path,
     peer: &Path,
@@ -61,15 +52,14 @@ pub(crate) async fn end_agent(
     if receiver.holds_socket_input(crate::world::AgentMode::selected()?) {
         resume(binary, peer, sender, receiver, true, true).await?;
     }
-    lose_conversation(binary, peer, sender, receiver, true).await
+    replace_agent(binary, peer, sender, receiver, receiver).await
 }
 
-async fn lose_conversation(
+pub(crate) async fn close_window(
     binary: &Path,
     peer: &Path,
     sender: &Provider,
     receiver: &Provider,
-    keep_window: bool,
 ) -> Result<()> {
     let Fixture {
         world,
@@ -85,19 +75,10 @@ async fn lose_conversation(
         ..
     } = Fixture::start(binary, peer, sender, receiver).await?;
     let previous_session = b.session_id().map(str::to_owned);
-    let terminal = if keep_window {
-        Some(b.end_agent().await?)
-    } else {
-        b.close_terminal().await?;
-        None
-    };
+    b.close_terminal().await?;
     wait_for_departure(&mut a, world.deadline.at(), &pane).await?;
 
-    let mut next = if let Some(terminal) = terminal {
-        receiver.reopen(&world, "next", terminal).await?
-    } else {
-        receiver.start(&world, "next").await?
-    };
+    let mut next = receiver.start(&world, "next").await?;
     assert_ne!(next.session_id(), previous_session.as_deref());
     assert_unseated(&mut next).await?;
     assert!(!next.has_input_line(PENDING)?);
@@ -447,6 +428,71 @@ pub(crate) async fn clear_conversation(
     }
     let team_check = verify(world, [lead, subject, verifier], team).await;
     delivery.and(team_check)
+}
+
+/// End a Member's agent, then open the coordinator's kind of agent in its window.
+pub(crate) async fn open_another_agent(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    replace_agent(binary, peer, sender, receiver, sender).await
+}
+
+async fn replace_agent(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+    replacement: &Provider,
+) -> Result<()> {
+    const SUMMARY: &str = "Task delivered before the agent was replaced.";
+    let (world, [mut lead, mut subject, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
+    let target = ready_target(&world, &mut subject).await?;
+    let previous = subject.session_id().map(str::to_owned);
+    let recipient = format!("id={}", team.reviewer_id);
+    let task = crate::scenarios::task::create::issue(&mut lead, &recipient, SUMMARY).await?;
+    crate::team::await_task_delivery(&mut lead, &subject, &team.id, &task, SUMMARY).await?;
+
+    let terminal = subject.end_agent().await?;
+    wait_for_departure(&mut lead, world.deadline.at(), &target).await?;
+    let waiting = "Message sent after the agent ended.";
+    let message = send(&mut lead, &team.id, &team.reviewer_id, waiting).await?;
+    let mut next = replacement.reopen(&world, "next", terminal).await?;
+    assert_ne!(next.session_id(), previous.as_deref());
+    ready_target(&world, &mut next).await?;
+    let followed = async {
+        observe_waiting(&mut lead, &next, &team, &message, waiting).await?;
+        // The ended conversation already received this input.
+        assert!(!crate::providers::has_task_input(&next, &task, SUMMARY)?);
+        next.invoke(
+            &["task", "write", &task, "-k", "result"],
+            Some("The new agent finished the Task."),
+        )
+        .await?;
+        lead.invoke(&["task", "close", &task], None).await?;
+
+        let Some(previous) = previous else {
+            return Ok(());
+        };
+        // The earlier conversation returns without its seat.
+        let mut returned = receiver.resume(&world, "returned", None, &previous).await?;
+        ready_target(&world, &mut returned).await?;
+        assert_unseated(&mut returned).await?;
+        let body = "Message sent after the earlier conversation returned.";
+        let message = send(&mut lead, &team.id, &team.reviewer_id, body).await?;
+        observe_waiting(&mut lead, &next, &team, &message, body).await?;
+        assert!(!returned.has_input_line(body)?);
+        returned.stop().await
+    }
+    .await;
+    if let Err(error) = &followed {
+        eprintln!("After opening another agent: {error}");
+    }
+    let team_check = verify(world, [lead, next, verifier], team).await;
+    followed.and(team_check)
 }
 
 async fn working_team(

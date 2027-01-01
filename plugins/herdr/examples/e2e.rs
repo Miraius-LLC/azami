@@ -71,6 +71,7 @@ const MEMBER_RESUME: &str = "member/resume-elsewhere";
 const MEMBER_RESUME_STOPPED: &str = "member/resume-while-worker-stopped";
 const MEMBER_NESTED: &str = "member/reject-nested-agent";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
+const AGENT_REPLACE: &str = "member/replace-agent";
 const PICKER_ADD: &str = "picker/add";
 const PICKER_ADD_ORDINARY_AGY: &str = "picker/add-ordinary-agy";
 const PICKER_ADD_EMBEDDED_AGY: &str = "picker/add-embedded-agy";
@@ -128,6 +129,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_RESUME_STOPPED
                     | MEMBER_NESTED
                     | COORDINATOR_RESUME
+                    | AGENT_REPLACE
                     | PICKER_ADD
                     | PICKER_ADD_ORDINARY_AGY
                     | PICKER_ADD_EMBEDDED_AGY
@@ -187,6 +189,10 @@ async fn main() -> azami_e2e::Result<()> {
                     }
                     let reopen = member_show::Reopen::NewPaneWhileWorkerStopped;
                     member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                AGENT_REPLACE => {
+                    member_show::replace_agents(binary, &peer, &herdr, providers[0], providers[1])
+                        .await
                 }
                 MEMBER_NESTED => {
                     member_show::reject_nested_agent(binary, &peer, &herdr, &providers).await
@@ -316,6 +322,7 @@ fn list_scenarios() {
     println!("{MEMBER_RESUME_STOPPED}\t@substitute");
     println!("{MEMBER_NESTED}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
+    println!("{AGENT_REPLACE}\t@substitute");
     println!("{PICKER_ADD}");
     for scenario in [PICKER_ADD_ORDINARY_AGY, PICKER_ADD_EMBEDDED_AGY] {
         println!("{scenario}\t@substitute\t@fixture\t@fixture-recipient\t@distinct");
