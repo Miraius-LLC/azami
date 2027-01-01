@@ -3112,11 +3112,7 @@ struct MemberConfiguration {
 #[cfg(any(unix, windows))]
 enum MemberCaller {
     #[cfg(unix)]
-    Adapter {
-        adopted: bool,
-        /// The calling agent started inside an Antigravity window or tool.
-        inside_shared: bool,
-    },
+    Adapter { adopted: bool },
     #[cfg(all(
         feature = "bundled-herdr",
         any(target_os = "linux", target_os = "macos")
@@ -3140,8 +3136,6 @@ struct LocalWorkerConfiguration {
 #[cfg(any(unix, windows))]
 impl MemberConfiguration {
     async fn capture() -> Result<Self, Failure> {
-        #[cfg(unix)]
-        let mut inside_shared = false;
         #[cfg(windows)]
         if let Some((pane, _, generation)) = owned_mcp::native_caller().await {
             return Self::new(TargetId(pane), MemberCaller::Owned(generation), None);
@@ -3166,9 +3160,7 @@ impl MemberConfiguration {
                     );
                 }
                 // Another agent is nearer, so its own evidence decides the seat.
-                Some(SharedCaller::OtherAgent {
-                    inside_shared: nested,
-                }) => inside_shared = nested || conversation.is_some(),
+                Some(SharedCaller::OtherAgent { .. }) => {}
                 // A shared daemon can inherit the first receiver's terminal metadata.
                 Some(_) => return Err(no_member_pane_context()),
                 None if conversation.is_some() => return Err(no_member_pane_context()),
@@ -3182,10 +3174,7 @@ impl MemberConfiguration {
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
             return Self::new(
                 TargetId(pane),
-                MemberCaller::Adapter {
-                    adopted: false,
-                    inside_shared,
-                },
+                MemberCaller::Adapter { adopted: false },
                 claude_session,
             );
         }
@@ -3208,14 +3197,7 @@ impl MemberConfiguration {
 
     #[cfg(unix)]
     fn for_pane(pane: TargetId) -> Result<Self, Failure> {
-        Self::new(
-            pane,
-            MemberCaller::Adapter {
-                adopted: true,
-                inside_shared: false,
-            },
-            None,
-        )
+        Self::new(pane, MemberCaller::Adapter { adopted: true }, None)
     }
 
     fn new(
@@ -3507,10 +3489,7 @@ async fn observe_member_connection(
                     Ok((host, current.conversation.map(SessionId), String::new()))
                 }
                 #[cfg(unix)]
-                MemberCaller::Adapter {
-                    adopted,
-                    inside_shared,
-                } => {
+                MemberCaller::Adapter { adopted } => {
                     #[cfg(all(
                         feature = "bundled-herdr",
                         any(target_os = "linux", target_os = "macos")
@@ -3557,8 +3536,8 @@ async fn observe_member_connection(
                                 MemberBindingFailure::CallerSessionMismatch,
                             )));
                         }
-                        // A tool's agent inherits the pane of the window that started it.
-                        if *inside_shared
+                        // An Antigravity command authorizes through Shared, never an inherited pane.
+                        if !*adopted
                             && azami_worker::antigravity::is_receiver(
                                 &resolution.target,
                                 resolution.session.as_deref(),
@@ -3581,7 +3560,7 @@ async fn observe_member_connection(
                         any(target_os = "linux", target_os = "macos")
                     )))]
                     {
-                        let _ = (caller, adopted, inside_shared);
+                        let _ = (caller, adopted);
                         Err(Failure::MemberConnection(ClientError::MemberBinding(
                             MemberBindingFailure::ObservationMissing,
                         )))
