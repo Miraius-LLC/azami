@@ -34,9 +34,10 @@
   unseated window is available, Member addition selects it. The Picker
   marks seated windows, directs you to the coordinator's window to add
   Members, and can show available windows when the Team lookup times out.
-  Pressing Enter while it loads shows a hint. If the Picker cannot check the
-  selected windows in time, the Team review stays open. Press Enter to try
-  again or R to refresh the window list.
+  Pressing Enter while it loads shows a hint, and the cursor stays
+  on the window you chose. If the Picker cannot check the selected windows
+  in time, the Team review stays open. Press Enter to try again or R to
+  refresh the window list.
 - **Read Team status quickly and clearly.** Status shows seats, open Tasks,
   and unresolved delivery, and stays fast in Teams with long histories.
   From a registered Node, `team show` accepts an eight-digit Team reference
