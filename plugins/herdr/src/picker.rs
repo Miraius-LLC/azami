@@ -335,7 +335,7 @@ impl Activity {
     #[must_use]
     pub fn observed(status: Option<&str>) -> Self {
         match status {
-            Some("idle") => Self::Idle,
+            Some("idle" | "quota_exhausted") => Self::Idle,
             Some("done") => Self::Done,
             Some("working") => Self::Working,
             Some("blocked") => Self::Blocked,

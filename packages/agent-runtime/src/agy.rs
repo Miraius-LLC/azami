@@ -1,6 +1,9 @@
 //! Antigravity CLI observations before live caller verification.
 
-use std::io::{self, Read};
+use std::{
+    io::{self, Read},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -44,6 +47,8 @@ pub use ObservationReadError as HookReadError;
 pub struct StatusObservation {
     pub conversation_id: Option<String>,
     pub idle: bool,
+    /// Time until the current model's quota resets while none of it remains.
+    pub quota_resets_in: Option<Duration>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +56,20 @@ struct StatusInput {
     #[serde(deserialize_with = "Option::deserialize")]
     conversation_id: Option<String>,
     agent_state: Option<String>,
+    // Quota is display evidence. An unfamiliar shape must not reject the status.
+    #[serde(default)]
+    model: serde_json::Value,
+    #[serde(default)]
+    quota: serde_json::Value,
+}
+
+impl StatusInput {
+    fn quota_resets_in(&self) -> Option<Duration> {
+        let quota = self.quota.get(self.model["quota_bucket"].as_str()?)?;
+        let exhausted = quota["remaining_fraction"].as_f64()? <= 0.0;
+        let seconds = quota["reset_in_seconds"].as_u64()?;
+        (exhausted && seconds > 0).then(|| Duration::from_secs(seconds))
+    }
 }
 
 impl StatusObservation {
@@ -61,6 +80,7 @@ impl StatusObservation {
     /// and invalid conversation identifiers.
     pub fn read(input: impl Read) -> Result<Self, ObservationReadError> {
         let status: StatusInput = read_observation(input)?;
+        let quota_resets_in = status.quota_resets_in();
         let conversation_id = status.conversation_id.filter(|id| !id.is_empty());
         if conversation_id.as_deref().is_some_and(|id| !valid_id(id)) {
             return Err(ObservationReadError::InvalidConversation);
@@ -68,6 +88,7 @@ impl StatusObservation {
         Ok(Self {
             conversation_id,
             idle: status.agent_state.as_deref() == Some("idle"),
+            quota_resets_in,
         })
     }
 }

@@ -37,7 +37,9 @@
   From a registered Node, `team show` accepts an eight-digit Team reference
   before you take a seat, and answers while the Server is reading other
   Teams' histories. Member status and the Picker distinguish a window
-  that cannot be checked from a confirmed conversation change. Status JSON
+  that cannot be checked from a confirmed conversation change. An idle
+  Antigravity window whose current model has no quota left shows
+  `quota_exhausted` until the reset time and still receives work. Status JSON
   includes Task start Receipts after a seat move or Team closure.
 - **Keep long-running Teams fast.** Moving a seat after a conversation or
   window change, creating a Team from another Team, and choosing the first

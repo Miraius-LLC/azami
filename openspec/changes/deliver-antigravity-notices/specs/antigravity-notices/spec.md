@@ -58,6 +58,13 @@ conversation and the admitted placement and offer.
 - **THEN** Azami can seat the window and keep work recorded while waiting for its first verified conversation
 - **AND** Azami sends no notice while conversation identity is unresolved
 
+#### Scenario: An idle window has no model quota left
+
+- **WHEN** the title callback reports an idle turn and no remaining quota for the current model before its reset time
+- **THEN** Team status shows the seat's activity as `quota_exhausted`, and the seat receives work like any other idle seat
+- **AND** the activity returns to `idle` after the reset time without another callback
+- **AND** a working turn, a missing or unfamiliar quota value, or another model's exhausted quota leaves the activity unchanged
+
 #### Scenario: An embedded or detached window is visible
 
 - **WHEN** an Antigravity window has no verified live shared attachment

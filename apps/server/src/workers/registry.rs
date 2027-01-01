@@ -3858,6 +3858,11 @@ mod tests {
         connections
             .confirm_input_binding(&binding, "generation")
             .unwrap();
+        report(4, Some("working"));
+        report(5, Some("quota_exhausted"));
+        connections
+            .confirm_input_binding(&binding, "generation")
+            .unwrap();
     }
 
     #[test]

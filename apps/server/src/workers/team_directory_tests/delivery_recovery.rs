@@ -4487,13 +4487,15 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool)
 
 #[tokio::test]
 async fn not_sent_agy_task_wakes_immediately_on_idle_across_historical_pages() {
-    Fixture::sqlite(async |fixture| {
-        verify_not_sent_agy_task_wakes_immediately_on_idle(fixture).await;
-    })
-    .await;
+    for ready in ["idle", "quota_exhausted"] {
+        Fixture::sqlite(async |fixture| {
+            verify_not_sent_agy_task_wakes_immediately_on_idle(fixture, ready).await;
+        })
+        .await;
+    }
 }
 
-async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture) {
+async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture, ready: &str) {
     use azami_protocol::azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
         BindDeliverySessionResponse, DeliveryDeferralReason, DeliveryNativeRoute,
@@ -4581,7 +4583,7 @@ async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture) {
         created.delivery_status.as_known(),
         Some(TaskCreateDeliveryStatus::Deferred)
     );
-    observe_agy(3, "idle");
+    observe_agy(3, ready);
     let first_check = timeout(NORMAL_WAIT, stream.next())
         .await
         .unwrap()
@@ -4704,7 +4706,7 @@ async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture) {
     let reads_before_idle = connections
         .deferred_page_reads
         .load(std::sync::atomic::Ordering::Relaxed);
-    observe_agy(5, "idle");
+    observe_agy(5, ready);
     let woke_check = timeout(Duration::from_millis(600), stream.next())
         .await
         .expect("idle observation must wake a not_sent Antigravity Task without waiting for the retry timer")

@@ -38,6 +38,7 @@ const SCENARIOS: &[&str] = &[
     "task/create-agy-hook",
     "task/create-agy-busy",
     "task/create-agy-busy-hook-loss",
+    "task/create-agy-quota",
     "task/create-agy-server-restart",
     "task/create-agy-reconnect",
     "task/create-agy-worker-stopped",
@@ -111,6 +112,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-hook"
                     | "task/create-agy-busy"
                     | "task/create-agy-busy-hook-loss"
+                    | "task/create-agy-quota"
                     | "task/create-agy-server-restart"
                     | "task/create-agy-reconnect"
                     | "task/create-agy-worker-stopped"
@@ -134,6 +136,7 @@ fn main() -> ExitCode {
                         | "task/create-agy-hook"
                         | "task/create-agy-busy"
                         | "task/create-agy-busy-hook-loss"
+                        | "task/create-agy-quota"
                         | "task/create-agy-server-restart"
                         | "task/create-agy-reconnect"
                         | "task/create-agy-worker-stopped"
@@ -185,6 +188,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-hook"
                     | "task/create-agy-busy"
                     | "task/create-agy-busy-hook-loss"
+                    | "task/create-agy-quota"
                     | "task/create-agy-server-restart"
                     | "task/create-agy-reconnect"
                     | "task/create-agy-worker-stopped"
@@ -320,6 +324,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         selection == "task/create-agy-busy-hook-loss",
                     )
                     .await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection == "task/create-agy-quota" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_quota::run(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if matches!(selection, "task/create-agy-hook-restart" | "task/create-agy-reference-restart" | "task/create-agy-hook-reconnect") {

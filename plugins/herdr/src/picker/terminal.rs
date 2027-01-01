@@ -2056,6 +2056,8 @@ mod tests {
         assert_eq!((marker, label), ("✓", "herdr-picker-activity-done"));
         let (marker, label, _) = activity_badge(Activity::observed(Some("idle")));
         assert_eq!((marker, label), ("○", "herdr-picker-activity-idle"));
+        let (marker, label, _) = activity_badge(Activity::observed(Some("quota_exhausted")));
+        assert_eq!((marker, label), ("○", "herdr-picker-activity-idle"));
         let (marker, label, _) = activity_badge(Activity::observed(Some("unreported")));
         assert_eq!((marker, label), ("?", "herdr-picker-activity-unknown"));
     }
