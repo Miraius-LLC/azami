@@ -140,8 +140,12 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
             storage
                 .append_run_end_with_admission(
                     &event("end", "close-inventory-team", RunTransition::End),
-                    &actor,
-                    None,
+                    &SeatingActor::Member {
+                        member: MemberId("coordinator-member".into()),
+                        role: RoleId("chair".into()),
+                        session_id: "coordinator-member".into(),
+                    },
+                    &binding(lead_node, "coordinator-member"),
                     None,
                     None,
                 )

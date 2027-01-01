@@ -702,8 +702,8 @@ pub(super) async fn team_name_conflicts_and_replay(
     storage
         .append_run_end_with_admission(
             &entry(winner, "close-names", "end", RunTransition::End),
-            &owner,
-            None,
+            &coordinator,
+            &lead_binding,
             None,
             None,
         )

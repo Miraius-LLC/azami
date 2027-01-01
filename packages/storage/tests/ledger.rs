@@ -110,7 +110,7 @@ trait TestStorageExt: AsStorage {
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
+        expected: &SeatBinding,
     ) -> Result<LedgerCommandResult, LedgerError> {
         self.as_storage()
             .append_run_end_with_admission(entry, actor, expected, None, None)
@@ -121,7 +121,7 @@ trait TestStorageExt: AsStorage {
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
+        expected: &SeatBinding,
     ) -> Result<LedgerCommandResult, LedgerError> {
         self.as_storage()
             .append_task_cancellation_with_admission(entry, actor, expected, None)
@@ -249,6 +249,18 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn coordinator(&self) -> SeatingActor {
+        self.coordinator_at(&self.lead_binding)
+    }
+
+    fn coordinator_at(&self, seat: &SeatBinding) -> SeatingActor {
+        SeatingActor::Member {
+            member: self.lead.clone(),
+            role: RoleId("coordinator".into()),
+            session_id: seat.session_id.clone(),
+        }
+    }
+
     async fn new() -> Self {
         Self::with_reader_support(None).await
     }
@@ -593,7 +605,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         },
     );
     f.storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
         .await
         .unwrap();
     assert!(claim(cancelled).await.is_none());
@@ -1158,12 +1170,9 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
 }
 
 #[tokio::test]
-async fn end_requires_the_run_owner_or_current_coordinator() {
+async fn end_requires_the_current_coordinator() {
     let f = Fixture::new().await;
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
-    let other_operator = SeatingActor::Operator {
-        operator_id: "other-operator".into(),
-    };
     let assignee = SeatingActor::Member {
         member: f.worker.clone(),
         role: RoleId("worker".into()),
@@ -1171,8 +1180,8 @@ async fn end_requires_the_run_owner_or_current_coordinator() {
     };
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     for (actor, binding) in [
-        (&other_operator, None),
-        (&assignee, Some(&f.worker_binding)),
+        (&f.operator, &f.lead_binding),
+        (&assignee, &f.worker_binding),
     ] {
         assert_eq!(
             f.storage.append_run_end(&end, actor, binding).await,
@@ -1183,7 +1192,7 @@ async fn end_requires_the_run_owner_or_current_coordinator() {
 
     let ended = f
         .storage
-        .append_run_end(&end, &f.operator, None)
+        .append_run_end(&end, &f.coordinator(), &f.lead_binding)
         .await
         .unwrap();
     assert!(ended.projection.is_ended());
@@ -1195,7 +1204,7 @@ async fn end_requires_the_run_owner_or_current_coordinator() {
     );
     assert_eq!(
         f.storage
-            .append_run_end(&another_end, &f.operator, None)
+            .append_run_end(&another_end, &f.coordinator(), &f.lead_binding)
             .await,
         Err(LedgerError::RunEnded),
     );
@@ -1205,11 +1214,7 @@ async fn end_requires_the_run_owner_or_current_coordinator() {
 async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
     let f = Fixture::new().await;
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
-    let actor = SeatingActor::Member {
-        member: f.lead.clone(),
-        role: RoleId("coordinator".into()),
-        session_id: f.lead_binding.session_id.clone(),
-    };
+    let actor = f.coordinator();
     let wrong_pane = SeatBinding {
         window_id: None,
         pane_id: "other-pane".into(),
@@ -1217,15 +1222,13 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
     };
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
-        f.storage
-            .append_run_end(&end, &actor, Some(&wrong_pane))
-            .await,
+        f.storage.append_run_end(&end, &actor, &wrong_pane).await,
         Err(LedgerError::SeatBindingChanged),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
     let ended = f
         .storage
-        .append_run_end(&end, &actor, Some(&f.lead_binding))
+        .append_run_end(&end, &actor, &f.lead_binding)
         .await
         .unwrap();
     assert!(ended.projection.is_ended());
@@ -1236,7 +1239,7 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
     assert_eq!(records.len(), before.len() + 1);
     assert_eq!(
         f.storage
-            .append_run_end(&end, &actor, Some(&f.lead_binding))
+            .append_run_end(&end, &actor, &f.lead_binding)
             .await
             .unwrap(),
         ended
@@ -1311,7 +1314,7 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         },
     );
     f.storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
         .await
         .unwrap();
     let canceled = f.storage.read_run_events(&f.run).await.unwrap();
@@ -1384,7 +1387,7 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
             .await,
         Err(LedgerError::EventKindUnavailable),
     );
@@ -1401,18 +1404,18 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
     let _reader = f.storage.register_ledger_reader().await.unwrap();
     let result = f
         .storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
         .await
         .unwrap();
     let events = f.storage.read_run_events(&f.run).await.unwrap();
     let recorded = &events[events.len() - 2];
     assert_eq!(events.len(), before.len() + 2);
     assert_eq!(recorded.schema_version, 1);
-    assert_eq!(recorded.seating_actor.as_ref(), Some(&f.operator));
+    assert_eq!(recorded.seating_actor.as_ref(), Some(&f.coordinator()));
     assert_eq!(recorded.entry.event, cancel.event);
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
             .await
             .unwrap(),
         result,
@@ -1421,7 +1424,7 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
 }
 
 #[tokio::test]
-async fn operator_cannot_end_while_an_assignment_is_open() {
+async fn coordinator_cannot_end_while_an_assignment_is_open() {
     let f = Fixture::new().await;
     f.storage
         .append_bound_member_command(&f.create_task(), &f.lead_binding)
@@ -1430,22 +1433,26 @@ async fn operator_cannot_end_while_an_assignment_is_open() {
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     assert_eq!(
-        f.storage.append_run_end(&end, &f.operator, None).await,
+        f.storage
+            .append_run_end(&end, &f.coordinator(), &f.lead_binding)
+            .await,
         Err(LedgerError::RunHasOpenTasks),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
 }
 
 #[tokio::test]
-async fn assignment_creation_and_operator_termination_cannot_both_commit() {
+async fn assignment_creation_and_termination_cannot_both_commit() {
     let f = Fixture::new().await;
     let initial = f.storage.read_run_events(&f.run).await.unwrap();
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     let create_task = f.create_task();
+    let coordinator = f.coordinator();
     let (assigned, ended) = tokio::join!(
         f.storage
             .append_bound_member_command(&create_task, &f.lead_binding),
-        f.storage.append_run_end(&end, &f.operator, None),
+        f.storage
+            .append_run_end(&end, &coordinator, &f.lead_binding),
     );
     let recorded = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(recorded.len(), initial.len() + 1);
@@ -2442,7 +2449,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     assert_eq!(
-        f.storage.append_run_end(&end, &f.operator, None).await,
+        f.storage
+            .append_run_end(&end, &f.coordinator(), &f.lead_binding)
+            .await,
         Err(LedgerError::DeliveryTransition(
             TransitionError::DeliveryInputUnresolved {
                 delivery: delivery.clone()
@@ -2761,7 +2770,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     );
     let ended = f
         .storage
-        .append_run_end(&end, &f.operator, None)
+        .append_run_end(&end, &f.coordinator(), &f.lead_binding)
         .await
         .unwrap();
     assert!(!ended.projection.delivery_is_pending(&delivery));
@@ -2914,11 +2923,7 @@ async fn stale_coordinator_commands(f: Fixture) {
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    let actor = SeatingActor::Member {
-        member: f.lead.clone(),
-        role: RoleId("coordinator".into()),
-        session_id: f.lead_binding.session_id.clone(),
-    };
+    let actor = f.coordinator();
     assert!(run.can_manage_seating(&actor));
     let vacate = SeatingChange::Vacate {
         role: RoleId("worker".into()),
@@ -2996,7 +3001,7 @@ async fn stale_coordinator_commands(f: Fixture) {
     );
     assert_eq!(
         f.storage
-            .append_run_end(&end, &actor, Some(&f.lead_binding))
+            .append_run_end(&end, &actor, &f.lead_binding)
             .await,
         Err(LedgerError::SeatBindingChanged)
     );
@@ -3119,13 +3124,13 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
             },
         );
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
             .await
             .unwrap();
     }
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     f.storage
-        .append_run_end(&end, &f.operator, None)
+        .append_run_end(&end, &f.coordinator(), &f.lead_binding)
         .await
         .unwrap();
     let ended = f.storage.read_run_events(&f.run).await.unwrap();
@@ -3194,7 +3199,7 @@ async fn ends_after_replaying_a_v1_cancellation_for_a_window_seat() {
     );
     fixture
         .storage
-        .append_task_cancellation(&cancel, &fixture.operator, None)
+        .append_task_cancellation(&cancel, &fixture.coordinator(), &fixture.lead_binding)
         .await
         .unwrap();
     let events = fixture.storage.read_run_events(&fixture.run).await.unwrap();
@@ -3220,7 +3225,7 @@ async fn ends_after_replaying_a_v1_cancellation_for_a_window_seat() {
     let reopened = Storage::connect(&url).await.unwrap();
     let end = fixture.event("end", "end", LedgerActor::default(), RunTransition::End);
     let ended = reopened
-        .append_run_end(&end, &fixture.operator, None)
+        .append_run_end(&end, &fixture.coordinator(), &fixture.lead_binding)
         .await
         .unwrap();
     assert!(ended.projection.is_ended());
@@ -3343,13 +3348,13 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
     }
     let first = f
         .storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
         .await
         .unwrap();
     assert_eq!(first.sequences.len(), 2);
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
             .await
             .unwrap(),
         first
@@ -3592,7 +3597,7 @@ async fn assert_cancellation_reader_rollback(f: &Fixture) {
     );
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation(&cancel, &f.coordinator(), &f.lead_binding)
             .await,
         Err(LedgerError::EventKindUnavailable)
     );
@@ -3886,9 +3891,13 @@ async fn late_unsent_report(f: Fixture, case: LateReport) {
                 reason: "Work is no longer needed".into(),
             },
         );
+        let seat = SeatBinding {
+            session_id: current.into(),
+            ..f.lead_binding.clone()
+        };
         assert!(matches!(
             f.storage
-                .append_task_cancellation(&cancel, &f.operator, None)
+                .append_task_cancellation(&cancel, &f.coordinator_at(&seat), &seat)
                 .await,
             Err(LedgerError::DeliveryTransition(
                 azami_formation::TransitionError::DeliveryInputUnresolved { .. }

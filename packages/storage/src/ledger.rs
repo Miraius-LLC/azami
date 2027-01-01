@@ -953,22 +953,13 @@ impl Storage {
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
+        expected: &SeatBinding,
         admission: Option<MemberWriteAdmission<'_>>,
 
         notice: Option<ClosingNotice<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if entry.event.transition != RunTransition::End
-            || !matches!(
-                (actor, expected),
-                (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
-            )
-        {
+        if entry.event.transition != RunTransition::End {
             return Err(LedgerError::InvalidCommand);
-        }
-        if matches!(actor, SeatingActor::Operator { operator_id } if operator_id.trim().is_empty())
-        {
-            return Err(LedgerError::InvalidEvent);
         }
         append_command_with_admission(
             self,
@@ -992,15 +983,10 @@ impl Storage {
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
+        expected: &SeatBinding,
         admission: Option<MemberWriteAdmission<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if !matches!(&entry.event.transition, RunTransition::CancelTask { .. })
-            || !matches!(
-                (actor, expected),
-                (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
-            )
-        {
+        if !matches!(&entry.event.transition, RunTransition::CancelTask { .. }) {
             return Err(LedgerError::InvalidCommand);
         }
         append_command_with_admission(
@@ -3411,7 +3397,7 @@ enum CommandWrite<'a> {
     },
     End {
         actor: &'a SeatingActor,
-        expected: Option<&'a SeatBinding>,
+        expected: &'a SeatBinding,
         notice: Option<ClosingNotice<'a>>,
     },
 }
@@ -3536,22 +3522,17 @@ fn apply_command_event(run: &mut Run, entry: &NewLedgerEvent) -> Result<(), Ledg
 fn validate_end_actor(
     run: &Run,
     actor: &SeatingActor,
-    expected: Option<&SeatBinding>,
+    expected: &SeatBinding,
 ) -> Result<(), LedgerError> {
-    if run.is_ended() {
-        return Err(LedgerError::RunEnded);
-    }
-    if let (
-        SeatingActor::Member {
-            member,
-            role,
-            session_id,
-        },
-        Some(expected),
-    ) = (actor, expected)
-    {
-        require_member_binding(run, Some(member), Some(role), Some(session_id), expected)?;
-    }
+    let SeatingActor::Member {
+        member,
+        role,
+        session_id,
+    } = actor
+    else {
+        return Err(LedgerError::RunActorRequired);
+    };
+    require_member_binding(run, Some(member), Some(role), Some(session_id), expected)?;
     if !run.can_manage_seating(actor) {
         return Err(LedgerError::RunActorRequired);
     }
@@ -6931,8 +6912,8 @@ mod core_contract {
         storage
             .append_run_end_with_admission(
                 &event("end", "end", RunTransition::End),
-                owner,
-                None,
+                &successor,
+                &successor_binding,
                 None,
                 None,
             )

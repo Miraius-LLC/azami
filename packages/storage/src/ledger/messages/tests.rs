@@ -413,6 +413,7 @@ async fn writer_history_transactions(url: &str) {
 
 const ORIGIN: &str = "https://messages.example.test";
 
+#[derive(Clone)]
 pub(in crate::ledger) struct Seat {
     pub(in crate::ledger) placement: MemberPlacement,
     pub(in crate::ledger) binding: SeatBinding,
@@ -420,6 +421,14 @@ pub(in crate::ledger) struct Seat {
 }
 
 impl Seat {
+    fn actor(&self) -> SeatingActor {
+        SeatingActor::Member {
+            member: self.placement.seat.member.clone(),
+            role: self.placement.seat.role.clone(),
+            session_id: self.binding.session_id.clone(),
+        }
+    }
+
     fn scope(&self) -> MessageScope<'_> {
         MessageScope {
             team: &self.placement.seat.run,
@@ -1218,12 +1227,9 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             transition: RunTransition::End,
         },
     };
-    let owner = SeatingActor::Operator {
-        operator_id: "owner".into(),
-    };
     assert!(
         storage
-            .append_run_end_with_admission(&end, &owner, None, None, None)
+            .append_run_end_with_admission(&end, &lead.actor(), &lead.binding, None, None)
             .await
             .unwrap()
             .projection
@@ -1266,9 +1272,6 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     )
     .await;
     let team = lead.team();
-    let owner = SeatingActor::Operator {
-        operator_id: "owner".into(),
-    };
     let command = "closure-review-end";
     let end = NewLedgerEvent {
         event_id: command.into(),
@@ -1331,8 +1334,8 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
         storage
             .append_run_end_with_admission(
                 &end,
-                &owner,
-                None,
+                &lead.actor(),
+                &lead.binding,
                 None,
                 Some(super::super::ClosingNotice {
                     confirmed_seating_revision: Some(revision),
@@ -1354,8 +1357,8 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
             storage
                 .append_run_end_with_admission(
                     &end,
-                    &owner,
-                    None,
+                    &lead.actor(),
+                    &lead.binding,
                     None,
                     Some(super::super::ClosingNotice {
                         confirmed_seating_revision: None,
@@ -2869,10 +2872,8 @@ async fn contract(storage: Storage) {
                     transition: RunTransition::End,
                 },
             },
-            &SeatingActor::Operator {
-                operator_id: "owner".into(),
-            },
-            None,
+            &closing.actor(),
+            &closing.binding,
             None,
             None,
         )
@@ -8426,6 +8427,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .unwrap()
             .0
     );
+    let mut next_lead = lead.clone();
+    next_lead.placement.seat.member = MemberId("window-loss-next".into());
+    next_lead.binding = SeatBinding {
+        window_id: Some("next-window".into()),
+        pane_id: "next-pane".into(),
+        session_id: "next-session".into(),
+        node_id: node.into(),
+    };
     let rotate = event(
         "window-loss-rotate",
         RunTransition::ChangeSeat(SeatingChange::Transfer {
@@ -8433,13 +8442,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             outgoing: successor,
             successor: MemberId("window-loss-next".into()),
             tasks: vec![],
-
-            binding: SeatBinding {
-                window_id: Some("next-window".into()),
-                pane_id: "next-pane".into(),
-                session_id: "next-session".into(),
-                node_id: node.into(),
-            },
+            binding: next_lead.binding.clone(),
         }),
     );
     apply_seating(seating_plan(rotate)).await;
@@ -8862,8 +8865,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                         reason: "The work is stopped".into(),
                     },
                 ),
-                &owner,
-                None,
+                &next_lead.actor(),
+                &next_lead.binding,
                 None,
             ),
         )
@@ -8983,8 +8986,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                     reason: "The Team is closing".into(),
                 },
             ),
-            &owner,
-            None,
+            &next_lead.actor(),
+            &next_lead.binding,
             None,
         )
         .await
@@ -8993,8 +8996,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     let ended = storage
         .append_run_end_with_admission(
             &event("end-after-window-loss", RunTransition::End),
-            &owner,
-            None,
+            &next_lead.actor(),
+            &next_lead.binding,
             None,
             None,
         )
