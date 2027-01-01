@@ -12,6 +12,7 @@ $entry = 'worker-login'
 # below normal. 4 is the one level whose CPU, I/O and memory priorities are all
 # normal, as for a program the user starts.
 $priority = 4
+$priorityRefused = $false
 
 function Find-Task {
     try {
@@ -107,10 +108,16 @@ if (!$result.failure) {
                 # TASK_UPDATE. Earlier builds registered the task at the default priority.
                 $definition = $task.Definition
                 $definition.Settings.Priority = $priority
-                $task = $folder.RegisterTaskDefinition($name, $definition, 4, $request.sid, $null, 3, $null)
+                try {
+                    $task = $folder.RegisterTaskDefinition($name, $definition, 4, $request.sid, $null, 3, $null)
+                } catch {
+                    # A slower Worker still delivers. The next start tries again.
+                    $priorityRefused = $true
+                }
             }
             $null = $task.Run($null)
             $result = Describe $task
+            if ($priorityRefused) { $result.priority_refused = $true }
         }
         'remove' {
             if (!$result.registered -or $result.active) {

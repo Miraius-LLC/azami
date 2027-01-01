@@ -33,6 +33,9 @@ pub(super) struct State {
     pub(super) registered: bool,
     pub(super) active: bool,
     pub(super) last_result: Option<i64>,
+    /// Task Scheduler kept the earlier priority, and the task started with it.
+    #[serde(default, skip_serializing)]
+    pub(super) priority_refused: bool,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -177,10 +180,7 @@ mod tests {
     };
 
     /// Runs the shipped script and returns its calls to the stand-in and its answer.
-    async fn run(
-        operation: Operation,
-        installed: Installed,
-    ) -> (Vec<String>, Option<serde_json::Value>) {
+    async fn run(operation: Operation, installed: Installed) -> (Vec<String>, serde_json::Value) {
         let registration = Registration {
             origin: "https://example.test".into(),
             executable: r"C:\azami.exe".into(),
@@ -226,11 +226,8 @@ mod tests {
             .filter(|line| line.starts_with("register ") || line.starts_with("run "))
             .map(str::to_owned)
             .collect();
-        let answer = output
-            .status
-            .success()
-            .then(|| serde_json::from_slice(&output.stdout).unwrap());
-        (calls, answer)
+        assert!(output.status.success(), "{output:?}");
+        (calls, serde_json::from_slice(&output.stdout).unwrap())
     }
 
     #[tokio::test]
@@ -244,7 +241,7 @@ mod tests {
         )
         .await;
         assert_eq!(calls, ["register flags=2 priority=4"]);
-        assert_eq!(answer.unwrap()["registered"], true);
+        assert_eq!(answer["registered"], true);
     }
 
     #[tokio::test]
@@ -256,13 +253,12 @@ mod tests {
             };
             let (calls, answer) = run(Operation::Inspect, installed).await;
             assert!(calls.is_empty(), "{calls:?}");
-            let answer = answer.unwrap();
             assert_eq!(answer["registered"], true);
             assert_eq!(answer["active"], active);
         }
         let (calls, answer) = run(Operation::Start, EARLIER_BUILD).await;
         assert_eq!(calls, ["register flags=4 priority=4", "run priority=4"]);
-        assert_eq!(answer.unwrap()["active"], true);
+        assert_eq!(answer["active"], true);
     }
 
     #[tokio::test]
@@ -277,11 +273,11 @@ mod tests {
         )
         .await;
         assert_eq!(calls, ["run priority=4"]);
-        assert_eq!(answer.unwrap()["active"], true);
+        assert_eq!(answer["active"], true);
     }
 
     #[tokio::test]
-    async fn a_refused_update_is_reported_without_starting_the_old_task() {
+    async fn a_refused_update_starts_the_task_at_its_earlier_priority() {
         let (calls, answer) = run(
             Operation::Start,
             Installed {
@@ -290,8 +286,9 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(calls, ["register flags=4 priority=4"]);
-        assert!(answer.is_none());
+        assert_eq!(calls, ["register flags=4 priority=4", "run priority=7"]);
+        assert_eq!(answer["active"], true);
+        assert_eq!(answer["priority_refused"], true);
     }
 
     #[tokio::test]
@@ -314,7 +311,7 @@ mod tests {
         ] {
             let (calls, answer) = run(Operation::Start, installed).await;
             assert!(calls.is_empty(), "{calls:?}");
-            assert_eq!(answer.unwrap()["failure"], failure);
+            assert_eq!(answer["failure"], failure);
         }
     }
 }

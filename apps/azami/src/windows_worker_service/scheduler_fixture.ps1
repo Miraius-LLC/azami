@@ -28,10 +28,10 @@ class Definition {
     $Triggers = [Entries]::new(); $Actions = [Entries]::new()
 }
 class Task {
-    $Definition; $Enabled = $true; $State = 3; $LastTaskResult = 0
+    $Definition; $RegisteredPriority; $Enabled = $true; $State = 3; $LastTaskResult = 0
     [object] GetInstances($flags) { return @{ Count = [int]($this.State -eq 4) } }
     [object] Run($arguments) {
-        [Console]::Error.WriteLine("run priority=$($this.Definition.Settings.Priority)")
+        [Console]::Error.WriteLine("run priority=$($this.RegisteredPriority)")
         $this.State = 4
         return $null
     }
@@ -48,7 +48,8 @@ class Scheduler {
     [object] RegisterTaskDefinition($name, $definition, $flags, $user, $password, $logon, $sddl) {
         [Console]::Error.WriteLine("register flags=$flags priority=$($definition.Settings.Priority)")
         if ($this.RefuseRegistration) { throw 'registration refused' }
-        $this.Installed = [Task]@{ Definition = $definition }
+        $this.Installed = [Task]@{ Definition = $definition
+            RegisteredPriority = $definition.Settings.Priority }
         return $this.Installed
     }
 }
@@ -66,6 +67,7 @@ if ($null -ne $fixture.priority) {
     $action.Path = $fixture.executable
     $action.Arguments = 'worker-login'
     $action.WorkingDirectory = $fixture.working_directory
-    $fake.Installed = [Task]@{ Definition = $definition; State = $(if ($fixture.active) { 4 } else { 3 }) }
+    $fake.Installed = [Task]@{ Definition = $definition
+        RegisteredPriority = $fixture.priority; State = $(if ($fixture.active) { 4 } else { 3 }) }
 }
 function New-Object { $fake }

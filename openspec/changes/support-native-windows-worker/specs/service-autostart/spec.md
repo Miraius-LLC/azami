@@ -27,6 +27,8 @@ Registration SHALL reuse the user's Worker configuration, enrollment and trust.
   priorities are all normal
 - **AND** a task registered by an earlier build at another priority is still
   accepted and is updated once the next time Azami starts it
+- **AND** if Task Scheduler refuses the update, the Worker starts at its earlier
+  priority and the next start tries the update again
 - **AND** a running or foreign task is not updated
 
 #### Scenario: Report an installed Worker that has yet to connect

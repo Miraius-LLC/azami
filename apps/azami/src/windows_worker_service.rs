@@ -279,6 +279,14 @@ async fn manage(
         WorkerAction::Stop | WorkerAction::Uninstall => {}
         _ => return Err(ServiceFailure::ConfigurationInvalid),
     }
+    if task.priority_refused
+        && let Some(mut log) = state.as_ref().and_then(|state| state.open_log().ok())
+    {
+        let _ = writeln!(
+            log,
+            "Task Scheduler refused the normal priority. The Worker started at its earlier priority."
+        );
+    }
     Ok(Status {
         scheduler: task,
         runtime,
