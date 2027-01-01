@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | storage | Reuse committed Team histories during continuation claims | Adopted | Warm claims decoded no committed Events instead of about 120,000, and the median total fell from at least 815 ms to at most 53 ms on both backends. | [Record](../storage/continuation-claim-history-reads.md) |
 | 2027-01-01 | storage | Reuse committed source Team history when creating a derived Team | Adopted | Warm creation decoded no source Events instead of 20,000, and the median fell from at least 120 ms to at most 7 ms on both backends. | [Record](../storage/derived-team-source-history-reads.md) |
 | 2026-12-31 | server | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
 | 2026-12-31 | server | Exercise Task recovery and cancellation for ten minutes | Adopted | The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer. | [Record](../server/observation-recovery-soak.md) |

@@ -24,6 +24,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | Latency | Reuse committed Team histories during continuation claims | Adopted | Warm claims decoded no committed Events instead of about 120,000, and the median total fell from at least 815 ms to at most 53 ms on both backends. | [Record](../storage/continuation-claim-history-reads.md) |
 | 2027-01-01 | Latency | Reuse committed source Team history when creating a derived Team | Adopted | Warm creation decoded no source Events instead of 20,000, and the median fell from at least 120 ms to at most 7 ms on both backends. | [Record](../storage/derived-team-source-history-reads.md) |
 | 2026-12-31 | Latency | Skip settled admissions during the first input expiry sweep | Adopted | Settled admissions no longer reopen Team history. The first sweep met its budget at about 82,000 Events but exceeded it after doubling one active Team history. | [Record](../storage/input-expiry-startup.md) |
 | 2026-12-30 | Latency | Limit enrolled Team reads to selected histories | Adopted | Summary p95 fell from 511.709 to 1.286 ms on SQLite and 380.440 to 4.872 ms on PostgreSQL 19. The follow-up kept both foreground replay slots available and brought short-read p95 under Node directory contention from 1389.205 to 12.491 ms on SQLite and 705.605 to 594.416 ms on PostgreSQL 19. | [Record](../storage/enrolled-team-reads.md) |
