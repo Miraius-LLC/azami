@@ -507,7 +507,7 @@ pub(super) async fn await_task_recovery_state(
     })?
 }
 
-async fn await_working(
+pub(super) async fn await_working(
     world: &World,
     coordinator: &mut Member,
     team: &str,
