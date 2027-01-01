@@ -36,6 +36,13 @@ row-by-row inventory and its partial results.
 
 ## Candidate workspace checks
 
+For `09326dc79`, 2,398 macOS, 2,333 Linux arm64, and 1,455 Windows tests passed
+on that exact revision. Of 242 PostgreSQL 19 tests, 241 passed there. The
+remaining query-count test expected a history read that the Server can already
+have finished. `eb0ab211e` corrects that count and passed 60 concurrent repeats,
+including two with the earlier read. It changes that test only. The full Linux
+x86-64 suite was not repeated.
+
 For `adccc0f42`, 2,395 macOS, 237 PostgreSQL 19, 2,329 Linux arm64, and 1,445
 Windows tests passed on that exact revision, with an ordinary Antigravity CLI
 window open during the macOS run. The full Linux x86-64 suite was not repeated.
@@ -77,7 +84,11 @@ all four machines. The Server was ready after 1.5 seconds, the seats were
 unchanged, and a Message round trip between two seated windows passed.
 `adccc0f42` then shipped verified callers for shared Antigravity windows to the
 same five places. The Server was ready after 1.6 seconds, all 54 seats were
-unchanged, and the Message round trip passed.
+unchanged, and the Message round trip passed. `09326dc79` followed on the same
+day. The Server was ready after 1.5 seconds and all 75 seats were unchanged.
+The timed Message probe did not finish because its two windows each waited in a
+foreground command. Both probe Messages started once those commands ended, and
+an ordinary round trip passed after the Workers were replaced.
 
 ## Installed Task cancellation
 
