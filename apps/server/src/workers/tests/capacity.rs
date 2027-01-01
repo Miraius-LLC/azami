@@ -307,7 +307,7 @@ async fn capacity_burst(
         crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
             connections,
-            RunPrincipal::Member {
+            RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 member: MemberId("lead".into()),
@@ -1107,7 +1107,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                     command_id: command,
                     occurred_at: 2,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -1254,7 +1254,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                 crate::run_commands::create_task_with_authority(
                     &transport.lifecycle,
                     &transport.connections,
-                    RunPrincipal::Member {
+                    RunPrincipal {
                         placement_event: None,
                         run: run.clone(),
                         member: member.clone(),
@@ -1336,7 +1336,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
             let mut replay = Box::pin(crate::run_commands::create_task_with_authority(
                 &transport.lifecycle,
                 &transport.connections,
-                RunPrincipal::Member {
+                RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -1393,7 +1393,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                         command_id: "first",
                         occurred_at: 2,
                     },
-                    &RunPrincipal::Member {
+                    &RunPrincipal {
                         placement_event: None,
                         run: run.clone(),
                         member: member.clone(),

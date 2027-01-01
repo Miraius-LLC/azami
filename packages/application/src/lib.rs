@@ -250,34 +250,6 @@ impl RunLifecycle {
         .await
     }
 
-    /// Load the active Team addressed by the owning Operator.
-    ///
-    /// # Errors
-    /// Rejects access to names outside the authenticated Operator's scope.
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub async fn load_operator_named_team(
-        &self,
-        principal: &RunPrincipal,
-        name: &azami_formation::TeamName,
-    ) -> Result<Option<(Run, Vec<azami_storage::LedgerEvent>)>, LoadRunError> {
-        let RunPrincipal::Operator { operator_id } = principal else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
-        let events = self
-            .storage
-            .read_operator_team_by_name(operator_id, name)
-            .await?;
-        if events.is_empty() {
-            return Ok(None);
-        }
-        let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&history)?;
-        Ok((!run.is_ended()
-            && run.operator_id() == Some(operator_id.as_str())
-            && run.name() == Some(name))
-        .then_some((run, events)))
-    }
-
     /// Rename with an optional prepared placement and its writer admission.
     ///
     /// # Errors
@@ -298,44 +270,22 @@ impl RunLifecycle {
         principal
             .check_run_scope(run)
             .map_err(|_| LedgerError::RunActorRequired)?;
-        let (actor, binding) = match principal {
-            #[cfg(any(test, feature = "test-fixtures"))]
-            RunPrincipal::Operator { operator_id } => (
-                SeatingActor::Operator {
-                    operator_id: operator_id.clone(),
-                },
-                None,
-            ),
-            RunPrincipal::Member {
-                member,
-                role,
-                binding,
-                ..
-            } => (
-                SeatingActor::Member {
-                    member: member.clone(),
-                    role: role.clone(),
-                    session_id: binding.session_id.clone(),
-                },
-                Some(binding),
-            ),
-            #[cfg(any(test, feature = "test-fixtures"))]
-            RunPrincipal::Worker => return Err(LedgerError::RunActorRequired),
+        let actor = SeatingActor::Member {
+            member: principal.member.clone(),
+            role: principal.role.clone(),
+            session_id: principal.binding.session_id.clone(),
         };
+        let binding = &principal.binding;
         let (prepared_event, admission) = prepared.unzip();
         let event_id = if let Some(prepared_event) = prepared_event {
-            Some(prepared_event.to_owned())
+            prepared_event.to_owned()
         } else if let Some(placement) = principal.placement_event() {
-            Some(placement.to_owned())
-        } else if let Some(binding) = binding {
-            confirm_live()?;
-            Some(
-                self.storage
-                    .team_rename_placement(run, &actor, binding)
-                    .await?,
-            )
+            placement.to_owned()
         } else {
-            None
+            confirm_live()?;
+            self.storage
+                .team_rename_placement(run, &actor, binding)
+                .await?
         };
         self.storage
             .rename_team_with_admission(
@@ -345,7 +295,7 @@ impl RunLifecycle {
                     occurred_at,
                     name,
                     actor: &actor,
-                    member: binding.zip(event_id.as_deref()),
+                    member: Some((binding, &event_id)),
                 },
                 confirm_live,
                 admission,

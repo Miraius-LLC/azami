@@ -15,13 +15,6 @@ const DEFAULT_HEALTH_PORT: u16 = 7421;
 pub(crate) const DEFAULT_DATABASE_URL: &str = "sqlite://azami.db?mode=rwc";
 pub(crate) type TokenHash = [u8; 32];
 
-#[cfg(test)]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct TokenHashes {
-    pub(crate) client: Option<TokenHash>,
-    pub(crate) worker: Option<TokenHash>,
-}
-
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ConfigurationIssue {
     #[error("Remove the retired setting {0} from the Server TOML. Use approval codes to enroll.")]

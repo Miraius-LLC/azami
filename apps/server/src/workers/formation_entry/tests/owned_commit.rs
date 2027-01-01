@@ -1426,7 +1426,7 @@ async fn seed_native_deliveries(
         DeliveryNonSubmissionReport,
     };
 
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: team.clone(),
         member: MemberId("another".into()),
@@ -1909,7 +1909,7 @@ async fn verify_owned_delivery_receipt(
                 command_id: created,
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 member: MemberId("another".into()),
@@ -2454,7 +2454,7 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
                 command_id: &format!("{scenario}-assigned"),
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 member: MemberId("another".into()),

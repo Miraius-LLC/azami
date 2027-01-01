@@ -55,13 +55,8 @@ pub(crate) fn member_overview(
     principal: &RunPrincipal,
 ) -> MemberOverview {
     let definition = &run.start_facts().definition;
-    let own_member = match principal {
-        RunPrincipal::Member { member, role, .. } if role != &definition.coordinator => {
-            Some(member)
-        }
-        _ => None,
-    };
-    if run.is_ended() && matches!(principal, RunPrincipal::Member { .. }) {
+    let own_member = (principal.role != definition.coordinator).then_some(&principal.member);
+    if run.is_ended() {
         return MemberOverview {
             scope: "none",
             members: Vec::new(),
@@ -260,7 +255,18 @@ mod tests {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-        let principal = RunPrincipal::deployment_operator();
+        let principal = RunPrincipal {
+            run: run_id.clone(),
+            member: MemberId("lead".into()),
+            role: RoleId("lead".into()),
+            binding: SeatBinding {
+                window_id: None,
+                node_id: "node".into(),
+                pane_id: "lead".into(),
+                session_id: "lead-session".into(),
+            },
+            placement_event: None,
+        };
         let mut slow = 0;
         for sample in 1..=if measure { 7 } else { 1 } {
             let start = Instant::now();
@@ -316,7 +322,18 @@ mod tests {
         let overview = member_overview(
             &run,
             HistoryEvents::from_slice(&[]),
-            &RunPrincipal::deployment_operator(),
+            &RunPrincipal {
+                run: RunId("empty".into()),
+                member: MemberId("lead".into()),
+                role: RoleId("lead".into()),
+                binding: SeatBinding {
+                    window_id: None,
+                    node_id: "node".into(),
+                    pane_id: "lead".into(),
+                    session_id: "lead-session".into(),
+                },
+                placement_event: None,
+            },
         );
         assert_eq!(overview.scope, "run");
         assert!(overview.members.is_empty());

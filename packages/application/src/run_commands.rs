@@ -282,14 +282,10 @@ impl RunLifecycle {
                 },
             )
             .await?;
-        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
-            (&actor, principal)
-        else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
+        let binding = &principal.binding;
         let mut event = command.event(
             RunTransition::IssueTask {
-                by: member.clone(),
+                by: principal.member.clone(),
                 task,
             },
             &actor,
@@ -320,14 +316,10 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::Seat)
             .await?;
-        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
-            (&actor, principal)
-        else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
+        let binding = &principal.binding;
         let mut event = command.event(
             RunTransition::IssueTask {
-                by: member.clone(),
+                by: principal.member.clone(),
                 task,
             },
             &actor,
@@ -383,14 +375,10 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::CloseTask)
             .await?;
-        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
-            (&actor, principal)
-        else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
+        let binding = &principal.binding;
         let mut entry = command.event(
             RunTransition::CloseTask {
-                by: member.clone(),
+                by: principal.member.clone(),
                 task: task.clone(),
             },
             &actor,
@@ -417,11 +405,7 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::CancelTask)
             .await?;
-        let expected = match principal {
-            RunPrincipal::Member { binding, .. } => Some(binding),
-            #[cfg(any(test, feature = "test-fixtures"))]
-            RunPrincipal::Operator { .. } | RunPrincipal::Worker => None,
-        };
+        let expected = Some(&principal.binding);
         let mut entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
@@ -497,14 +481,7 @@ impl RunLifecycle {
             .collect::<Result<Vec<_>, _>>()?;
         let (actor, binding) = if admission.member.is_some() {
             let actor = prepared_seating_actor(command, principal)?;
-            let binding = match principal {
-                RunPrincipal::Member { binding, .. } => binding,
-                #[cfg(any(test, feature = "test-fixtures"))]
-                RunPrincipal::Operator { .. } | RunPrincipal::Worker => {
-                    return Err(RunAuthorizationError::Denied.into());
-                }
-            };
-            (actor, Some(binding))
+            (actor, Some(&principal.binding))
         } else {
             self.role_add_actor(command.run, principal).await?
         };
@@ -572,12 +549,7 @@ impl RunLifecycle {
             .await?
             .ok_or(RunCommandError::MissingRun)?;
         let actor = principal.authorize(&current, RunIntent::Seat)?;
-        let binding = match principal {
-            RunPrincipal::Member { binding, .. } => Some(binding),
-            #[cfg(any(test, feature = "test-fixtures"))]
-            RunPrincipal::Operator { .. } | RunPrincipal::Worker => None,
-        };
-        Ok((actor, binding))
+        Ok((actor, Some(&principal.binding)))
     }
 
     /// Looks up a seating result before resolving the current selection.
@@ -613,11 +585,7 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
             .await?;
-        let expected = match principal {
-            RunPrincipal::Member { binding, .. } => Some(binding),
-            #[cfg(any(test, feature = "test-fixtures"))]
-            RunPrincipal::Operator { .. } | RunPrincipal::Worker => None,
-        };
+        let expected = Some(&principal.binding);
         let mut entry = command.event(RunTransition::End, &actor, expected);
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
@@ -643,13 +611,8 @@ impl RunLifecycle {
         transition: impl FnOnce(MemberId) -> RunTransition,
     ) -> Result<(LedgerCommandResult, Option<bool>), RunCommandError> {
         let actor = self.authorize_command(command, principal, intent).await?;
-        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
-            (&actor, principal)
-        else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
-
-        let mut event = command.event(transition(member.clone()), &actor, Some(binding));
+        let binding = &principal.binding;
+        let mut event = command.event(transition(principal.member.clone()), &actor, Some(binding));
         event.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
@@ -838,18 +801,9 @@ fn prepared_seating_actor(
     principal: &RunPrincipal,
 ) -> Result<SeatingActor, RunAuthorizationError> {
     principal.check_run_scope(command.run)?;
-    match principal {
-        RunPrincipal::Member {
-            member,
-            role,
-            binding,
-            ..
-        } => Ok(SeatingActor::Member {
-            member: member.clone(),
-            role: role.clone(),
-            session_id: binding.session_id.clone(),
-        }),
-        #[cfg(any(test, feature = "test-fixtures"))]
-        RunPrincipal::Operator { .. } | RunPrincipal::Worker => Err(RunAuthorizationError::Denied),
-    }
+    Ok(SeatingActor::Member {
+        member: principal.member.clone(),
+        role: principal.role.clone(),
+        session_id: principal.binding.session_id.clone(),
+    })
 }

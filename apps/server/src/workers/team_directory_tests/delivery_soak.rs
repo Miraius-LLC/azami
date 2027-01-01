@@ -103,7 +103,7 @@ async fn measure(fixture: &Fixture, duration: Duration) {
     let SeatingChange::Add { binding, .. } = &seats[0] else {
         unreachable!()
     };
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: MemberId("lead".into()),

@@ -2517,6 +2517,18 @@ async fn check_seated_lists(database: Option<&str>) {
         assert!(value.get("result").is_none());
     }
     successful_member(&fixture, binary, PANE, &["member", "list", TEAM], None).await;
+    let overlapping_projection = lifecycle.load_run(&overlapping).await.unwrap().unwrap();
+    let overlapping_lead = MemberId("leader".into());
+    let overlapping_principal = RunPrincipal {
+        placement_event: None,
+        run: overlapping.clone(),
+        member: overlapping_lead.clone(),
+        role: RoleId("lead".into()),
+        binding: overlapping_projection
+            .seat_binding(&overlapping_lead)
+            .unwrap()
+            .clone(),
+    };
     lifecycle
         .end_with_entry(
             &RunCommand {
@@ -2524,9 +2536,7 @@ async fn check_seated_lists(database: Option<&str>) {
                 command_id: "overlapping-list-end",
                 occurred_at: 3,
             },
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &overlapping_principal,
             None,
             None,
         )
@@ -2618,6 +2628,15 @@ async fn check_seated_lists(database: Option<&str>) {
     .await;
     denied("seat removed", proofs, "run_actor_required").await;
     let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, TEAM).await;
+    let current_team = lifecycle.load_run(&team).await.unwrap().unwrap();
+    let return_leader = MemberId("return-leader".into());
+    let return_principal = RunPrincipal {
+        placement_event: None,
+        run: team.clone(),
+        member: return_leader.clone(),
+        role: RoleId("lead".into()),
+        binding: current_team.seat_binding(&return_leader).unwrap().clone(),
+    };
     lifecycle
         .end_with_entry(
             &RunCommand {
@@ -2625,9 +2644,7 @@ async fn check_seated_lists(database: Option<&str>) {
                 command_id: "list-end",
                 occurred_at: 3,
             },
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &return_principal,
             None,
             None,
         )
@@ -9149,7 +9166,7 @@ async fn check_open_wait_body_race(change: &'static str) {
         )
         .await
         .unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: team.clone(),
         member: member.clone(),
@@ -9320,7 +9337,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
     let run = Run::replay(&events).unwrap();
     let team = RunId(TEAM.into());
     let member = MemberId("reviewer".into());
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: team.clone(),
         role: RoleId("review".into()),
@@ -9589,7 +9606,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
                 command_id: "expired-wait-body",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 role: RoleId("review".into()),
@@ -10926,7 +10943,7 @@ async fn seed_rebind_admission(
                 command_id: id,
                 occurred_at: 1,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 member: leader.clone(),
@@ -11392,7 +11409,7 @@ async fn previous_worker_receives_a_task_cancellation_body() {
                 command_id: "cancellation-fixture",
                 occurred_at: 1,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 role: RoleId("lead".into()),
@@ -11470,7 +11487,7 @@ async fn a_late_bind_after_seat_replacement_leaves_other_deliveries_live() {
                 command_id: "late-bind",
                 occurred_at: 1,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 role: RoleId("lead".into()),

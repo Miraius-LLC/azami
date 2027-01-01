@@ -979,11 +979,9 @@ impl Storage {
     }
 }
 
-/// Resolve Team status by ID or by name in an Operator namespace.
+/// Resolve Team status by ID.
 pub enum StatusHistoryTarget<'a> {
     Team(&'a RunId, Option<MemberReadScope<'a>>),
-    #[cfg(any(test, feature = "test-fixtures"))]
-    OperatorName(&'a str, &'a azami_formation::TeamName),
 }
 
 #[cfg(test)]
@@ -1004,11 +1002,7 @@ impl Storage {
         target: StatusHistoryTarget<'_>,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<(T, bool), E> + Send,
     ) -> Result<Option<Result<(T, Vec<messages::WindowNoticeStatus>), E>>, LedgerError> {
-        let scope = match target {
-            StatusHistoryTarget::Team(_, scope) => scope,
-            #[cfg(any(test, feature = "test-fixtures"))]
-            StatusHistoryTarget::OperatorName(..) => None,
-        };
+        let StatusHistoryTarget::Team(id, scope) = target;
         let mut tx = if scope
             .and_then(|scope| scope.proof_access)
             .is_some_and(MemberEntryAccess::uses_writer)
@@ -1018,44 +1012,19 @@ impl Storage {
             self.begin_ledger_history_read().await?.0
         };
         let result = async {
-            let (run_id, ended, inspected) = match target {
-                StatusHistoryTarget::Team(id, scope) => {
-                    let history = if let Some(scope) = scope {
-                        let history = member_read_snapshot(&mut tx, id, scope).await?;
-                        (scope.confirm_live)()?;
-                        history
-                    } else {
-                        let Some(history) =
-                            self.writer_histories.snapshot(&mut tx, id, None).await?
-                        else {
-                            return Ok(None);
-                        };
-                        history
-                    };
-                    let run = history.projection()?;
-                    (id.clone(), run.is_ended(), inspect(run, history.events()))
-                }
-                #[cfg(any(test, feature = "test-fixtures"))]
-                StatusHistoryTarget::OperatorName(operator, name) => {
-                    let Some((_, rows)) =
-                        team_names::active_team_by_name(tx.connection(), operator, name).await?
-                    else {
-                        return Ok(None);
-                    };
-                    let run = team_names::projection(&rows)?;
-                    if run.is_ended()
-                        || run.operator_id() != Some(operator)
-                        || run.name() != Some(name)
-                    {
-                        return Ok(None);
-                    }
-                    (
-                        run.id().clone(),
-                        false,
-                        inspect(&run, HistoryEvents::from_slice(&rows)),
-                    )
-                }
+            let history = if let Some(scope) = scope {
+                let history = member_read_snapshot(&mut tx, id, scope).await?;
+                (scope.confirm_live)()?;
+                history
+            } else {
+                let Some(history) = self.writer_histories.snapshot(&mut tx, id, None).await? else {
+                    return Ok(None);
+                };
+                history
             };
+            let run = history.projection()?;
+            let (run_id, ended, inspected) =
+                (id.clone(), run.is_ended(), inspect(run, history.events()));
             let (output, show_notices) = match inspected {
                 Ok(value) => value,
                 Err(error) => return Ok(Some(Err(error))),

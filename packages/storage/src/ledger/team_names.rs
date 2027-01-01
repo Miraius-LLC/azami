@@ -17,51 +17,6 @@ pub(super) fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
     Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
 }
 
-#[cfg(any(test, feature = "test-fixtures"))]
-#[derive(sqlx::FromRow)]
-struct NamedEventRow {
-    #[sqlx(flatten)]
-    event: EventRow,
-    allocation_event_id: String,
-}
-
-#[cfg(any(test, feature = "test-fixtures"))]
-pub(super) async fn active_team_by_name(
-    connection: LedgerConnection<'_>,
-    operator: &str,
-    name: &TeamName,
-) -> Result<Option<(String, Vec<LedgerEvent>)>, LedgerError> {
-    const SQL: &str = "SELECT e.sequence, e.event_id, e.run_id, e.assignment_id, e.event_type,
-        e.schema_version, e.occurred_at, e.source_at, e.actor_member_id, e.actor_role_id,
-        e.actor_session_id, e.node_id, e.command_id, e.causation_id, e.transition, e.actor_kind,
-        e.actor_operator_id, n.allocation_event_id
-        FROM azami_active_team_names n JOIN azami_ledger_events e ON e.run_id = n.run_id
-        WHERE n.operator_id = $1 AND n.name = $2 ORDER BY e.sequence";
-    let rows: Vec<NamedEventRow> = match connection {
-        LedgerConnection::Sqlite(connection) => {
-            sqlx::query_as(SQL)
-                .bind(operator)
-                .bind(name.as_str())
-                .fetch_all(connection)
-                .await
-        }
-        LedgerConnection::Postgres(connection) => {
-            sqlx::query_as(SQL)
-                .bind(operator)
-                .bind(name.as_str())
-                .fetch_all(connection)
-                .await
-        }
-    }
-    .map_err(|_| LedgerError::Read)?;
-    let Some(first) = rows.first() else {
-        return Ok(None);
-    };
-    let allocation = first.allocation_event_id.clone();
-    let history = decode_history(rows.into_iter().map(|row| row.event).collect())?;
-    Ok(Some((allocation, history)))
-}
-
 fn placement<'a>(
     current: &Run,
     rows: HistoryEvents<'a>,
@@ -79,23 +34,6 @@ fn placement<'a>(
 }
 
 impl Storage {
-    /// Read an active Team's full history in the authenticated Operator's namespace.
-    ///
-    /// # Errors
-    /// Returns a ledger read or decoding failure.
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub async fn read_operator_team_by_name(
-        &self,
-        operator: &str,
-        name: &TeamName,
-    ) -> Result<Vec<LedgerEvent>, LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
-        let rows = active_team_by_name(tx.connection(), operator, name)
-            .await
-            .map(|team| team.map_or_default(|(_, rows)| rows));
-        tx.finish(rows).await
-    }
-
     /// Capture the ledger Event that placed the authenticated coordinator.
     ///
     /// # Errors
@@ -244,6 +182,30 @@ impl Storage {
 }
 
 #[cfg(test)]
+async fn active_team_run_id(storage: &Storage, operator: &str, name: &TeamName) -> Option<RunId> {
+    const SQL: &str =
+        "SELECT run_id FROM azami_active_team_names WHERE operator_id = $1 AND name = $2";
+    let mut tx = storage.begin_ledger_read().await.unwrap();
+    let found: Option<String> = match tx.connection() {
+        LedgerConnection::Sqlite(connection) => sqlx::query_scalar(SQL)
+            .bind(operator)
+            .bind(name.as_str())
+            .fetch_optional(connection)
+            .await
+            .unwrap(),
+        LedgerConnection::Postgres(connection) => sqlx::query_scalar(SQL)
+            .bind(operator)
+            .bind(name.as_str())
+            .fetch_optional(connection)
+            .await
+            .unwrap(),
+    };
+    tx.finish(Ok::<_, LedgerError>(found.map(RunId)))
+        .await
+        .unwrap()
+}
+
+#[cfg(test)]
 pub(super) async fn team_name_storage_contract(
     storage: &Storage,
     start: &azami_formation::RunStart,
@@ -331,18 +293,14 @@ pub(super) async fn team_name_storage_contract(
         Err(LedgerError::TeamNameConflict)
     ));
     assert!(storage.read_run_events(&second).await.unwrap().is_empty());
-    assert!(
-        storage
-            .read_operator_team_by_name("foreign-owner", &old_name)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        active_team_run_id(storage, "foreign-owner", &old_name).await,
+        None
     );
-    let selected = storage
-        .read_operator_team_by_name("names-owner", &old_name)
-        .await
-        .unwrap();
-    assert_eq!(projection(&selected).unwrap().id(), &first);
+    assert_eq!(
+        active_team_run_id(storage, "names-owner", &old_name).await,
+        Some(first.clone())
+    );
 
     let task = Task {
         id: TaskId("task:names-live".into()),
@@ -566,15 +524,8 @@ pub(super) async fn team_name_conflicts_and_replay(
         .await
         .unwrap();
     assert_eq!(
-        projection(
-            &storage
-                .read_operator_team_by_name("names-foreign", &original)
-                .await
-                .unwrap()
-        )
-        .unwrap()
-        .id(),
-        &cross
+        active_team_run_id(storage, "names-foreign", &original).await,
+        Some(cross.clone())
     );
 
     let rename = |run, command_id, name| TeamRename {
@@ -761,12 +712,9 @@ pub(super) async fn team_name_conflicts_and_replay(
         )
         .await
         .unwrap();
-    assert!(
-        storage
-            .read_operator_team_by_name("names-race", &replacement)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        active_team_run_id(storage, "names-race", &replacement).await,
+        None
     );
     assert_eq!(
         storage
@@ -802,9 +750,8 @@ pub(super) async fn team_name_conflicts_and_replay(
             .await,
         Err(LedgerError::SeatBindingChanged)
     );
-    let visible = storage
-        .read_operator_team_by_name("names-race", &replacement)
-        .await
-        .unwrap();
-    assert_eq!(projection(&visible).unwrap().id(), loser);
+    assert_eq!(
+        active_team_run_id(storage, "names-race", &replacement).await,
+        Some(loser.clone())
+    );
 }

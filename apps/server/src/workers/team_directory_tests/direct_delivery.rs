@@ -87,13 +87,12 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     let command = format!("close-{suffix}");
     let generation = format!("generation-{suffix}");
     fixture.seed(&team, "operator").await;
+    let coordinator = fixture.coordinator_for(&team).await;
     let transport = &fixture.transport;
     transport
         .lifecycle
         .rename_team_with_entry(
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &coordinator,
             &azami_application::RunCommand {
                 run: &run,
                 command_id: &format!("name-{suffix}"),
@@ -213,9 +212,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     let close = async {
         let result = crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &coordinator,
             EndRunRequest {
                 command_id: command.clone(),
                 run_id: team,
@@ -4587,12 +4584,26 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         command_id: "close-team-with-a-direct-offer",
         occurred_at: 3,
     };
+    let closed_projection = fixture
+        .transport
+        .lifecycle
+        .load_run(&closed)
+        .await
+        .unwrap()
+        .unwrap();
+    let closed_role = closed_projection.start_facts().definition.coordinator.clone();
+    let closed_lead = closed_projection.occupant(&closed_role).unwrap().clone();
+    let closed_coordinator = RunPrincipal {
+        run: closed.clone(),
+        member: closed_lead.clone(),
+        role: closed_role,
+        binding: closed_projection.seat_binding(&closed_lead).unwrap().clone(),
+        placement_event: None,
+    };
     fixture
         .transport
         .lifecycle
-        .end_with_entry(&command, &RunPrincipal::Operator {
-                operator_id: "owner".into(),
-            }, None, None)
+        .end_with_entry(&command, &closed_coordinator, None, None)
         .await
         .unwrap();
 
@@ -5250,7 +5261,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 command_id: "report-task",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 run: team.clone(),
                 member: MemberId("lead".into()),
                 role: RoleId("lead".into()),
@@ -6682,7 +6693,7 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         |_| true,
     ).await.unwrap();
     let task = TaskId("task:expiry-task".into());
-    let principal = |seat: &SeatBinding| RunPrincipal::Member {
+    let principal = |seat: &SeatBinding| RunPrincipal {
         run: team.clone(),
         member: MemberId(seat.pane_id.clone()),
         role: RoleId(seat.pane_id.clone()),
@@ -8028,9 +8039,19 @@ async fn verify_committed_seating_cleanup(url: &str) {
         let closed = storage.submit_direct_message(other_scope, &pending.command_id, body, || Ok(())).await.unwrap();
         let closed_delivery = format!("delivery:{}", closed.receipt.id);
         let held = gate.lock().await;
+        let cleanup_projection = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+        let cleanup_role = cleanup_projection.start_facts().definition.coordinator.clone();
+        let cleanup_lead = cleanup_projection.occupant(&cleanup_role).unwrap().clone();
+        let cleanup_coordinator = RunPrincipal {
+            run: team.clone(),
+            member: cleanup_lead.clone(),
+            role: cleanup_role,
+            binding: cleanup_projection.seat_binding(&cleanup_lead).unwrap().clone(),
+            placement_event: None,
+        };
         crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
-            &RunPrincipal::Operator { operator_id: "operator".into() },
+            &cleanup_coordinator,
             EndRunRequest {
                 run_id: team.0.clone(),
                 command_id: "cleanup-end".into(),
@@ -8621,7 +8642,7 @@ async fn heartbeat_without_delivery_polling_keeps_unstarted_work_waiting() {
         let created = crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
             &transport.connections,
-            RunPrincipal::Member {
+            RunPrincipal {
                 run: receiver.clone(),
                 role: RoleId("lead".into()),
                 binding: run.seat_binding(&coordinator).unwrap().clone(),
@@ -9448,7 +9469,7 @@ async fn blocked_message_dispatch_preserves_other_team_writes(fixture: &mut Fixt
                 command_id: "independent-existing",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 run: team.clone(),
                 member: MemberId("leader".into()),
                 role: RoleId("lead".into()),
@@ -10111,8 +10132,18 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    let operator = RunPrincipal::Operator {
-        operator_id: "operator".into(),
+    let coordinator_for = async |run: &RunId| {
+        let projection = lifecycle.load_run(run).await.unwrap().unwrap();
+        let role = projection.start_facts().definition.coordinator.clone();
+        let member = projection.occupant(&role).unwrap().clone();
+        let binding = projection.seat_binding(&member).unwrap().clone();
+        RunPrincipal {
+            run: run.clone(),
+            member,
+            role,
+            binding,
+            placement_event: None,
+        }
     };
     let seed_pending_notice = async |suffix: &str, task_id: &str| {
         let run = RunId(format!("run:notice-{suffix}"));
@@ -10130,7 +10161,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
             window_id: Some(format!("{lost_pane}-window")),
             session_id: format!("{lost_pane}-session"),
         };
-        let principal = RunPrincipal::Member {
+        let principal = RunPrincipal {
             run: run.clone(),
             member: MemberId("lead".into()),
             role: RoleId("lead".into()),
@@ -10253,7 +10284,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
                 .is_empty()
         );
         let pending = lifecycle
-            .read_status_with_entry(&operator, &run, None)
+            .read_status_with_entry(&coordinator_for(&run).await, &run, None)
             .await
             .unwrap()
             .window_notices;
@@ -10403,7 +10434,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     assert_eq!(bodies, expected);
     assert_ne!(
         lifecycle
-            .read_status_with_entry(&operator, &second_run, None)
+            .read_status_with_entry(&coordinator_for(&second_run).await, &second_run, None)
             .await
             .unwrap()
             .window_notices[0]

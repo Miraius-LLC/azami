@@ -153,17 +153,12 @@ impl Fixture {
             .await
             .unwrap();
         }
-        let hashes = crate::config::TokenHashes {
-            client: Some(digest("directory-operator")),
-            worker: None,
-        };
         let transport = Arc::new(
             WorkerTransport::new(
                 storage,
                 lease,
                 ServerCredentialLifetimes::resolve(None).unwrap(),
             )
-            .with_test_tokens(hashes)
             .with_window_task_notice_renderer(renderer)
             .with_formation_notice_renderer(formation),
         );
@@ -342,6 +337,28 @@ impl Fixture {
         }
     }
 
+    /// The current coordinator seat of a seeded Team, as the credential verifier would resolve it.
+    async fn coordinator_for(&self, id: &str) -> RunPrincipal {
+        let run = RunId(id.into());
+        let projection = self
+            .transport
+            .lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap();
+        let role = projection.start_facts().definition.coordinator.clone();
+        let member = projection.occupant(&role).unwrap().clone();
+        let binding = projection.seat_binding(&member).unwrap().clone();
+        RunPrincipal {
+            run,
+            member,
+            role,
+            binding,
+            placement_event: None,
+        }
+    }
+
     async fn credential(&self, member: &str, session: &str) -> String {
         self.credential_for("a", member, "a", session).await
     }
@@ -508,7 +525,7 @@ async fn warm_member_recipients_do_not_read_the_full_team_history() {
             ended: false,
             inferred_task: None,
         };
-        let principal = RunPrincipal::Member {
+        let principal = RunPrincipal {
             run: run.clone(),
             member,
             role,
@@ -773,42 +790,35 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
         fixture.seed_node_team("e").await;
         fixture.observe(1, "a").await;
         let member = fixture.credential("leader", "a").await;
-        for bearer in ["directory-operator", member.as_str()] {
-            let before = fixture.pages(bearer).await;
-            assert_eq!(before.len(), 3);
-            assert!(before.iter().all(|page| page.teams.len() == 1));
-            assert_eq!(
-                before
-                    .iter()
-                    .map(|page| page.teams[0].team_id.as_str())
-                    .collect::<Vec<_>>(),
-                ["a", "c", "e"]
-            );
-            // Insert foreign rows between, before and after authorized rows.
-            let suffix = if bearer == "directory-operator" {
-                "1"
-            } else {
-                "2"
-            };
-            for prefix in ["0", "b", "d", "z"] {
-                fixture
-                    .seed(&format!("{prefix}{suffix}"), "foreign-operator")
-                    .await;
-            }
-            assert_eq!(fixture.pages(bearer).await, before);
-            let continuation: ListActiveTeamsResponse = decode_proto(
-                &fixture
-                    .page(bearer, &before[0].next_page_token)
-                    .await
-                    .error_for_status()
-                    .unwrap()
-                    .bytes()
-                    .await
-                    .unwrap(),
-            )
-            .unwrap();
-            assert_eq!(continuation, before[1]);
+        let before = fixture.pages(&member).await;
+        assert_eq!(before.len(), 3);
+        assert!(before.iter().all(|page| page.teams.len() == 1));
+        assert_eq!(
+            before
+                .iter()
+                .map(|page| page.teams[0].team_id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c", "e"]
+        );
+        // Insert foreign rows between, before and after authorized rows.
+        for prefix in ["0", "b", "d", "z"] {
+            fixture
+                .seed(&format!("{prefix}1"), "foreign-operator")
+                .await;
         }
+        assert_eq!(fixture.pages(&member).await, before);
+        let continuation: ListActiveTeamsResponse = decode_proto(
+            &fixture
+                .page(&member, &before[0].next_page_token)
+                .await
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(continuation, before[1]);
     })
     .await;
 }
@@ -1816,7 +1826,7 @@ async fn notice_observation_gap(replace_generation: bool) {
     crate::run_commands::create_task_with_authority(
         &transport.lifecycle,
         &transport.connections,
-        RunPrincipal::Member {
+        RunPrincipal {
             placement_event: None,
             run: task_team.clone(),
             member: member.clone(),

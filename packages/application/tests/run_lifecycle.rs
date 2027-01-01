@@ -637,7 +637,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
         pane_id: format!("pane-{name}"),
         session_id: format!("session-{name}"),
     };
-    let principal = |role: &RoleId, member: &MemberId, name: &str| RunPrincipal::Member {
+    let principal = |role: &RoleId, member: &MemberId, name: &str| RunPrincipal {
         placement_event: None,
         run: run.clone(),
         role: role.clone(),

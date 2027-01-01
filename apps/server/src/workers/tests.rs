@@ -270,7 +270,7 @@ async fn task_offer_deferrals(url: &str) {
         pane_id: "pane".into(),
         session_id: "session-a".into(),
     };
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: leader.clone(),
@@ -475,7 +475,7 @@ id = 'worker'
             1
         );
         let status = lifecycle
-            .read_status_with_entry(&RunPrincipal::deployment_operator(), &run, None)
+            .read_status_with_entry(&coordinator, &run, None)
             .await
             .unwrap();
         assert_eq!(status.pending_deliveries, 0);
@@ -834,10 +834,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let hashes = crate::config::TokenHashes {
-        client: Some(digest("fixture-operator")),
-        worker: None,
-    };
     azami_storage::test_fixtures::seed_enrolled_worker(
         &storage,
         "node",
@@ -846,14 +842,11 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     )
     .await
     .unwrap();
-    let transport = Arc::new(
-        WorkerTransport::new(
-            Arc::clone(&storage),
-            Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None).unwrap(),
-        )
-        .with_test_tokens(hashes),
-    );
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+    ));
     let lifecycle = &transport.lifecycle;
     let connections = &transport.connections;
     let (_phase, view) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
@@ -956,24 +949,41 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
     };
-    let read = |run_id: Option<String>, token: &'static str| async {
-        unary(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure, token)
-            .body(
-                connectrpc::codec::encode_proto(&ReadPickerViewRequest {
-                    run_id,
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
+    let create_source = || azami_protocol::azami::v1::WorkerCreateSource {
+        pane_id: "coordinator".into(),
+        session_id: "coordinator-session".into(),
+        intent_digest: vec![0; 32],
+        ..Default::default()
+    };
+    let read = |run_id: Option<String>, token: &str| {
+        let request = if run_id.is_none() && token == "fixture-worker" {
+            ReadPickerViewRequest {
+                worker_create: Some(create_source()).into(),
+                ..Default::default()
+            }
+        } else {
+            ReadPickerViewRequest {
+                run_id,
+                ..Default::default()
+            }
+        };
+        let req = unary(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure, token)
+            .body(connectrpc::codec::encode_proto(&request).unwrap());
+        async move { req.send().await.unwrap() }
     };
     assert_eq!(
-        read(None, "fixture-worker").await.status(),
+        unary(
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+            "fixture-worker"
+        )
+        .body(connectrpc::codec::encode_proto(&ReadPickerViewRequest::default()).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .status(),
         StatusCode::UNAUTHORIZED
     );
-    let response = read(None, "fixture-operator")
+    let response = read(None, "fixture-worker")
         .await
         .error_for_status()
         .unwrap();
@@ -1035,11 +1045,12 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     assert_eq!(seats[0].role_id, "coordinator");
 
     let start = |initial_seats| {
-        unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-operator")
+        unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-worker")
                 .body(connectrpc::codec::encode_proto(&StartRunRequest {
                     team_name: "fixture-start".into(),
                     command_id: "start-picker-fixture".into(),
                     formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n".into(),
+                    worker_create: Some(create_source()).into(),
                     initial_seats,
                     ..Default::default()
                 }).unwrap())
@@ -1054,9 +1065,16 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             },
         ))
         .to_json();
-    let pending_start = start(vec![pending_seat.clone()]).send().await.unwrap();
+    let pending_start = start(vec![seats[0].clone(), pending_seat.clone()])
+        .send()
+        .await
+        .unwrap();
     assert_eq!(pending_start.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(pending_start.bytes().await.unwrap(), pending_error_json);
+    // Worker creation reports only the code. Member seating below adds the recovery detail.
+    assert_eq!(
+        pending_start.bytes().await.unwrap(),
+        ConnectError::failed_precondition("target_session_ineligible").to_json()
+    );
     report(
         2,
         Report::PaneUpdated(Box::new(pane("reviewer", "new-session"))),
@@ -1068,12 +1086,12 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .text()
             .await
             .unwrap()
-            .contains("target_selection_changed")
+            .contains("target_session_ineligible")
     );
     let run = RunId("run:start-picker-fixture".into());
     assert!(storage.read_run_events(&run).await.unwrap().is_empty());
 
-    let response = read(None, "fixture-operator")
+    let response = read(None, "fixture-worker")
         .await
         .error_for_status()
         .unwrap();
@@ -1118,7 +1136,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     ));
     assert!(matches!(
         first_run[0].seating_actor,
-        Some(azami_formation::SeatingActor::Operator { .. })
+        Some(azami_formation::SeatingActor::EnrolledWorker { .. })
     ));
 
     report(3, Report::PaneRemovedId("reviewer".into()));
@@ -1133,7 +1151,50 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     assert_eq!(accepted, replayed);
     assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 3);
 
-    let response = read(Some(run.0.clone()), "fixture-operator")
+    let coordinator_binding = MemberCredentialBinding {
+        run_id: run.0.clone(),
+        member_id: "coordinator-member".into(),
+        pane_id: "coordinator".into(),
+        session_id: "coordinator-session".into(),
+        ..Default::default()
+    };
+    let prepared_member = unary(
+        "/azami.v1.WorkerService/PrepareMemberCredential",
+        "fixture-worker",
+    )
+    .body(connectrpc::codec::encode_proto(&coordinator_binding).unwrap())
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let member_proof = prepared_member.headers()[MEMBER_PREPARATION_HEADER].clone();
+    let member_revision: MemberCredentialRevision =
+        connectrpc::codec::decode_proto(&prepared_member.bytes().await.unwrap()).unwrap();
+    let exchanged_member = unary(
+        "/azami.v1.WorkerService/ExchangeMemberCredential",
+        "fixture-worker",
+    )
+    .header(MEMBER_PREPARATION_HEADER, member_proof)
+    .body(
+        connectrpc::codec::encode_proto(&ExchangeMemberCredentialRequest {
+            binding: coordinator_binding.into(),
+            revision: member_revision.into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let member_token = exchanged_member.headers()[MEMBER_CREDENTIAL_HEADER]
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1141,6 +1202,38 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(view.seating.role_ids, ["reviewer", "coordinator"]);
     assert_eq!(view.seating.seats[0].session_id, "new-session");
+    let mut stale_seat = confirm_seats(&initial)[0].clone();
+    stale_seat.target.as_option_mut().unwrap().binding_revision = "former-revision".into();
+    let changed = unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, &member_token)
+        .body(
+            connectrpc::codec::encode_proto(&StartRunRequest {
+                team_name: "stale-selection".into(),
+                command_id: "start-stale-selection".into(),
+                formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n".into(),
+                source_run_id: Some(run.0.clone()),
+                initial_seats: vec![stale_seat],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        changed
+            .text()
+            .await
+            .unwrap()
+            .contains("target_selection_changed")
+    );
+    assert!(
+        storage
+            .read_run_events(&RunId("run:start-stale-selection".into()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let execute_seating = async |mut request: ApplySeatingPlanRequest, selection: &[u8]| {
         use azami_protocol::{FORMATION_PREPARATION_HEADER, formation_entry::Intent};
         let intent = Intent::MemberSeating(selection);
@@ -1223,7 +1316,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .occupant(&azami_formation::RoleId("reviewer".into()))
             .is_none()
     );
-    let response = read(Some(run.0.clone()), "fixture-operator")
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1257,7 +1350,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     assert_eq!(rejected.bytes().await.unwrap(), pending_error_json);
 
     report(4, Report::PaneUpdated(Box::new(owned_observation())));
-    let response = read(Some(run.0.clone()), "fixture-operator")
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1324,7 +1417,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         5,
         Report::PaneUpdated(Box::new(pane("unbound", "codex-session"))),
     );
-    let response = read(None, "fixture-operator")
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1481,7 +1574,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     );
 
     let created = transport.storage.read_run_events(&run).await.unwrap();
-    let expected = RunPrincipal::Member {
+    let expected = RunPrincipal {
         placement_event: azami_storage::placement_event_id(&created, &member).map(str::to_owned),
         run: run.clone(),
         member: member.clone(),
@@ -1660,9 +1753,16 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     );
 
     // Supply a historical closure to exercise subsequent verified discovery.
+    let operator_coordinator = RunPrincipal {
+        placement_event: None,
+        run: operator_run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: binding.clone(),
+    };
     crate::run_commands::end_run_with_authority(
         &transport.lifecycle,
-        &RunPrincipal::deployment_operator(),
+        &operator_coordinator,
         EndRunRequest {
             run_id: operator_run.0.clone(),
             command_id: "end-operator-run".into(),
@@ -1683,7 +1783,14 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         ended.entry.event.transition,
         azami_formation::RunTransition::End
     );
-    assert_eq!(ended.seating_actor.as_ref(), Some(&operator));
+    assert_eq!(
+        ended.seating_actor.as_ref(),
+        Some(&SeatingActor::Member {
+            member: member.clone(),
+            role: role.clone(),
+            session_id: binding.session_id.clone(),
+        })
+    );
     let discovered = discover("pane", "session", worker).await;
     let discovered: DiscoverMemberSeatsResponse =
         connectrpc::codec::decode_proto(&discovered.bytes().await.unwrap()).unwrap();
@@ -2316,14 +2423,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .authenticate_member(&caller_headers, false)
         .await
         .unwrap();
-    let RunPrincipal::Member {
-        binding: caller_binding,
-        placement_event,
-        ..
-    } = caller
-    else {
-        panic!("the current credential should identify a Member");
-    };
+    let caller_binding = caller.binding;
+    let placement_event = caller.placement_event;
     let caller_seat = MemberBinding {
         node_id: caller_binding.node_id,
         run_id: run.0.clone(),
@@ -3101,7 +3202,7 @@ id = 'lead'
                     command_id: command,
                     occurred_at: 2,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -3900,7 +4001,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     } else {
         2
     };
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: if automatic_expiry {
@@ -4577,7 +4678,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                                 command_id: "cancel-notice",
                                 occurred_at: task_time,
                             },
-                            &RunPrincipal::Member {
+                            &RunPrincipal {
                                 placement_event: None,
                                 run: run.clone(),
                                 member: successor.clone(),
@@ -4652,7 +4753,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             "automatic Task input expiry must not queue a delivery"
         );
         if probe == ExpiryProbe::Result {
-            let assignee = RunPrincipal::Member {
+            let assignee = RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 member: member.clone(),
@@ -4723,7 +4824,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     .is_empty()
             );
             // Looking up present work does not prove that its original body entered the conversation.
-            let assignee = RunPrincipal::Member {
+            let assignee = RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 member: member.clone(),
@@ -6363,7 +6464,7 @@ id = 'other'
                     command_id: &command,
                     occurred_at: 2,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -6428,9 +6529,16 @@ id = 'other'
                 .unwrap();
         }
     }
+    let recovery_coordinator = RunPrincipal {
+        placement_event: None,
+        run: run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: binding.clone(),
+    };
     let initial_status = before
         .lifecycle
-        .read_status_with_entry(&RunPrincipal::deployment_operator(), &run, None)
+        .read_status_with_entry(&recovery_coordinator, &run, None)
         .await
         .unwrap();
     assert_eq!(initial_status.deferred_deliveries, 2);
@@ -6860,7 +6968,7 @@ id = 'other'
     assert_eq!(summaries.len(), 2);
     let status = before
         .lifecycle
-        .read_status_with_entry(&RunPrincipal::deployment_operator(), &run, None)
+        .read_status_with_entry(&recovery_coordinator, &run, None)
         .await
         .unwrap();
     assert_eq!(
@@ -6874,7 +6982,7 @@ id = 'other'
         let page = before
             .lifecycle
             .read_inbox_with_entry(
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -6942,7 +7050,7 @@ id = 'other'
                     command_id: "original-reoffer",
                     occurred_at: 6,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -7204,7 +7312,7 @@ id = 'lead'
         .await
         .unwrap();
 
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -7545,7 +7653,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         },
         |_| true,
     ).await.unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -8344,7 +8452,7 @@ async fn native_router_capability_contract(url: &str) {
         },
         |_| true,
     ).await.unwrap();
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),

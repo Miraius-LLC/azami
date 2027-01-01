@@ -5,21 +5,14 @@ use azami_formation::{
 };
 use thiserror::Error;
 
-/// An identity established by the server's credential verifier.
+/// A Member seat identity established by the server's credential verifier.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum RunPrincipal {
-    #[cfg(any(test, feature = "test-fixtures"))]
-    Operator { operator_id: String },
-    #[cfg(any(test, feature = "test-fixtures"))]
-    Worker,
-    Member {
-        run: RunId,
-        member: MemberId,
-        role: RoleId,
-        binding: SeatBinding,
-        placement_event: Option<String>,
-    },
+pub struct RunPrincipal {
+    pub run: RunId,
+    pub member: MemberId,
+    pub role: RoleId,
+    pub binding: SeatBinding,
+    pub placement_event: Option<String>,
 }
 
 /// The operation for which the caller needs authority in an existing Run.
@@ -56,36 +49,19 @@ pub struct StartAuthority {
 }
 
 impl RunPrincipal {
-    /// The existing Client credential identifies the single deployment Operator.
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn deployment_operator() -> Self {
-        Self::Operator {
-            operator_id: "operator".into(),
-        }
-    }
-
-    /// The original placement proved by a legacy Member credential.
+    /// The original placement proved by a Member credential.
     pub fn placement_event(&self) -> Option<&str> {
-        match self {
-            Self::Member {
-                placement_event, ..
-            } => placement_event.as_deref(),
-            #[cfg(any(test, feature = "test-fixtures"))]
-            Self::Operator { .. } | Self::Worker => None,
-        }
+        self.placement_event.as_deref()
     }
 
-    /// Reject credentials that cannot address this Run, even before loading it.
+    /// Reject credentials scoped to another Run before loading it.
     ///
     /// # Errors
-    /// Returns an error for Worker credentials and Member credentials scoped to another Run.
+    /// Returns an error for Member credentials scoped to another Run.
     pub fn check_run_scope(&self, run: &RunId) -> Result<(), RunAuthorizationError> {
-        match self {
-            #[cfg(any(test, feature = "test-fixtures"))]
-            Self::Operator { .. } => Ok(()),
-            Self::Member { run: scope, .. } if scope == run => Ok(()),
-            _ => Err(RunAuthorizationError::Denied),
-        }
+        (&self.run == run)
+            .then_some(())
+            .ok_or(RunAuthorizationError::Denied)
     }
 
     /// Derive authority from the authenticated identity and current Run projection.
@@ -98,39 +74,21 @@ impl RunPrincipal {
         intent: RunIntent<'_>,
     ) -> Result<SeatingActor, RunAuthorizationError> {
         self.check_run_scope(run.id())?;
-        let actor = match self {
-            #[cfg(any(test, feature = "test-fixtures"))]
-            Self::Operator { operator_id } if run.operator_id() == Some(operator_id.as_str()) => {
-                SeatingActor::Operator {
-                    operator_id: operator_id.clone(),
-                }
-            }
-            Self::Member {
-                member,
-                role,
-                binding,
-                ..
-            } if run.occupant(role) == Some(member)
-                && run.seat_binding(member) == Some(binding) =>
-            {
-                SeatingActor::Member {
-                    member: member.clone(),
-                    role: role.clone(),
-                    session_id: binding.session_id.clone(),
-                }
-            }
-            _ => return Err(RunAuthorizationError::Denied),
+        if run.occupant(&self.role) != Some(&self.member)
+            || run.seat_binding(&self.member) != Some(&self.binding)
+        {
+            return Err(RunAuthorizationError::Denied);
+        }
+        let actor = SeatingActor::Member {
+            member: self.member.clone(),
+            role: self.role.clone(),
+            session_id: self.binding.session_id.clone(),
         };
-        let coordinator = matches!(
-            &actor,
-            SeatingActor::Member { role, .. } if role == &run.start_facts().definition.coordinator
-        );
+        let coordinator = self.role == run.start_facts().definition.coordinator;
         let authorized = match intent {
             RunIntent::Status => true,
             RunIntent::ReadEndedTeamStatus => coordinator && run.is_ended(),
-            RunIntent::Inbox { recipient } => {
-                matches!(&actor, SeatingActor::Member { member, .. } if member == recipient)
-            }
+            RunIntent::Inbox { recipient } => &self.member == recipient,
             RunIntent::CreateTask { assignee } => {
                 coordinator
                     && run
@@ -140,15 +98,12 @@ impl RunPrincipal {
             }
             RunIntent::Report { task } | RunIntent::ReadReports { task } => {
                 run.task(task).is_some_and(|state| {
-                    matches!(&actor, SeatingActor::Member { member, .. }
-                        if &state.task().member == member)
-                        || (matches!(intent, RunIntent::ReadReports { .. })
-                            && (coordinator || matches!(&actor, SeatingActor::Operator { .. })))
+                    state.task().member == self.member
+                        || (matches!(intent, RunIntent::ReadReports { .. }) && coordinator)
                 })
             }
-            RunIntent::CloseTask => coordinator,
-            RunIntent::Seat | RunIntent::End | RunIntent::CancelTask => {
-                coordinator || matches!(&actor, SeatingActor::Operator { .. })
+            RunIntent::CloseTask | RunIntent::Seat | RunIntent::End | RunIntent::CancelTask => {
+                coordinator
             }
         };
         if !authorized {
@@ -165,16 +120,14 @@ impl RunPrincipal {
                 return Err(RunAuthorizationError::RunEnded);
             }
             // The final coordinator retains only the ended-Team status read.
-            if matches!(actor, SeatingActor::Member { .. })
-                && intent != RunIntent::ReadEndedTeamStatus
-            {
+            if intent != RunIntent::ReadEndedTeamStatus {
                 return Err(RunAuthorizationError::Denied);
             }
         }
         Ok(actor)
     }
 
-    /// Derive the actor and owner for a first Run or a same-Formation follow-on.
+    /// Derive the actor and owner for a same-Formation follow-on Run.
     ///
     /// # Errors
     /// Returns an error if the caller lacks start authority or the source belongs
@@ -184,33 +137,19 @@ impl RunPrincipal {
         formation: &FormationId,
         source: Option<&Run>,
     ) -> Result<StartAuthority, RunAuthorizationError> {
-        if let Some(run) = source {
-            if !matches!(self, Self::Member { .. }) {
-                return Err(RunAuthorizationError::Denied);
-            }
-            let actor = self.authorize(run, RunIntent::Seat)?;
-            if &run.start_facts().definition.id != formation {
-                return Err(RunAuthorizationError::SourceFormationMismatch);
-            }
-            return Ok(StartAuthority {
-                actor,
-                operator_id: run
-                    .operator_id()
-                    .ok_or(RunAuthorizationError::Denied)?
-                    .to_owned(),
-            });
+        let Some(run) = source else {
+            return Err(RunAuthorizationError::Denied);
+        };
+        let actor = self.authorize(run, RunIntent::Seat)?;
+        if &run.start_facts().definition.id != formation {
+            return Err(RunAuthorizationError::SourceFormationMismatch);
         }
-        #[cfg(any(test, feature = "test-fixtures"))]
-        if let Self::Operator { operator_id } = self
-            && !operator_id.is_empty()
-        {
-            return Ok(StartAuthority {
-                actor: SeatingActor::Operator {
-                    operator_id: operator_id.clone(),
-                },
-                operator_id: operator_id.clone(),
-            });
-        }
-        Err(RunAuthorizationError::Denied)
+        Ok(StartAuthority {
+            actor,
+            operator_id: run
+                .operator_id()
+                .ok_or(RunAuthorizationError::Denied)?
+                .to_owned(),
+        })
     }
 }

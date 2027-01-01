@@ -40,7 +40,6 @@ nix = { version = "0.32", features = ["user"] }
 azami-application = { workspace = true, features = ["test-fixtures"] }
 azami-storage = { workspace = true, features = ["test-fixtures"] }
 reqwest.workspace = true
-subtle.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true

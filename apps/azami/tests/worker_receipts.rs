@@ -249,7 +249,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     .collect();
     let (_, member, binding) = seats[0].placement().unwrap();
     let owner = "operator";
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         run: run.clone(),
         role: RoleId("lead".into()),
         member: member.clone(),
@@ -501,14 +501,18 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     .await;
     assert_eq!(receive_notice(&mut subscription).await, "Closed closing");
     send(12, WorkerObservationReport::Snapshot(snapshot), false).await;
+    let current_run = lifecycle.load_run(&run).await.unwrap().unwrap();
+    let current_role = current_run.start_facts().definition.coordinator.clone();
+    let current_lead = current_run.occupant(&current_role).unwrap().clone();
+    let current_principal = RunPrincipal {
+        run: run.clone(),
+        member: current_lead.clone(),
+        role: current_role,
+        binding: current_run.seat_binding(&current_lead).unwrap().clone(),
+        placement_event: None,
+    };
     let status = lifecycle
-        .read_status_with_entry(
-            &RunPrincipal::Operator {
-                operator_id: owner.into(),
-            },
-            &run,
-            None,
-        )
+        .read_status_with_entry(&current_principal, &run, None)
         .await
         .unwrap();
     assert_eq!(status.window_notices.len(), 2);
@@ -529,13 +533,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     withdrawn.sort_unstable();
     assert_eq!(withdrawn, ["lead", "new-pane"]);
     let status = lifecycle
-        .read_status_with_entry(
-            &RunPrincipal::Operator {
-                operator_id: owner.into(),
-            },
-            &run,
-            None,
-        )
+        .read_status_with_entry(&current_principal, &run, None)
         .await
         .unwrap();
     assert_eq!(status.window_notices.len(), 2);
@@ -672,7 +670,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
         || storage.delivery_retirement_ready(&node, worker.generation(), || Ok(()));
     assert!(!retirement_ready().await.unwrap());
 
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: MemberId("member".into()),
@@ -1659,8 +1657,18 @@ printf '%s\n' '{"id":2,"result":{}}'
         );
         if reject_hook {
             assert!(receipts.is_empty(), "queue insertion is not a Receipt");
+            let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+            let role = projection.start_facts().definition.coordinator.clone();
+            let lead = projection.occupant(&role).unwrap().clone();
+            let coordinator = RunPrincipal {
+                run: run.clone(),
+                member: lead.clone(),
+                role,
+                binding: projection.seat_binding(&lead).unwrap().clone(),
+                placement_event: None,
+            };
             let status = lifecycle
-                .read_status_with_entry(&RunPrincipal::deployment_operator(), &run, None)
+                .read_status_with_entry(&coordinator, &run, None)
                 .await
                 .unwrap();
             let current = status
@@ -3810,7 +3818,7 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
                 command_id: &format!("assign:{id}"),
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 member: member.clone(),

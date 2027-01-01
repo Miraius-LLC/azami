@@ -35,7 +35,7 @@ async fn assert_recovery_parked(
 }
 
 fn principal(run: &RunId) -> RunPrincipal {
-    RunPrincipal::Member {
+    RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: MemberId("leader".into()),
@@ -166,10 +166,8 @@ async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_
         let issue = async |name: &str, command: &str| {
             let run = RunId(name.into());
             let mut principal = principal(&run);
-            if let RunPrincipal::Member { binding, .. } = &mut principal {
-                binding.pane_id = name.into();
-                binding.session_id = name.into();
-            }
+            principal.binding.pane_id = name.into();
+            principal.binding.session_id = name.into();
             crate::run_commands::create_task_with_authority(
                 &transport.lifecycle,
                 &transport.connections,
@@ -358,10 +356,8 @@ async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: Capacity
         fixture.seed(name, "owner").await;
         let run = RunId(name.into());
         let mut source = principal(&run);
-        if let RunPrincipal::Member { binding, .. } = &mut source {
-            binding.pane_id = name.into();
-            binding.session_id = name.into();
-        }
+        source.binding.pane_id = name.into();
+        source.binding.session_id = name.into();
         transport
             .lifecycle
             .create_task_with_fenced_delivery_ordered(
@@ -1472,9 +1468,7 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
         observe(2, window, Some("a"), false).await;
         let summary = "A Task offered after the same conversation returns";
         let mut source = principal(&run);
-        if let RunPrincipal::Member { binding, .. } = &mut source {
-            binding.window_id = Some(window.into());
-        }
+        source.binding.window_id = Some(window.into());
         transport
             .lifecycle
             .create_task_with_fenced_delivery_ordered(
@@ -1753,10 +1747,8 @@ async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
                 (&a, DeliveryDeferralReason::ObservationUnavailable)
             };
             let mut source = principal(run);
-            if let RunPrincipal::Member { binding, .. } = &mut source {
-                binding.pane_id.clone_from(&run.0);
-                binding.session_id.clone_from(&run.0);
-            }
+            source.binding.pane_id.clone_from(&run.0);
+            source.binding.session_id.clone_from(&run.0);
             let command = format!("page-{index}");
             transport
                 .lifecycle
@@ -2030,12 +2022,9 @@ async fn verify_recovery_after_unanswered_check(fixture: &Fixture, restored_peer
     let issue = async |run: &str, command: &str, reason| {
         let run = RunId(run.into());
         let mut source = principal(&run);
-        let RunPrincipal::Member { binding, .. } = &mut source else {
-            unreachable!();
-        };
-        binding.pane_id.clone_from(&run.0);
-        binding.session_id.clone_from(&run.0);
-        let binding = binding.clone();
+        source.binding.pane_id.clone_from(&run.0);
+        source.binding.session_id.clone_from(&run.0);
+        let binding = source.binding.clone();
         transport
             .lifecycle
             .create_task_with_fenced_delivery_ordered(
@@ -2296,10 +2285,8 @@ async fn recovery_cursor_fixture(
         }
         let run = RunId(name.into());
         let mut actor = principal(&run);
-        if let RunPrincipal::Member { binding, .. } = &mut actor {
-            binding.pane_id = name.into();
-            binding.session_id = name.into();
-        }
+        actor.binding.pane_id = name.into();
+        actor.binding.session_id = name.into();
         let created = crate::run_commands::create_task_with_authority(
             &fixture.transport.lifecycle,
             connections,
@@ -2334,10 +2321,8 @@ async fn recovery_cursor_fixture(
         if interruption == Some(ObservationInterruption::Cancelled) && position == 0 {
             let run = RunId(name.into());
             let mut actor = principal(&run);
-            if let RunPrincipal::Member { binding, .. } = &mut actor {
-                binding.pane_id = name.into();
-                binding.session_id = name.into();
-            }
+            actor.binding.pane_id = name.into();
+            actor.binding.session_id = name.into();
             fixture
                 .transport
                 .lifecycle
@@ -2627,10 +2612,8 @@ async fn verify_observation_order_wait(fixture: &Fixture, terminal_notices: bool
     observe(2, &[]);
     let issue = async |run: &RunId, command: &str| {
         let mut actor = principal(run);
-        if let RunPrincipal::Member { binding, .. } = &mut actor {
-            binding.pane_id.clone_from(&run.0);
-            binding.session_id.clone_from(&run.0);
-        }
+        actor.binding.pane_id.clone_from(&run.0);
+        actor.binding.session_id.clone_from(&run.0);
         let response = crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
             connections,
@@ -3894,10 +3877,8 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
         let run = RunId(pane.clone());
         fixture.seed(pane, "owner").await;
         let mut principal = principal(&run);
-        if let RunPrincipal::Member { binding, .. } = &mut principal {
-            binding.pane_id.clone_from(pane);
-            binding.session_id.clone_from(pane);
-        }
+        principal.binding.pane_id.clone_from(pane);
+        principal.binding.session_id.clone_from(pane);
         for index in 0..if window == 0 { 24 } else { 1 } {
             let command = format!("{pane}-{index}");
             transport
@@ -4137,9 +4118,7 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool)
     let mut original = subscribe("prior-refusal");
     snapshot("prior-refusal", 2, window, true);
     let mut caller = principal(&run);
-    if let RunPrincipal::Member { binding, .. } = &mut caller {
-        binding.window_id = Some(window.into());
-    }
+    caller.binding.window_id = Some(window.into());
     crate::run_commands::create_task_with_authority(
         &transport.lifecycle,
         connections,

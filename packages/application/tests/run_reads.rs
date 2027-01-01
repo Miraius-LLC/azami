@@ -99,8 +99,14 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             .unwrap();
     }
 
-    let operator = RunPrincipal::deployment_operator();
-    let principal = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
+        placement_event: None,
+        run: run.clone(),
+        member: lead.clone(),
+        role: RoleId("lead".into()),
+        binding: binding("lead"),
+    };
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -108,7 +114,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         binding: binding("member"),
     };
     let status = lifecycle
-        .read_status_with_entry(&operator, &run, None)
+        .read_status_with_entry(&coordinator, &run, None)
         .await
         .unwrap();
     assert_eq!(status.formation_id, "team");
@@ -166,7 +172,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     ));
     assert!(matches!(
         lifecycle
-            .read_inbox_with_entry(&operator, &run, &member, None, false, None)
+            .read_inbox_with_entry(&coordinator, &run, &member, None, false, None)
             .await,
         Err(ReadRunError::Load(_))
     ));
@@ -218,14 +224,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .await
         .map(|(result, _)| result)
         .unwrap();
-    let coordinator = RunPrincipal::Member {
-        placement_event: None,
-        run: run.clone(),
-        member: lead.clone(),
-        role: RoleId("lead".into()),
-        binding: binding("lead"),
-    };
-    for caller in [&operator, &coordinator, &principal] {
+    for caller in [&coordinator, &principal] {
         let page = lifecycle
             .read_task_reports_with_entry(caller, &run, &task, 0, 0, None)
             .await
@@ -248,12 +247,6 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
             .unwrap();
         assert!(exclusive.entries.is_empty());
     }
-    assert!(matches!(
-        lifecycle
-            .read_task_reports_with_entry(&RunPrincipal::Worker, &run, &task, 0, 0, None)
-            .await,
-        Err(ReadRunError::Load(_))
-    ));
     assert!(matches!(
         lifecycle
             .read_task_reports_with_entry(&principal, &run, &TaskId("task-0".into()), 0, 0, None)
@@ -349,7 +342,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     };
     received(&old_delivery, "original-received").await;
     let status = lifecycle
-        .read_status_with_entry(&operator, &run, None)
+        .read_status_with_entry(&coordinator, &run, None)
         .await
         .unwrap();
     assert_eq!(status.deferred_deliveries, 1);
@@ -399,7 +392,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
         .await
         .unwrap();
     let transferred = lifecycle
-        .read_status_with_entry(&operator, &run, None)
+        .read_status_with_entry(&coordinator, &run, None)
         .await
         .unwrap();
     let successor_row = transferred
@@ -425,7 +418,7 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
     let new_delivery = DeliveryId("successor-delivery".into());
     register(&new_delivery, binding("successor")).await;
     received(&new_delivery, "successor-received").await;
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: successor.clone(),
@@ -584,7 +577,7 @@ async fn task_list_includes_the_receipt_from_a_rebound_delivery() {
         .unwrap();
 
     let task = TaskId("task:review".into());
-    let principal = |binding| RunPrincipal::Member {
+    let principal = |binding| RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: lead.clone(),

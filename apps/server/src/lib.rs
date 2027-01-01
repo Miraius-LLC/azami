@@ -45,16 +45,12 @@ use azami_storage::{
 use secrecy::{ExposeSecret as _, SecretString};
 #[cfg(test)]
 use sha2::{Digest as _, Sha256};
-#[cfg(test)]
-use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
 use tokio::time::{Instant, timeout};
 use tracing::Instrument as _;
 
 use config::DEFAULT_DATABASE_URL;
-#[cfg(test)]
-use config::{TokenHash, TokenHashes};
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
@@ -163,26 +159,6 @@ fn workers_for_member(
         .get::<Arc<workers::WorkerTransport>>()
         .map(Arc::as_ref)
         .ok_or(workers::MemberAuthFailure::Rejected)
-}
-
-#[cfg(test)]
-fn bearer_principal(
-    hashes: TokenHashes,
-    headers: &axum::http::HeaderMap,
-) -> Result<RunPrincipal, StatusCode> {
-    let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let digest: TokenHash = Sha256::digest(token.as_bytes()).into();
-    let client = hashes
-        .client
-        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    let worker = hashes
-        .worker
-        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    match (client, worker) {
-        (true, false) => Ok(RunPrincipal::deployment_operator()),
-        (false, true) => Ok(RunPrincipal::Worker),
-        _ => Err(StatusCode::UNAUTHORIZED),
-    }
 }
 
 fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
@@ -1860,33 +1836,178 @@ mod tests {
         task.abort();
     }
 
+    /// Obtain a Member credential through the Worker RPCs of a running server.
+    /// The Worker must already hold the connection generation named "generation".
+    pub(crate) async fn exchange_member_credential(
+        client: &reqwest::Client,
+        base: &str,
+        worker_token: &str,
+        binding: azami_protocol::azami::v1::MemberCredentialBinding,
+    ) -> String {
+        use azami_protocol::{
+            MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER,
+            azami::v1::{
+                ExchangeMemberCredentialRequest, MemberCredentialRevision, ObservationSnapshot,
+                ObservedPane, ObservedSession, ReportObservationsRequest,
+                report_observations_request,
+            },
+        };
+
+        let post = |method: &str, body| {
+            client
+                .post(format!("{base}/azami.v1.WorkerService/{method}"))
+                .bearer_auth(worker_token)
+                .header(header::CONTENT_TYPE, "application/proto")
+                .header("connect-protocol-version", "1")
+                .body::<axum::body::Bytes>(body)
+        };
+        let observations = ReportObservationsRequest {
+            connection_generation: "generation".into(),
+            sequence: 1,
+            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: binding.pane_id.clone(),
+                        session: ObservedSession {
+                            session_id: binding.session_id.clone(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        };
+        post(
+            "ReportObservations",
+            connectrpc::codec::encode_proto(&observations).unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        let prepared = post(
+            "PrepareMemberCredential",
+            connectrpc::codec::encode_proto(&binding).unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        let proof = prepared.headers()[MEMBER_PREPARATION_HEADER].clone();
+        let revision: MemberCredentialRevision =
+            connectrpc::codec::decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+        let exchanged = post(
+            "ExchangeMemberCredential",
+            connectrpc::codec::encode_proto(&ExchangeMemberCredentialRequest {
+                binding: binding.into(),
+                revision: revision.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .header(MEMBER_PREPARATION_HEADER, proof)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        exchanged.headers()[MEMBER_CREDENTIAL_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
     #[tokio::test]
     async fn production_api_distinguishes_retired_rpcs_from_unavailable_admission() {
+        use azami_application::{InitialSeating, SeatingCommand};
+        use azami_formation::{
+            FormationDefinition, MemberId, RoleId, RunId, RunStart, SeatBinding, SeatingActor,
+            SeatingChange,
+        };
+        use azami_protocol::azami::v1::{MemberCredentialBinding, WorkerResources};
+
         let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
             .await
             .unwrap();
-        let token = "test-only-client-token";
-        let hashes = TokenHashes {
-            client: Some(Sha256::digest(token.as_bytes()).into()),
-            worker: None,
-        };
+        let worker_token = "test-only-worker-token";
         let storage = Arc::new(
             migrate_at_startup(SecretString::from(sqlite_fixture.url()))
                 .await
                 .unwrap(),
         );
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
-        let (phase, view) = watch::channel(ServerPhase::Starting);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "node",
+            &base,
+            &Sha256::digest(worker_token.as_bytes()).into(),
+        )
+        .await
+        .unwrap();
+        let (phase, view) = watch::channel(ServerPhase::Ready);
         let workers = Arc::new(
             workers::WorkerTransport::new(
-                storage,
+                Arc::clone(&storage),
                 Duration::from_secs(30),
                 azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             )
-            .with_test_tokens(hashes)
             .with_server_phase(view.clone()),
         );
-        let (base, task) = start_router(api_router(
+        let run = RunId("run:admission-fixture".into());
+        workers
+            .lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "start-admission-fixture",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "test".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: RoleId("lead".into()),
+                        member: MemberId("leader".into()),
+                        binding: SeatBinding {
+                            window_id: None,
+                            node_id: "node".into(),
+                            pane_id: "pane".into(),
+                            session_id: "session".into(),
+                        },
+                    }],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+        workers.connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let router = api_router(
             workers,
             false,
             ApiAdmission {
@@ -1894,13 +2015,26 @@ mod tests {
                 phase: view,
                 active: Arc::new(RwLock::new(())),
             },
-        ))
-        .await;
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
+        let token = exchange_member_credential(
+            &client,
+            &base,
+            worker_token,
+            MemberCredentialBinding {
+                run_id: run.0,
+                member_id: "leader".into(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+                ..Default::default()
+            },
+        )
+        .await;
         for (server_phase, status, code) in [
             (
                 ServerPhase::Starting,
@@ -1927,7 +2061,7 @@ mod tests {
             let rpc = "ListMemberPanes";
             let response = client
                 .post(format!("{base}/azami.v1.FormationService/{rpc}"))
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .header(header::CONTENT_TYPE, "application/proto")
                 .header("connect-protocol-version", "1")
                 .send()
@@ -1950,7 +2084,7 @@ mod tests {
         ] {
             let response = client
                 .post(format!("{base}/azami.v1.FormationService/{rpc}"))
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .header(header::CONTENT_TYPE, "application/proto")
                 .header("connect-protocol-version", "1")
                 .send()
@@ -2038,13 +2172,8 @@ mod tests {
             Router::new().route(
                 "/actor",
                 get(
-                    |axum::Extension(principal): axum::Extension<RunPrincipal>| async move {
-                        match principal {
-                            RunPrincipal::Operator { .. } => "operator",
-                            RunPrincipal::Worker => "worker",
-                            RunPrincipal::Member { .. } => "member",
-                            _ => unreachable!(),
-                        }
+                    |axum::Extension(_principal): axum::Extension<RunPrincipal>| async move {
+                        "member"
                     },
                 ),
             )

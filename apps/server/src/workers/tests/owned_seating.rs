@@ -14,7 +14,6 @@ use azami_protocol::{
 };
 use azami_storage::MigrationMode;
 
-const OPERATOR: &str = "owned-seating-operator-fixture";
 const WORKER: &str = "owned-seating-worker-fixture";
 const SOURCE: &str = "node:owned-seating-source";
 const TARGET: &str = "node:owned-seating-destination";
@@ -183,22 +182,15 @@ async fn owned_seating_contract(url: &str) {
     let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let hashes = crate::config::TokenHashes {
-        client: Some(digest(OPERATOR)),
-        worker: None,
-    };
     azami_storage::test_fixtures::seed_enrolled_worker(&storage, SOURCE, &origin, &digest(WORKER))
         .await
         .unwrap();
 
-    let transport = Arc::new(
-        WorkerTransport::new(
-            Arc::clone(&storage),
-            Duration::from_secs(60),
-            ServerCredentialLifetimes::resolve(None).unwrap(),
-        )
-        .with_test_tokens(hashes),
-    );
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(60),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+    ));
     let workers = &transport.connections;
     let lifecycle = &transport.lifecycle;
     workers.connect(
@@ -245,25 +237,85 @@ async fn owned_seating_contract(url: &str) {
         connectrpc::codec::decode_proto::<ReadPickerViewResponse>(&response.bytes().await.unwrap())
             .unwrap()
     };
-    let view = async || picker(ReadPickerViewRequest::default(), OPERATOR).await;
-    let start = |request: StartRunRequest| {
-        unary("FormationService/StartRun", OPERATOR)
-            .body(connectrpc::codec::encode_proto(&request).unwrap())
+    let create_source = || azami_protocol::azami::v1::WorkerCreateSource {
+        pane_id: "lead".into(),
+        session_id: "lead-session".into(),
+        intent_digest: vec![0; 32],
+        ..Default::default()
     };
-    let initial = view().await;
+    let initial = picker(
+        ReadPickerViewRequest {
+            worker_create: Some(create_source()).into(),
+            ..Default::default()
+        },
+        WORKER,
+    )
+    .await;
     let lead = picker_target(&initial, SOURCE, "lead");
     let stock = picker_target(&initial, SOURCE, "review");
-    start(start_request(
-        "owned-seating-gate-stock",
-        lead.clone(),
-        stock.clone(),
-    ))
-    .send()
-    .await
-    .unwrap()
-    .error_for_status()
-    .unwrap();
+    let mut stock_start = start_request("owned-seating-gate-stock", lead.clone(), stock.clone());
+    stock_start.worker_create = Some(create_source()).into();
+    unary("FormationService/StartRun", WORKER)
+        .body(connectrpc::codec::encode_proto(&stock_start).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let run = RunId("run:owned-seating-gate-stock".into());
+
+    let coordinator = MemberCredentialBinding {
+        run_id: run.0.clone(),
+        member_id: "gate-lead".into(),
+        pane_id: "lead".into(),
+        session_id: "lead-session".into(),
+        ..Default::default()
+    };
+    let prepared = unary("WorkerService/PrepareMemberCredential", WORKER)
+        .body(connectrpc::codec::encode_proto(&coordinator).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let proof = prepared.headers()[MEMBER_PREPARATION_HEADER].clone();
+    let revision: MemberCredentialRevision =
+        connectrpc::codec::decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+    let exchanged = unary("WorkerService/ExchangeMemberCredential", WORKER)
+        .header(MEMBER_PREPARATION_HEADER, proof)
+        .body(
+            connectrpc::codec::encode_proto(&ExchangeMemberCredentialRequest {
+                binding: coordinator.into(),
+                revision: revision.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let member = exchanged.headers()[MEMBER_CREDENTIAL_HEADER]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let member = member.as_str();
+    let view = async || {
+        picker(
+            ReadPickerViewRequest {
+                run_id: Some(run.0.clone()),
+                ..Default::default()
+            },
+            member,
+        )
+        .await
+    };
+    let start = |mut request: StartRunRequest| {
+        request.source_run_id = Some(run.0.clone());
+        unary("FormationService/StartRun", member)
+            .body(connectrpc::codec::encode_proto(&request).unwrap())
+    };
 
     let start_id = "owned-seating-gate-start";
     let start_run = RunId(format!("run:{start_id}"));
@@ -331,39 +383,6 @@ async fn owned_seating_contract(url: &str) {
     assert_eq!(replay, accepted);
     assert_eq!(storage.read_run_events(&start_run).await.unwrap(), started);
 
-    let coordinator = MemberCredentialBinding {
-        run_id: run.0.clone(),
-        member_id: "gate-lead".into(),
-        pane_id: "lead".into(),
-        session_id: "lead-session".into(),
-        ..Default::default()
-    };
-    let prepared = unary("WorkerService/PrepareMemberCredential", WORKER)
-        .body(connectrpc::codec::encode_proto(&coordinator).unwrap())
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let proof = prepared.headers()[MEMBER_PREPARATION_HEADER].clone();
-    let revision: MemberCredentialRevision =
-        connectrpc::codec::decode_proto(&prepared.bytes().await.unwrap()).unwrap();
-    let member = unary("WorkerService/ExchangeMemberCredential", WORKER)
-        .header(MEMBER_PREPARATION_HEADER, proof)
-        .body(
-            connectrpc::codec::encode_proto(&ExchangeMemberCredentialRequest {
-                binding: coordinator.into(),
-                revision: revision.into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let member = member.headers()[MEMBER_CREDENTIAL_HEADER].to_str().unwrap();
     let task = TaskId("task:owned-seating-gate-task".into());
     lifecycle
         .create_task(
@@ -372,7 +391,7 @@ async fn owned_seating_contract(url: &str) {
                 command_id: "owned-seating-gate-task",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 member: MemberId("gate-lead".into()),

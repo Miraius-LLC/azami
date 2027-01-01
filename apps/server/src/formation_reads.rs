@@ -136,7 +136,6 @@ pub(super) fn read_error(error: ReadRunError) -> ConnectError {
         }
         ReadRunError::Load(error) => ledger_read_diagnostic(&error)
             .unwrap_or_else(|| ConnectError::internal("Could not read the Team ledger")),
-        _ => ConnectError::failed_precondition("team_name_not_found"),
     }
 }
 
@@ -204,21 +203,11 @@ pub(super) async fn read_status_with_entry(
         if !request.run_id.is_empty() || entry.is_some() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
-        let name = azami_formation::TeamName::parse(&name)
+        azami_formation::TeamName::parse(&name)
             .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-        #[cfg(test)]
-        {
-            lifecycle
-                .read_operator_team_status_by_name(principal, &name)
-                .await
-        }
-        #[cfg(not(test))]
-        {
-            let _ = name;
-            Err(ReadRunError::Load(LoadRunError::Authorization(
-                RunAuthorizationError::Denied,
-            )))
-        }
+        Err(ReadRunError::Load(LoadRunError::Authorization(
+            RunAuthorizationError::Denied,
+        )))
     } else {
         let id = run_id(request.run_id)?;
         lifecycle

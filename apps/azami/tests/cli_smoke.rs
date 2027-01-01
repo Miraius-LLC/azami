@@ -9895,7 +9895,7 @@ mod worker_connection {
                                 command_id: &format!("close-fixture-{index}"),
                                 occurred_at: 2,
                             },
-                            &azami_application::RunPrincipal::Member {
+                            &azami_application::RunPrincipal {
                                 run: team.clone(),
                                 role: role.clone(),
                                 member: member.clone(),

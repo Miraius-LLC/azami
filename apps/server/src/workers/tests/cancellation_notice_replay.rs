@@ -86,7 +86,7 @@ async fn cancellation_notice_replay(url: &str) {
         },
         |_| true,
     ).await.unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         role,

@@ -15,7 +15,7 @@ fn binding(i: usize) -> SeatBinding {
     }
 }
 fn principal(i: usize) -> RunPrincipal {
-    RunPrincipal::Member {
+    RunPrincipal {
         placement_event: None,
         run: RunId("run".into()),
         member: MemberId(format!("member-{i}")),
@@ -227,8 +227,9 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
     assert!(
         lifecycle
             .read_status_with_entry(
-                &RunPrincipal::Operator {
-                    operator_id: "other".into()
+                &RunPrincipal {
+                    run: RunId("other".into()),
+                    ..principal(1)
                 },
                 &run,
                 None
@@ -276,7 +277,17 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
         .unwrap();
     assert!(
         lifecycle
-            .read_status_with_entry(&RunPrincipal::deployment_operator(), &run, None)
+            .read_status_with_entry(
+                &RunPrincipal {
+                    placement_event: None,
+                    run: run.clone(),
+                    member: MemberId("lead".into()),
+                    role: RoleId("lead".into()),
+                    binding: binding(1),
+                },
+                &run,
+                None
+            )
             .await
             .is_err()
     );

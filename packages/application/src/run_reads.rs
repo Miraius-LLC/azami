@@ -277,15 +277,11 @@ pub struct TaskReportPage {
 }
 
 #[derive(Debug, Error)]
-#[non_exhaustive]
 pub enum ReadRunError {
     #[error(transparent)]
     Load(#[from] LoadRunError),
     #[error("The Run was not found")]
     NotFound,
-    #[cfg(any(test, feature = "test-fixtures"))]
-    #[error("No authorized active Team has that name")]
-    TeamNameNotFound,
     #[error("The cursor is invalid for this read")]
     InvalidCursor,
 }
@@ -329,11 +325,7 @@ impl RunLifecycle {
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
-        let (member, role) = match principal {
-            RunPrincipal::Member { member, role, .. } => (member, role),
-            #[cfg(any(test, feature = "test-fixtures"))]
-            RunPrincipal::Operator { .. } | RunPrincipal::Worker => return Err(denied().into()),
-        };
+        let (member, role) = (&principal.member, &principal.role);
         self.inspect_read_projection(principal, id, RunIntent::Status, entry, |run, _| {
             if run.is_ended() {
                 return Err(denied().into());
@@ -356,27 +348,6 @@ impl RunLifecycle {
         .await
     }
 
-    /// Read a named Team in the authenticated Operator namespace.
-    ///
-    /// # Errors
-    /// Rejects missing or unauthorized names and invalid ledger data.
-    #[cfg(any(test, feature = "test-fixtures"))]
-    pub async fn read_operator_team_status_by_name(
-        &self,
-        principal: &RunPrincipal,
-        name: &azami_formation::TeamName,
-    ) -> Result<RunStatus, ReadRunError> {
-        let RunPrincipal::Operator { operator_id } = principal else {
-            return Err(LoadRunError::from(crate::RunAuthorizationError::Denied).into());
-        };
-        self.read_status_history(
-            principal,
-            StatusHistoryTarget::OperatorName(operator_id, name),
-        )
-        .await?
-        .ok_or(ReadRunError::TeamNameNotFound)
-    }
-
     async fn read_status_history(
         &self,
         principal: &RunPrincipal,
@@ -395,13 +366,8 @@ impl RunLifecycle {
                     RunIntent::Status
                 };
                 Self::authorize_read_projection(principal, intent, run)?;
-                let coordinator = &run.start_facts().definition.coordinator;
-                #[cfg(any(test, feature = "test-fixtures"))]
-                let is_operator = matches!(principal, RunPrincipal::Operator { .. });
-                #[cfg(not(any(test, feature = "test-fixtures")))]
-                let is_operator = false;
-                let show_notices = is_operator
-                    || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
+                let show_notices =
+                    !run.is_ended() && principal.role == run.start_facts().definition.coordinator;
                 Ok::<_, ReadRunError>((self.project_status(principal, run, events)?, show_notices))
             })
             .await
@@ -421,13 +387,8 @@ impl RunLifecycle {
     ) -> Result<RunStatus, ReadRunError> {
         let ledger_sequence = events.iter().next_back().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
-        #[cfg(any(test, feature = "test-fixtures"))]
-        let is_operator = matches!(principal, RunPrincipal::Operator { .. });
-        #[cfg(not(any(test, feature = "test-fixtures")))]
-        let is_operator = false;
-        let can_see_deliveries = is_operator
-            || matches!(principal, RunPrincipal::Member { role, .. } if role == &definition.coordinator);
-        let ended_coordinator = run.is_ended() && matches!(principal, RunPrincipal::Member { .. });
+        let can_see_deliveries = principal.role == definition.coordinator;
+        let ended_coordinator = run.is_ended();
         let can_see_delivery_state = can_see_deliveries && !ended_coordinator;
         let mut deferrals = events.iter().filter_map(|event| {
             can_see_delivery_state
@@ -474,8 +435,9 @@ impl RunLifecycle {
             };
             let visible = can_see_delivery_state
                 || (!ended_coordinator
-                    && matches!(principal, RunPrincipal::Member { member, .. }
-                        if run.task(task).is_some_and(|work| &work.task().member == member)));
+                    && run
+                        .task(task)
+                        .is_some_and(|work| work.task().member == principal.member));
             visible.then_some((task, reason))
         });
         let latest_task_cancellation =
@@ -487,9 +449,14 @@ impl RunLifecycle {
                 });
         let canceled_tasks =
             usize::from(latest_task_cancellation.is_some()) + cancellations.count();
-        let cancellation_notices: Vec<_> = run.cancellation_notice_summaries().into_iter().filter(|notice| {
-            can_see_delivery_state || (!ended_coordinator && matches!(principal, RunPrincipal::Member { member, .. } if member.0 == notice.member_id))
-        }).collect();
+        let cancellation_notices: Vec<_> = run
+            .cancellation_notice_summaries()
+            .into_iter()
+            .filter(|notice| {
+                can_see_delivery_state
+                    || (!ended_coordinator && principal.member.0 == notice.member_id)
+            })
+            .collect();
         if !can_see_deliveries {
             for notice in &cancellation_notices {
                 delivery_receipts.extend(receipts_for_delivery(
@@ -524,12 +491,18 @@ impl RunLifecycle {
             close_unresolved_input,
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
-            seated_roles: run.effective_roles()
+            seated_roles: run
+                .effective_roles()
                 .filter(|role| run.occupant(&role.id).is_some())
                 .count(),
-            added_role_ids: run.added_roles().iter().filter(|role| can_see_delivery_state
-                || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role: own, .. } if own == &role.id)))
-                .map(|role| role.id.0.clone()).collect(),
+            added_role_ids: run
+                .added_roles()
+                .iter()
+                .filter(|role| {
+                    can_see_delivery_state || (!run.is_ended() && principal.role == role.id)
+                })
+                .map(|role| role.id.0.clone())
+                .collect(),
             vacant_role_ids: if !run.is_ended() && can_see_deliveries {
                 run.effective_roles()
                     .filter(|role| run.occupant(&role.id).is_none())
@@ -1067,10 +1040,7 @@ impl RunLifecycle {
         intent: RunIntent<'_>,
         run: &Run,
     ) -> Result<(), LoadRunError> {
-        let intent = if intent == RunIntent::Status
-            && matches!(principal, RunPrincipal::Member { .. })
-            && run.has_late_delivery_receipts()
-        {
+        let intent = if intent == RunIntent::Status && run.has_late_delivery_receipts() {
             RunIntent::ReadEndedTeamStatus
         } else {
             intent

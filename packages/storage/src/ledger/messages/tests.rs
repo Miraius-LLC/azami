@@ -8016,7 +8016,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     let (resume_read, wait_commit) = tokio::sync::oneshot::channel();
     let concurrent_read = crate::ledger::member_entry::STATUS_NOTICE_READ.scope(
         std::cell::RefCell::new(Some((read_ready, wait_commit))),
-        read_status(&storage, StatusHistoryTarget::OperatorName("owner", &name)),
+        read_status(&storage, StatusHistoryTarget::Team(&run, None)),
     );
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let cancellation = async {
