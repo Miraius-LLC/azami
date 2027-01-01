@@ -17,6 +17,12 @@ continuation. An explicit replacement SHALL use existing seating authority.
 - **WHEN** current Worker evidence confirms a reopened conversation continues the recorded seat
 - **THEN** the same Member, Role, Tasks, and authorized history remain available at the confirmed placement
 
+#### Scenario: A terminal closes while the Worker is stopped
+
+- **WHEN** a seated conversation reopens in another ordinary terminal on macOS or Linux while the Worker is stopped, and the starting Worker proves that the recorded terminal ended
+- **THEN** the seat and its waiting work follow the conversation
+- **AND** a recorded terminal that cannot be checked never moves the seat
+
 #### Scenario: There is insufficient continuity evidence
 
 - **WHEN** a window is reused or a successor cannot be verified
@@ -35,6 +41,11 @@ SHALL remain associated with the original attempt.
 - **WHEN** an authorized seat change commits while an earlier input attempt remains unresolved
 - **THEN** the replacement receives no repeated input
 - **AND** later evidence is reconciled with the original attempt and its recorded destination
+
+#### Scenario: A seat moves while a Message is offered
+
+- **WHEN** a waiting Message was offered to the earlier placement and becomes eligible at the new one
+- **THEN** the Server withdraws the earlier offer before it offers or holds the Message for the new placement
 
 #### Scenario: Input is confirmed unsubmitted after the placement changed
 

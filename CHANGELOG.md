@@ -53,21 +53,17 @@
   cleanup and follow a verified `/clear`, resume, or Herdr restart. A
   coordinator's seat returns when the same live conversation moves to a new
   window and the old address is gone. A Member can recover at a new address
-  without taking the seat from a live conversation. A seat that moves while
-  a Message is being offered withdraws the old offer first. Use a window ID for a
-  move across Nodes. Pending Tasks whose input has not started can follow
-  the coordinator to the new Node. A Task also follows its moved
-  seat when the Worker confirms afterward that the earlier window never
-  received it. Use the original Command ID to look up
-  an uncertain move, including one that deferred a Task offer. See
-  [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
-  When a closed window returns, the sender no longer reads that it is missing
-  while the waiting Message is being delivered.
-  A window update during an observation no longer leaves a Claude Code
-  seat unavailable until the Worker restarts. Claude Code can take its seat
-  however long you take to answer its folder trust question.
-  On Linux as on macOS, a seat in an ordinary terminal follows its conversation
-  when you close the window and reopen it while the Worker is stopped.
+  without taking the seat from a live conversation. On macOS and Linux, a
+  seat in an ordinary terminal also follows its conversation when you close
+  the window and reopen it while the Worker is stopped. Use a window ID for
+  a move across Nodes. Pending Tasks whose input has not started can follow
+  the coordinator to the new Node. A Task also follows its moved seat when
+  the Worker confirms afterward that the earlier window never received it.
+  Use the original Command ID to look up an uncertain move, including one
+  that deferred a Task offer. A window update during an observation no longer
+  leaves a Claude Code seat unavailable until the Worker restarts. Claude Code
+  can take its seat however long you take to answer its folder trust question.
+  See [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
 - **Change a seat by the name you see.** `azami member delete` and
   `azami member move` accept a Role or an eight-digit Member reference. This
   also works when you move a Member to the current window, use `--fresh`, or
@@ -77,12 +73,13 @@
   that window's seat. Open the agent in its own window to give it a seat.
   A command that runs before its window reports the conversation now waits
   for that report.
-- **Reopen an Antigravity conversation in another window.** Once Azami
-  verifies that the original window's agent has ended, the seat follows the
-  same conversation and waiting Tasks and Messages arrive there.
-- **Receive work after Antigravity misses an idle update.** If a window still
-  looks busy a minute after its last update, Azami asks the Antigravity
-  server. Waiting Tasks and Messages arrive once the server has no active turns.
+- **Keep work moving to Antigravity windows.** When you reopen a conversation
+  in another window and Azami verifies that the original agent has ended, the
+  seat and its waiting work follow. If a window still looks busy a minute
+  after its last update, Azami asks the Antigravity server and delivers once
+  no turn is active. A Task that the window has not taken is offered again
+  after `azami worker restart`. These cases and the `quota_exhausted` display
+  were tested with a substitute for the Antigravity CLI.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
@@ -96,8 +93,9 @@
 - **Report from sandboxed Codex.** The Azami skills and
   [setup guide](docs/getting-started.md#let-sandboxed-codex-run-azami) show the
   Codex rules and the report format that run outside the sandbox without
-  repeated prompts. Checked with Codex 0.180.0 on macOS.
-  On macOS, a command that fails inside the Codex sandbox now says so.
+  repeated prompts. Checked with Codex 0.180.0 on macOS. There, a command
+  whose seat cannot be verified inside the sandbox explains how to run it
+  outside.
 
 ### Tasks and Messages
 
@@ -112,14 +110,18 @@
   their sending Team. Use `message list` to check delivery and
   `message write -c` to look up an uncertain send. Writes explain a missing
   window, and status shows whether delivery is waiting for the recipient's
-  Worker or for the conversation to be verified. Ambiguous short Team
+  Worker or for the conversation to be verified. When a closed window returns,
+  status stops calling it missing while the Message is being delivered. If a
+  seat moves while a Message is being offered, Azami withdraws the old offer
+  before it offers the Message in the new window. Ambiguous short Team
   references are rejected.
 - **Check a copied Member ID when a Message recipient cannot be found.**
   The CLI reports the digit count for a likely copying error and points to
   `azami member list`. Valid custom IDs still work.
 - **Resume waiting work after a reconnect or an observation gap.** Tasks
-  continue when their windows are verified again, when delivery slots free
-  up, or when a Claude Code conversation reopens in another window. This
+  continue when their windows are verified again, when a busy window becomes
+  idle, when delivery slots free up, or when a Claude Code conversation
+  reopens in another window. This
   includes Nodes with long delivery histories. An unanswered check in one
   window leaves work in other windows free to proceed. A Worker
   replacement that is called off no longer leaves a waiting Task idle for
@@ -139,9 +141,9 @@
   Codex turn can stay pending until the turn ends, then reports an
   unconfirmed result if it cannot be verified by the deadline. An internal
   Codex error after submission no longer causes a second copy. Many Codex
-  notifications before its answer no longer leave the result unknown. Unsent Messages and
-  Reports are preserved when a Worker registers again. Use the original
-  Command ID to look up uncertain writes.
+  notifications before its answer no longer leave the result unknown. Unsent
+  Messages and Reports are preserved when a Worker registers again. Use the
+  original Command ID to look up uncertain writes.
 - **Know whether to wait.** Task creation says when a waiting Task will arrive
   by itself, and then leaves out the retry advice. Member addition names the
   roles whose conversation has not started yet.

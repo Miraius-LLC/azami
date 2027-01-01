@@ -437,6 +437,19 @@ delivery flow.
    and Codex, and unchanged Azami-managed Antigravity settings, run
    `azami hooks uninstall`.
 
+Tasks and Messages wait while the window is working. If it still looks
+busy a minute after its last update, and that update showed no approval
+prompt, Azami asks the shared server whether a turn is active. `quota_exhausted` in Team status means that the idle window's
+current model has no quota left. The seat still receives work.
+
+If three notices of a Task go unanswered in one window, Azami stops offering
+the Task there and tells the coordinator. Check that the delivery hook is
+installed, then create the Task again or move the seat to another window.
+
+To continue a seated conversation in another window, close the original
+window and resume the conversation in the new one. The seat follows once the
+Worker verifies that the original agent ended.
+
 Review Azami commands in Antigravity's approval prompt. To reduce repeated
 prompts, use Antigravity's `/permissions` to allow only the specific
 commands you intend to approve. Antigravity applies Deny and Ask before

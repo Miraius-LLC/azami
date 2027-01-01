@@ -186,7 +186,7 @@ command ID, belongs in the matching hook response.
 
 - **WHEN** the conversation opens in another window before the notice's deadline
 - **THEN** the Worker reports the untaken Task as not submitted when it releases the old window's notice
-- **AND** the Task waits for its seat and starts once in the window the coordinator moves that seat to
+- **AND** the Task waits for its seat and starts once in the window where the seat follows the conversation or the coordinator moves it
 
 #### Scenario: A notice's sender is still starting at the deadline
 
