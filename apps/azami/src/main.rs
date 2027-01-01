@@ -3438,6 +3438,23 @@ async fn observe_member_connection(
                             (expected.as_ref(), resolution.source_session.as_ref())
                             && &expected.0 != source
                         {
+                            // The host can still list the agent that ended in this pane. The
+                            // conversation in front of the terminal proves itself without it.
+                            if let Some(caller) = caller
+                                && let Some(pane) =
+                                    azami_worker::claude::ClaudeHost::local_caller_target(caller)
+                                && let Some(session) =
+                                    azami_worker::claude::ClaudeHost::local_member_session(
+                                        &pane, caller,
+                                    )
+                                    .await
+                                    .map_err(observation_failed)?
+                            {
+                                target = pane;
+                                let host: Arc<dyn WorkerHost> =
+                                    Arc::new(azami_worker::claude::ClaudeHost::new(None));
+                                return Ok((host, Some(session), String::new()));
+                            }
                             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                                 MemberBindingFailure::CallerSessionMismatch,
                             )));
