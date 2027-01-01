@@ -62,6 +62,12 @@ async fn replace(
         .member
         .await_target_labels(&[&replacement.label])
         .await?;
+    // The Worker keeps the address it saw first: the host pane or the terminal.
+    let target = windows
+        .lead
+        .member
+        .await_adapter_seating_target(&pane)
+        .await?;
 
     let source = windows.members[0].pane.clone();
     let checked = replace_live_agent(
@@ -69,8 +75,8 @@ async fn replace(
         windows.into_members(),
         team,
         replacement.member,
-        pane.clone(),
-        pane,
+        target.clone(),
+        target,
     );
     let checked = tokio::try_join!(checked, async {
         crate::member_show::await_shell(&host, &source, &world).await?;
