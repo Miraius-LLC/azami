@@ -990,19 +990,13 @@ impl Storage {
         scope: Option<MemberReadScope<'_>>,
         select: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<(T, Vec<i64>), E> + Send,
     ) -> Result<Option<Result<(T, std::collections::BTreeMap<i64, String>), E>>, LedgerError> {
-        let mut tx = if scope
-            .and_then(|scope| scope.proof_access)
-            .is_some_and(MemberEntryAccess::uses_writer)
-        {
-            crate::ledger::ledger_write!(self).await?.0
-        } else {
-            self.begin_ledger_history_read().await?.0
-        };
+        let mut tx = self.begin_ledger_history_read().await?;
         let result = async {
             let history = if let Some(scope) = scope {
-                member_read_snapshot(&mut tx, id, scope).await?
+                member_read_snapshot(&mut tx.0, id, scope).await?
             } else {
-                let Some(history) = self.writer_histories.snapshot(&mut tx, id, None).await? else {
+                let Some(history) = self.writer_histories.snapshot(&mut tx.0, id, None).await?
+                else {
                     return Ok(None);
                 };
                 history
@@ -1031,15 +1025,7 @@ impl Storage {
             Ok(Some(outcome))
         }
         .await;
-        tx.finish(result.map_err(|error| match error {
-            LedgerError::SeatBindingChanged | LedgerError::WorkerCredentialRejected
-                if scope.is_some_and(|scope| scope.proof_access.is_some()) =>
-            {
-                LedgerError::FormationPreparationRejected
-            }
-            error => error,
-        }))
-        .await
+        tx.finish(result).await
     }
 }
 

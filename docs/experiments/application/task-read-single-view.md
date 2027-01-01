@@ -88,12 +88,11 @@ placement stops before the seat check, and that an unauthorized Member
 receives no body.
 
 A targetless `task wait` keeps its separate recheck before reading the
-body, and the test pins its two transactions. When a proof is consumed by
-the read, the bodies are now read inside that writer transaction. The
-counts do not depend on the machine. The times do, and they exclude the
-CLI, Server RPC, and network.
+body, and the test pins its two transactions. The counts do not depend on
+the machine. The times do, and they exclude the CLI, Server RPC, and
+network.
 
 ## Revisit conditions
 
 Repeat with the same fixture if Report bodies grow enough to hold the
-writer noticeably longer, or if Task read starts opening another view.
+read view noticeably longer, or if Task read starts opening another view.
