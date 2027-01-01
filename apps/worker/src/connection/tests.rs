@@ -1557,3 +1557,64 @@ async fn incompatible_offers_leave_the_same_stream_open_for_ordinary_delivery() 
     );
     assert_eq!(server.await.unwrap().len(), 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn selecting_a_new_node_after_saving_does_not_queue_the_previous_nodes_receipt() {
+    use azami_client::{DeliveryHookEvidence, DeliveryReceipt, ReceiptSource, ReceiptStage};
+
+    let root = tempfile::tempdir().unwrap();
+    let mut store = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+    store.select_node("first-node").unwrap();
+    let receipts = HookReceiptQueue::from_store(store).unwrap();
+    let saved = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    *receipts.after_store_pause.lock().unwrap() = Some((Arc::clone(&saved), Arc::clone(&resume)));
+
+    let request = RecordDeliveryReceiptRequest {
+        command_id: "hook-turn-started:first-node".into(),
+        receipt: DeliveryReceipt {
+            delivery_id: "first-node".into(),
+            stage: ReceiptStage::TurnStarted.into(),
+            source: ReceiptSource::AgentHook.into(),
+            ..Default::default()
+        }
+        .into(),
+        hook_evidence: DeliveryHookEvidence {
+            session_id: "fixture".into(),
+            token_digest: vec![7; 32],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let mut intake = Some(ReceiptIntake {
+        request: request.clone(),
+        peer: None,
+    });
+    let collect = receipts.collect(
+        async || intake.take().ok_or(ClientError::InvalidConfiguration),
+        Duration::from_millis(10),
+    );
+    let switch = async {
+        saved.notified().await;
+        receipts.select_node("replacement-node").unwrap();
+        resume.notify_one();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(collect, switch)
+    })
+    .await
+    .expect("collect and select_node coordination timed out");
+    assert_eq!(result, Err(ClientError::InvalidConfiguration));
+    assert!(
+        receipts.pending.lock().unwrap().is_empty(),
+        "switching Nodes queued the previous Node's receipt in the replacement Node queue"
+    );
+
+    drop(receipts);
+    let mut reopened = ReceiptStore::open(root.path(), "http://127.0.0.1:7420").unwrap();
+    assert!(reopened.load().unwrap().is_empty());
+    reopened.select_node("first-node").unwrap();
+    assert_eq!(reopened.load().unwrap(), [request]);
+}
