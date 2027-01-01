@@ -38,8 +38,8 @@ describe the window loss and leave the status of the work open.
 Azami SHALL use existing Message and Delivery evidence as the source
 for addressed notices. It SHALL retain supplemental facts for incidents
 with no addressable recipient or for required evidence that would be
-lost on body removal. The current coordinator and authorized Team
-Operator SHALL see the applicable facts in Team status.
+lost on body removal. The current coordinator SHALL see the applicable
+facts in Team status.
 
 #### Scenario: The coordinator is absent or the route is unavailable
 

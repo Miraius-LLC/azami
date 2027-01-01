@@ -88,7 +88,8 @@ for migration and readiness checks.
   previous generation can no longer obtain input admission for the
   replaced offer. [Recovery](../../openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
   bounds the wait between offers. Uncertain input stays unconfirmed until
-  evidence or explicit Operator reconciliation resolves it. A live managed
+  evidence or explicit Operator reconciliation resolves it. Operator access was
+  later removed, so only evidence resolves it now. A live managed
   Worker host can recover its delivery child once after the OS confirms and
   reaps the old process. The next child uses a verified executable and the
   same Node, then opens a fresh connection generation. The child's exit
@@ -218,6 +219,7 @@ selected origin; they never substitute another credential.
 An ordinary Member sees only their own detailed row and authorized report
 metadata. The coordinator and owning Operator see their Run's seated Members.
 Existing aggregate and ended-Run late-receipt visibility remain unchanged.
+Operator access to these reads was later removed.
 This does not widen the deployment pane inventory's observation scope.
 
 Receipt timing is volatile server evidence, not a ledger Event, provider sample
