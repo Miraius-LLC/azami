@@ -1527,15 +1527,13 @@ async fn assert_newer_ledger_is_refused(url: &str) {
         (&["--lang", "ja"][..], "Server をその版以降に更新"),
         (&["--lang", "ja", "--json"][..], "Update this Server"),
     ] {
-        let listen = format!("127.0.0.1:{}", available_health_port());
-        let output = fixture
-            .azami()
-            .args(args)
-            .args(["server", "start", "--listen", &listen])
-            .env("AZAMI_HEALTH_PORT", available_health_port())
-            .env("AZAMI_DATABASE_URL", url)
-            .output()
-            .unwrap();
+        let output = failed_server_output(
+            fixture
+                .azami()
+                .args(args)
+                .args(["server", "start"])
+                .env("AZAMI_DATABASE_URL", url),
+        );
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(
