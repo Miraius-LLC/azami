@@ -59,6 +59,8 @@
   A window update during an observation no longer leaves a Claude Code
   seat unavailable until the Worker restarts. Claude Code can take its seat
   however long you take to answer its folder trust question.
+  On Linux as on macOS, a seat in an ordinary terminal follows its conversation
+  when you close the window and reopen it while the Worker is stopped.
 - **Change a seat by the name you see.** `azami member delete` and
   `azami member move` accept a Role or an eight-digit Member reference. This
   also works when you move a Member to the current window, use `--fresh`, or

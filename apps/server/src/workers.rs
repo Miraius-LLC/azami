@@ -866,7 +866,7 @@ impl HandshakeService for WorkerTransport {
                         Vec::new()
                     })
                     .into_iter()
-                    .filter(|(_, window, _)| window.starts_with("tty::"))
+                    .filter(|(_, window, _)| window.starts_with("tty:"))
                     .map(|(pane_id, window_id, session_id)| {
                         azami_protocol::azami::v1::ContinuationBinding {
                             pane_id,
