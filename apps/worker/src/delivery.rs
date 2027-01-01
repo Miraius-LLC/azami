@@ -3649,6 +3649,16 @@ pub mod native_input {
             self.read_reply(id).await.ok()
         }
 
+        /// Read what Codex answered about an input that it may already have.
+        ///
+        /// The new turn can send many notifications first, so only the caller's deadline ends
+        /// the wait.
+        async fn input_reply(&mut self, id: u64) -> Option<serde_json::Value> {
+            self.read_matching(usize::MAX, |value| reply_id(value) == Some(id))
+                .await
+                .ok()
+        }
+
         async fn read_reply(&mut self, id: u64) -> io::Result<serde_json::Value> {
             self.read_matching(32, |value| reply_id(value) == Some(id))
                 .await
@@ -3947,7 +3957,9 @@ pub mod native_input {
                     InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
                     InputWriteOutcome::Uncertain => return Ok(codex::QueueReply::Uncertain),
                 }
-                let reply = until(request.deadline, connection.reply(4)).await.flatten();
+                let reply = until(request.deadline, connection.input_reply(4))
+                    .await
+                    .flatten();
                 let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
                     if let Some(check) = &reconciliation
                         && track_pickup
@@ -4036,7 +4048,9 @@ pub mod native_input {
             );
         }
         let reply = match written {
-            InputWriteOutcome::Sent => until(request.deadline, connection.reply(2)).await.flatten(),
+            InputWriteOutcome::Sent => until(request.deadline, connection.input_reply(2))
+                .await
+                .flatten(),
             InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
             InputWriteOutcome::Uncertain => None,
         };
@@ -5875,6 +5889,85 @@ done
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn codex_answers_an_input_after_the_notifications_of_a_busy_turn() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::tungstenite::Message;
+
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let client = async {
+                submit_codex(
+                    &endpoint,
+                    SESSION,
+                    "delivery:message:busy",
+                    (Some("delivery:message:busy"), true, false),
+                    Submission {
+                        target: &TargetId("pane".into()),
+                        expected_session: &SessionId(SESSION.into()),
+                        text: "Message body.",
+                        deadline,
+                    },
+                    (
+                        (|| false, None),
+                        || async { Ok::<_, DirectQueueError>(()) },
+                        None,
+                        (false, std::future::ready(Ok(false))),
+                    ),
+                    None,
+                )
+                .await
+            };
+            let peer = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut inputs = Vec::new();
+                while let Some(Ok(Message::Text(frame))) = socket.next().await {
+                    let request: Value = serde_json::from_str(&frame).unwrap();
+                    let method = request["method"].as_str().unwrap();
+                    let mut reply = match method {
+                        "initialize" => json!({"result": {}}),
+                        "initialized" => continue,
+                        "thread/turns/list" => {
+                            json!({"result": {"data": [{"id": "turn", "status": "inProgress"}]}})
+                        }
+                        "thread/read" => json!({"result": {"thread": {
+                            "id": SESSION, "status": {"type": "active"}
+                        }}}),
+                        "turn/steer" => json!({"error": {
+                            "code": -32600, "message": "no active turn to steer"
+                        }}),
+                        "thread/queue/add" => json!({"result": {}}),
+                        unexpected => panic!("unexpected RPC {unexpected}"),
+                    };
+                    if matches!(method, "turn/steer" | "thread/queue/add") {
+                        inputs.push(method.to_owned());
+                        for _ in 0..40 {
+                            let notice = json!({"method": "fixture/notice"}).to_string();
+                            socket.send(Message::Text(notice.into())).await.unwrap();
+                        }
+                    }
+                    reply["id"] = request["id"].clone();
+                    socket
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                inputs
+            };
+            let (reply, inputs) =
+                tokio::time::timeout_at(deadline.into(), async { tokio::join!(client, peer) })
+                    .await
+                    .expect("Codex fixture did not finish by the submission deadline");
+            // Each input has an answer, so neither outcome is unknown.
+            let Ok(reply) = reply else {
+                panic!("the input was not sent");
+            };
+            assert_eq!(reply, codex::QueueReply::Accepted);
+            assert_eq!(inputs, ["turn/steer", "thread/queue/add"]);
         }
 
         #[tokio::test]
