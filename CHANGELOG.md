@@ -71,6 +71,9 @@
 - **Reopen an Antigravity conversation in another window.** Once Azami
   verifies that the original window's agent has ended, the seat follows the
   same conversation and waiting Tasks and Messages arrive there.
+- **Receive work after Antigravity misses an idle update.** If a window still
+  looks busy a minute after its last update, Azami asks the Antigravity
+  server. Waiting Tasks and Messages arrive once the server has no active turns.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
