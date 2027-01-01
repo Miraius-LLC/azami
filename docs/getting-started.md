@@ -374,6 +374,36 @@ For Windows manual Task pickup, follow the
 [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
 It uses an enrolled Windows Worker and a coordinator window on macOS or Linux.
 
+### Let sandboxed Codex run Azami
+
+Codex runs commands in a sandbox unless you chose full access. Azami
+commands need to run outside it to reach the Worker and the server. Add these
+rules to `~/.codex/rules/default.rules`, or to the `rules` directory of your
+`CODEX_HOME`, then restart Codex:
+
+```python
+prefix_rule(pattern=["azami"], decision="allow")
+prefix_rule(pattern=["printf"], decision="allow")
+```
+
+Every Codex conversation that uses this directory can then run both commands
+outside the sandbox without asking. The second rule is for reports
+and Messages, whose text Azami reads from standard input. Pipe the text
+with `printf`, in one pair of single quotes:
+
+```sh
+printf '%s\n' 'Outcome: done.
+Checks: 12 passed.' | azami task write TASK -k result
+```
+
+Inside the text, write each `'` as `'"'"'`. Other characters, including line
+breaks and `$`, need no change.
+
+Codex applies the rules only to plain commands and pipes. With a heredoc, a
+redirection such as `</dev/null`, or a variable, the command stays in the
+sandbox, where Azami cannot identify the window, or Codex asks each time.
+Codex already starts commands with empty input, so omit `</dev/null`.
+
 ## Open Antigravity CLI for seating
 
 On macOS or Linux, use a signed-in Antigravity CLI (`agy`) and a connected,

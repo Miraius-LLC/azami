@@ -36,6 +36,12 @@ Message write, look up the original IDs without a destination:
 `azami message write --team TEAM -c COMMAND </dev/null`
 (PowerShell: `@() | azami message write --team TEAM -c COMMAND`).
 
+In Codex, a command that cannot identify your window or connect probably ran
+in the sandbox. Run it again outside the sandbox through the normal approval.
+Pipe a body as `printf '%s\n' 'BODY' | azami message write ...`, not from a
+heredoc or file, so that saved rules apply. Write each `'` in BODY as
+`'"'"'`, and omit `</dev/null`.
+
 Inspect cancellations with `azami task list --all`. Close a finished Team
 with `azami team close TEAM`. To verify closure, use `azami team show TEAM-ID`
 with the immutable Team ID from the same Node and coordinator conversation. Keep
