@@ -1319,41 +1319,56 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
     );
 }
 
-fn available_health_port() -> String {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-        .to_string()
+/// Run a Server that fails at its Ledger. It opens the health port first and refuses port
+/// zero, so another process can take a free port before the Server binds it. Try another then.
+fn failed_server_output(command: &mut Command) -> std::process::Output {
+    use std::{
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    // A Ledger that accepts the connection starts a Server that never exits.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut server = command
+            .env("AZAMI_HEALTH_PORT", port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        while server.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                server.kill().unwrap();
+                let output = server.wait_with_output().unwrap();
+                panic!("the Server kept running instead of failing: {output:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = server.wait_with_output().unwrap();
+        if !String::from_utf8_lossy(&output.stdout).contains("listener_address_in_use") {
+            return output;
+        }
+        assert!(Instant::now() < deadline, "no free health port: {output:?}");
+    }
 }
 
 fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
     let fixture = ServerConfigFixture::new(cause);
     let config = "fixture's server.toml";
     fixture.write(config, "");
-    let mut server = fixture
-        .azami()
-        .args(["--json", "server", "start"])
-        .env("AZAMI_HEALTH_PORT", available_health_port())
-        .env("AZAMI_CONFIG", config)
-        .env("AZAMI_DATABASE_URL", url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    // A Ledger that accepts the connection starts a Server that never exits.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while server.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() >= deadline {
-            server.kill().unwrap();
-            server.wait().unwrap();
-            panic!("the Server kept running instead of failing with {cause}");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let output = server.wait_with_output().unwrap();
+    let output = failed_server_output(
+        fixture
+            .azami()
+            .args(["--json", "server", "start"])
+            .env("AZAMI_CONFIG", config)
+            .env("AZAMI_DATABASE_URL", url),
+    );
     let next = if retry_safe && cfg!(windows) {
         r#"if ([string]::IsNullOrEmpty($env:AZAMI_DATABASE_URL)) { throw 'Restore the original AZAMI_DATABASE_URL' }; azami server start --config 'fixture''s server.toml'"#
     } else if retry_safe {
@@ -1371,7 +1386,7 @@ fn assert_ledger_diagnostic(
     retry_safe: bool,
     next: &str,
 ) {
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     assert!(diagnostic.starts_with('{'), "{diagnostic}");
     for field in [
@@ -1411,14 +1426,13 @@ fn sqlite_missing_ledger_file_reports_its_redacted_cause() {
 fn sqlite_unknown_ledger_migration_reports_typed_refusal_without_writing() {
     let fixture = ServerConfigFixture::new("unknown-ledger");
     fixture.write("private-value.db", "unrecognized content");
-    let output = fixture
-        .azami()
-        .args(["--json", "server", "start"])
-        .env("AZAMI_HEALTH_PORT", available_health_port())
-        .env("AZAMI_DATABASE_URL", "sqlite://private-value.db?mode=rwc")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    let output = failed_server_output(
+        fixture
+            .azami()
+            .args(["--json", "server", "start"])
+            .env("AZAMI_DATABASE_URL", "sqlite://private-value.db?mode=rwc"),
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = std::str::from_utf8(&output.stderr).unwrap();
     let diagnostic: serde_json::Value =
         serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
@@ -1448,15 +1462,14 @@ fn ledger_connection_guidance_names_deployment_sources_in_english_and_japanese()
         (&["--lang", "ja"][..], "配置設定ファイル"),
         (&["--lang", "ja", "--json"][..], "deployment file"),
     ] {
-        let output = fixture
-            .azami()
-            .env_remove("AZAMI_DATABASE_URL")
-            .args(args)
-            .args(["server", "start", "--config", "deployment.toml"])
-            .env("AZAMI_HEALTH_PORT", available_health_port())
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        let output = failed_server_output(
+            fixture
+                .azami()
+                .env_remove("AZAMI_DATABASE_URL")
+                .args(args)
+                .args(["server", "start", "--config", "deployment.toml"]),
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains(expected), "{stderr}");
         assert!(stderr.contains("AZAMI_DATABASE_URL"), "{stderr}");
@@ -1469,20 +1482,13 @@ fn ledger_connection_guidance_names_deployment_sources_in_english_and_japanese()
 #[test]
 fn server_startup_reports_unavailable_ledger_before_readiness() {
     let fixture = ServerConfigFixture::new("ledger-before-readiness");
-    let health_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let url = "sqlite://private-value/missing.db?mode=rw";
-    let output = fixture
-        .azami()
-        .args(["--json", "server", "start", "--listen", "127.0.0.1:7420"])
-        .env("AZAMI_HEALTH_PORT", health_port.to_string())
-        .env("AZAMI_DATABASE_URL", url)
-        .output()
-        .unwrap();
-    assert_ne!(health_port, 7420);
+    let output = failed_server_output(
+        fixture
+            .azami()
+            .args(["--json", "server", "start", "--listen", "127.0.0.1:7420"])
+            .env("AZAMI_DATABASE_URL", url),
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let identity = stderr
         .lines()
