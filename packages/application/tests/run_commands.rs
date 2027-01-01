@@ -1,16 +1,294 @@
 use std::sync::Arc;
 
 use azami_application::{
-    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, InitialSeating, LoadRunError,
-    ReadRunError, RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal,
-    SeatingCommand,
+    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, InboxPage, InitialSeating,
+    LoadRunError, ReadRunError, RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle,
+    RunPrincipal, RunStatus, SeatingCommand,
 };
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryId, DeliveryInputBinding, FormationDefinition, MemberId,
-    ReportId, ReportKind, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingActor,
-    SeatingChange, Task, TaskId, TransitionError,
+    DeliveryBindEvidence, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryInputBinding, DeliveryNonSubmissionReport, FormationDefinition, MemberId, ReportId,
+    ReportKind, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Task, TaskId, TransitionError,
 };
-use azami_storage::{InputExpiryOutcome, LedgerError, MigrationMode, Storage};
+use azami_storage::{
+    InputExpiryOutcome, LedgerCommandResult, LedgerError, MemberRebind, MigrationMode,
+    RebindAuthority, RebindDelivery, RebindOutcome, SeatingAdmission, Storage, TaskOfferChecks,
+};
+
+trait AsLifecycle {
+    fn as_lifecycle(&self) -> &RunLifecycle;
+}
+
+impl AsLifecycle for RunLifecycle {
+    fn as_lifecycle(&self) -> &RunLifecycle {
+        self
+    }
+}
+
+trait TestLifecycleExt: AsLifecycle {
+    async fn bind_delivery_session_for_offer(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        evidence: DeliveryHookEvidence,
+        native_session_id: Option<String>,
+        generation: Option<&str>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.as_lifecycle()
+            .bind_delivery_session_with_credential(
+                (node_id, None),
+                command,
+                DeliveryBindEvidence::native(evidence, native_session_id),
+                false,
+                generation,
+                confirm_connection,
+            )
+            .await
+    }
+
+    async fn record_delivery_receipt(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        source_at: Option<i64>,
+        evidence: DeliveryReceiptEvidence<'_>,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.as_lifecycle()
+            .record_delivery_receipt_with_credential(
+                (node_id, None),
+                command,
+                source_at,
+                evidence,
+                None,
+                || Ok(()),
+            )
+            .await
+    }
+
+    async fn defer_delivery(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        generation: &str,
+        reason: DeliveryDeferralReason,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.as_lifecycle()
+            .defer_delivery_with_credential(
+                (node_id, None),
+                command,
+                generation,
+                reason,
+                (non_submission, None),
+                || Ok(()),
+            )
+            .await
+            .map(|(event, _)| event)
+    }
+
+    async fn create_task_with_delivery(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: Task,
+        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.create_task_with_fenced_delivery(command, principal, task, |destination, previous| {
+            if previous.is_some() {
+                return Err(DeliveryDeferralReason::WorkerUnavailable);
+            }
+            reserve(destination).map(|generation| (generation, false))
+        })
+        .await
+    }
+
+    async fn create_task_with_fenced_delivery(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: Task,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .create_task_with_fenced_delivery_ordered(
+                command,
+                principal,
+                task,
+                TaskOfferChecks::default(),
+                reserve,
+            )
+            .await
+    }
+
+    async fn report_with_body(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: &TaskId,
+        id: ReportId,
+        kind: ReportKind,
+        body: &str,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .report_with_notification(command, principal, task, id, kind, body)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn close_task(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: &TaskId,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .close_task_with_entry(command, principal, task, confirm_lease, None)
+            .await
+    }
+
+    async fn cancel_task(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: TaskId,
+        reason: String,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .cancel_task_with_entry(command, principal, task, reason, None)
+            .await
+    }
+
+    async fn seat(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        revision: &[usize],
+        changes: &[SeatingChange],
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .seat_with_admission(
+                command,
+                principal,
+                revision,
+                changes,
+                intent_digest,
+                SeatingAdmission::new(binding_is_current),
+            )
+            .await
+    }
+
+    async fn end(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .end_with_entry(command, principal, None, None)
+            .await
+    }
+
+    async fn read_status(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+    ) -> Result<RunStatus, ReadRunError> {
+        self.as_lifecycle()
+            .read_status_with_entry(principal, id, None)
+            .await
+    }
+
+    async fn read_inbox(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        recipient: &MemberId,
+        cursor: Option<&str>,
+    ) -> Result<InboxPage, ReadRunError> {
+        self.as_lifecycle()
+            .read_inbox_with_entry(principal, id, recipient, cursor, false, None)
+            .await
+    }
+}
+
+impl TestLifecycleExt for RunLifecycle {}
+
+trait AsStorage {
+    fn as_storage(&self) -> &Storage;
+}
+
+impl AsStorage for Storage {
+    fn as_storage(&self) -> &Storage {
+        self
+    }
+}
+
+trait TestStorageExt: AsStorage {
+    async fn append_task_fenced_delivery(
+        &self,
+        entry: &azami_storage::NewLedgerEvent,
+        expected: &SeatBinding,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_fenced_delivery_ordered(
+                entry,
+                expected,
+                TaskOfferChecks::default(),
+                reserve,
+            )
+            .await
+    }
+
+    async fn append_delivery_input_admission(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        timing: (i64, i64),
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        self.as_storage()
+            .append_delivery_input_with_credential(delivery, node, binding, timing, None, |_| {
+                confirm_connection()
+            })
+            .await
+            .map(|admission| admission.map(|admission| admission.event_id))
+    }
+
+    async fn rebind_member<G: Send + 'static>(
+        &self,
+        request: MemberRebind<'_>,
+        authority: RebindAuthority<'_>,
+        confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
+    ) -> Result<RebindOutcome, LedgerError> {
+        self.as_storage()
+            .rebind_member_with_delivery(
+                request,
+                authority,
+                RebindDelivery::Native,
+                async |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                },
+            )
+            .await
+    }
+}
+
+impl TestStorageExt for Storage {}
 
 struct Fixture {
     storage: Arc<Storage>,
@@ -109,7 +387,7 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
     async fn assert_pending_notice(f: &Fixture) {
         let status = f
             .lifecycle
-            .read_status_with_entry(&RunPrincipal::deployment_operator(), &f.run, None)
+            .read_status(&RunPrincipal::deployment_operator(), &f.run)
             .await
             .unwrap();
         assert_eq!(status.pending_deliveries, 1);
@@ -119,14 +397,7 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
 
         let inbox = f
             .lifecycle
-            .read_inbox_with_entry(
-                &f.leader,
-                &f.run,
-                &MemberId("leader".into()),
-                None,
-                false,
-                None,
-            )
+            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
             .await
             .unwrap();
         assert_eq!(inbox.entries.len(), 2);
@@ -160,48 +431,30 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
     };
     let issued = f
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &command,
-            &f.leader,
-            task.clone(),
-            azami_storage::TaskOfferChecks::default(),
-            |_, old| {
-                assert_eq!(old, None);
-                Ok(("old".into(), true))
-            },
-        )
+        .create_task_with_fenced_delivery(&command, &f.leader, task.clone(), |_, old| {
+            assert_eq!(old, None);
+            Ok(("old".into(), true))
+        })
         .await
         .unwrap();
     assert_pending_notice(&f).await;
 
     let replay = f
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &command,
-            &f.leader,
-            task.clone(),
-            azami_storage::TaskOfferChecks::default(),
-            |_, old| {
-                assert_eq!(old, Some("old"));
-                Ok(("new".into(), true))
-            },
-        )
+        .create_task_with_fenced_delivery(&command, &f.leader, task.clone(), |_, old| {
+            assert_eq!(old, Some("old"));
+            Ok(("new".into(), true))
+        })
         .await
         .unwrap();
     assert_eq!(replay.sequences, issued.sequences);
     assert_pending_notice(&f).await;
 
     f.lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &command,
-            &f.leader,
-            task,
-            azami_storage::TaskOfferChecks::default(),
-            |_, old| {
-                assert_eq!(old, Some("new"));
-                Err(DeliveryDeferralReason::WorkerUnavailable)
-            },
-        )
+        .create_task_with_fenced_delivery(&command, &f.leader, task, |_, old| {
+            assert_eq!(old, Some("new"));
+            Err(DeliveryDeferralReason::WorkerUnavailable)
+        })
         .await
         .unwrap();
     let rows = f.storage.read_run_events(&f.run).await.unwrap();
@@ -232,7 +485,7 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         let task = TaskId(id.into());
         let assigned = f
             .lifecycle
-            .create_task_with_fenced_delivery_ordered(
+            .create_task_with_delivery(
                 &RunCommand {
                     run: &f.run,
                     command_id: id,
@@ -246,18 +499,12 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
                     touching: vec![],
                     acceptance: vec!["Finish".into()],
                 },
-                azami_storage::TaskOfferChecks::default(),
-                |_, previous| {
-                    if previous.is_some() {
-                        return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
-                    }
-                    Ok(("original".into(), false))
-                },
+                |_| Ok("original".into()),
             )
             .await
             .unwrap();
         f.lifecycle
-            .cancel_task_with_entry(
+            .cancel_task(
                 &RunCommand {
                     run: &f.run,
                     command_id: &format!("cancel-{id}"),
@@ -266,7 +513,6 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
                 &f.leader,
                 task,
                 reason.into(),
-                None,
             )
             .await
             .unwrap();
@@ -274,18 +520,16 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         if recipient == "worker" {
             let first = f
                 .lifecycle
-                .read_inbox_with_entry(&f.assignee, &f.run, &member, None, false, None)
+                .read_inbox(&f.assignee, &f.run, &member, None)
                 .await
                 .unwrap();
             let page = f
                 .lifecycle
-                .read_inbox_with_entry(
+                .read_inbox(
                     &f.assignee,
                     &f.run,
                     &member,
                     Some(&first.cursor_after(after)),
-                    false,
-                    None,
                 )
                 .await
                 .unwrap();
@@ -311,17 +555,13 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         (&f.leader, 2, "lead-task"),
         (&f.assignee, 1, "worker-task"),
     ] {
-        let status = f
-            .lifecycle
-            .read_status_with_entry(principal, &f.run, None)
-            .await
-            .unwrap();
+        let status = f.lifecycle.read_status(principal, &f.run).await.unwrap();
         assert_eq!(status.canceled_tasks, count);
         assert_eq!(status.latest_task_cancellation.unwrap().task.0, expected);
     }
     let inbox = f
         .lifecycle
-        .read_inbox_with_entry(&f.assignee, &f.run, &member, None, false, None)
+        .read_inbox(&f.assignee, &f.run, &member, None)
         .await
         .unwrap();
     assert_eq!(inbox.entries.len(), 3);
@@ -340,14 +580,7 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
 
     let coordinator_inbox = f
         .lifecycle
-        .read_inbox_with_entry(
-            &f.leader,
-            &f.run,
-            &MemberId("leader".into()),
-            None,
-            false,
-            None,
-        )
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
         .await
         .unwrap();
     let cancellations: Vec<_> = coordinator_inbox
@@ -388,7 +621,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     };
     let issued = f
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
+        .create_task_with_delivery(
             &command("issue-transfer", 2),
             &f.leader,
             Task {
@@ -398,13 +631,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
                 touching: vec![],
                 acceptance: vec!["Record findings".into()],
             },
-            azami_storage::TaskOfferChecks::default(),
-            |_, previous| {
-                if previous.is_some() {
-                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
-                }
-                Ok(("generation".into(), false))
-            },
+            |_| Ok("generation".into()),
         )
         .await
         .unwrap();
@@ -417,24 +644,23 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     }];
     let handed_over = f
         .lifecycle
-        .seat_with_admission(
+        .seat(
             &command("transfer", 3),
             &f.leader,
             &issued.projection.seating_revision(&transfer),
             &transfer,
             None,
-            azami_storage::SeatingAdmission::new(|_| true),
+            |_| true,
         )
         .await
         .unwrap();
     let reason = "The example was withdrawn";
     f.lifecycle
-        .cancel_task_with_entry(
+        .cancel_task(
             &command("cancel-transfer", 4),
             &f.leader,
             task.clone(),
             reason.into(),
-            None,
         )
         .await
         .unwrap();
@@ -448,7 +674,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     };
     let inbox = f
         .lifecycle
-        .read_inbox_with_entry(&principal, &f.run, &successor, None, false, None)
+        .read_inbox(&principal, &f.run, &successor, None)
         .await
         .unwrap();
     assert_eq!(inbox.entries.len(), 3);
@@ -471,20 +697,18 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
     let after = *handed_over.sequences.last().unwrap();
     let update = f
         .lifecycle
-        .read_inbox_with_entry(
+        .read_inbox(
             &principal,
             &f.run,
             &successor,
             Some(&inbox.cursor_after(after)),
-            false,
-            None,
         )
         .await
         .unwrap();
     assert_eq!(update.entries, inbox.entries[1..]);
     let former_recipient = f
         .lifecycle
-        .read_inbox_with_entry(&f.assignee, &f.run, &recipient, None, false, None)
+        .read_inbox(&f.assignee, &f.run, &recipient, None)
         .await;
     assert!(
         matches!(
@@ -514,29 +738,14 @@ async fn legacy_reservation_replays_without_reoffering() {
     };
     let original = f
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &command,
-            &f.leader,
-            task.clone(),
-            azami_storage::TaskOfferChecks::default(),
-            |_, previous| {
-                if previous.is_some() {
-                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
-                }
-                Ok(("old".into(), false))
-            },
-        )
+        .create_task_with_delivery(&command, &f.leader, task.clone(), |_| Ok("old".into()))
         .await
         .unwrap();
     let replay = f
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &command,
-            &f.leader,
-            task,
-            azami_storage::TaskOfferChecks::default(),
-            |_, _| panic!("a legacy reservation cannot prove that input was fenced"),
-        )
+        .create_task_with_fenced_delivery(&command, &f.leader, task, |_, _| {
+            panic!("a legacy reservation cannot prove that input was fenced")
+        })
         .await
         .unwrap();
     assert_eq!(replay.sequences, original.sequences);
@@ -591,16 +800,10 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             occurred_at: 2,
         };
         f.lifecycle
-            .create_task_with_fenced_delivery_ordered(
-                &command,
-                &f.leader,
-                task,
-                azami_storage::TaskOfferChecks::default(),
-                |_, previous| {
-                    assert_eq!(previous, None);
-                    Ok(("old".into(), true))
-                },
-            )
+            .create_task_with_fenced_delivery(&command, &f.leader, task, |_, previous| {
+                assert_eq!(previous, None);
+                Ok(("old".into(), true))
+            })
             .await
             .unwrap();
         let delivery = DeliveryId("delivery:race-assign".into());
@@ -615,14 +818,11 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
         };
         let bind = f
             .lifecycle
-            .bind_delivery_session_with_credential(
-                ("node", None),
+            .bind_delivery_session_for_offer(
+                "node",
                 &bind_command,
-                azami_formation::DeliveryBindEvidence::native(
-                    evidence.clone(),
-                    Some("raw-worker".into()),
-                ),
-                false,
+                evidence.clone(),
+                Some("raw-worker".into()),
                 Some("old"),
                 || Ok(()),
             )
@@ -650,7 +850,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             let delivery = delivery.clone();
             let admitted = tokio::spawn(async move {
                 storage
-                    .append_delivery_input_with_credential(
+                    .append_delivery_input_admission(
                         &delivery,
                         "node",
                         DeliveryInputBinding {
@@ -659,24 +859,18 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
                             bind_event_id: &bind,
                         },
                         (1000, 1000),
-                        None,
-                        {
-                            let confirm = move || {
-                                entered.send(()).unwrap();
-                                resume.recv_timeout(Duration::from_secs(5)).unwrap();
-                                Ok(())
-                            };
-                            move |_| confirm()
+                        move || {
+                            entered.send(()).unwrap();
+                            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                            Ok(())
                         },
                     )
                     .await
-                    .map(|admission| admission.map(|admission| admission.event_id))
             });
             locked.await.unwrap();
-            let mut reoffer = Box::pin(f.storage.append_task_fenced_delivery_ordered(
+            let mut reoffer = Box::pin(f.storage.append_task_fenced_delivery(
                 &original,
                 caller,
-                azami_storage::TaskOfferChecks::default(),
                 |_, _| panic!("a committed admission must prevent reservation"),
             ));
             poll_while_writer_is_held(reoffer.as_mut()).await;
@@ -688,21 +882,16 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             let mut entered = Some(entered);
             let reoffered = tokio::spawn(async move {
                 storage
-                    .append_task_fenced_delivery_ordered(
-                        &original,
-                        &caller,
-                        azami_storage::TaskOfferChecks::default(),
-                        move |_, previous| {
-                            assert_eq!(previous, Some("old"));
-                            entered.take().unwrap().send(()).unwrap();
-                            resume.recv_timeout(Duration::from_secs(5)).unwrap();
-                            Ok(("new".into(), true))
-                        },
-                    )
+                    .append_task_fenced_delivery(&original, &caller, move |_, previous| {
+                        assert_eq!(previous, Some("old"));
+                        entered.take().unwrap().send(()).unwrap();
+                        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Ok(("new".into(), true))
+                    })
                     .await
             });
             locked.await.unwrap();
-            let mut admit = Box::pin(f.storage.append_delivery_input_with_credential(
+            let mut admit = Box::pin(f.storage.append_delivery_input_admission(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -711,8 +900,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
                     bind_event_id: &bind,
                 },
                 (1000, 1000),
-                None,
-                |_| panic!("the old generation cannot reach a committed admission"),
+                || panic!("the old generation cannot reach a committed admission"),
             ));
             poll_while_writer_is_held(admit.as_mut()).await;
             release.send(()).unwrap();
@@ -725,14 +913,11 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             ));
             assert!(matches!(
                 f.lifecycle
-                    .bind_delivery_session_with_credential(
-                        ("node", None),
+                    .bind_delivery_session_for_offer(
+                        "node",
                         &bind_command,
-                        azami_formation::DeliveryBindEvidence::native(
-                            evidence.clone(),
-                            Some("raw-worker".into())
-                        ),
-                        false,
+                        evidence.clone(),
+                        Some("raw-worker".into()),
                         Some("old"),
                         || Ok(())
                     )
@@ -750,14 +935,11 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             };
             let new_bind = f
                 .lifecycle
-                .bind_delivery_session_with_credential(
-                    ("node", None),
+                .bind_delivery_session_for_offer(
+                    "node",
                     &new_bind_command,
-                    azami_formation::DeliveryBindEvidence::native(
-                        evidence,
-                        Some("raw-worker".into()),
-                    ),
-                    false,
+                    evidence,
+                    Some("raw-worker".into()),
                     Some("new"),
                     || Ok(()),
                 )
@@ -766,7 +948,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             assert_ne!(new_bind, bind);
             assert!(matches!(
                 f.storage
-                    .append_delivery_input_with_credential(
+                    .append_delivery_input_admission(
                         &delivery,
                         "node",
                         DeliveryInputBinding {
@@ -775,14 +957,9 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
                             bind_event_id: &bind,
                         },
                         (1000, 1000),
-                        None,
-                        {
-                            let confirm = || panic!("a superseded Bind cannot authorize input");
-                            move |_| confirm()
-                        }
+                        || panic!("a superseded Bind cannot authorize input"),
                     )
-                    .await
-                    .map(|admission| admission.map(|admission| admission.event_id)),
+                    .await,
                 Err(LedgerError::DeliveryTransition(
                     TransitionError::InvalidReceiptEvidence
                 ))
@@ -790,7 +967,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             for expected_permit in [true, false] {
                 let result = f
                     .storage
-                    .append_delivery_input_with_credential(
+                    .append_delivery_input_admission(
                         &delivery,
                         "node",
                         DeliveryInputBinding {
@@ -799,14 +976,9 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
                             bind_event_id: &new_bind,
                         },
                         (1000, 1000),
-                        None,
-                        {
-                            let confirm = || Ok(());
-                            move |_| confirm()
-                        },
+                        || Ok(()),
                     )
-                    .await
-                    .map(|admission| admission.map(|admission| admission.event_id));
+                    .await;
                 if expected_permit {
                     assert!(result.unwrap().is_some());
                 } else {
@@ -875,13 +1047,9 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
         .unwrap();
     let issued = fixture
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &command("assign"),
-            &fixture.leader,
-            task("task"),
-            azami_storage::TaskOfferChecks::default(),
-            |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
-        )
+        .create_task_with_delivery(&command("assign"), &fixture.leader, task("task"), |_| {
+            Err(DeliveryDeferralReason::WorkerUnavailable)
+        })
         .await
         .unwrap();
     assert_eq!(issued.sequences.len(), 3);
@@ -900,13 +1068,9 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
 
     let replayed = fixture
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &command("assign"),
-            &fixture.leader,
-            task("task"),
-            azami_storage::TaskOfferChecks::default(),
-            |_, _| panic!("must not reserve again"),
-        )
+        .create_task_with_delivery(&command("assign"), &fixture.leader, task("task"), |_| {
+            panic!("must not reserve again")
+        })
         .await
         .unwrap();
     assert_eq!(replayed, issued);
@@ -918,12 +1082,11 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
     assert!(matches!(
         fixture
             .lifecycle
-            .create_task_with_fenced_delivery_ordered(
+            .create_task_with_delivery(
                 &command("new"),
                 &fixture.leader,
                 changed.clone(),
-                azami_storage::TaskOfferChecks::default(),
-                |_, _| panic!("must not reserve an absent seat"),
+                |_| panic!("must not reserve an absent seat"),
             )
             .await,
         Err(RunCommandError::TargetNotSeated)
@@ -931,13 +1094,9 @@ async fn assignment_dispatch_and_deferral_replay_as_one_command() {
     assert!(matches!(
         fixture
             .lifecycle
-            .create_task_with_fenced_delivery_ordered(
-                &command("assign"),
-                &fixture.leader,
-                changed,
-                azami_storage::TaskOfferChecks::default(),
-                |_, _| panic!("must not reserve conflicting input"),
-            )
+            .create_task_with_delivery(&command("assign"), &fixture.leader, changed, |_| panic!(
+                "must not reserve conflicting input"
+            ),)
             .await,
         Err(RunCommandError::Ledger(LedgerError::CommandConflict))
     ));
@@ -960,24 +1119,17 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     };
     fixture
         .lifecycle
-        .create_task_with_fenced_delivery_ordered(
-            &create_task,
-            &fixture.leader,
-            task,
-            azami_storage::TaskOfferChecks::default(),
-            |binding, previous| {
-                assert!(previous.is_none());
-                assert_eq!(binding.pane_id, "pane-worker");
-                assert_eq!(binding.session_id, "session-worker");
-                Ok(("first-generation".into(), false))
-            },
-        )
+        .create_task_with_delivery(&create_task, &fixture.leader, task, |binding| {
+            assert_eq!(binding.pane_id, "pane-worker");
+            assert_eq!(binding.session_id, "session-worker");
+            Ok("first-generation".into())
+        })
         .await
         .unwrap();
 
     let status = fixture
         .lifecycle
-        .read_status_with_entry(&RunPrincipal::deployment_operator(), &fixture.run, None)
+        .read_status(&RunPrincipal::deployment_operator(), &fixture.run)
         .await
         .unwrap();
     assert_eq!(status.pending_deliveries, 1);
@@ -987,12 +1139,10 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     );
     let history = fixture
         .lifecycle
-        .read_inbox_with_entry(
+        .read_inbox(
             &fixture.leader,
             &fixture.run,
             &MemberId("leader".into()),
-            None,
-            false,
             None,
         )
         .await
@@ -1039,62 +1189,30 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     assert!(matches!(
         fixture
             .lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
-                &command,
-                "next-generation",
-                reason,
-                (None, None),
-                || Ok(())
-            )
-            .await
-            .map(|(event, _)| event),
+            .defer_delivery("node", &command, "next-generation", reason, None)
+            .await,
         Err(DeliveryReceiptError::Ledger(
             LedgerError::DeliveryTransition(TransitionError::DeliveryOfferGenerationMismatch)
         ))
     ));
     let first = fixture
         .lifecycle
-        .defer_delivery_with_credential(
-            ("node", None),
-            &command,
-            "first-generation",
-            reason,
-            (None, None),
-            || Ok(()),
-        )
+        .defer_delivery("node", &command, "first-generation", reason, None)
         .await
-        .map(|(event, _)| event)
         .unwrap();
     assert_eq!(
         fixture
             .lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
-                &command,
-                "first-generation",
-                reason,
-                (None, None),
-                || Ok(())
-            )
+            .defer_delivery("node", &command, "first-generation", reason, None)
             .await
-            .map(|(event, _)| event)
             .unwrap(),
         first
     );
     assert_eq!(
         fixture
             .lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
-                &command,
-                "next-generation",
-                reason,
-                (None, None),
-                || Ok(())
-            )
+            .defer_delivery("node", &command, "next-generation", reason, None)
             .await
-            .map(|(event, _)| event)
             .unwrap(),
         first
     );
@@ -1116,7 +1234,7 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     );
     let status = fixture
         .lifecycle
-        .read_status_with_entry(&RunPrincipal::deployment_operator(), &fixture.run, None)
+        .read_status(&RunPrincipal::deployment_operator(), &fixture.run)
         .await
         .unwrap();
     assert_eq!(status.pending_deliveries, 0);
@@ -1189,7 +1307,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     for caller in [&assignee, &stale_leader, &operator, &RunPrincipal::Worker] {
         assert!(matches!(
             lifecycle
-                .close_task_with_entry(&close, caller, &task.id, |_, _, _, _| Ok(()), None)
+                .close_task(&close, caller, &task.id, |_, _, _, _| Ok(()))
                 .await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::Denied
@@ -1203,7 +1321,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     };
     assert!(matches!(
         lifecycle
-            .close_task_with_entry(&wrong_run, &leader, &task.id, |_, _, _, _| Ok(()), None)
+            .close_task(&wrong_run, &leader, &task.id, |_, _, _, _| Ok(()))
             .await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
@@ -1211,14 +1329,14 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     ));
     assert!(matches!(
         lifecycle
-            .close_task_with_entry(&close, &leader, &task.id, |_, _, _, _| Ok(()), None)
+            .close_task(&close, &leader, &task.id, |_, _, _, _| Ok(()))
             .await,
         Err(RunCommandError::Ledger(LedgerError::TaskClosure(
             azami_formation::TransitionError::ResultRequired
         )))
     ));
     lifecycle
-        .report_with_notification(
+        .report_with_body(
             &RunCommand {
                 command_id: "progress",
                 occurred_at: 3,
@@ -1231,11 +1349,10 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
             "Fixture report",
         )
         .await
-        .map(|(result, _)| result)
         .unwrap();
     assert!(matches!(
         lifecycle
-            .close_task_with_entry(&close, &leader, &task.id, |_, _, _, _| Ok(()), None)
+            .close_task(&close, &leader, &task.id, |_, _, _, _| Ok(()))
             .await,
         Err(RunCommandError::Ledger(LedgerError::TaskClosure(
             azami_formation::TransitionError::ResultRequired
@@ -1250,7 +1367,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     let report_id = ReportId("result".into());
     assert!(matches!(
         lifecycle
-            .report_with_notification(
+            .report_with_body(
                 &report,
                 &leader,
                 &task.id,
@@ -1258,14 +1375,13 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
                 ReportKind::Result,
                 "Fixture report"
             )
-            .await
-            .map(|(result, _)| result),
+            .await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
         ))
     ));
     let reported = lifecycle
-        .report_with_notification(
+        .report_with_body(
             &report,
             &assignee,
             &task.id,
@@ -1274,11 +1390,10 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
             "Fixture report",
         )
         .await
-        .map(|(result, _)| result)
         .unwrap();
     assert_eq!(
         lifecycle
-            .report_with_notification(
+            .report_with_body(
                 &report,
                 &assignee,
                 &task.id,
@@ -1287,7 +1402,6 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
                 "Fixture report"
             )
             .await
-            .map(|(result, _)| result)
             .unwrap(),
         reported,
     );
@@ -1297,7 +1411,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         occurred_at: 4,
     };
     assert!(matches!(
-        lifecycle.end_with_entry(&end, &leader, None, None).await,
+        lifecycle.end(&end, &leader).await,
         Err(RunCommandError::Ledger(LedgerError::RunHasOpenTasks))
     ));
     let events = storage.read_run_events(&run).await.unwrap();
@@ -1310,7 +1424,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     );
 
     let settled = lifecycle
-        .close_task_with_entry(&close, &leader, &task.id, |_, _, _, _| Ok(()), None)
+        .close_task(&close, &leader, &task.id, |_, _, _, _| Ok(()))
         .await
         .unwrap();
     assert!(settled.projection.task(&task.id).unwrap().is_closed());
@@ -1320,14 +1434,14 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     };
     assert_eq!(
         lifecycle
-            .close_task_with_entry(&retry, &leader, &task.id, |_, _, _, _| Ok(()), None)
+            .close_task(&retry, &leader, &task.id, |_, _, _, _| Ok(()))
             .await
             .unwrap(),
         settled
     );
     assert!(matches!(
         lifecycle
-            .close_task_with_entry(&retry, &assignee, &task.id, |_, _, _, _| Ok(()), None)
+            .close_task(&retry, &assignee, &task.id, |_, _, _, _| Ok(()))
             .await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
@@ -1335,12 +1449,11 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     ));
     assert!(matches!(
         lifecycle
-            .close_task_with_entry(
+            .close_task(
                 &retry,
                 &leader,
                 &TaskId("different".into()),
-                |_, _, _, _| Ok(()),
-                None
+                |_, _, _, _| Ok(())
             )
             .await,
         Err(RunCommandError::Ledger(LedgerError::CommandConflict))
@@ -1350,7 +1463,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         ..retry
     };
     let rejected = lifecycle
-        .close_task_with_entry(&new_close, &leader, &task.id, |_, _, _, _| Ok(()), None)
+        .close_task(&new_close, &leader, &task.id, |_, _, _, _| Ok(()))
         .await;
     assert!(
         matches!(
@@ -1377,14 +1490,11 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         Err(LedgerError::SeatBindingChanged)
     ));
 
-    lifecycle
-        .end_with_entry(&end, &leader, None, None)
-        .await
-        .unwrap();
+    lifecycle.end(&end, &leader).await.unwrap();
     for command in [&retry, &new_close] {
         assert!(matches!(
             lifecycle
-                .close_task_with_entry(command, &leader, &task.id, |_, _, _, _| Ok(()), None)
+                .close_task(command, &leader, &task.id, |_, _, _, _| Ok(()))
                 .await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::RunEnded
@@ -1396,7 +1506,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         .create_task(&create_task, &leader, task.clone())
         .await;
     let report_retry = lifecycle
-        .report_with_notification(
+        .report_with_body(
             &report,
             &assignee,
             &task.id,
@@ -1404,8 +1514,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
             ReportKind::Result,
             "Fixture report",
         )
-        .await
-        .map(|(result, _)| result);
+        .await;
     assert!(
         assign_retry
             .as_ref()
@@ -1416,7 +1525,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         "assign retry: {assign_retry:?}, report retry: {report_retry:?}"
     );
     let changed_report = lifecycle
-        .report_with_notification(
+        .report_with_body(
             &report,
             &assignee,
             &task.id,
@@ -1424,8 +1533,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
             ReportKind::Result,
             "Fixture report",
         )
-        .await
-        .map(|(result, _)| result);
+        .await;
     assert!(matches!(
         changed_report,
         Err(RunCommandError::Ledger(LedgerError::CommandConflict))
@@ -1463,26 +1571,17 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
     let operator = RunPrincipal::deployment_operator();
     for caller in [&RunPrincipal::Worker, &assignee, &stale_leader] {
         assert!(matches!(
-            lifecycle.end_with_entry(&end, caller, None, None).await,
+            lifecycle.end(&end, caller).await,
             Err(RunCommandError::Authorization(
                 RunAuthorizationError::Denied
             ))
         ));
     }
-    let result = lifecycle
-        .end_with_entry(&end, &operator, None, None)
-        .await
-        .unwrap();
+    let result = lifecycle.end(&end, &operator).await.unwrap();
     assert!(result.projection.is_ended());
-    assert_eq!(
-        lifecycle
-            .end_with_entry(&end, &operator, None, None)
-            .await
-            .unwrap(),
-        result
-    );
+    assert_eq!(lifecycle.end(&end, &operator).await.unwrap(), result);
     assert!(matches!(
-        lifecycle.end_with_entry(&end, &leader, None, None).await,
+        lifecycle.end(&end, &leader).await,
         Err(RunCommandError::Ledger(LedgerError::CommandConflict))
     ));
     let other = RunCommand {
@@ -1490,9 +1589,7 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
         ..end
     };
     assert!(matches!(
-        lifecycle
-            .end_with_entry(&other, &operator, None, None)
-            .await,
+        lifecycle.end(&other, &operator).await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::RunEnded
         ))
@@ -1532,21 +1629,10 @@ async fn records_the_verified_coordinator_as_the_end_actor() {
         command_id: "end",
         occurred_at: 2,
     };
-    let result = lifecycle
-        .end_with_entry(&end, &leader, None, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        lifecycle
-            .end_with_entry(&end, &leader, None, None)
-            .await
-            .unwrap(),
-        result
-    );
+    let result = lifecycle.end(&end, &leader).await.unwrap();
+    assert_eq!(lifecycle.end(&end, &leader).await.unwrap(), result);
     assert!(matches!(
-        lifecycle
-            .end_with_entry(&end, &stale_leader, None, None)
-            .await,
+        lifecycle.end(&end, &stale_leader).await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::Denied
         ))
@@ -1595,7 +1681,7 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     };
     let generation = "generation";
     f.lifecycle
-        .create_task_with_fenced_delivery_ordered(
+        .create_task_with_fenced_delivery(
             &RunCommand {
                 run: &f.run,
                 command_id: "assign",
@@ -1603,7 +1689,6 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
             },
             &f.leader,
             task,
-            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok((generation.into(), true)),
         )
         .await
@@ -1627,27 +1712,13 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     };
     assert!(matches!(
         f.lifecycle
-            .record_delivery_receipt_with_credential(
-                ("another-node", None),
-                &receipt(4),
-                None,
-                evidence(),
-                None,
-                || Ok(())
-            )
+            .record_delivery_receipt("another-node", &receipt(4), None, evidence())
             .await,
         Err(DeliveryReceiptError::UnknownDelivery)
     ));
     assert!(matches!(
         f.lifecycle
-            .record_delivery_receipt_with_credential(
-                (node, None),
-                &receipt(4),
-                None,
-                evidence(),
-                None,
-                || Ok(())
-            )
+            .record_delivery_receipt(node, &receipt(4), None, evidence())
             .await,
         Err(DeliveryReceiptError::Ledger(
             LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence,)
@@ -1659,14 +1730,11 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
         occurred_at: 5,
     };
     let bind_session = || {
-        f.lifecycle.bind_delivery_session_with_credential(
-            (node, None),
+        f.lifecycle.bind_delivery_session_for_offer(
+            node,
             &bind,
-            azami_formation::DeliveryBindEvidence::native(
-                hook.clone(),
-                Some("native-session".into()),
-            ),
-            false,
+            hook.clone(),
+            Some("native-session".into()),
             Some(generation),
             || Ok(()),
         )
@@ -1675,21 +1743,14 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     assert_eq!(bind_session().await.unwrap(), bound);
     assert!(matches!(
         f.lifecycle
-            .record_delivery_receipt_with_credential(
-                (node, None),
-                &receipt(6),
-                Some(6),
-                evidence(),
-                None,
-                || Ok(())
-            )
+            .record_delivery_receipt(node, &receipt(6), Some(6), evidence())
             .await,
         Err(DeliveryReceiptError::Ledger(
             LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
         ))
     ));
     f.storage
-        .append_delivery_input_with_credential(
+        .append_delivery_input_admission(
             &delivery,
             node,
             DeliveryInputBinding {
@@ -1698,14 +1759,9 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
                 bind_event_id: &bound,
             },
             (60_000, 60_000),
-            None,
-            {
-                let confirm = || Ok(());
-                move |_| confirm()
-            },
+            || Ok(()),
         )
         .await
-        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .expect("the fenced delivery admits input");
     let wrong_session = DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
@@ -1714,14 +1770,7 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     });
     assert!(matches!(
         f.lifecycle
-            .record_delivery_receipt_with_credential(
-                (node, None),
-                &receipt(6),
-                None,
-                wrong_session,
-                None,
-                || Ok(())
-            )
+            .record_delivery_receipt(node, &receipt(6), None, wrong_session)
             .await,
         Err(DeliveryReceiptError::Ledger(
             LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence,)
@@ -1730,35 +1779,16 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     let first_command = receipt(7);
     let retry_command = receipt(7);
     let (first, retry) = tokio::join!(
-        f.lifecycle.record_delivery_receipt_with_credential(
-            (node, None),
-            &first_command,
-            Some(6),
-            evidence(),
-            None,
-            || Ok(())
-        ),
-        f.lifecycle.record_delivery_receipt_with_credential(
-            (node, None),
-            &retry_command,
-            Some(6),
-            evidence(),
-            None,
-            || Ok(())
-        ),
+        f.lifecycle
+            .record_delivery_receipt(node, &first_command, Some(6), evidence()),
+        f.lifecycle
+            .record_delivery_receipt(node, &retry_command, Some(6), evidence()),
     );
     let event_id = first.unwrap();
     assert_eq!(retry.unwrap(), event_id);
     assert_eq!(
         f.lifecycle
-            .record_delivery_receipt_with_credential(
-                (node, None),
-                &receipt(8),
-                Some(6),
-                evidence(),
-                None,
-                || Ok(())
-            )
+            .record_delivery_receipt(node, &receipt(8), Some(6), evidence())
             .await
             .unwrap(),
         event_id,
@@ -1769,14 +1799,7 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     });
     assert!(matches!(
         f.lifecycle
-            .record_delivery_receipt_with_credential(
-                (node, None),
-                &receipt(8),
-                Some(6),
-                wrong_digest,
-                None,
-                || Ok(())
-            )
+            .record_delivery_receipt(node, &receipt(8), Some(6), wrong_digest)
             .await,
         Err(DeliveryReceiptError::Ledger(LedgerError::CommandConflict))
     ));
@@ -1794,14 +1817,7 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
         occurred_at: 9,
     };
     f.lifecycle
-        .record_delivery_receipt_with_credential(
-            (node, None),
-            &pane,
-            None,
-            DeliveryReceiptEvidence::PaneHandoff,
-            None,
-            || Ok(()),
-        )
+        .record_delivery_receipt(node, &pane, None, DeliveryReceiptEvidence::PaneHandoff)
         .await
         .unwrap();
     let replayed = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
@@ -1835,11 +1851,10 @@ async fn reserved_delivery(reference: Option<&str>) -> (Fixture, TaskId, Deliver
         occurred_at: 2,
     };
     f.lifecycle
-        .create_task_with_fenced_delivery_ordered(
+        .create_task_with_fenced_delivery(
             &command("issue-input"),
             &f.leader,
             task.clone(),
-            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok(("generation".into(), true)),
         )
         .await
@@ -1873,7 +1888,7 @@ async fn reserved_delivery_with_result(
 ) -> (Fixture, TaskId, DeliveryId, String) {
     let (f, task, delivery, binding) = reserved_delivery(reference).await;
     f.lifecycle
-        .report_with_notification(
+        .report_with_body(
             &RunCommand {
                 run: &f.run,
                 command_id: "input-result",
@@ -1886,7 +1901,6 @@ async fn reserved_delivery_with_result(
             "Fixture report",
         )
         .await
-        .map(|(result, _)| result)
         .unwrap();
     (f, task, delivery, binding)
 }
@@ -1896,7 +1910,7 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
     for kind in [ReportKind::Progress, ReportKind::Result] {
         let (f, task, delivery, bind) = reserved_delivery(None).await;
         f.storage
-            .append_delivery_input_with_credential(
+            .append_delivery_input_admission(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -1905,14 +1919,9 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
                     bind_event_id: &bind,
                 },
                 (60_000, 60_000),
-                None,
-                {
-                    let confirm = || Ok(());
-                    move |_| confirm()
-                },
+                || Ok(()),
             )
             .await
-            .map(|admission| admission.map(|admission| admission.event_id))
             .unwrap()
             .unwrap();
         let coordinator = MemberId("leader".into());
@@ -1928,7 +1937,7 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
             "awaiting_input_confirmation"
         );
         f.lifecycle
-            .report_with_notification(
+            .report_with_body(
                 &RunCommand {
                     run: &f.run,
                     command_id: "report",
@@ -1941,7 +1950,6 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
                 "Fixture report",
             )
             .await
-            .map(|(result, _)| result)
             .unwrap();
         for open_only in [true, false] {
             let page = read_inbox(open_only).await;
@@ -1957,11 +1965,7 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
                 "report_recorded_input_unconfirmed"
             );
         }
-        let status = f
-            .lifecycle
-            .read_status_with_entry(&f.leader, &f.run, None)
-            .await
-            .unwrap();
+        let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
         assert_eq!(
             status.delivery_recovery[0].reason_code,
             "awaiting_input_confirmation"
@@ -1979,18 +1983,14 @@ async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
         occurred_at: 3,
     };
     f.lifecycle
-        .close_task_with_entry(
-            &command("close-input"),
-            &f.leader,
-            &task,
-            |_, _, _, _| Ok(()),
-            None,
-        )
+        .close_task(&command("close-input"), &f.leader, &task, |_, _, _, _| {
+            Ok(())
+        })
         .await
         .unwrap();
     assert!(matches!(
         f.storage
-            .append_delivery_input_with_credential(
+            .append_delivery_input_admission(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -1999,14 +1999,9 @@ async fn a_closed_assignment_cannot_admit_its_reserved_delivery() {
                     bind_event_id: &binding,
                 },
                 (100, 10),
-                None,
-                {
-                    let confirm = || Ok(());
-                    move |_| confirm()
-                }
+                || Ok(()),
             )
-            .await
-            .map(|admission| admission.map(|admission| admission.event_id)),
+            .await,
         Err(LedgerError::DeliveryTransition(TransitionError::TaskClosed))
     ));
 }
@@ -2019,22 +2014,18 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
         command_id,
         occurred_at: 3,
     };
-    let begin = async |generation| {
-        f.storage
-            .append_delivery_input_with_credential(
-                &delivery,
-                "node",
-                DeliveryInputBinding {
-                    generation,
-                    expected_session_id: "session-worker",
-                    bind_event_id: &bind,
-                },
-                (60_000, 60_000),
-                None,
-                |_| Ok(()),
-            )
-            .await
-            .map(|admission| admission.map(|admission| admission.event_id))
+    let begin = |generation| {
+        f.storage.append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation,
+                expected_session_id: "session-worker",
+                bind_event_id: &bind,
+            },
+            (60_000, 60_000),
+            || Ok(()),
+        )
     };
     assert!(matches!(
         begin("another-generation").await,
@@ -2044,7 +2035,7 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
     ));
     let rejected = f
         .storage
-        .append_delivery_input_with_credential(
+        .append_delivery_input_admission(
             &delivery,
             "node",
             DeliveryInputBinding {
@@ -2053,14 +2044,9 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
                 bind_event_id: &bind,
             },
             (60_000, 60_000),
-            None,
-            {
-                let confirm = || Err(LedgerError::WorkerDeliveryConnectionExpired);
-                move |_| confirm()
-            },
+            || Err(LedgerError::WorkerDeliveryConnectionExpired),
         )
-        .await
-        .map(|admission| admission.map(|admission| admission.event_id));
+        .await;
     assert_eq!(rejected, Err(LedgerError::WorkerDeliveryConnectionExpired));
     // A rejected commit must release the writer without consuming the admission.
     let admission = begin("generation").await.unwrap().unwrap();
@@ -2074,20 +2060,14 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
     for (error, closing) in [
         (
             f.lifecycle
-                .close_task_with_entry(
-                    &command("close"),
-                    &f.leader,
-                    &task,
-                    |_, _, _, _| Ok(()),
-                    None,
-                )
+                .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
                 .await
                 .unwrap_err(),
             true,
         ),
         (
             f.lifecycle
-                .end_with_entry(&command("end"), &f.leader, None, None)
+                .end(&command("end"), &f.leader)
                 .await
                 .unwrap_err(),
             false,
@@ -2123,8 +2103,8 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
         InputExpiryOutcome::Pending
     ));
     f.lifecycle
-        .record_delivery_receipt_with_credential(
-            ("node", None),
+        .record_delivery_receipt(
+            "node",
             &DeliveryCommand {
                 delivery: &delivery,
                 command_id: "receipt",
@@ -2132,25 +2112,14 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
             },
             None,
             DeliveryReceiptEvidence::PaneHandoff,
-            None,
-            || Ok(()),
         )
         .await
         .unwrap();
     f.lifecycle
-        .close_task_with_entry(
-            &command("close"),
-            &f.leader,
-            &task,
-            |_, _, _, _| Ok(()),
-            None,
-        )
+        .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
         .await
         .unwrap();
-    f.lifecycle
-        .end_with_entry(&command("end"), &f.leader, None, None)
-        .await
-        .unwrap();
+    f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
     assert!(matches!(
         begin("generation").await,
         Err(LedgerError::DeliveryTransition(TransitionError::RunEnded))
@@ -2165,7 +2134,7 @@ async fn automatic_expiry_uses_the_original_delivery_and_records_it_once() {
     let (f, _, delivery, bind) = reserved_delivery_with_result(Some(reference)).await;
     let admission = f
         .storage
-        .append_delivery_input_with_credential(
+        .append_delivery_input_admission(
             &delivery,
             "node",
             DeliveryInputBinding {
@@ -2174,14 +2143,9 @@ async fn automatic_expiry_uses_the_original_delivery_and_records_it_once() {
                 bind_event_id: &bind,
             },
             (1, 0),
-            None,
-            {
-                let confirm = || Ok(());
-                move |_| confirm()
-            },
+            || Ok(()),
         )
         .await
-        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
     azami_storage::test_fixtures::backdate_fixture_input_admission(&f.storage, &admission, 60_000)
@@ -2236,7 +2200,7 @@ async fn automatic_expiry_uses_the_original_delivery_and_records_it_once() {
 async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pending() {
     let (f, _, delivery, bind) = reserved_delivery_with_result(None).await;
     f.storage
-        .append_delivery_input_with_credential(
+        .append_delivery_input_admission(
             &delivery,
             "node",
             DeliveryInputBinding {
@@ -2245,14 +2209,9 @@ async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pendi
                 bind_event_id: &bind,
             },
             (60_000, 0),
-            None,
-            {
-                let confirm = || Ok(());
-                move |_| confirm()
-            },
+            || Ok(()),
         )
         .await
-        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
     let command = |id| RunCommand {
@@ -2261,7 +2220,7 @@ async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pendi
         occurred_at: 4,
     };
     f.lifecycle
-        .create_task_with_fenced_delivery_ordered(
+        .create_task_with_delivery(
             &command("later-offer"),
             &f.leader,
             Task {
@@ -2271,25 +2230,15 @@ async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pendi
                 touching: vec![],
                 acceptance: vec!["Result".into()],
             },
-            azami_storage::TaskOfferChecks::default(),
-            |_, previous| {
-                if previous.is_some() {
-                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
-                }
-                Ok(("generation".into(), false))
-            },
+            |_| Ok("generation".into()),
         )
         .await
         .unwrap();
     let operator = RunPrincipal::deployment_operator();
-    let status = f
-        .lifecycle
-        .read_status_with_entry(&operator, &f.run, None)
-        .await
-        .unwrap();
+    let status = f.lifecycle.read_status(&operator, &f.run).await.unwrap();
     assert_eq!(status.pending_deliveries, 2);
     assert!(matches!(
-        f.lifecycle.end_with_entry(&command("end"), &operator, None, None).await,
+        f.lifecycle.end(&command("end"), &operator).await,
         Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
             TransitionError::DeliveryInputUnresolved { delivery: blocked }
         ))) if blocked == delivery
@@ -2319,30 +2268,26 @@ async fn capacity_deferral_preserves_an_existing_different_outcome() {
             occurred_at: 4,
         };
         f.lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
+            .defer_delivery(
+                "node",
                 &report,
                 "generation",
                 first,
-                ((first == unroutable).then_some(expired), None),
-                || Ok(()),
+                (first == unroutable).then_some(expired),
             )
             .await
-            .map(|(event, _)| event)
             .unwrap();
         let before = f.storage.read_run_events(&f.run).await.unwrap();
         let capacity = f
             .lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
+            .defer_delivery(
+                "node",
                 &report,
                 "generation",
                 second,
-                ((second == unroutable).then_some(expired), None),
-                || Ok(()),
+                (second == unroutable).then_some(expired),
             )
             .await
-            .map(|(event, _)| event)
             .unwrap_err();
         assert!(matches!(
             capacity,
@@ -2365,81 +2310,38 @@ async fn capacity_deferral_preserves_the_first_generation_and_is_visible() {
     let reason = DeliveryDeferralReason::WorkerAtCapacity;
     assert!(matches!(
         f.lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
-                &command,
-                "wrong",
-                reason,
-                (None, None),
-                || Ok(())
-            )
-            .await
-            .map(|(event, _)| event),
+            .defer_delivery("node", &command, "wrong", reason, None)
+            .await,
         Err(azami_application::DeliveryReceiptError::Ledger(
             LedgerError::DeliveryTransition(TransitionError::DeliveryOfferGenerationMismatch)
         ))
     ));
     let event = f
         .lifecycle
-        .defer_delivery_with_credential(
-            ("node", None),
-            &command,
-            "generation",
-            reason,
-            (None, None),
-            || Ok(()),
-        )
+        .defer_delivery("node", &command, "generation", reason, None)
         .await
-        .map(|(event, _)| event)
         .unwrap();
     assert_eq!(
         f.lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
-                &command,
-                "generation",
-                reason,
-                (None, None),
-                || Ok(())
-            )
+            .defer_delivery("node", &command, "generation", reason, None)
             .await
-            .map(|(event, _)| event)
             .unwrap(),
         event
     );
     assert!(matches!(
         f.lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
-                &command,
-                "wrong",
-                reason,
-                (None, None),
-                || Ok(())
-            )
-            .await
-            .map(|(event, _)| event),
+            .defer_delivery("node", &command, "wrong", reason, None)
+            .await,
         Err(azami_application::DeliveryReceiptError::Ledger(
             LedgerError::CommandConflict
         ))
     ));
-    let status = f
-        .lifecycle
-        .read_status_with_entry(&f.leader, &f.run, None)
-        .await
-        .unwrap();
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
     assert_eq!(status.pending_deliveries, 0);
     assert_eq!(status.latest_delivery_deferral.unwrap().reason, reason);
     let inbox = f
         .lifecycle
-        .read_inbox_with_entry(
-            &f.leader,
-            &f.run,
-            &MemberId("leader".into()),
-            None,
-            false,
-            None,
-        )
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
         .await
         .unwrap();
     assert!(
@@ -2474,38 +2376,24 @@ async fn an_expired_offer_can_be_deferred_without_an_input_admission() {
     let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
     assert!(matches!(
         f.lifecycle
-            .defer_delivery_with_credential(
-                ("node", None),
+            .defer_delivery(
+                "node",
                 &command,
                 "generation",
                 reason,
-                (Some(report(DeliveryNonSubmissionReason::Unavailable)), None),
-                || Ok(())
+                Some(report(DeliveryNonSubmissionReason::Unavailable))
             )
-            .await
-            .map(|(event, _)| event),
+            .await,
         Err(azami_application::DeliveryReceiptError::Ledger(
             LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
         ))
     ));
     let expired = report(DeliveryNonSubmissionReason::DeadlineExpired);
     f.lifecycle
-        .defer_delivery_with_credential(
-            ("node", None),
-            &command,
-            "generation",
-            reason,
-            (Some(expired), None),
-            || Ok(()),
-        )
-        .await
-        .map(|(event, _)| event)
-        .unwrap();
-    let status = f
-        .lifecycle
-        .read_status_with_entry(&f.leader, &f.run, None)
+        .defer_delivery("node", &command, "generation", reason, Some(expired))
         .await
         .unwrap();
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
     assert_eq!(status.pending_deliveries, 0);
     assert_eq!(
         status.latest_delivery_deferral.unwrap().non_submission,
@@ -2518,7 +2406,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     let (f, task, delivery, bind) = reserved_delivery_with_result(None).await;
     let admission = f
         .storage
-        .append_delivery_input_with_credential(
+        .append_delivery_input_admission(
             &delivery,
             "node",
             DeliveryInputBinding {
@@ -2527,14 +2415,9 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
                 bind_event_id: &bind,
             },
             (60_000, 60_000),
-            None,
-            {
-                let confirm = || Ok(());
-                move |_| confirm()
-            },
+            || Ok(()),
         )
         .await
-        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
     let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
@@ -2553,22 +2436,17 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     };
     let publish = async |node: &str, generation: &str, event: Option<&str>| {
         f.lifecycle
-            .defer_delivery_with_credential(
-                (node, None),
+            .defer_delivery(
+                node,
                 &report,
                 generation,
                 reason,
-                (
-                    event.map(|id| DeliveryNonSubmissionReport {
-                        admission_event_id: Some(id),
-                        details,
-                    }),
-                    None,
-                ),
-                || Ok(()),
+                event.map(|id| DeliveryNonSubmissionReport {
+                    admission_event_id: Some(id),
+                    details,
+                }),
             )
             .await
-            .map(|(event, _)| event)
     };
     let command = |command_id| RunCommand {
         run: &f.run,
@@ -2597,13 +2475,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     }
     assert!(matches!(
         f.lifecycle
-            .close_task_with_entry(
-                &command("close"),
-                &f.leader,
-                &task,
-                |_, _, _, _| Ok(()),
-                None
-            )
+            .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
             .await,
         Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
             TransitionError::DeliveryInputLeaseActive { .. }
@@ -2625,11 +2497,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
         ))
     ));
     for viewer in [&f.leader, &RunPrincipal::deployment_operator()] {
-        let status = f
-            .lifecycle
-            .read_status_with_entry(viewer, &f.run, None)
-            .await
-            .unwrap();
+        let status = f.lifecycle.read_status(viewer, &f.run).await.unwrap();
         assert_eq!(status.pending_deliveries, 0);
         assert_eq!(status.deferred_deliveries, 1);
         let notice = status.latest_delivery_deferral.unwrap();
@@ -2639,14 +2507,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     }
     let inbox = f
         .lifecycle
-        .read_inbox_with_entry(
-            &f.leader,
-            &f.run,
-            &MemberId("leader".into()),
-            None,
-            false,
-            None,
-        )
+        .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
         .await
         .unwrap();
     let notices = inbox
@@ -2661,19 +2522,10 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
     assert_eq!(notice.reason, reason);
     assert_eq!(notice.non_submission, Some(details));
     f.lifecycle
-        .close_task_with_entry(
-            &command("close"),
-            &f.leader,
-            &task,
-            |_, _, _, _| Ok(()),
-            None,
-        )
+        .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
         .await
         .unwrap();
-    f.lifecycle
-        .end_with_entry(&command("end"), &f.leader, None, None)
-        .await
-        .unwrap();
+    f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
     assert_eq!(
         publish("node", "generation", Some(&admission))
             .await
@@ -2730,7 +2582,7 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
     };
     let task = TaskId("rebound-task".into());
     f.lifecycle
-        .create_task_with_fenced_delivery_ordered(
+        .create_task_with_fenced_delivery(
             &command("issue-rebound-task", 2),
             &f.leader,
             Task {
@@ -2740,7 +2592,6 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
                 touching: vec![],
                 acceptance: vec![],
             },
-            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok(("old-generation".into(), true)),
         )
         .await
@@ -2765,7 +2616,7 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
     };
     let rebound = f
         .storage
-        .rebind_member_with_delivery(
+        .rebind_member(
             MemberRebind {
                 run: &f.run,
                 member,
@@ -2776,14 +2627,7 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
                 occurred_at: 3,
             },
             authority,
-            azami_storage::RebindDelivery::Native,
-            {
-                let confirm = |_| async { Ok(((), Ok(()))) };
-                async move |binding, _| {
-                    let (guard, checked) = confirm(binding).await?;
-                    Ok((guard, checked.map(|()| None)))
-                }
-            },
+            |_| async { Ok(((), Ok(()))) },
         )
         .await
         .unwrap();
@@ -2837,21 +2681,18 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
     };
     let bound = f
         .lifecycle
-        .bind_delivery_session_with_credential(
-            (&destination.node_id, None),
+        .bind_delivery_session_for_offer(
+            &destination.node_id,
             &receipt_command("rebound-bind", 5),
-            azami_formation::DeliveryBindEvidence::native(
-                hook.clone(),
-                Some(hook.session_id.clone()),
-            ),
-            false,
+            hook.clone(),
+            Some(hook.session_id.clone()),
             Some("new-generation"),
             || Ok(()),
         )
         .await
         .unwrap();
     f.storage
-        .append_delivery_input_with_credential(
+        .append_delivery_input_admission(
             delivery,
             &destination.node_id,
             DeliveryInputBinding {
@@ -2860,14 +2701,9 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
                 bind_event_id: &bound,
             },
             (60_000, 60_000),
-            None,
-            {
-                let confirm = || Ok(());
-                move |_| confirm()
-            },
+            || Ok(()),
         )
         .await
-        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .expect("the rebound offer admits input");
 
@@ -2880,18 +2716,16 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
     };
     if late {
         f.lifecycle
-            .record_delivery_receipt_with_credential(
-                (&destination.node_id, None),
+            .record_delivery_receipt(
+                &destination.node_id,
                 &receipt_command("rebound-received", 6),
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
-                None,
-                || Ok(()),
             )
             .await
             .unwrap();
         f.lifecycle
-            .report_with_notification(
+            .report_with_body(
                 &command("result", 7),
                 &coordinator,
                 &task,
@@ -2900,40 +2734,32 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
                 "Fixture report",
             )
             .await
-            .map(|(result, _)| result)
             .unwrap();
         f.lifecycle
-            .close_task_with_entry(
+            .close_task(
                 &command("close-task", 8),
                 &coordinator,
                 &task,
                 |_, _, _, _| Ok(()),
-                None,
             )
             .await
             .unwrap();
         f.lifecycle
-            .end_with_entry(&command("end-team", 9), &coordinator, None, None)
+            .end(&command("end-team", 9), &coordinator)
             .await
             .unwrap();
     }
     let receipt_id = f
         .lifecycle
-        .record_delivery_receipt_with_credential(
-            (&destination.node_id, None),
+        .record_delivery_receipt(
+            &destination.node_id,
             &receipt_command("rebound-turn-start", 10),
             None,
             DeliveryReceiptEvidence::AgentHook(hook),
-            None,
-            || Ok(()),
         )
         .await
         .unwrap();
-    let status = f
-        .lifecycle
-        .read_status_with_entry(&coordinator, &f.run, None)
-        .await
-        .unwrap();
+    let status = f.lifecycle.read_status(&coordinator, &f.run).await.unwrap();
     assert_eq!(status.ended, late);
     let count = status
         .delivery_receipts
@@ -2975,19 +2801,13 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         "an offer without input admission cannot expire"
     );
     f.lifecycle
-        .close_task_with_entry(
-            &command("close"),
-            &f.leader,
-            &task,
-            |_, _, _, _| Ok(()),
-            None,
-        )
+        .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
         .await
         .unwrap();
     let canceled = TaskId("canceled-work".into());
     let cancellation_reason = "The remaining work was withdrawn";
     f.lifecycle
-        .create_task_with_fenced_delivery_ordered(
+        .create_task_with_delivery(
             &command("issue-canceled-work"),
             &f.leader,
             Task {
@@ -2997,33 +2817,23 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
                 touching: vec![],
                 acceptance: vec!["Record findings".into()],
             },
-            azami_storage::TaskOfferChecks::default(),
-            |_, previous| {
-                if previous.is_some() {
-                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
-                }
-                Ok(("generation".into(), false))
-            },
+            |_| Ok("generation".into()),
         )
         .await
         .unwrap();
     f.lifecycle
-        .cancel_task_with_entry(
+        .cancel_task(
             &command("cancel-work"),
             &f.leader,
             canceled.clone(),
             cancellation_reason.into(),
-            None,
         )
         .await
         .unwrap();
-    f.lifecycle
-        .end_with_entry(&command("end"), &operator, None, None)
-        .await
-        .unwrap();
+    f.lifecycle.end(&command("end"), &operator).await.unwrap();
     assert_eq!(
         f.storage
-            .append_delivery_input_with_credential(
+            .append_delivery_input_admission(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -3032,26 +2842,16 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
                     bind_event_id: &bind,
                 },
                 (100, 10),
-                None,
-                {
-                    let confirm = || Ok(());
-                    move |_| confirm()
-                }
+                || Ok(()),
             )
-            .await
-            .map(|admission| admission.map(|admission| admission.event_id)),
+            .await,
         Err(LedgerError::DeliveryTransition(TransitionError::RunEnded))
     );
-    assert!(
-        f.lifecycle
-            .read_status_with_entry(&f.leader, &f.run, None)
-            .await
-            .is_err()
-    );
+    assert!(f.lifecycle.read_status(&f.leader, &f.run).await.is_err());
     let receipt = f
         .lifecycle
-        .record_delivery_receipt_with_credential(
-            ("node", None),
+        .record_delivery_receipt(
+            "node",
             &DeliveryCommand {
                 delivery: &delivery,
                 command_id: "late",
@@ -3059,13 +2859,11 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
             },
             None,
             DeliveryReceiptEvidence::PaneHandoff,
-            None,
-            || Ok(()),
         )
         .await
         .unwrap();
     f.lifecycle
-        .report_with_notification(
+        .report_with_body(
             &command("input-result"),
             &f.assignee,
             &task,
@@ -3074,10 +2872,9 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
             "Fixture report",
         )
         .await
-        .map(|(result, _)| result)
         .unwrap();
     f.lifecycle
-        .create_task_with_fenced_delivery_ordered(
+        .create_task_with_delivery(
             &command("issue-input"),
             &f.leader,
             Task {
@@ -3087,57 +2884,32 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
                 touching: vec![],
                 acceptance: vec!["The example runs".into()],
             },
-            azami_storage::TaskOfferChecks::default(),
-            |_, _| panic!("a recorded Assignment must not be dispatched again"),
+            |_| panic!("a recorded Assignment must not be dispatched again"),
         )
         .await
         .unwrap();
     for reader in [&operator, &f.leader] {
-        let status = f
-            .lifecycle
-            .read_status_with_entry(reader, &f.run, None)
-            .await
-            .unwrap();
+        let status = f.lifecycle.read_status(reader, &f.run).await.unwrap();
         assert!(status.ended);
         assert_eq!(status.delivery_receipts.len(), 1);
         assert_eq!(status.delivery_receipts[0].receipt.event_id, receipt);
         assert!(status.delivery_receipts[0].receipt.after_run_end);
     }
-    let status = f
-        .lifecycle
-        .read_status_with_entry(&operator, &f.run, None)
-        .await
-        .unwrap();
+    let status = f.lifecycle.read_status(&operator, &f.run).await.unwrap();
     assert_eq!(status.canceled_tasks, 1);
     let notice = status.latest_task_cancellation.unwrap();
     assert_eq!(notice.task, canceled);
     assert_eq!(notice.reason, cancellation_reason);
-    let status = f
-        .lifecycle
-        .read_status_with_entry(&f.leader, &f.run, None)
-        .await
-        .unwrap();
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
     assert_eq!(status.canceled_tasks, 0);
     assert!(status.latest_task_cancellation.is_none());
     assert_eq!(status.member_overview.scope, "none");
     assert!(status.member_overview.members.is_empty());
 
+    assert!(f.lifecycle.read_status(&f.assignee, &f.run).await.is_err());
     assert!(
         f.lifecycle
-            .read_status_with_entry(&f.assignee, &f.run, None)
-            .await
-            .is_err()
-    );
-    assert!(
-        f.lifecycle
-            .read_inbox_with_entry(
-                &f.leader,
-                &f.run,
-                &MemberId("leader".into()),
-                None,
-                false,
-                None
-            )
+            .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
             .await
             .is_err()
     );
@@ -3186,7 +2958,7 @@ async fn task_list_cursor_is_scoped_to_seat_and_view(f: Fixture) {
             .unwrap();
         if index == 0 {
             f.lifecycle
-                .cancel_task_with_entry(
+                .cancel_task(
                     &RunCommand {
                         command_id: "cursor-cancel",
                         ..command
@@ -3194,7 +2966,6 @@ async fn task_list_cursor_is_scoped_to_seat_and_view(f: Fixture) {
                     &f.leader,
                     task,
                     "Fixture canceled".into(),
-                    None,
                 )
                 .await
                 .unwrap();
@@ -3202,7 +2973,7 @@ async fn task_list_cursor_is_scoped_to_seat_and_view(f: Fixture) {
     }
     let first = f
         .lifecycle
-        .read_inbox_with_entry(&f.assignee, &f.run, &worker, None, false, None)
+        .read_inbox(&f.assignee, &f.run, &worker, None)
         .await
         .unwrap();
     assert!(
@@ -3213,14 +2984,14 @@ async fn task_list_cursor_is_scoped_to_seat_and_view(f: Fixture) {
     );
     let foreign = f
         .lifecycle
-        .read_inbox_with_entry(&f.leader, &f.run, &leader, None, false, None)
+        .read_inbox(&f.leader, &f.run, &leader, None)
         .await
         .unwrap()
         .next_cursor()
         .unwrap();
     let next = f
         .lifecycle
-        .read_inbox_with_entry(&f.leader, &f.run, &leader, Some(&foreign), false, None)
+        .read_inbox(&f.leader, &f.run, &leader, Some(&foreign))
         .await
         .unwrap();
     assert!(
@@ -3229,7 +3000,7 @@ async fn task_list_cursor_is_scoped_to_seat_and_view(f: Fixture) {
     );
     let reused = f
         .lifecycle
-        .read_inbox_with_entry(&f.assignee, &f.run, &worker, Some(&foreign), false, None)
+        .read_inbox(&f.assignee, &f.run, &worker, Some(&foreign))
         .await;
     assert!(
         matches!(reused, Err(ReadRunError::InvalidCursor)),
@@ -3338,7 +3109,7 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
         .await
         .unwrap();
     f.lifecycle
-        .cancel_task_with_entry(
+        .cancel_task(
             &RunCommand {
                 command_id: "cancel-before-reseat",
                 ..command
@@ -3346,27 +3117,19 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
             &operator,
             task,
             "Canceled before the seat moved".into(),
-            None,
         )
         .await
         .unwrap();
 
     let page = f
         .lifecycle
-        .read_inbox_with_entry(&principal(&team, &role), &team, &member, None, false, None)
+        .read_inbox(&principal(&team, &role), &team, &member, None)
         .await
         .unwrap();
     let cursor = page.cursor_after(page.entries[0].sequence);
     assert!(matches!(
         f.lifecycle
-            .read_inbox_with_entry(
-                &principal(&f.run, &role),
-                &f.run,
-                &member,
-                Some(&cursor),
-                false,
-                None
-            )
+            .read_inbox(&principal(&f.run, &role), &f.run, &member, Some(&cursor))
             .await,
         Err(ReadRunError::InvalidCursor)
     ));
@@ -3384,7 +3147,7 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
         .unwrap()
         .seating_revision(&movement);
     f.lifecycle
-        .seat_with_admission(
+        .seat(
             &RunCommand {
                 command_id: "move-worker",
                 ..command
@@ -3393,20 +3156,20 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
             &revision,
             &movement,
             None,
-            azami_storage::SeatingAdmission::new(|_| true),
+            |_| true,
         )
         .await
         .unwrap();
     let new_seat = principal(&team, &spare);
     assert!(matches!(
         f.lifecycle
-            .read_inbox_with_entry(&new_seat, &team, &member, Some(&cursor), false, None)
+            .read_inbox(&new_seat, &team, &member, Some(&cursor))
             .await,
         Err(ReadRunError::InvalidCursor)
     ));
     let restarted = f
         .lifecycle
-        .read_inbox_with_entry(&new_seat, &team, &member, None, false, None)
+        .read_inbox(&new_seat, &team, &member, None)
         .await
         .unwrap();
     assert!(
@@ -3452,13 +3215,13 @@ async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
     }
     let history = f
         .lifecycle
-        .read_inbox_with_entry(&f.leader, run, member, None, false, None)
+        .read_inbox(&f.leader, run, member, None)
         .await
         .unwrap();
     let cursor = history.cursor_after(history.entries[0].sequence);
     let continuation = f
         .lifecycle
-        .read_inbox_with_entry(&f.leader, run, member, Some(&cursor), false, None)
+        .read_inbox(&f.leader, run, member, Some(&cursor))
         .await
         .unwrap();
     assert_eq!(continuation.entries.len(), 1);
@@ -3484,7 +3247,7 @@ async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
         ..binding.clone()
     };
     f.storage
-        .rebind_member_with_delivery(
+        .rebind_member(
             azami_storage::MemberRebind {
                 run,
                 member,
@@ -3495,14 +3258,7 @@ async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
                 occurred_at: 3,
             },
             authority,
-            azami_storage::RebindDelivery::Native,
-            {
-                let confirm = |_| async { Ok(((), Ok(()))) };
-                async move |binding, _| {
-                    let (guard, checked) = confirm(binding).await?;
-                    Ok((guard, checked.map(|()| None)))
-                }
-            },
+            |_| async { Ok(((), Ok(()))) },
         )
         .await
         .unwrap();
@@ -3515,13 +3271,13 @@ async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
     };
     let restarted = f
         .lifecycle
-        .read_inbox_with_entry(&rebound, run, member, None, false, None)
+        .read_inbox(&rebound, run, member, None)
         .await
         .unwrap();
     assert_eq!(restarted.entries.len(), 2);
     let stale = f
         .lifecycle
-        .read_inbox_with_entry(&rebound, run, member, Some(&cursor), false, None)
+        .read_inbox(&rebound, run, member, Some(&cursor))
         .await;
     assert!(matches!(stale, Err(ReadRunError::InvalidCursor)));
 }
