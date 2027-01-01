@@ -5331,6 +5331,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     Reason::RejectedBeforeInput,
                 ),
                 ("", Route::SessionSocket, Reason::DeadlineExpired),
+                (admission_id, Route::SessionQueue, Reason::NoticeExpired),
+                ("", Route::SessionSocket, Reason::NoticeExpired),
             ] {
                 let refused = http
                     .post(format!(

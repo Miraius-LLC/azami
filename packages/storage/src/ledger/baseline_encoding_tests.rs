@@ -156,6 +156,27 @@ async fn check_baseline_event_encodings(storage: Storage) {
             }),
         ),
         (
+            "delivery_input_not_sent",
+            "delivery_input_not_sent",
+            3,
+            RunTransition::ConfirmDeliveryNoInput {
+                delivery: delivery.clone(),
+                generation: "new-generation".into(),
+                admission_event_id: Some("admission:codec".into()),
+                details: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionSocket,
+                    reason: DeliveryNonSubmissionReason::NoticeExpired,
+                },
+            },
+            None,
+            json!({
+                "delivery_id": "delivery:codec",
+                "generation": "new-generation",
+                "admission_event_id": "admission:codec",
+                "details": {"route": "session_socket", "reason": "notice_expired"},
+            }),
+        ),
+        (
             "delivery_receipt_after_end",
             "delivery_receipt_recorded",
             1,
@@ -208,6 +229,8 @@ async fn check_baseline_event_encodings(storage: Storage) {
             }
         ) {
             format!("{kind}-owned")
+        } else if version == 3 && kind == "delivery_input_not_sent" {
+            format!("{kind}-expired-notice")
         } else {
             kind.to_owned()
         };

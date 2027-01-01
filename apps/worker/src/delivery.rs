@@ -267,42 +267,50 @@ pub(crate) async fn defer_capacity_offer(
     OfferDeferralReason::AtCapacity.report(worker, offer).await
 }
 
+/// Report from a spawned task. The client's future is not `Send` for every
+/// borrow, so it runs on a blocking thread and stops when this future is dropped.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn report_unclaimed_shared_notice(
+pub(crate) async fn spawn_unclaimed_shared_notice_report(
     worker: ConnectedWorker,
     delivery_id: String,
     admission_event_id: String,
     admission_generation: String,
 ) -> Result<Option<String>, ClientError> {
     let handle = tokio::runtime::Handle::current();
+    let (_waiting, dropped) = tokio::sync::oneshot::channel::<()>();
     tokio::task::spawn_blocking(move || {
-        handle.block_on(report_withdrawn_shared_notice(
-            &worker,
-            &delivery_id,
-            &admission_event_id,
-            &admission_generation,
-        ))
+        handle.block_on(async {
+            tokio::select! {
+                outcome = report_unclaimed_shared_notice(
+                    &worker,
+                    &delivery_id,
+                    &admission_event_id,
+                    &admission_generation,
+                ) => outcome,
+                _ = dropped => Err(ClientError::OutcomeUnknown),
+            }
+        })
     })
     .await
     .map_err(|_| ClientError::OutcomeUnknown)?
 }
 
-/// Report on the caller's task, so dropping the future leaves nothing running.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) async fn report_withdrawn_shared_notice(
+pub(crate) async fn report_unclaimed_shared_notice(
     worker: &ConnectedWorker,
     delivery_id: &str,
     admission_event_id: &str,
     admission_generation: &str,
 ) -> Result<Option<String>, ClientError> {
-    let mut request = confirmed_non_submission_request(
-        NativeRoute::SessionSocket,
-        DeferralReason::DeadlineExpired,
-        delivery_id,
-        admission_event_id,
-    );
-    // The Server counts untaken notices by this field.
-    request.admission_generation = admission_generation.to_owned();
+    let request = ReportDeliveryDeferralRequest {
+        admission_generation: admission_generation.to_owned(),
+        ..confirmed_non_submission_request(
+            NativeRoute::SessionSocket,
+            DeliveryNonSubmissionReason::NoticeExpired,
+            delivery_id,
+            admission_event_id,
+        )
+    };
     report_offer_deferral(worker, request).await
 }
 
@@ -614,7 +622,7 @@ impl DeliveryDisposition {
             worker,
             confirmed_non_submission_request(
                 *route,
-                *reason,
+                (*reason).into(),
                 delivery_id,
                 admission_event_id.as_deref().unwrap_or_default(),
             ),
@@ -652,21 +660,26 @@ fn pane_receipt(
     })
 }
 
+impl From<DeferralReason> for DeliveryNonSubmissionReason {
+    fn from(reason: DeferralReason) -> Self {
+        match reason {
+            DeferralReason::DeadlineExpired => Self::DeadlineExpired,
+            DeferralReason::SessionMismatch => Self::SessionMismatch,
+            DeferralReason::RejectedBeforeInput => Self::RejectedBeforeInput,
+            DeferralReason::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
 fn confirmed_non_submission_request(
     route: NativeRoute,
-    reason: DeferralReason,
+    reason: DeliveryNonSubmissionReason,
     delivery_id: &str,
     admission_event_id: &str,
 ) -> ReportDeliveryDeferralRequest {
     let route = match route {
         NativeRoute::SessionQueue => DeliveryNativeRoute::SessionQueue,
         NativeRoute::SessionSocket => DeliveryNativeRoute::SessionSocket,
-    };
-    let reason = match reason {
-        DeferralReason::DeadlineExpired => DeliveryNonSubmissionReason::DeadlineExpired,
-        DeferralReason::SessionMismatch => DeliveryNonSubmissionReason::SessionMismatch,
-        DeferralReason::RejectedBeforeInput => DeliveryNonSubmissionReason::RejectedBeforeInput,
-        DeferralReason::Unavailable => DeliveryNonSubmissionReason::Unavailable,
     };
     ReportDeliveryDeferralRequest {
         command_id: format!("worker-deferred:{delivery_id}"),
@@ -2276,7 +2289,7 @@ pub mod native_input {
                     worker,
                     confirmed_non_submission_request(
                         route,
-                        DeferralReason::DeadlineExpired,
+                        DeliveryNonSubmissionReason::DeadlineExpired,
                         &offer.delivery_id,
                         "",
                     ),
@@ -10638,6 +10651,40 @@ pub(super) mod tests {
         before_reply: impl Fn(usize) -> F + Send + 'static,
         unary_deadline_ms: u64,
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        let (client, server) = fixture_server(
+            responses,
+            capabilities,
+            reply_delay,
+            generation,
+            before_reply,
+            unary_deadline_ms,
+        )
+        .await;
+        let direct = capabilities.contains(&azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY);
+        let client = if direct {
+            client.with_direct_delivery()
+        } else {
+            client
+        };
+        let owned_messages = capabilities.contains(&FIXTURE_OWNED_MESSAGE_CAPABILITY);
+        let worker = client
+            .with_owned_observations(owned_messages)
+            .with_owned_message_delivery(owned_messages)
+            .connect_input_worker(Default::default(), direct)
+            .await
+            .unwrap();
+        (worker, server)
+    }
+
+    /// A client whose Server answers a handshake and then each response in order.
+    pub(crate) async fn fixture_server<F: std::future::Future<Output = ()> + Send>(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
+        reply_delay: impl Fn(&str) -> Duration + Send + 'static,
+        generation: &str,
+        before_reply: impl Fn(usize) -> F + Send + 'static,
+        unary_deadline_ms: u64,
+    ) -> (azami_client::Client, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
@@ -10733,20 +10780,7 @@ pub(super) mod tests {
         )
         .unwrap()
         .with_delivery_offers();
-        let direct = capabilities.contains(&azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY);
-        let client = if direct {
-            client.with_direct_delivery()
-        } else {
-            client
-        };
-        let owned_messages = capabilities.contains(&FIXTURE_OWNED_MESSAGE_CAPABILITY);
-        let worker = client
-            .with_owned_observations(owned_messages)
-            .with_owned_message_delivery(owned_messages)
-            .connect_input_worker(Default::default(), direct)
-            .await
-            .unwrap();
-        (worker, server)
+        (client, server)
     }
 
     // Obtaining a real Begin permit requires the native suspend-aware clock,
@@ -11095,7 +11129,7 @@ native_routes = ["session-queue", "session-socket"]
         };
         let request = confirmed_non_submission_request(
             route,
-            reason,
+            reason.into(),
             &delivery_id,
             admission_event_id.as_deref().unwrap(),
         );

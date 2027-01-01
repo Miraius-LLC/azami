@@ -137,11 +137,11 @@ command ID, belongs in the matching hook response.
 
 #### Scenario: No hook ever takes a Task's body
 
-- **WHEN** three notices for the same Task and seat have run in the conversation without any hook taking the body, including when the Worker was replaced between them
-- **THEN** Azami leaves the third input unconfirmed, sends no further notice for that Task, and shows the delivery as uncertain in the Task list and the Team view
-- **AND** a refusal that put nothing into the conversation, such as one from a busy receiver, does not count
-- **AND** a Task created again by the coordinator, or a seat that moved to another window, starts a new count
-- **AND** a third report that arrives after the seat moved is still recorded, so the new window can have the Task
+- **WHEN** three notices for the same Task and seat have each passed their deadline without any hook taking the body, including when the Worker was replaced between them
+- **THEN** Azami records the third as not submitted, sends no further notice for that Task to that seat, and shows the delivery as blocked in the Task list and the Team view
+- **AND** notifies the coordinator once that the Task has not reached the assignee and what to do next, without saying that no resend is needed
+- **AND** an attempt that ended before its notice was sent, such as a refusal from a busy receiver or a deadline that passed first, does not count
+- **AND** a Task created again by the coordinator, or a seat that moved to another window, starts a new count and can start once
 
 #### Scenario: The connection changes before a Task notice expires
 

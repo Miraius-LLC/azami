@@ -2030,14 +2030,15 @@ impl WorkerService for WorkerTransport {
                     Some(WireNonSubmission::SessionMismatch) => Reason::SessionMismatch,
                     Some(WireNonSubmission::RejectedBeforeInput) => Reason::RejectedBeforeInput,
                     Some(WireNonSubmission::Unavailable) => Reason::Unavailable,
+                    Some(WireNonSubmission::NoticeExpired) => Reason::NoticeExpired,
                     _ => return Err(invalid()),
                 };
                 if admission_event_id.is_some_and(|id| id.trim().is_empty())
                     || (admission_event_id.is_none() && reason != Reason::DeadlineExpired)
-                    || (admission_generation.is_some()
+                    || ((admission_generation.is_some() || reason == Reason::NoticeExpired)
                         && (admission_event_id.is_none()
                             || route != Route::SessionSocket
-                            || reason != Reason::DeadlineExpired))
+                            || !matches!(reason, Reason::DeadlineExpired | Reason::NoticeExpired)))
                 {
                     return Err(invalid());
                 }

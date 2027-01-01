@@ -224,6 +224,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::MessageNoticeRetryScheduled.name(),
                 super::message_notices::CODEX_RETRY_VERSION,
             ),
+            (
+                GatedEventKind::DeliveryInputNotSent.name(),
+                super::NOTICE_EXPIRY_VERSION,
+            ),
             (super::messages::EVENT_KIND, SCHEMA_VERSION),
         ])
         .chain(owned_delivery_event_versions())

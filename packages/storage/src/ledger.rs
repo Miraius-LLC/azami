@@ -67,10 +67,10 @@ use command_delivery::task_delivery;
 use event_encoding::{
     ADMIN_RECOVERY_REBIND_VERSION, CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION,
     CROSS_PANE_NOTICE_VERSION, DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION,
-    FENCED_OFFER_VERSION, NATIVE_BIND_VERSION, OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION,
-    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, SERVER_INPUT_ABANDONMENT_VERSION,
-    UNADMITTED_REBIND_VERSION, event_envelope_version, transition_fields,
-    transition_schema_version,
+    FENCED_OFFER_VERSION, NATIVE_BIND_VERSION, NOTICE_EXPIRY_VERSION, OWNED_BIND_VERSION,
+    OWNED_DELIVERY_VERSION, PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION,
+    SERVER_INPUT_ABANDONMENT_VERSION, UNADMITTED_REBIND_VERSION, event_envelope_version,
+    transition_fields, transition_schema_version,
 };
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
@@ -2140,6 +2140,12 @@ impl Storage {
             };
             let event_id = format!("worker-delivery-deferral:{}", delivery.0);
             let reason = compatible_deferral_reason(&mut transaction, reason).await?;
+            let details = match non_submission {
+                Some(report) => {
+                    Some(compatible_non_submission(&mut transaction, report.details).await?)
+                }
+                None => None,
+            };
             let entry = NewLedgerEvent {
                 event_id: event_id.clone(),
                 occurred_at,
@@ -2150,13 +2156,15 @@ impl Storage {
                 causation_id: Some(admission_event_id.unwrap_or(&delivery.0).to_owned()),
                 event: RunEvent {
                     run: run.clone(),
-                    transition: match non_submission {
-                        Some(report) if reason == DeliveryDeferralReason::NoEligibleNativeRoute => {
+                    transition: match non_submission.zip(details) {
+                        Some((report, details))
+                            if reason == DeliveryDeferralReason::NoEligibleNativeRoute =>
+                        {
                             RunTransition::ConfirmDeliveryNoInput {
                                 delivery: delivery.clone(),
                                 generation: generation.to_owned(),
                                 admission_event_id: report.admission_event_id.map(str::to_owned),
-                                details: report.details,
+                                details,
                             }
                         }
                         Some(_) => return Err(LedgerError::InvalidCommand),
@@ -2210,16 +2218,6 @@ impl Storage {
                 )
                 .await?;
                 let mut projection = history.projection()?.clone();
-                // Only a notice whose body stayed untaken names its admitting
-                // generation. Recording the last one would offer the Task again,
-                // so leave its input unconfirmed for its lease to settle.
-                if non_submission.is_some_and(|report| report.admission_generation.is_some())
-                    && !projection.untaken_notice_allows_retry(delivery)
-                {
-                    return Err(LedgerError::DeliveryTransition(
-                        TransitionError::DeliveryOutcomeRecorded,
-                    ));
-                }
                 if let Some(report) =
                     non_submission.filter(|report| report.admission_event_id.is_none())
                 {
@@ -3321,6 +3319,26 @@ async fn compatible_deferral_reason(
     match require_active(transaction, kind.name(), version).await {
         Ok(()) => Ok(reason),
         Err(LedgerError::EventKindUnavailable) => Ok(fallback),
+        Err(error) => Err(error),
+    }
+}
+
+/// Keep the base reason until every reader supports the specific one.
+async fn compatible_non_submission(
+    transaction: &mut LedgerWriteTx,
+    details: azami_formation::DeliveryNonSubmission,
+) -> Result<azami_formation::DeliveryNonSubmission, LedgerError> {
+    use azami_formation::{DeliveryNonSubmission, DeliveryNonSubmissionReason as Reason};
+    if details.reason != Reason::NoticeExpired {
+        return Ok(details);
+    }
+    let kind = GatedEventKind::DeliveryInputNotSent.name();
+    match require_active(transaction, kind, NOTICE_EXPIRY_VERSION).await {
+        Ok(()) => Ok(details),
+        Err(LedgerError::EventKindUnavailable) => Ok(DeliveryNonSubmission {
+            reason: Reason::DeadlineExpired,
+            ..details
+        }),
         Err(error) => Err(error),
     }
 }
@@ -5669,6 +5687,11 @@ impl EventRow {
                         | "delivery_receipt_after_end"
                         | "delivery_input_not_sent"
                 ) =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            NOTICE_EXPIRY_VERSION
+                if self.event_type == GatedEventKind::DeliveryInputNotSent.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }

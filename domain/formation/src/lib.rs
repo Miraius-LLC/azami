@@ -26,8 +26,8 @@ pub use run::{
     DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, DeliveryRecoveryOutcome,
     DeliveryRecoveryProof, DeliveryRecoverySummary, DeliveryRoute, OwnedDeliveryEvidence,
     ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId, RunStart, RunTransition,
-    SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError, TaskState,
-    TransitionError, WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
+    SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError, TaskDeliveryFailure,
+    TaskState, TransitionError, WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
 };
 pub use team_name::{TeamName, TeamNameError};
 

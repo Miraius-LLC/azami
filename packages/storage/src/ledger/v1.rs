@@ -234,6 +234,8 @@ enum NonSubmissionReason {
     RejectedBeforeInput,
     #[serde(rename = "unavailable")]
     Unavailable,
+    #[serde(rename = "notice_expired")]
+    NoticeExpired,
 }
 
 impl From<DeliveryNonSubmissionReason> for NonSubmissionReason {
@@ -243,6 +245,7 @@ impl From<DeliveryNonSubmissionReason> for NonSubmissionReason {
             DeliveryNonSubmissionReason::SessionMismatch => Self::SessionMismatch,
             DeliveryNonSubmissionReason::RejectedBeforeInput => Self::RejectedBeforeInput,
             DeliveryNonSubmissionReason::Unavailable => Self::Unavailable,
+            DeliveryNonSubmissionReason::NoticeExpired => Self::NoticeExpired,
         }
     }
 }
@@ -254,6 +257,7 @@ impl From<NonSubmissionReason> for DeliveryNonSubmissionReason {
             NonSubmissionReason::SessionMismatch => Self::SessionMismatch,
             NonSubmissionReason::RejectedBeforeInput => Self::RejectedBeforeInput,
             NonSubmissionReason::Unavailable => Self::Unavailable,
+            NonSubmissionReason::NoticeExpired => Self::NoticeExpired,
         }
     }
 }

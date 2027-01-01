@@ -157,7 +157,7 @@ async fn a_stop_before_the_receipt_replay_ends_reports_an_untaken_task() {
         3_000,
     )
     .await;
-    crate::antigravity::hold_untaken_task(&worker, "delivery:task");
+    crate::antigravity::hold_untaken_task("fixture-generation", "delivery:task");
     let mut shutdown = std::pin::pin!(std::future::ready(()));
     let result = serve_connection(
         &worker,

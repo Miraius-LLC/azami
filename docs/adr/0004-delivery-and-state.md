@@ -100,9 +100,10 @@ for migration and readiness checks.
   requires the separately validated definitive non-submission report. A Worker
   process that still holds an untaken notice body can make that report on a
   later connection by naming the original admission and its generation, and
-  withdraws and reports such bodies before an orderly stop. The server counts
-  these reports along the lineage and leaves the third to the same seat
-  unconfirmed, because every notice costs the receiver a turn. Missing
+  withdraws and reports such bodies before an orderly stop. Every notice can
+  cost the receiver a turn, so the third such report for one seat stops further
+  offers there and notifies the coordinator. The Task stays recorded as not
+  submitted, which lets a moved seat receive it. Missing
   Receipts, disconnects, timeouts and abandonment never qualify. Successor
   registration and admission are serialized against the intent head and current
   Task/seat. Recovery checks record only changed classifications; counters and

@@ -135,7 +135,7 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                         receiver.provider_event("turn-idle").await?;
                     }
                     let row = team::task_delivery_status(&mut lead, &team, &task).await?;
-                    if row["delivery_recovery"][0]["state"] == "uncertain" {
+                    if row["delivery_recovery"][0]["state"] == "blocked" {
                         break row;
                     }
                     if tokio::time::Instant::now() >= world.deadline.at() {
@@ -147,6 +147,16 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 };
                 assert_eq!(handled, 3, "{settled}");
+                assert_eq!(
+                    settled["delivery_recovery"][0]["reason_code"], "no_eligible_native_route",
+                    "the coordinator must not be told to wait: {settled}"
+                );
+                const STOPPED: &str = "did not pick up the notice 3 times";
+                lead.await_input(
+                    || lead.has_matching_input(|input| input.contains(STOPPED)),
+                    STOPPED,
+                )
+                .await?;
                 let shown = lead.invoke(&["team", "show", &team], None).await?;
                 let contexts = shown["result"]["contexts"].as_array();
                 assert!(
@@ -155,13 +165,44 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .any(|row| row["task_id"] == task && row["state"] == "uncertain")
+                            .any(|row| row["task_id"] == task && row["state"] == "blocked")
                     }),
                     "team show must report the stopped delivery: {shown}"
                 );
                 receiver.provider_event("turn-idle").await?;
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 assert_eq!(count_task_startup_attempts(&world)?, 3);
+
+                // Creating the Task again starts it as soon as the hook works.
+                let again = "Review this once, again.";
+                let replacement = create::issue(&mut lead, &format!("id={member}"), again).await?;
+                let notice = loop {
+                    let found = receiver
+                        .inputs()?
+                        .into_iter()
+                        .filter(|input| input.starts_with(TASK_PREFIX))
+                        .nth(3);
+                    if let Some(notice) = found {
+                        break notice;
+                    }
+                    if tokio::time::Instant::now() >= world.deadline.at() {
+                        return Err(io::Error::other("no notice for the new Task").into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                };
+                fixture::invoke_notice_hook(&world, &session, &notice, true).await?;
+                receiver
+                    .await_input(
+                        || crate::providers::has_task_input(receiver, &replacement, again),
+                        again,
+                    )
+                    .await?;
+                let told = lead
+                    .inputs()?
+                    .into_iter()
+                    .filter(|input| input.contains(STOPPED))
+                    .count();
+                assert_eq!(told, 1, "the coordinator hears about the stop once");
                 return Ok(());
             }
 

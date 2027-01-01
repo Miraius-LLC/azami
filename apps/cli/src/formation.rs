@@ -642,7 +642,10 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
                     None => "unknown",
                 },
                 reason_code: match details.reason.as_known() {
-                    Some(DeliveryNonSubmissionReason::DeadlineExpired) => "deadline_expired",
+                    Some(
+                        DeliveryNonSubmissionReason::DeadlineExpired
+                        | DeliveryNonSubmissionReason::NoticeExpired,
+                    ) => "deadline_expired",
                     Some(DeliveryNonSubmissionReason::SessionMismatch) => "session_mismatch",
                     Some(DeliveryNonSubmissionReason::RejectedBeforeInput) => {
                         "rejected_before_input"

@@ -1485,6 +1485,8 @@ pub enum DeliveryNonSubmissionReason {
     DELIVERY_NON_SUBMISSION_REASON_SESSION_MISMATCH = 2i32,
     DELIVERY_NON_SUBMISSION_REASON_REJECTED_BEFORE_INPUT = 3i32,
     DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE = 4i32,
+    /// The notice was sent, and its deadline passed before the agent took the body.
+    DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED = 5i32,
 }
 impl DeliveryNonSubmissionReason {
     ///Idiomatic alias for [`Self::DELIVERY_NON_SUBMISSION_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1502,6 +1504,9 @@ impl DeliveryNonSubmissionReason {
     ///Idiomatic alias for [`Self::DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const Unavailable: Self = Self::DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE;
+    ///Idiomatic alias for [`Self::DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NoticeExpired: Self = Self::DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED;
 }
 impl ::core::default::Default for DeliveryNonSubmissionReason {
     fn default() -> Self {
@@ -1536,6 +1541,11 @@ impl ::buffa::Enumeration for DeliveryNonSubmissionReason {
                     Self::DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE,
                 )
             }
+            5i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1558,6 +1568,9 @@ impl ::buffa::Enumeration for DeliveryNonSubmissionReason {
             }
             Self::DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE => {
                 "DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE"
+            }
+            Self::DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED => {
+                "DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED"
             }
         }
     }
@@ -1588,6 +1601,11 @@ impl ::buffa::Enumeration for DeliveryNonSubmissionReason {
                     Self::DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE,
                 )
             }
+            "DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1598,6 +1616,7 @@ impl ::buffa::Enumeration for DeliveryNonSubmissionReason {
             Self::DELIVERY_NON_SUBMISSION_REASON_SESSION_MISMATCH,
             Self::DELIVERY_NON_SUBMISSION_REASON_REJECTED_BEFORE_INPUT,
             Self::DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE,
+            Self::DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED,
         ]
     }
 }
@@ -15573,7 +15592,7 @@ pub struct ReportDeliveryDeferralRequest {
     pub notice_retry_attempt: u32,
     /// The connection generation that admitted the input, when the Worker process
     /// that still holds the body reports on a later connection. Only for an
-    /// admitted SESSION_SOCKET notice that reached DEADLINE_EXPIRED untaken.
+    /// admitted SESSION_SOCKET notice. New Workers report it as NOTICE_EXPIRED.
     ///
     /// Field 9: `admission_generation`
     pub admission_generation: ::buffa::alloc::string::String,
@@ -60909,7 +60928,7 @@ pub mod __buffa {
             pub notice_retry_attempt: u32,
             /// The connection generation that admitted the input, when the Worker process
             /// that still holds the body reports on a later connection. Only for an
-            /// admitted SESSION_SOCKET notice that reached DEADLINE_EXPIRED untaken.
+            /// admitted SESSION_SOCKET notice. New Workers report it as NOTICE_EXPIRED.
             ///
             /// Field 9: `admission_generation`
             pub admission_generation: &'a str,
@@ -61387,7 +61406,7 @@ pub mod __buffa {
             }
             /// The connection generation that admitted the input, when the Worker process
             /// that still holds the body reports on a later connection. Only for an
-            /// admitted SESSION_SOCKET notice that reached DEADLINE_EXPIRED untaken.
+            /// admitted SESSION_SOCKET notice. New Workers report it as NOTICE_EXPIRED.
             ///
             /// Field 9: `admission_generation`
             #[must_use]

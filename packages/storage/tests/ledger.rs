@@ -3389,6 +3389,52 @@ async fn assert_cancellation_reader_rollback(f: &Fixture) {
 }
 
 #[tokio::test]
+async fn an_expired_notice_keeps_its_base_reason_for_an_older_reader() {
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmission,
+        DeliveryNonSubmissionReason as Reason, DeliveryNonSubmissionReport,
+    };
+
+    let f = Fixture::with_reader_support(Some(&[
+        ("delivery_capacity_deferred", 1),
+        ("delivery_input_not_sent", 1),
+    ]))
+    .await;
+    f.storage
+        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+            Ok(("generation".into(), false))
+        })
+        .await
+        .unwrap();
+    f.storage
+        .append_worker_delivery_deferral(
+            &DeliveryId("delivery:assign".into()),
+            (f.worker_binding.node_id.as_str(), "generation"),
+            DeliveryDeferralReason::NoEligibleNativeRoute,
+            4,
+            Some(DeliveryNonSubmissionReport {
+                admission_event_id: None,
+                admission_generation: None,
+                details: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionSocket,
+                    reason: Reason::NoticeExpired,
+                },
+            }),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.schema_version, 1);
+    assert!(matches!(
+        &last.entry.event.transition,
+        RunTransition::ConfirmDeliveryNoInput { details, .. }
+            if details.reason == Reason::DeadlineExpired
+    ));
+}
+
+#[tokio::test]
 async fn a_route_deadline_is_recorded_before_admission() {
     use azami_formation::{
         DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmission,

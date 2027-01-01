@@ -86,6 +86,14 @@ impl PendingNotice {
             })
     }
 
+    /// Take only a Task body admitted on this Node. Messages are left alone.
+    fn withdraw_task(&self, node: &str) -> Option<UntakenNotice> {
+        self.admission
+            .as_ref()
+            .filter(|admission| admission.node == node)?;
+        self.withdraw()
+    }
+
     fn take_sender(&self) -> Option<NoticeSender> {
         self.sender.lock().expect("pending notice sender").take()
     }
@@ -398,7 +406,7 @@ async fn report_unclaimed(admission: NoticeAdmission, until: Instant) {
                 .ok()
                 .and_then(|worker| worker.clone());
             let Some(worker) = worker else { return };
-            let sent = crate::delivery::report_unclaimed_shared_notice(
+            let sent = crate::delivery::spawn_unclaimed_shared_notice_report(
                 worker,
                 delivery_id.clone(),
                 event_id.clone(),
@@ -442,14 +450,7 @@ pub(crate) async fn withdraw_unclaimed_notices(
         .lock()
         .expect("pending notice")
         .values()
-        .filter_map(|pending| {
-            withdraw_response(
-                &pending.response,
-                pending.admission.as_ref(),
-                worker.node_id(),
-            )
-            .map(|admission| (admission, pending.take_sender()))
-        })
+        .filter_map(|pending| pending.withdraw_task(worker.node_id()))
         .collect();
     report_withdrawn(worker, withdrawn, until).await;
 }
@@ -463,15 +464,18 @@ fn stop_report_deadline(stopped: Instant, now: Instant) -> Option<Instant> {
 
 async fn report_withdrawn(
     worker: &azami_client::ConnectedWorker,
-    withdrawn: Vec<(NoticeAdmission, Option<NoticeSender>)>,
+    withdrawn: Vec<UntakenNotice>,
     until: Instant,
 ) {
-    futures_util::future::join_all(withdrawn.into_iter().map(async |(admission, sender)| {
+    futures_util::future::join_all(withdrawn.into_iter().map(async |untaken| {
+        let Some(admission) = untaken.admission else {
+            return;
+        };
         let report = async {
-            if let Some(sender) = sender {
+            if let Some(sender) = untaken.sender {
                 sender.close().await;
             }
-            crate::delivery::report_withdrawn_shared_notice(
+            crate::delivery::report_unclaimed_shared_notice(
                 worker,
                 &admission.delivery_id,
                 &admission.event_id,
@@ -488,20 +492,6 @@ async fn report_withdrawn(
         emit_unreported(&admission.delivery_id, reason);
     }))
     .await;
-}
-
-/// Take a Task body only if no hook has, and return the admission it belonged to.
-fn withdraw_response(
-    response: &Mutex<Option<serde_json::Value>>,
-    admission: Option<&NoticeAdmission>,
-    node: &str,
-) -> Option<NoticeAdmission> {
-    let admission = admission.filter(|admission| admission.node == node)?;
-    response
-        .lock()
-        .expect("pending notice reply")
-        .take()
-        .map(|_| admission.clone())
 }
 
 fn emit_unreported(delivery_id: &str, reason: &str) {
@@ -1046,7 +1036,21 @@ fn matches_body(observed: &str, expected: &str) -> bool {
 
 /// Hold an admitted Task body that no hook has taken.
 #[cfg(test)]
-pub(crate) fn hold_untaken_task(worker: &azami_client::ConnectedWorker, delivery_id: &str) {
+pub(crate) fn hold_untaken_task(generation: &str, delivery_id: &str) {
+    let pending = untaken_notice(Some(NoticeAdmission {
+        node: "node".into(),
+        generation: generation.to_owned(),
+        delivery_id: delivery_id.to_owned(),
+        event_id: "event:admission".into(),
+    }));
+    PENDING
+        .lock()
+        .expect("pending notice")
+        .insert("conversation".into(), Arc::new(pending));
+}
+
+#[cfg(test)]
+fn untaken_notice(admission: Option<NoticeAdmission>) -> PendingNotice {
     let deadline = Instant::now() + Duration::from_secs(8);
     let receiver = SharedReceiver {
         target: azami_plugin::TargetId("window".into()),
@@ -1058,7 +1062,7 @@ pub(crate) fn hold_untaken_task(worker: &azami_client::ConnectedWorker, delivery
         connection: None,
         fresh_window: false,
     };
-    let pending = PendingNotice {
+    PendingNotice {
         receiver,
         notice: String::new(),
         response: Mutex::new(Some(serde_json::json!({}))),
@@ -1071,27 +1075,18 @@ pub(crate) fn hold_untaken_task(worker: &azami_client::ConnectedWorker, delivery
         history_cursor: None,
         previous_status: 0,
         worker: Mutex::new(None),
-        admission: Some(NoticeAdmission {
-            node: worker.node_id().to_owned(),
-            generation: worker.generation().to_owned(),
-            delivery_id: delivery_id.to_owned(),
-            event_id: "event:admission".into(),
-        }),
+        admission,
         sender: Mutex::new(None),
         releasable_invocation: AtomicU64::new(0),
         held_delivery: AtomicBool::new(false),
-    };
-    PENDING
-        .lock()
-        .expect("pending notice")
-        .insert("conversation".into(), Arc::new(pending));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        HistoryCursor, NoticeAdmission, inspect_history, report_withdrawn, stop_report_deadline,
-        tail, take_live_response, withdraw_response,
+        HistoryCursor, NoticeAdmission, PendingNotice, UntakenNotice, inspect_history,
+        report_withdrawn, stop_report_deadline, tail, take_live_response, untaken_notice,
     };
     use serde_json::json;
     use std::{
@@ -1110,11 +1105,10 @@ mod tests {
             delivery_id: "delivery:task".into(),
             event_id: "event:admission".into(),
         };
-        let untaken = || Mutex::new(Some(serde_json::json!({})));
         let (_cancel, cancelled) = watch::channel(false);
-        let taken_by_hook = |response: &Mutex<Option<serde_json::Value>>| {
+        let taken_by_hook = |notice: &PendingNotice| {
             take_live_response(
-                response,
+                &notice.response,
                 Instant::now() + Duration::from_secs(8),
                 &cancelled,
                 azami_client::suspend_aware_now().unwrap()
@@ -1122,22 +1116,22 @@ mod tests {
             )
         };
 
-        let task = untaken();
-        let withdrawn = withdraw_response(&task, Some(&admission), "node").unwrap();
-        assert_eq!(withdrawn.delivery_id, "delivery:task");
+        let task = untaken_notice(Some(admission.clone()));
+        let withdrawn = task.withdraw_task("node").unwrap();
+        assert_eq!(withdrawn.admission.unwrap().delivery_id, "delivery:task");
         assert!(taken_by_hook(&task).is_none(), "a late hook got the body");
-        assert!(withdraw_response(&task, Some(&admission), "node").is_none());
+        assert!(task.withdraw_task("node").is_none());
 
-        let started = untaken();
+        let started = untaken_notice(Some(admission.clone()));
         assert!(taken_by_hook(&started).is_some());
-        assert!(withdraw_response(&started, Some(&admission), "node").is_none());
+        assert!(started.withdraw_task("node").is_none());
 
-        let message = untaken();
-        assert!(withdraw_response(&message, None, "node").is_none());
-        let other_node = untaken();
-        assert!(withdraw_response(&other_node, Some(&admission), "other").is_none());
-        for response in [message, other_node] {
-            assert!(taken_by_hook(&response).is_some());
+        let message = untaken_notice(None);
+        assert!(message.withdraw_task("node").is_none());
+        let other_node = untaken_notice(Some(admission));
+        assert!(other_node.withdraw_task("other").is_none());
+        for notice in [message, other_node] {
+            assert!(taken_by_hook(&notice).is_some());
         }
     }
 
@@ -1189,7 +1183,11 @@ mod tests {
         let started = Instant::now();
         report_withdrawn(
             &worker,
-            vec![(admission, None)],
+            vec![UntakenNotice {
+                admission: Some(admission),
+                sender: None,
+                release_after: started,
+            }],
             started + Duration::from_millis(200),
         )
         .await;

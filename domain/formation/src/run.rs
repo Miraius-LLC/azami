@@ -11,8 +11,8 @@ pub use cancellation::CancellationNoticeSummary;
 mod recovery;
 mod seating;
 pub use recovery::{
-    DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary, WindowTaskOrder,
-    WindowTaskProbe, WindowTaskProbeKind,
+    DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary, TaskDeliveryFailure,
+    WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
 };
 
 pub use seating::{SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError};
@@ -233,6 +233,8 @@ pub enum DeliveryNonSubmissionReason {
     SessionMismatch,
     RejectedBeforeInput,
     Unavailable,
+    /// The notice asked the agent to fetch its body, and its deadline passed first.
+    NoticeExpired,
 }
 
 /// Durable details for a verified non-submission.

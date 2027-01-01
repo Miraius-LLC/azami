@@ -538,41 +538,45 @@ fn first_task_input_unconfirmed(run: &Run, delivery: &DeliveryId) -> bool {
 fn task_failure_body(
     team: &RunId,
     task: &azami_formation::Task,
-    outcome: azami_formation::DeliveryRecoveryOutcome,
+    failure: azami_formation::TaskDeliveryFailure,
 ) -> String {
-    use azami_formation::DeliveryRecoveryOutcome as Outcome;
+    use azami_formation::TaskDeliveryFailure as Failure;
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let team = quote(&team.0);
-    let next = match outcome {
-        Outcome::BindingChanged | Outcome::InvalidIdentity => format!(
+    let next = match failure {
+        Failure::BindingChanged | Failure::InvalidIdentity => format!(
             "azami member move --team={team} --member {} --help",
             quote(&task.member.0)
         ),
-        Outcome::UnsupportedRuntime => format!("azami member list {team}"),
-        Outcome::PayloadTooLarge => {
+        Failure::UnsupportedRuntime | Failure::NoticesExpired => {
+            format!("azami member list {team}")
+        }
+        Failure::PayloadTooLarge => {
             format!("azami task read --team={team} -- {}", quote(&task.id.0))
         }
-        _ => unreachable!("Task failure requires a blocked outcome"),
     };
     let task = &task.id.0;
-    let (english, japanese) = match outcome {
-        Outcome::BindingChanged => (
+    let (english, japanese) = match failure {
+        Failure::BindingChanged => (
             "The assignee's seated conversation changed.",
             "担当者の席の会話が変わりました。",
         ),
-        Outcome::InvalidIdentity => (
+        Failure::InvalidIdentity => (
             "The assignee's conversation identity could not be verified.",
             "担当者の会話の識別情報を確認できませんでした。",
         ),
-        Outcome::UnsupportedRuntime => (
+        Failure::UnsupportedRuntime => (
             "The assignee's Worker or agent does not support this delivery.",
             "担当者の Worker またはエージェントがこの配送に対応していません。",
         ),
-        Outcome::PayloadTooLarge => (
+        Failure::PayloadTooLarge => (
             "The Task message is too large for the assignee's delivery route.",
             "Task の本文が担当者の配送経路で扱える大きさを超えています。",
         ),
-        _ => unreachable!("Task failure requires a blocked outcome"),
+        Failure::NoticesExpired => (
+            "The assignee's agent did not pick up the notice 3 times. Azami stopped sending it. Check the assignee's window, then create the Task again or move the assignee to another window.",
+            "担当者のエージェントが、知らせを 3 回受け取りませんでした。自動の送り直しは止めました。担当者の窓を確認し、Task を作り直すか、担当者を別の窓へ移してください。",
+        ),
     };
     format!(
         "Task {task} has not reached the assignee. {english}\nTask {task} は担当者にまだ届いていません。{japanese}\n{next}"
@@ -1248,11 +1252,11 @@ impl Storage {
                             task = task.0,
                         )
                     } else {
-                        task_failure_body(&team, state.task(), azami_formation::DeliveryRecoveryOutcome::BindingChanged)
+                        task_failure_body(&team, state.task(), azami_formation::TaskDeliveryFailure::BindingChanged)
                     });
                 }
                 run.task_delivery_failure_reason(&task)
-                    .map(|reason| task_failure_body(&team, state.task(), reason))
+                    .map(|failure| task_failure_body(&team, state.task(), failure))
                 })
             };
             Some((team, sequence, body))
