@@ -297,7 +297,7 @@ pub(crate) fn reserve_notice(
     match notices.entry(conversation) {
         Entry::Occupied(existing) => {
             existing.get().held_delivery.store(true, Ordering::Release);
-            return Err(Unavailable);
+            return Err(ReceiverBusy);
         }
         Entry::Vacant(entry) => {
             entry.insert(Arc::clone(&pending));

@@ -118,6 +118,7 @@ command ID, belongs in the matching hook response.
 
 - **WHEN** another item is recorded for a conversation whose earlier notice is outstanding or whose receiver is not verified idle
 - **THEN** Azami keeps the new item waiting without launching another notice sender for that conversation
+- **AND** the sender sees a Message as waiting with no delivery problem, and receives no failure notice for it
 - **WHEN** the outstanding notice is resolved and the current receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
 

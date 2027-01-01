@@ -1753,6 +1753,7 @@ impl Storage {
                 .bind(reason::CODEX_THREAD_MISSING)
                 .bind(reason::INPUT_UNCONFIRMED)
                 .bind(reason::AGENT_UNAVAILABLE)
+                .bind(reason::RECEIVER_BUSY)
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -2095,7 +2096,7 @@ impl Storage {
                 DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::BeforeClaudeRebind
             )) && !accepted_queue
                 && let Some(reason) = failure
-                && (retired || reason != reason::AGENT_UNAVAILABLE)
+                && (retired || !reason::holds(reason))
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((
@@ -2782,7 +2783,7 @@ fn waiting_statement(postgres: bool) -> String {
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
                         COALESCE(d.kind = 'message' AND d.offer_route = 'direct' AND d.input_unknown <> 2, FALSE)
                              AS message_needs_reconciliation,
-                        CASE WHEN d.kind IN ('message', 'report') AND d.input_unknown = 2 AND d.reason = $9
+                        CASE WHEN d.kind IN ('message', 'report') AND d.input_unknown = 2 AND d.reason IN ($9, $10)
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms
                              WHEN d.kind = 'non_delivery' AND d.delivery_id LIKE 'start-unconfirmed:%'

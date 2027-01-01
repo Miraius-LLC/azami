@@ -60,6 +60,7 @@ macro_rules! bind_waiting {
             .bind(reason::CODEX_THREAD_MISSING)
             .bind(reason::INPUT_UNCONFIRMED)
             .bind(reason::AGENT_UNAVAILABLE)
+            .bind(reason::RECEIVER_BUSY)
     };
 }
 

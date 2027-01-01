@@ -28,6 +28,7 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-notifies-sender",
     "message/write-agy-hook-absent-review",
     "message/write-agy-hook",
+    "message/write-agy-busy-notice",
     "message/write-agy-daemon-replaced",
     "message/write-agy-hook-restart",
     "message/write-agy-hook-no-trace",
@@ -97,6 +98,7 @@ fn main() -> ExitCode {
                     | "message/write-agy-notifies-sender"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "message/write-agy-busy-notice"
                     | "message/write-agy-daemon-replaced"
                     | "message/write-agy-hook-restart"
                     | "message/write-agy-hook-no-trace"
@@ -164,6 +166,7 @@ fn main() -> ExitCode {
                     | "message/write-agy-notifies-sender"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "message/write-agy-busy-notice"
                     | "message/write-agy-daemon-replaced"
                     | "message/write-agy-hook-restart"
                     | "message/write-agy-hook-no-trace"
@@ -235,6 +238,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 if selection == "member/agy-hook-ancestry" {
                     use azami_e2e::scenarios::agy;
                     agy::preserve_seats_across_daemon_hook(binary, &peer, agy::coordinator(&available)?).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection == "message/write-agy-busy-notice" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_busy_notice::run(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if selection == "message/write-agy-daemon-replaced" {

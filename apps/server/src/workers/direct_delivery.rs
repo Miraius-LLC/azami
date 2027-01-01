@@ -2356,12 +2356,16 @@ impl DirectDeliveryService for WorkerTransport {
         } else {
             outcome
         };
+        // Both refusals hold the delivery for a short retry. Only the busy one
+        // stays out of the sender's list.
         let agent_unavailable = matches!(
             outcome,
             DirectMessageOutcome::BeforeInput(Some(
                 azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+                    | azami_formation::message::DIRECT_RECEIVER_BUSY
             )) | DirectMessageOutcome::ReportNotSubmitted(
                 azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+                    | azami_formation::message::DIRECT_RECEIVER_BUSY
             )
         );
         let outcome = self

@@ -546,7 +546,7 @@ pub(crate) async fn confirm_started(
     .await
 }
 
-fn assert_no_notice_for(world: &World, message: &str) -> Result<()> {
+pub(crate) fn assert_no_notice_for(world: &World, message: &str) -> Result<()> {
     let attempts = match std::fs::read_to_string(world.root().join(fixture::STARTUP_ATTEMPTS)) {
         Ok(attempts) => attempts,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),

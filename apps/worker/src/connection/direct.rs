@@ -90,7 +90,7 @@ pub(super) enum DirectFailure {
     #[error("{}", azami_formation::message::DIRECT_AGENT_UNAVAILABLE)]
     AgentUnavailable,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[error("{}", azami_formation::message::DIRECT_AGENT_UNAVAILABLE)]
+    #[error("{}", azami_formation::message::DIRECT_RECEIVER_BUSY)]
     SharedReceiverBusy,
     #[cfg(unix)]
     #[error("The agent could not accept input through its native route.")]
@@ -2809,7 +2809,7 @@ mod tests {
         );
         assert_eq!(
             report.reason,
-            azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+            azami_formation::message::DIRECT_RECEIVER_BUSY
         );
         assert_eq!(report.reconciliation_pending, Some(false));
         assert!(server.await.unwrap().is_empty());

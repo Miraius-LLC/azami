@@ -199,7 +199,7 @@ pub(super) async fn window_has_earlier_delivery(
             AND ((seat.window_id IS NOT NULL AND seat.window_id = $3)
               OR ((seat.window_id IS NULL OR $3 IS NULL) AND seat.pane_id = $4 AND seat.session_id = $5))
             AND d.kind = 'message' AND d.state = 'waiting' AND d.offer_route = 'direct'
-            AND d.input_unknown = 2 AND d.started_ms IS NULL AND d.reason = $11
+            AND d.input_unknown = 2 AND d.started_ms IS NULL AND d.reason IN ($11, $12)
             AND m.body_swept = 0 AND m.expires_ms > ({clock})
             AND d.outcome_ms + {hold} > ({clock})
         ) AS held_message, peers.team_id
@@ -236,6 +236,7 @@ pub(super) async fn window_has_earlier_delivery(
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
                 .bind(messages::direct::reason::AGENT_UNAVAILABLE)
+                .bind(messages::direct::reason::RECEIVER_BUSY)
                 .fetch_all(c)
                 .await
         }
@@ -252,6 +253,7 @@ pub(super) async fn window_has_earlier_delivery(
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
                 .bind(messages::direct::reason::AGENT_UNAVAILABLE)
+                .bind(messages::direct::reason::RECEIVER_BUSY)
                 .fetch_all(c)
                 .await
         }

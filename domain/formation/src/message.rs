@@ -16,6 +16,10 @@ pub const MESSAGE_BODY_LIMIT: usize = 16 * 1024;
 pub const DIRECT_AGENT_UNAVAILABLE: &str =
     "The Worker could not identify the agent in the recipient's window.";
 
+/// A direct Message stopped before input because the recipient is mid-turn.
+/// It waits for the turn to end, which is not a delivery problem to report.
+pub const DIRECT_RECEIVER_BUSY: &str = "The recipient is working on another turn.";
+
 /// Final read-only outcome when the Codex endpoint stays unavailable.
 pub const CODEX_ENDPOINT_CONFIRMATION_EXPIRED: &str =
     "Could not confirm input before the Codex endpoint wait expired.";
