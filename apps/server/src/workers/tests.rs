@@ -4229,12 +4229,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 },
             },
         };
-        storage
-            .append_delivery_input_abandonment(&historic, &actor, Some(&sender_seat), |_, _, _| {
-                Ok(())
-            })
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_coordinator_input_abandonment(
+            &storage, &actor, &historic,
+        )
+        .await
+        .unwrap();
 
         let early = DeliveryId("not-yet-due".into());
         if probe == ExpiryProbe::EarlierPending {
@@ -4285,15 +4284,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     unreachable!("historic fixture is an abandonment");
                 };
                 *delivery = past;
-                storage
-                    .append_delivery_input_abandonment(
-                        &decided,
-                        &actor,
-                        Some(&sender_seat),
-                        |_, _, _| Ok(()),
-                    )
-                    .await
-                    .unwrap();
+                azami_storage::test_fixtures::seed_coordinator_input_abandonment(
+                    &storage, &actor, &decided,
+                )
+                .await
+                .unwrap();
             }
         }
 

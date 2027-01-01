@@ -4,8 +4,8 @@ use azami_formation::{
     RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{
-    DeliveryReofferReservation, LedgerActor, LedgerCommandResult, LedgerError, MemberRebind,
-    MigrationMode, NewLedgerEvent, RebindAuthority, RebindDelivery, RebindOutcome,
+    DeliveryReofferReservation, InputExpiryOutcome, LedgerActor, LedgerCommandResult, LedgerError,
+    MemberRebind, MigrationMode, NewLedgerEvent, RebindAuthority, RebindDelivery, RebindOutcome,
     SeatingAdmission, Storage, TaskOfferChecks,
 };
 use sqlx::{Connection, PgConnection, SqliteConnection};
@@ -2624,16 +2624,6 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         Err(LedgerError::InvalidCommand)
     );
 
-    let abandon = f.event(
-        "abandon",
-        "abandon",
-        LedgerActor::default(),
-        RunTransition::AbandonDeliveryInput {
-            delivery: delivery.clone(),
-            reason: "Worker stopped responding".into(),
-            checked_at_ms: i64::MAX,
-        },
-    );
     let admission = f
         .storage
         .read_run_events(&f.run)
@@ -2648,16 +2638,21 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         panic!("an input admission should be saved");
     };
     assert_eq!(admission.abandon_after_ms, occurred_at + 60_001);
-    assert_eq!(
+    let expiry = async |storage: &Storage| {
+        let (_, mut admissions) = storage.scan_delivery_input_expiries(0).await.unwrap();
+        assert_eq!(admissions.len(), 1);
+        assert_eq!(admissions[0].delivery(), &delivery);
+        admissions.remove(0)
+    };
+    let early = expiry(&f.storage).await;
+    assert!(matches!(
         f.storage
-            .append_delivery_input_abandonment(&abandon, &f.operator, None, |_, _, _| Ok(()))
+            .expire_delivery_input(&early, |_, _, _| panic!(
+                "the input deadline has not passed"
+            ))
             .await,
-        Err(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryInputLeaseActive {
-                abandon_after_ms: admission.abandon_after_ms,
-            }
-        ))
-    );
+        Ok(InputExpiryOutcome::Pending)
+    ));
 
     // Restore the admitted Event as if it had been saved before this process
     // started. No test sleep and no bypass through a public ledger write.
@@ -2678,29 +2673,20 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     assert_eq!(changed.rows_affected(), 1);
     drop(connection);
     f.storage = Storage::connect(&url).await.unwrap();
+    let expired = expiry(&f.storage).await;
     let held = f
         .storage
-        .append_delivery_input_abandonment(
-            &abandon,
-            &f.operator,
-            None,
-            |admitted, deadline, now| {
-                assert_eq!((admitted, deadline), (1, 2));
-                assert!(now > deadline);
-                Err(LedgerError::DeliveryTransition(
-                    TransitionError::DeliveryInputLeaseActive {
-                        abandon_after_ms: now + 1,
-                    },
-                ))
-            },
-        )
+        .expire_delivery_input(&expired, |admitted, deadline, now| {
+            assert_eq!((admitted, deadline), (1, 2));
+            assert!(now > deadline);
+            Err(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputLeaseActive {
+                    abandon_after_ms: now + 1,
+                },
+            ))
+        })
         .await;
-    assert!(matches!(
-        held,
-        Err(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryInputLeaseActive { .. }
-        ))
-    ));
+    assert!(matches!(held, Ok(InputExpiryOutcome::Pending)));
     assert_eq!(
         f.storage
             .append_bound_member_command(&close, &f.lead_binding)
@@ -2715,19 +2701,20 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         f.storage.append_run_command(&[legacy_close]).await,
         Err(LedgerError::InvalidCommand)
     );
-    let recorded = f
-        .storage
-        .append_delivery_input_abandonment(&abandon, &f.operator, None, |_, _, _| Ok(()))
-        .await
-        .unwrap();
-    assert_eq!(
-        f.storage
-            .append_delivery_input_abandonment(&abandon, &f.operator, None, |_, _, _| Ok(()))
-            .await
-            .unwrap(),
-        recorded
-    );
-    assert!(!recorded.projection.delivery_is_pending(&delivery));
+    let before = f.storage.read_run_events(&f.run).await.unwrap().len();
+    for _ in 0..2 {
+        assert!(matches!(
+            f.storage
+                .expire_delivery_input(&expired, |_, _, _| Ok(()))
+                .await,
+            Ok(InputExpiryOutcome::Finished(None))
+        ));
+        let recorded = f.storage.read_run_events(&f.run).await.unwrap();
+        assert_eq!(recorded.len(), before + 1);
+        let recorded: Vec<_> = recorded.into_iter().map(|row| row.entry.event).collect();
+        let projection = azami_formation::Run::replay(&recorded).unwrap();
+        assert!(!projection.delivery_is_pending(&delivery));
+    }
     use azami_formation::{
         DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmission,
         DeliveryNonSubmissionReason, DeliveryNonSubmissionReport,
