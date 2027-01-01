@@ -508,18 +508,40 @@ fn antigravity_tool_conversation() -> Option<OsString> {
     )
 }
 
+/// Name the agent whose sandbox may have hidden the caller's window.
+///
+/// Codex sets its variable only for a command inside the macOS sandbox. Antigravity names its
+/// conversation to every command, so only a missing window suggests its sandbox.
+fn sandboxed_agent(
+    reason: azami_cli::DiagnosticReason,
+    antigravity: bool,
+    codex_sandbox: bool,
+) -> Option<&'static str> {
+    use azami_cli::DiagnosticReason::{MemberBindingRejected, MemberPaneContextMissing};
+    match reason {
+        MemberPaneContextMissing if antigravity => Some("Antigravity"),
+        // Inside Herdr, the window is known but the sandbox hides its Worker.
+        MemberPaneContextMissing | MemberBindingRejected if codex_sandbox => Some("Codex"),
+        _ => None,
+    }
+}
+
 fn report_failure(failure: Failure, json: bool, language: Language) -> u8 {
     let language = if json { Language::English } else { language };
     let mut report = failure.terminal_report(language);
-    if report.diagnostic.as_ref().is_some_and(|diagnostic| {
-        matches!(
+    let codex_sandbox = std::env::var_os("CODEX_SANDBOX").is_some_and(|name| !name.is_empty());
+    if let Some(agent) = report.diagnostic.as_ref().and_then(|diagnostic| {
+        sandboxed_agent(
             diagnostic.reason,
-            azami_cli::DiagnosticReason::MemberPaneContextMissing
+            antigravity_tool_conversation().is_some(),
+            codex_sandbox,
         )
-    }) && antigravity_tool_conversation().is_some()
-        && let Ok(message) = azami_cli::product_catalog(language)
-            .and_then(|catalog| catalog.render("cli-member-no-pane-agy", &[]))
-    {
+    }) && let Ok(message) = azami_cli::product_catalog(language).and_then(|catalog| {
+        catalog.render(
+            "cli-member-unverified-in-sandbox",
+            &[("agent", azami_i18n::MessageValue::Text(agent))],
+        )
+    }) {
         report.message = message;
     }
     if json {
