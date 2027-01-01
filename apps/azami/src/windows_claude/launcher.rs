@@ -11,7 +11,7 @@ use crate::{
     windows_launch::{
         Listener, connect, listen, parent_processes, remove_inherited_identity, write_frame,
     },
-    windows_registration::{LaunchClaim, NamedProcess, ProviderClaim},
+    windows_registration::{LaunchClaim, NamedProcess, Provider},
 };
 
 /// The executables and entry arguments of one launch.
@@ -100,9 +100,8 @@ async fn hold_registration(
 
     let mut registration = connect(worker, azami_image).await?;
     let claim = LaunchClaim {
-        id: *Uuid::new_v4().as_bytes(),
         agent,
-        provider: ProviderClaim::Claude {
+        provider: Provider::Claude {
             startup_conversation: *conversation.as_bytes(),
         },
     };

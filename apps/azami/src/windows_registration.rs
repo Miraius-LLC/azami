@@ -19,9 +19,6 @@ const EXIT_CHECK: Duration = Duration::from_secs(1);
 
 const CLAIM_LIMIT: Duration = Duration::from_secs(2);
 
-/// A launch ID chosen once by its launcher.
-pub(crate) type LaunchId = [u8; 16];
-
 /// A process named by its launcher, with the image the launcher started.
 ///
 /// The launcher holds the process open until the Worker answers, so Windows cannot
@@ -35,32 +32,21 @@ pub(crate) struct NamedProcess {
 /// What a launcher asks the Worker to register.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct LaunchClaim {
-    pub(crate) id: LaunchId,
     /// The agent process that later callers must descend from.
     pub(crate) agent: NamedProcess,
-    pub(crate) provider: ProviderClaim,
+    pub(crate) provider: Provider,
 }
 
 /// Evidence that only one provider has. A variant cannot omit what it requires.
-#[derive(Serialize, Deserialize)]
-pub(crate) enum ProviderClaim {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Provider {
     /// The conversation reported at startup. `/clear` and `/resume` can replace it
     /// without another report, so it does not identify the current conversation.
     Claude { startup_conversation: [u8; 16] },
 }
 
-/// A verified launch, visible while its registration is held.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RegisteredLaunch {
-    /// The PID and creation time of the agent process.
-    pub(crate) agent: (u32, u64),
-    pub(crate) provider: RegisteredProvider,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RegisteredProvider {
-    Claude { startup_conversation: [u8; 16] },
-}
+/// Verified launches by the PID and creation time of their agent process.
+pub(crate) type Launches = BTreeMap<(u32, u64), Provider>;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RegistrationError {
@@ -72,14 +58,14 @@ pub(crate) enum RegistrationError {
     Ancestry,
     #[error("the launcher did not name its processes in time")]
     Timeout(#[from] Elapsed),
-    #[error("this launch is already registered")]
+    #[error("this agent process is already registered")]
     Duplicate,
 }
 
 /// The launches one Worker currently holds.
 pub(crate) struct LaunchRegistry {
     azami_image: (u64, u64),
-    launches: watch::Sender<BTreeMap<LaunchId, RegisteredLaunch>>,
+    launches: watch::Sender<Launches>,
 }
 
 impl LaunchRegistry {
@@ -109,28 +95,18 @@ impl LaunchRegistry {
         if !agent.descends_from(&launcher, |pid| parents.get(&pid).copied()) {
             return Err(RegistrationError::Ancestry);
         }
-        let launch = RegisteredLaunch {
-            agent: (agent.pid, agent.birth),
-            provider: match claim.provider {
-                ProviderClaim::Claude {
-                    startup_conversation,
-                } => RegisteredProvider::Claude {
-                    startup_conversation,
-                },
-            },
-        };
+        let key = (agent.pid, agent.birth);
         if !self.launches.send_if_modified(|launches| {
-            if launches.contains_key(&claim.id) {
+            if launches.contains_key(&key) {
                 return false;
             }
-            launches.insert(claim.id, launch);
+            launches.insert(key, claim.provider);
             true
         }) {
             return Err(RegistrationError::Duplicate);
         }
         Ok(Registration {
             registry: self,
-            id: claim.id,
             launcher,
             agent,
         })
@@ -148,7 +124,7 @@ impl LaunchRegistry {
     }
 
     /// Follow the registered launches.
-    pub(crate) fn launches(&self) -> watch::Receiver<BTreeMap<LaunchId, RegisteredLaunch>> {
+    pub(crate) fn launches(&self) -> watch::Receiver<Launches> {
         self.launches.subscribe()
     }
 }
@@ -156,7 +132,6 @@ impl LaunchRegistry {
 /// Keeps one launch registered. Dropping it removes the launch.
 pub(crate) struct Registration<'a> {
     registry: &'a LaunchRegistry,
-    id: LaunchId,
     launcher: Process,
     agent: Process,
 }
@@ -175,7 +150,7 @@ impl Registration<'_> {
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         self.registry.launches.send_modify(|launches| {
-            launches.remove(&self.id);
+            launches.remove(&(self.agent.pid, self.agent.birth));
         });
     }
 }
@@ -242,12 +217,11 @@ mod tests {
 
         fn claim(&self, pid: u32) -> LaunchClaim {
             LaunchClaim {
-                id: *Uuid::new_v4().as_bytes(),
                 agent: NamedProcess {
                     pid,
                     image: image(&self.executable).unwrap(),
                 },
-                provider: ProviderClaim::Claude {
+                provider: Provider::Claude {
                     startup_conversation: *Uuid::new_v4().as_bytes(),
                 },
             }
@@ -278,18 +252,20 @@ mod tests {
             start_agent(&fixture.executable),
             start_agent(&fixture.executable),
         );
-        let claim = fixture.claim(first.id());
         let first_registration = fixture
             .registry
-            .register(&fixture.launcher, &claim)
+            .register(&fixture.launcher, &fixture.claim(first.id()))
             .unwrap();
         let second_registration = fixture
             .registry
             .register(&fixture.launcher, &fixture.claim(second.id()))
             .unwrap();
         assert_eq!(fixture.registered(), 2);
+        // Another claim for the same agent process is refused, whatever it carries.
         assert!(matches!(
-            fixture.registry.register(&fixture.launcher, &claim),
+            fixture
+                .registry
+                .register(&fixture.launcher, &fixture.claim(first.id())),
             Err(RegistrationError::Duplicate)
         ));
 
