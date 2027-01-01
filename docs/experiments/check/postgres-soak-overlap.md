@@ -86,6 +86,14 @@ was collected. The simulations were repeated; the full check was not.
 Keep the sequential order. The time criterion was met, but the run missed the
 requirement that all 242 PostgreSQL tests pass.
 
+## Follow-up
+
+On 2027-01-02 the Team reference test was changed to wait for the recorded
+deferral of the creation notice before its first read. Its comparison after
+the refused commands is unchanged. With a three-second delay after the first
+read, the old test failed and the new one passed on SQLite and PostgreSQL.
+The overlapped run has not been repeated, so the decision stands.
+
 ## Revisit conditions
 
 Make the Team reference test independent of the background notice without
