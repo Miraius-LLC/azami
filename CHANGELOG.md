@@ -50,9 +50,9 @@
   seat unavailable until the Worker restarts.
 - **Remove a seat by the name you see.** `azami member delete` accepts a Role
   or an eight-digit Member reference. Use `id=` to select an exact Member ID.
-- **Start another agent from an Antigravity window.** Commands use the seat of
-  the nearest agent that started them, so the nested agent no longer acts
-  from the Antigravity seat.
+- **Keep an Antigravity seat to its own conversation.** An agent started from
+  an Antigravity window no longer acts from that window's seat. Open the agent
+  in its own window to give it a seat.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
