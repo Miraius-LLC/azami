@@ -159,7 +159,9 @@ impl Controls {
             (Tab::Picker, Panel::Created) if refresh || key == KeyCode::Enter => LookupCreate,
             (Tab::Picker, Panel::Added) if refresh => RefreshAddition,
             (Tab::Picker, Panel::CreateReview) => {
-                if key == KeyCode::Enter {
+                if refresh {
+                    RefreshPanes
+                } else if key == KeyCode::Enter {
                     ConfirmCreate
                 } else {
                     scroll()

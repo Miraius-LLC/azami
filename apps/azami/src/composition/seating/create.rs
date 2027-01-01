@@ -168,7 +168,7 @@ impl Enrolled {
     }
 }
 
-pub(super) async fn confirm(client: Client, intent: Intent) -> Result<Outcome, ClientError> {
+pub(super) async fn confirm(client: Client, intent: &Intent) -> Result<Outcome, ClientError> {
     let coordinator = intent
         .seats
         .iter()
@@ -193,7 +193,8 @@ pub(super) async fn confirm(client: Client, intent: Intent) -> Result<Outcome, C
     let command = enrolled_create_id();
     let seats = intent
         .seats
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|seat| SeatAdd {
             role_id: seat.role,
             member_id: seat.member,
@@ -214,7 +215,7 @@ pub(super) async fn confirm(client: Client, intent: Intent) -> Result<Outcome, C
         source.clone(),
         &command,
         &intent.name,
-        intent.formation_toml,
+        intent.formation_toml.clone(),
         seats,
         &intent.communication,
     )
