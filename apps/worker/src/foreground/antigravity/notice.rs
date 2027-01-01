@@ -363,14 +363,19 @@ async fn report_unclaimed(admission: NoticeAdmission, until: Instant) {
                 .ok()
                 .and_then(|worker| worker.clone());
             let Some(worker) = worker else { return };
-            match crate::delivery::report_unclaimed_shared_notice(
+            let sent = crate::delivery::report_unclaimed_shared_notice(
                 worker,
                 delivery_id.clone(),
                 event_id.clone(),
                 generation.clone(),
-            )
-            .await
-            {
+            );
+            // A half-open connection can hold its reply for the whole report
+            // time. The event ID is fixed, so a later connection can repeat it.
+            let outcome = tokio::select! {
+                outcome = sent => outcome,
+                _ = connected.changed() => continue,
+            };
+            match outcome {
                 Ok(Some(_)) => return,
                 Ok(None) => {
                     emit_unreported(&delivery_id, "the Server refused it");
@@ -1151,6 +1156,59 @@ mod tests {
             "the report held the stop for {elapsed:?}"
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_new_connection_reports_what_a_silent_one_holds() {
+        let path = "/azami.v1.WorkerService/ReportDeliveryDeferral";
+        let asked = std::sync::Arc::new(tokio::sync::Notify::new());
+        let connect = async |generation, silent: bool| {
+            let asked = asked.clone();
+            crate::delivery::tests::connect_fixture_worker_with_reply_gate(
+                vec![(
+                    path,
+                    "200 OK",
+                    "application/proto",
+                    b"\x0a\x08deferred".to_vec(),
+                )],
+                crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+                |_| Duration::ZERO,
+                generation,
+                move |index| {
+                    let asked = asked.clone();
+                    async move {
+                        if silent && index > 0 {
+                            asked.notify_one();
+                            std::future::pending::<()>().await;
+                        }
+                    }
+                },
+                20_000,
+            )
+            .await
+        };
+        let (silent, held) = connect("first", true).await;
+        let (live, answered) = connect("second", false).await;
+        let admission = NoticeAdmission {
+            node: "node".into(),
+            generation: "first".into(),
+            delivery_id: "delivery:task".into(),
+            event_id: "event:admission".into(),
+        };
+        super::connect_notice_worker(&silent);
+        let until = Instant::now() + Duration::from_secs(5);
+        let report = tokio::spawn(super::report_unclaimed(admission, until));
+        tokio::time::timeout_at(until.into(), asked.notified())
+            .await
+            .expect("the silent connection gets the first report");
+        super::connect_notice_worker(&live);
+        let bodies = tokio::time::timeout_at(until.into(), answered)
+            .await
+            .expect("the new connection gets the report")
+            .unwrap();
+        assert!(bodies[0].windows(13).any(|part| part == b"delivery:task"));
+        report.await.unwrap();
+        held.abort();
     }
 
     #[test]
