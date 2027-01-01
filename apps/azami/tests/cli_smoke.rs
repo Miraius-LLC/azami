@@ -1332,14 +1332,28 @@ fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
     let fixture = ServerConfigFixture::new(cause);
     let config = "fixture's server.toml";
     fixture.write(config, "");
-    let output = fixture
+    let mut server = fixture
         .azami()
         .args(["--json", "server", "start"])
         .env("AZAMI_HEALTH_PORT", available_health_port())
         .env("AZAMI_CONFIG", config)
         .env("AZAMI_DATABASE_URL", url)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    // A Ledger that accepts the connection starts a Server that never exits.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while server.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            server.kill().unwrap();
+            server.wait().unwrap();
+            panic!("the Server kept running instead of failing with {cause}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let output = server.wait_with_output().unwrap();
     let next = if retry_safe && cfg!(windows) {
         r#"if ([string]::IsNullOrEmpty($env:AZAMI_DATABASE_URL)) { throw 'Restore the original AZAMI_DATABASE_URL' }; azami server start --config 'fixture''s server.toml'"#
     } else if retry_safe {
