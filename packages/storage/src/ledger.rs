@@ -1627,13 +1627,9 @@ impl Storage {
         team: Option<Result<&RunId, &TeamName>>,
         confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<Run>, LedgerError> {
-        // A Node directory may replay every Team it created. Leave the
-        // foreground replay slots available for reads of a single Team.
-        let mut transaction = if team.is_some() {
-            self.begin_ledger_history_read().await?
-        } else {
-            self.begin_ledger_read().await?
-        };
+        // A Node directory may replay every Team it created, and the Picker waits
+        // briefly for a single Team. Neither takes a foreground replay slot.
+        let mut transaction = self.begin_ledger_read().await?;
         let result = async {
             crate::workers::require_worker_on_connection(
                 transaction.connection(),
@@ -8402,6 +8398,8 @@ async fn replays_a_version_one_end_with_tagged_actor() {
 mod baseline_encoding_tests;
 #[cfg(test)]
 mod delivery_scan_tests;
+#[cfg(test)]
+mod kept_history_tests;
 #[cfg(test)]
 mod member_discovery_tests;
 

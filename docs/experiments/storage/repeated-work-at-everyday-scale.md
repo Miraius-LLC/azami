@@ -14,9 +14,9 @@ date = "2027-01-01"
 topic = "storage"
 trial_kind = "latency"
 title = "Event scan and peer histories behind the shared-window Task order"
-status = "On hold"
-reason = "With two other Teams in the window, the lookup held the writer for 7.5 ms on SQLite and 9.1 ms on PostgreSQL because it scanned every Event of each Team."
-revisit_when = "Prototype one lookup per Event type with a narrow index, and compare writer hold, append cost, and order results on both databases."
+status = "Declined"
+reason = "With two other Teams in the window, the lookup held the writer for 7.5 ms on SQLite and 9.1 ms on PostgreSQL because it scanned every Event of each Team. The prototype was slower with 20 Teams on PostgreSQL."
+revisit_when = "A form of the lookup keeps its query plan on PostgreSQL at 20 Teams."
 anchor = "shared-window-task-order"
 
 [[trials]]
@@ -44,9 +44,8 @@ date = "2027-01-01"
 topic = "storage"
 trial_kind = "latency"
 title = "Run copies for stale first input candidates"
-status = "On hold"
-reason = "Two stale Tasks added 2.3 ms on SQLite and 3.3 ms on PostgreSQL to the writer transaction at 30,000 Events."
-revisit_when = "Prototype one borrowed history per Team within a claim and compare the same stale and valid candidates."
+status = "Adopted"
+reason = "Two stale Tasks added 2.3 ms on SQLite and 3.3 ms on PostgreSQL to the writer transaction at 30,000 Events. The follow-up trial adopted one read per claim."
 anchor = "first-input-candidates"
 
 [[trials]]
@@ -104,9 +103,8 @@ date = "2027-01-01"
 topic = "storage"
 trial_kind = "latency"
 title = "Full history replay while a moved window is rebound"
-status = "On hold"
-reason = "An unregistered observation: rebinding three Teams of 30,000 Events took 382 ms on SQLite and 190 ms on PostgreSQL and read 90,000 Event rows in the writer."
-revisit_when = "Register a trial that reuses the committed history for the rebind and compare writer hold, recipients, and recorded Events."
+status = "Adopted"
+reason = "An unregistered observation: rebinding three Teams of 30,000 Events took 382 ms on SQLite and 190 ms on PostgreSQL and read 90,000 Event rows in the writer. The follow-up trial adopted the kept history."
 anchor = "rebind-history-replay"
 +++
 
@@ -414,8 +412,9 @@ Recorded on 2027-01-01, after the trial.
   on the same machine they are expected to stay below it. This is a
   hypothesis and was not measured.
 - **Antigravity lookup: on hold.** Related work on the same code lands first.
-- **Shared-window order, first input candidates, and rebind replay.** They
-  continue in [Repeated history work in the writer](repeated-history-work-in-writer.md).
+- **Rebind replay and first input candidates: adopted.** The shared-window
+  order was **declined**. The prototypes are measured in
+  [Repeated history work in the writer](repeated-history-work-in-writer.md).
 
 ## Revisit conditions
 
