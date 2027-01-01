@@ -452,7 +452,7 @@ async fn authenticates_and_negotiates_each_logical_connection() {
                 let peer = request.peer.as_option().unwrap();
                 assert_eq!((peer.minimum_supported_version, peer.version), (1, 1));
 
-                if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                if calls.fetch_add(1, Ordering::Relaxed) < 2 {
                     handshake_response(1, 2, 1)
                 } else {
                     handshake_response(2, 2, 2)
@@ -463,6 +463,16 @@ async fn authenticates_and_negotiates_each_logical_connection() {
     let server = TestServer::start(router).await;
     let client = client(&server.origin);
 
+    let (transport, config, bearer) = client.prepare().unwrap();
+    let selected = client
+        .handshake(
+            &super::HandshakeServiceClient::new(transport, config),
+            &bearer,
+            super::deadline_after(std::time::Duration::from_secs(5)).unwrap(),
+            None,
+        )
+        .await;
+    assert_eq!(selected, Ok(1));
     assert!(client.clone().into_report_reader().await.is_ok());
     assert_eq!(
         client.into_report_reader().await.err(),
@@ -472,7 +482,7 @@ async fn authenticates_and_negotiates_each_logical_connection() {
             missing: None,
         })
     );
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
 }
 
 #[tokio::test]
