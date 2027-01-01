@@ -138,6 +138,8 @@ impl ObservedPane {
 pub struct Pane {
     pub node: String,
     pub id: String,
+    /// Keep the Herdr address and terminal so the cursor survives an adopted address.
+    pub host_window: Option<(String, String)>,
     pub unobserved_member: Option<String>,
     pub window_id: Option<String>,
     pub session: String,
@@ -350,6 +352,7 @@ pub fn place_windows(
                 ..Pane::default()
             }
         };
+        pane.host_window = window.window_id.clone().map(|id| (window.id.clone(), id));
         if pane.binding.as_ref().is_some_and(|binding| {
             let native_alias = window.id != binding.pane
                 && adopted_id == Some(binding.pane.as_str())
@@ -486,6 +489,12 @@ pub fn restore_focus(
                         &previous.session,
                     )
                 })
+                .map(|(index, _)| index)
+        })
+        .or_else(|| {
+            let host_window = previous?.host_window.as_ref()?;
+            visible(panes, include)
+                .find(|(_, pane)| pane.host_window.as_ref() == Some(host_window))
                 .map(|(index, _)| index)
         })
         .unwrap_or_else(|| focus_place(panes, include))
@@ -631,6 +640,7 @@ mod initial_window_tests {
             .map(|id| Pane {
                 node: "node".into(),
                 id: id.into(),
+                host_window: None,
                 unobserved_member: None,
                 window_id: Some(id.into()),
                 session: String::new(),

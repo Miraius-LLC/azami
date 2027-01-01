@@ -1593,6 +1593,7 @@ mod tests {
         Pane {
             node: "node".into(),
             id: "pane".into(),
+            host_window: None,
             unobserved_member: None,
             window_id: Some(window.into()),
             session: session.into(),
@@ -2115,6 +2116,7 @@ mod tests {
         let pane = |name: &str| Pane {
             node: "node".into(),
             id: name.into(),
+            host_window: None,
             unobserved_member: None,
             window_id: Some("window".into()),
             session: "conversation".into(),
@@ -2396,6 +2398,48 @@ mod tests {
         popup.key(KeyCode::Esc).await;
         assert!(popup.review.is_none());
         assert!(popup.backend.submitted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn focus_stays_on_a_window_when_its_adopted_address_arrives() {
+        let mut popup = creation_popup(false);
+        popup.button = None;
+        popup.origin.pane = Some("source".into());
+        let windows = ["source", "chosen"].map(|id| crate::picker::PickerWindow {
+            adopted: None,
+            id: id.into(),
+            name: id.into(),
+            group: String::new(),
+            group_id: String::new(),
+            nearby: true,
+            activity: Activity::Unknown,
+            agent: None,
+            agent_reported: true,
+            window_id: Some(format!("{id}-terminal")),
+            repo_unverified: false,
+        });
+        popup.update_panes(Update::Windows(windows.to_vec(), false));
+        popup.key(KeyCode::Down).await;
+        assert_eq!(popup.panes[popup.draft.focus].label, "chosen");
+
+        let adopted = windows.clone().map(|mut window| {
+            window.adopted = Some((format!("{}-adopted", window.id), None));
+            window
+        });
+        popup.update_panes(Update::Windows(adopted.to_vec(), true));
+        let observed = ["source", "chosen"].map(|id| Pane {
+            node: "node".into(),
+            id: format!("{id}-adopted"),
+            ..Pane::default()
+        });
+        popup.update_panes(Update::Panes("node".into(), observed.to_vec()));
+        assert_eq!(popup.panes[popup.draft.focus].label, "chosen");
+
+        let mut replaced = adopted;
+        replaced[1].window_id = Some("another-terminal".into());
+        replaced[1].adopted = Some(("another-adopted".into(), None));
+        popup.update_panes(Update::Windows(replaced.to_vec(), true));
+        assert_eq!(popup.panes[popup.draft.focus].label, "source");
     }
 
     #[tokio::test]
