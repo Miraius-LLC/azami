@@ -141,7 +141,10 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                 world.deadline.within(Duration::from_secs(8)),
             )
             .await?;
-            receiver.provider_event("turn-idle").await?;
+            // The seat stays with the closed window until the coordinator moves it.
+            let target = super::ready_seating_target(&world, receiver).await?;
+            lead.invoke(&["member", "move", &member, &target, "--team", &team], None)
+                .await?;
             let second = await_distinct_task_notice(receiver, &first, world.deadline.at()).await?;
             fixture::invoke_notice_hook(&world, &session, &second, true).await?;
             receiver

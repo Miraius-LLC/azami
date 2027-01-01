@@ -128,7 +128,7 @@ fn prune_pending_notices(
     receiver: &SharedReceiver,
     conversation: &str,
 ) {
-    prune_notices(&PENDING, |id, pending| {
+    let released = prune_notices(&PENDING, |id, pending| {
         let previous = &pending.receiver;
         let daemon_live = previous.connection.as_ref().is_some_and(|connection| {
             shared::Process::read(connection.daemon.pid, uid) == Some(connection.daemon)
@@ -188,6 +188,19 @@ fn prune_pending_notices(
                 inspect_history(&history, &pending.notice, &pending.reference, None).finished
             })
     });
+    // Dropping a reservation also ends the timer that reports its untaken body.
+    for pending in released {
+        if let Some(admission) = pending
+            .admission
+            .as_ref()
+            .and_then(|held| withdraw_response(&pending.response, Some(held), &held.node))
+        {
+            tokio::spawn(crate::diagnostics::inherit_sink(report_unclaimed(
+                admission,
+                pending.release_after,
+            )));
+        }
+    }
 }
 
 pub(super) fn blocks_observation(
@@ -480,7 +493,11 @@ fn notice_live(deadline: Instant, cancelled: bool) -> bool {
     deadline > Instant::now() && !cancelled
 }
 
-fn prune_notices<T>(notices: &Mutex<HashMap<String, Arc<T>>>, keep: impl Fn(&str, &T) -> bool) {
+/// Remove the notices that no longer hold their conversation, and return them.
+fn prune_notices<T>(
+    notices: &Mutex<HashMap<String, Arc<T>>>,
+    keep: impl Fn(&str, &T) -> bool,
+) -> Vec<Arc<T>> {
     let mut observed: Vec<_> = notices
         .lock()
         .expect("pending notice")
@@ -489,13 +506,13 @@ fn prune_notices<T>(notices: &Mutex<HashMap<String, Arc<T>>>, keep: impl Fn(&str
         .collect();
     observed.retain(|(id, pending)| !keep(id, pending));
     let mut notices = notices.lock().expect("pending notice");
-    for (id, pending) in observed {
-        if let Entry::Occupied(entry) = notices.entry(id)
-            && Arc::ptr_eq(entry.get(), &pending)
-        {
-            entry.remove();
-        }
-    }
+    observed.retain(|(id, pending)| {
+        notices
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, pending))
+            && notices.remove(id).is_some()
+    });
+    observed.into_iter().map(|(_, pending)| pending).collect()
 }
 
 /// Return the already offered body to the authenticated daemon hook at most once.
@@ -1131,7 +1148,7 @@ mod tests {
             ("replaced".to_owned(), original.clone()),
             ("expired".to_owned(), original),
         ]));
-        super::prune_notices(&notices, |id, pending| {
+        let removed = super::prune_notices(&notices, |id, pending| {
             assert_eq!(*pending, 1);
             let mut current = notices.try_lock().expect("notice checks hold no map lock");
             if id == "replaced" {
@@ -1139,6 +1156,7 @@ mod tests {
             }
             false
         });
+        assert_eq!(removed.len(), 1, "only the unchanged reservation ended");
         let current = notices.into_inner().unwrap();
         assert!(!current.contains_key("expired"));
         assert!(std::sync::Arc::ptr_eq(&current["replaced"], &replacement));

@@ -43,6 +43,7 @@ const SCENARIOS: &[&str] = &[
     "task/create-agy-worker-stopped",
     "task/create-agy-worker-replaced",
     "task/create-agy-hook-absent",
+    "task/create-agy-window-resumed",
     "task/create-agy-hook-restart",
     "task/create-agy-hook-reconnect",
     "task/create-agy-reference-restart",
@@ -114,6 +115,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-worker-stopped"
                     | "task/create-agy-worker-replaced"
                     | "task/create-agy-hook-absent"
+                    | "task/create-agy-window-resumed"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
@@ -135,6 +137,7 @@ fn main() -> ExitCode {
                         | "task/create-agy-worker-stopped"
                         | "task/create-agy-worker-replaced"
                         | "task/create-agy-hook-absent"
+                        | "task/create-agy-window-resumed"
                         | "task/write-agy-hook"
                         | "task/write-agy-reference"
                         | "task/write-agy-reference-restart"
@@ -184,6 +187,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-worker-stopped"
                     | "task/create-agy-worker-replaced"
                     | "task/create-agy-hook-absent"
+                    | "task/create-agy-window-resumed"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
@@ -284,6 +288,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 }
                 if let Some(case) = match selection {
                     "task/create-agy-hook-absent" => Some(message::agy_task_unclaimed::Case::HookAbsent),
+                    "task/create-agy-window-resumed" => Some(message::agy_task_unclaimed::Case::WindowResumed),
                     _ => None,
                 } {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;

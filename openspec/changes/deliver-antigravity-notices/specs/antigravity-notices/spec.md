@@ -158,6 +158,12 @@ command ID, belongs in the matching hook response.
 - **AND** a body that a hook already took keeps its own outcome
 - **AND** the Worker spends at most two seconds on the report and none after seven seconds from the stop request, and an unfinished report leaves the input unconfirmed
 
+#### Scenario: The window closes while a Task notice is untaken
+
+- **WHEN** the conversation opens in another window before the notice's deadline
+- **THEN** the Worker reports the untaken Task as not submitted when it releases the old window's notice
+- **AND** the Task waits for its seat and starts once in the window the coordinator moves that seat to
+
 #### Scenario: The Worker process ends abruptly before a Task notice expires
 
 - **WHEN** the Worker process that held an admitted Task's body ends without withdrawing it, before anyone confirms whether a hook took it
