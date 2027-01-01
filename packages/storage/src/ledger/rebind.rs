@@ -717,17 +717,49 @@ impl Storage {
                 && old.session_id == request.destination.session_id
             {
                 // The seat already followed its conversation to this window.
+                let recorded = enrolled_seats::current_seats_at(&mut tx.0, &old)
+                    .await?
+                    .into_iter()
+                    .find(|seat| {
+                        seat.team_id == request.run.0 && seat.member_id == request.member.0
+                    })
+                    .ok_or(LedgerError::SeatBindingChanged)?;
+                let old = SeatBinding {
+                    window_id: recorded.window_id.clone(),
+                    ..old
+                };
                 let (guard, checked) = confirm(old, false).await?;
-                let outcome = checked.and_then(|_| {
+                let finalize = async {
+                    let window = checked?.ok_or(LedgerError::TargetSessionIneligible)?;
                     authority.confirm_live()?;
+                    let current = recorded.window_id.as_ref() == Some(&window);
+                    if !current {
+                        // The existing placement and its delivery evidence still apply.
+                        set_rebind_window(
+                            tx.connection(),
+                            &request.run.0,
+                            &request.member.0,
+                            &recorded.placement_event_id,
+                            &window,
+                        )
+                        .await?;
+                        messages::direct::record_restored_window_notices(
+                            &mut tx,
+                            request.run,
+                            request.member,
+                            &window,
+                        )
+                        .await?;
+                    }
                     let outcome = RebindOutcome {
                         projection: run,
                         continued: Vec::new(),
                         moved: false,
                     };
-                    Ok((outcome, true))
-                });
-                return Ok((outcome, Some(guard)));
+                    Ok((outcome, current))
+                }
+                .await;
+                return Ok((finalize, Some(guard)));
             }
             let source_revoked =
                 if let RebindAuthority::EnrolledCoordinator { origin, .. } = &authority {

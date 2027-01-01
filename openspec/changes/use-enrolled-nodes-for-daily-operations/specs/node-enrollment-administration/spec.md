@@ -181,7 +181,8 @@ SHALL use the same command and argument rules.
 #### Scenario: The Member already occupies the selected pane
 
 - **WHEN** the seat already followed its conversation to the selected pane and current Worker evidence confirms that conversation there
-- **THEN** the command reports the current seat as restored and the Server records no change
+- **THEN** the command reports the current seat as restored and the Server adds no Ledger event
+- **AND** it corrects an earlier window recorded for that seat when that window is no longer observed
 - **AND** another conversation, another Member's pane, or unconfirmed evidence is still refused
 
 ### Requirement: Move Members between Roles in one batch

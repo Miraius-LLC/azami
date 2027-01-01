@@ -1112,7 +1112,7 @@ async fn exercise_explicit_rebind_source(url: &str) {
             .into(),
             ..Default::default()
         };
-        let observe = |sequence, address, session, continuity_only, destination| {
+        let report = |sequence, panes| {
             connections
                 .report_observations(
                     "node",
@@ -1121,11 +1121,7 @@ async fn exercise_explicit_rebind_source(url: &str) {
                         sequence,
                         report: Some(report_observations_request::Report::Snapshot(Box::new(
                             ObservationSnapshot {
-                                panes: vec![
-                                    pane(coordinator, caller, false),
-                                    pane(address, session, continuity_only),
-                                    pane(destination, replacement, false),
-                                ],
+                                panes,
                                 ..Default::default()
                             },
                         ))),
@@ -1133,6 +1129,16 @@ async fn exercise_explicit_rebind_source(url: &str) {
                     },
                 )
                 .unwrap();
+        };
+        let observe = |sequence, address, session, continuity_only, destination| {
+            report(
+                sequence,
+                vec![
+                    pane(coordinator, caller, false),
+                    pane(address, session, continuity_only),
+                    pane(destination, replacement, false),
+                ],
+            );
         };
         let rebind_as = async |selector: &str, command: &str, target: &str| {
             write_for_window(
@@ -1293,6 +1299,34 @@ async fn exercise_explicit_rebind_source(url: &str) {
             recorded,
             "naming the current seat must not change the Ledger"
         );
+
+        // A seat that kept an earlier window receives nothing until its marker is corrected.
+        let reopened = ObservedPane {
+            window_id: Some("reopened-window".into()),
+            ..pane(recovered, replacement, false)
+        };
+        let earlier = ObservedPane {
+            pane_id: "another-pane".into(),
+            ..pane(recovered, later, false)
+        };
+        let window = async || {
+            let seats = transport.storage.direct_seats_for_team(&run).await.unwrap();
+            seats[member].2.clone()
+        };
+        let caller_pane = pane(coordinator, caller, false);
+        report(10, vec![caller_pane.clone(), reopened.clone(), earlier]);
+        let refused = rebind("earlier-window-still-open", recovered).await;
+        assert!(refused.status().is_client_error());
+        assert_eq!(
+            window().await.as_deref(),
+            Some("destination-new-address-window")
+        );
+        report(11, vec![caller_pane, reopened]);
+        rebind("reopened-window", recovered)
+            .await
+            .error_for_status()
+            .unwrap();
+        assert_eq!(window().await.as_deref(), Some("reopened-window"));
     };
     Fixture::with_database(url).await.run(exercise).await;
 }

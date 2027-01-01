@@ -2542,6 +2542,15 @@ impl WorkerConnections {
                 PaneView::Stale(_) => false,
             };
             let already_seated = old.pane_id == new.pane_id && old.session_id == new.session_id;
+            if already_seated
+                && projection.panes().any(|pane| {
+                    pane.observation.pane_id != new.pane_id
+                        && pane.observation.window_id.is_some()
+                        && pane.observation.window_id == old.window_id
+                })
+            {
+                return None;
+            }
             // An address can disappear before the same live conversation is reseated.
             let source_still_observed = old.session_id != new.session_id
                 && projection
