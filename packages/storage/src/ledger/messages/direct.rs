@@ -2015,7 +2015,8 @@ impl Storage {
                                THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
-                         reason = CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%' OR (($7 OR $19) AND d.reason = $20) THEN d.reason
+                         reason = CASE WHEN EXISTS (SELECT 1 FROM retired) THEN $23
+                                  WHEN d.delivery_id LIKE 'start-unconfirmed:%' OR (($7 OR $19) AND d.reason = $20) THEN d.reason
                                   WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
@@ -2086,6 +2087,7 @@ impl Storage {
                 .bind(CODEX_QUEUED)
                 .bind(matches!(outcome, DirectMessageOutcome::BeforeInput(_)))
                 .bind(reason::WINDOW_MISSING)
+                .bind(reason::SEAT_MOVED)
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice, accepted_queue, retired)) = row else {
@@ -2099,6 +2101,8 @@ impl Storage {
                 && (retired || !reason::holds(reason))
                 && matches!(kind.as_str(), "message" | "report")
             {
+                // The sender needs the new seat, not the old window's refusal.
+                let reason = if retired { reason::SEAT_MOVED } else { reason };
                 return Ok((
                     true,
                     register_non_delivery(&mut tx, delivery, reason).await?,

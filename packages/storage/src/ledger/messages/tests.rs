@@ -1348,6 +1348,7 @@ async fn message_move_uses_only_committed_non_submission(url: &str) {
     let unavailable = send("Agent unavailable before input", "abc00009").await;
     let late = send("Refusal commits after move", "abc00002").await;
     let late_busy = send("Busy refusal commits after move", "abc0000b").await;
+    let late_unidentified = send("Unidentified refusal commits after move", "abc0000c").await;
     let queued = send("Accepted by the old agent queue", "abc00003").await;
     let notified = send("Sender already notified", "abc00004").await;
     report(&ready, DirectMessageOutcome::BeforeInput(None)).await;
@@ -1412,22 +1413,41 @@ async fn message_move_uses_only_committed_non_submission(url: &str) {
             .await
             .is_none()
     );
-    report(&late, DirectMessageOutcome::BeforeInput(None)).await;
-    assert_eq!(notice_count(&late).await, 1);
-    // Waiting for a turn needs no reason. A Message that failed does.
-    let busy = azami_formation::message::DIRECT_RECEIVER_BUSY;
-    report(&late_busy, DirectMessageOutcome::BeforeInput(Some(busy))).await;
-    assert_eq!(notice_count(&late_busy).await, 1);
-    let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
-    let row = sent
-        .messages
-        .iter()
-        .find(|row| format!("delivery:{}", row.message_id) == late_busy)
-        .unwrap();
-    assert_eq!(
-        (row.stage.as_str(), row.reason.as_deref()),
-        ("not_delivered", Some(busy))
-    );
+    // Whatever the old window refused with, the sender needs to hear that the
+    // seat moved.
+    let moved = "The recipient's seat changed before delivery was confirmed.";
+    for (delivery, refusal) in [
+        (&late, None),
+        (
+            &late_busy,
+            Some(azami_formation::message::DIRECT_RECEIVER_BUSY),
+        ),
+        (
+            &late_unidentified,
+            Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE),
+        ),
+    ] {
+        report(delivery, DirectMessageOutcome::BeforeInput(refusal)).await;
+        assert_eq!(notice_count(delivery).await, 1);
+        let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
+        let row = sent
+            .messages
+            .iter()
+            .find(|row| &format!("delivery:{}", row.message_id) == delivery)
+            .unwrap();
+        assert_eq!(
+            (row.stage.as_str(), row.reason.as_deref()),
+            ("not_delivered", Some(moved)),
+            "refusal {refusal:?}"
+        );
+        let waiting = storage.waiting_direct_messages(node, None).await.unwrap();
+        let notice = waiting
+            .iter()
+            .find(|row| row.delivery_id == format!("non-delivery:{delivery}"))
+            .and_then(|row| row.notice.as_ref())
+            .unwrap();
+        assert_eq!(notice.reason, moved, "refusal {refusal:?}");
+    }
     assert_eq!(
         direct_input_evidence(&storage, &late)
             .await
