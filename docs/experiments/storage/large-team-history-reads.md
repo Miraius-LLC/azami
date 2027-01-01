@@ -84,3 +84,13 @@ its times are not used. No other arm had run.
 - **Machine.** The runs take the turn that this machine's test runner gives to
   heavy checks. Other windows may still compile at low priority, so the load
   average is recorded before and after every run.
+
+### Second amendment before the measured runs
+
+Registered on 2027-01-01, still before any measured run. A review of the
+changes to warm reads asked for four follow-ups, one of which keeps every Team
+that a single write reads instead of only the last one. Arms B and C do not
+contain the follow-ups and stay as built. The warm points read Teams that are
+already kept, and the cold attach reads a single Team, so the registered
+points do not exercise that follow-up. This trial therefore says nothing about
+a cold start with several Teams in one window.
