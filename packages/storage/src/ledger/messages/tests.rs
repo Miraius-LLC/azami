@@ -1024,6 +1024,111 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
 }
 
 #[tokio::test]
+async fn sqlite_a_new_conversation_cannot_take_input_offered_to_the_previous_one() {
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
+    a_new_conversation_cannot_take_input_offered_to_the_previous_one(&storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_a_new_conversation_cannot_take_input_offered_to_the_previous_one() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let storage = Storage::connect(database.url()).await.unwrap();
+    a_new_conversation_cannot_take_input_offered_to_the_previous_one(&storage).await;
+}
+
+async fn a_new_conversation_cannot_take_input_offered_to_the_previous_one(storage: &Storage) {
+    use direct::DirectMessageOutcome;
+
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "new-conversation-node";
+    worker(storage, node, 3).await;
+    let [lead, recipient] =
+        seed_team_with_name(storage, "run:new-conversation", "owner", node, 3, None).await;
+    let member = &recipient.placement.seat.member;
+    let previous = SeatBinding {
+        window_id: Some("window".into()),
+        ..recipient.binding.clone()
+    };
+    let next = SeatBinding {
+        session_id: "next-conversation".into(),
+        ..previous.clone()
+    };
+    let occupy = async |binding: &SeatBinding| {
+        crate::test_fixtures::place_direct_notice_sender(
+            storage,
+            &recipient.team().0,
+            &member.0,
+            binding,
+        )
+        .await
+        .unwrap();
+    };
+    let claim = async |delivery: &str, binding: &SeatBinding, reference: &str| {
+        storage
+            .claim_direct_offer(
+                delivery,
+                node,
+                "window",
+                &binding.session_id,
+                member,
+                reference,
+            )
+            .await
+            .unwrap()
+    };
+    for (index, outcome, moves) in [
+        // Codex still holds this input in the previous conversation's queue.
+        (1, DirectMessageOutcome::CodexAwaitingPickup, false),
+        (2, DirectMessageOutcome::InputUnknown("No reply"), false),
+        (3, DirectMessageOutcome::NotHandedOff("Refused"), true),
+    ] {
+        occupy(&previous).await;
+        let body = format!("Input {index}");
+        let route = MessageRoute::OwnMember(member.clone());
+        let prepared = existing_prepare(storage, &lead, route, &body).await;
+        let sent = storage
+            .submit_direct_message(lead.scope(), &prepared.command_id, body.as_bytes(), || {
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", sent.receipt.id);
+        let reference = format!("aabbcc0{index}");
+        assert_eq!(
+            claim(&delivery, &previous, &reference).await,
+            Some((reference.clone(), false))
+        );
+        let recorded = storage
+            .record_direct_message_outcome(
+                &delivery,
+                node,
+                ("window", None),
+                (ORIGIN, &recipient.digest),
+                outcome,
+            )
+            .await
+            .unwrap();
+        assert!(recorded.0);
+
+        // The user starts another conversation in the same window.
+        occupy(&next).await;
+        let offered = claim(&delivery, &next, &format!("aabbdd0{index}")).await;
+        assert_eq!(offered.is_some(), moves, "input {index}");
+        // Returning allows the Worker to check the original input, not to send it again.
+        if !moves {
+            occupy(&previous).await;
+            assert_eq!(
+                claim(&delivery, &previous, "aabbee00").await,
+                Some((reference, true))
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_message_with_unknown_window_input_does_not_block_team_close() {
     let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
