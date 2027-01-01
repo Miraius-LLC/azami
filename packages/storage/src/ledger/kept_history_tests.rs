@@ -2,7 +2,7 @@ use crate::ObservedRebindSource;
 
 use super::{
     delivery_scan_tests::{append_events, scan_binding, scan_storage},
-    member_discovery_tests::{counted_rows, seed},
+    member_discovery_tests::{counted, counted_rows, seed},
     *,
 };
 
@@ -144,4 +144,86 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
         .await
         .unwrap();
     assert_history_is_current(&cold, &team, &second).await;
+}
+
+#[tokio::test]
+async fn sqlite_first_input_reads_the_team_once() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    first_input_reads_the_team_once(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_first_input_reads_the_team_once() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    first_input_reads_the_team_once(database.url()).await;
+}
+
+async fn first_input_reads_the_team_once(url: &str) {
+    let storage = scan_storage(url).await;
+    let other = Storage::connect(url).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let binding = SeatBinding {
+        session_id: String::new(),
+        window_id: Some("fresh-window".into()),
+        ..scan_binding("node", "pane")
+    };
+    let team = "waiting";
+    seed(&storage, team, &binding, false).await;
+    let cancel = |id: &str| {
+        (
+            format!("cancel:{id}"),
+            RunTransition::CancelTask {
+                task: TaskId(format!("task:{id}")),
+                reason: "Not needed".into(),
+            },
+        )
+    };
+    // Candidates sort by ID here, so the closed Tasks come first.
+    for (id, closed) in [("1", true), ("2", true), ("3", false), ("4", false)] {
+        let (issued, task) = issue(id);
+        let delivery = DeliveryId(format!("delivery:{id}"));
+        let registered = RunTransition::RegisterDelivery {
+            delivery: delivery.clone(),
+            task: TaskId(format!("task:{id}")),
+            destination: binding.clone(),
+        };
+        append_events(
+            &storage,
+            team,
+            &binding,
+            [(issued.clone(), task), (delivery.0.clone(), registered)],
+        )
+        .await;
+        register_first_input(&storage, team, &delivery, &issued).await;
+        if closed {
+            append_events(&storage, team, &binding, [cancel(id)]).await;
+        }
+    }
+    // Another Storage closes one more Task after this one kept the history.
+    storage
+        .with_run_history(&RunId(team.into()), |_, _| ())
+        .await
+        .unwrap();
+    append_events(&other, team, &binding, [cancel("3")]).await;
+    let (offer, reads) = counted(storage.claim_first_input("node", "pane", "fresh-window")).await;
+    let offered = offer.unwrap().map(|offer| offer.delivery);
+    assert_eq!((offered, reads), (Some("delivery:4".into()), 1));
+}
+
+async fn register_first_input(storage: &Storage, team: &str, delivery: &DeliveryId, issued: &str) {
+    let sequence = storage
+        .delivery_registration_sequence(&DeliveryId(issued.into()))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut tx = ledger_write!(storage).await.unwrap();
+    let (_, RunTransition::IssueTask { task, .. }) = issue(issued) else {
+        unreachable!()
+    };
+    let team = RunId(team.into());
+    messages::direct::first_input::register(&mut tx, &team, &task, delivery, sequence)
+        .await
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
 }

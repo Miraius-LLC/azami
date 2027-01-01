@@ -6,6 +6,7 @@ use azami_formation::{
     DeliveryBindEvidence, DeliveryHookEvidence, DeliveryReceiptRecord, DeliveryReceiptSource,
     DeliveryReceiptStage, TaskId,
 };
+use std::collections::hash_map::Entry;
 
 pub(super) const UNCONFIRMED_DELIVERIES: &str = "SELECT d.delivery_id,
             COALESCE(d.message_sequence, d.event_sequence) AS written_sequence
@@ -311,6 +312,8 @@ impl Storage {
                 .bind(now)
                 .fetch_all(conn)
             })?;
+            // Read each Team once and borrow its Tasks for every candidate.
+            let mut histories = HashMap::new();
             for candidate in candidates {
                 let recipient = MessageEndpoint {
                     team: RunId(candidate.team_id),
@@ -319,8 +322,13 @@ impl Storage {
                 let task = candidate.assignment_id.map(TaskId);
                 let delivery = candidate.delivery_id;
                 let body = if let Some(task) = &task {
-                    let run = super::super::super::load_reoffer_run(&mut tx, &recipient.team).await?;
-                    let Some(body) = run.first_input_task(&DeliveryId(delivery.clone()), task) else {
+                    let history = match histories.entry(recipient.team.clone()) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            entry.insert(tx.0.current_writer_history(&recipient.team).await?)
+                        }
+                    };
+                    let Some(body) = history.projection()?.first_input_task(&DeliveryId(delivery.clone()), task) else {
                         continue;
                     };
                     body.to_owned()
