@@ -1,9 +1,9 @@
 use std::{fs, path::PathBuf};
 
 use azami_config::{
-    CheckMode, ConfigFile, Environment, Execution, FileLayer, Guidance, Invocation, LanguagePolicy,
-    Origin, ResolveInputs, ShippingDefaults, WorkflowOptions, load_repository_config,
-    load_system_config, load_user_config, resolve,
+    CheckMode, Environment, Execution, FileLayer, Invocation, LanguagePolicy, Origin,
+    ResolveInputs, ShippingDefaults, WorkflowOptions, load_repository_config, load_system_config,
+    load_user_config, resolve,
 };
 use tempfile::tempdir;
 
@@ -119,23 +119,18 @@ fn applies_workflow_precedence_and_retains_provenance_per_role() {
     let repo = tempdir().unwrap();
     fs::write(
         repo.path().join(".azami.toml"),
-        "version = 1\n[language]\ncommunication = 'ja'\nartifact = 'en'\n[formation]\ndefinition = 'formation.toml'\n[guidance.roles]\nwriter = 'writer.md'\nshipper = 'old.md'\n[shipping]\nautomatic = false\n[shipping.review.required_by_change_type]\ndocs = true\n[shipping.checks]\nselector = 'verify'\nfull_suite = 'all'\n",
+        "version = 1\n[language]\ncommunication = 'ja'\nartifact = 'en'\n[formation]\ndefinition = 'formation.toml'\n[guidance.roles]\nwriter = 'writer.md'\nshipper = 'shipper.md'\n[shipping]\nautomatic = false\n[shipping.review.required_by_change_type]\ndocs = true\n[shipping.checks]\nselector = 'verify'\nfull_suite = 'all'\n",
     ).unwrap();
     let repository = load_repository_config(repo.path()).unwrap().unwrap();
-    let formation = ConfigFile {
-        path: repo.path().join("formation.toml"),
-        settings: WorkflowOptions {
-            language: LanguagePolicy {
-                communication: Some("en".into()),
-                artifact: None,
-            },
-            guidance: Guidance {
-                roles: [("shipper".into(), PathBuf::from("updated.md"))].into(),
-                ..Guidance::default()
-            },
-            ..WorkflowOptions::default()
-        },
-    };
+    let xdg = tempdir().unwrap();
+    let user_path = xdg.path().join("azami/config.toml");
+    fs::create_dir(user_path.parent().unwrap()).unwrap();
+    fs::write(
+        &user_path,
+        "version = 1\n[language]\ncommunication = 'en'\n[guidance.roles]\nreviewer = 'reviewer.md'\nshipper = 'user.md'\n",
+    )
+    .unwrap();
+    let user = load_user_config(Some(xdg.path()), None).unwrap().unwrap();
     let invocation = Invocation {
         workflow: WorkflowOptions {
             language: LanguagePolicy {
@@ -152,8 +147,8 @@ fn applies_workflow_precedence_and_retains_provenance_per_role() {
     };
     let resolved = resolve(
         ResolveInputs {
+            execution: Execution::Local(Some(&user)),
             repository: Some(&repository),
-            formation: Some(&formation),
             ..ResolveInputs::default()
         },
         &Environment::default(),
@@ -176,7 +171,11 @@ fn applies_workflow_precedence_and_retains_provenance_per_role() {
     );
     assert_eq!(
         workflow.roles["shipper"].origin,
-        Origin::File(FileLayer::Formation, &formation.path)
+        Origin::File(FileLayer::Repository, &repository.path)
+    );
+    assert_eq!(
+        workflow.roles["reviewer"].origin,
+        Origin::File(FileLayer::User, &user_path)
     );
     assert!(workflow.automatic.value);
     assert!(workflow.required_review["docs"].value);

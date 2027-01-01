@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Deserialize;
 use url::Url;
 
 use crate::{
@@ -61,9 +60,8 @@ pub struct Invocation {
     pub workflow: WorkflowOptions,
 }
 
-/// Workflow fields permitted in a selected Formation or an invocation.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// Workflow fields permitted in an invocation.
+#[derive(Debug, Default)]
 pub struct WorkflowOptions {
     pub language: LanguagePolicy,
     pub guidance: Guidance,
@@ -87,7 +85,6 @@ pub struct ResolveInputs<'a> {
     pub system: Option<&'a ConfigFile<SystemConfig>>,
     pub execution: Execution<'a>,
     pub repository: Option<&'a ConfigFile<RepositoryConfig>>,
-    pub formation: Option<&'a ConfigFile<WorkflowOptions>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,7 +93,6 @@ pub enum FileLayer {
     User,
     Deployment,
     Repository,
-    Formation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -237,16 +233,6 @@ pub fn resolve<'a>(
                         )
                     }),
             );
-    }
-    if let Some(file) = inputs.formation {
-        let config = &file.settings;
-        let layer = Origin::File(FileLayer::Formation, &file.path);
-        workflow.overlay_policy(&config.language, &config.guidance, layer);
-        workflow.overlay_shipping(
-            config.shipping.automatic,
-            config.shipping.checks.as_ref(),
-            layer,
-        );
     }
     workflow.apply_invocation(invocation);
 

@@ -1,8 +1,8 @@
 use std::{fs, path::PathBuf};
 
 use azami_config::{
-    ConfigFile, Environment, Execution, Invocation, LanguagePolicy, Origin, ResolveInputs,
-    Resolved, WorkflowOptions, load_repository_config, load_user_config, resolve,
+    Environment, Execution, Invocation, Origin, ResolveInputs, Resolved, load_repository_config,
+    load_user_config, resolve,
 };
 use tempfile::tempdir;
 use toml::Value;
@@ -96,17 +96,6 @@ fn explains_workflow_sources_and_locks_separately() {
     )
     .unwrap();
     let repo = load_repository_config(root.path()).unwrap().unwrap();
-    let formation_path = root.path().join("formation.toml");
-    let formation = ConfigFile {
-        path: formation_path,
-        settings: WorkflowOptions {
-            language: LanguagePolicy {
-                communication: Some("ja".into()),
-                artifact: None,
-            },
-            ..WorkflowOptions::default()
-        },
-    };
     let user_path = root.path().join("xdg/azami/config.toml");
     fs::create_dir_all(user_path.parent().unwrap()).unwrap();
     fs::write(
@@ -121,7 +110,6 @@ fn explains_workflow_sources_and_locks_separately() {
         ResolveInputs {
             execution: Execution::Local(Some(&user)),
             repository: Some(&repo),
-            formation: Some(&formation),
             ..ResolveInputs::default()
         },
         &Environment::default(),
@@ -145,10 +133,6 @@ fn explains_workflow_sources_and_locks_separately() {
     assert_eq!(
         settings["shipping.review.required_by_change_type.docs"]["source"]["kind"].as_str(),
         Some("repository")
-    );
-    assert_eq!(
-        settings["language.communication"]["source"]["kind"].as_str(),
-        Some("formation")
     );
     let rule = &settings["shipping.checks.rules"]["value"][0];
     assert_eq!(rule["paths"][0].as_str(), Some("docs/**"));
