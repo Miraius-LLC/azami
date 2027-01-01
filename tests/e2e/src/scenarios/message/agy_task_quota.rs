@@ -65,6 +65,10 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
                 .as_str()
                 .ok_or_else(|| io::Error::other("missing Task ID"))?
                 .to_owned();
+            let row = team::task_delivery_status(&mut lead, &team, &task).await?;
+            let recovery = &row["delivery_recovery"][0];
+            assert_eq!(recovery["reason_code"], "agent_working", "{row}");
+            assert!(recovery.get("next_commands").is_none(), "{row}");
             receiver.provider_event("quota-idle:3600").await?;
             let notice = agy_work_notice(&receiver, TASK_PREFIX, ").").await?;
             fixture::invoke_notice_hook(&world, &session, &notice, true).await?;

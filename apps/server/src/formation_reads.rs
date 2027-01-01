@@ -693,12 +693,18 @@ fn wire_recovery(
     connections: &crate::workers::WorkerConnections,
 ) -> azami_protocol::azami::v1::DeliveryRecoverySummary {
     if summary.state == "waiting"
-        && (connections.recovery_supported(&summary.node_id) == Some(false)
+        && (connections.recovery_supported(&summary.destination.node_id) == Some(false)
             || connections.recovery_is_gated(&summary.current_delivery_id))
     {
         summary.state = "blocked".into();
         summary.reason_code = "recovery_unavailable".into();
         summary.waiting_detail = None;
+    } else if summary.state == "waiting"
+        && summary.reason_code == "observation_unavailable"
+        && connections.shared_agent_working(&summary.destination)
+    {
+        // The Ledger keeps one reason for both waits. Only this view tells them apart.
+        summary.reason_code = "agent_working".into();
     }
     azami_protocol::azami::v1::DeliveryRecoverySummary {
         next_retry_at_unix_ms: (summary.state == "waiting")
@@ -783,7 +789,12 @@ fn recovery_wire_retains_the_base_reason_for_older_clients() {
 
     let connections = crate::workers::WorkerConnections::new(std::time::Duration::from_secs(30));
     let summary = DeliveryRecoverySummary {
-        node_id: "node".into(),
+        destination: azami_formation::SeatBinding {
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+            window_id: None,
+        },
         task_id: "task".into(),
         root_delivery_id: "delivery".into(),
         current_delivery_id: "delivery".into(),

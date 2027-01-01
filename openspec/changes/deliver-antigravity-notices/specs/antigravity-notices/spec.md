@@ -137,6 +137,15 @@ command ID, belongs in the matching hook response.
 - **WHEN** the outstanding notice is resolved and the current receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
 
+#### Scenario: A Task waits for a working window
+
+- **WHEN** a Task waits because its assigned conversation is observed working in a window of a shared agent server
+- **THEN** the Task list and the Team view say that the agent is working and that the Task arrives automatically
+- **AND** their recovery entry does not ask the reader to check the Worker or the pane observation
+- **WHEN** that conversation is not observed in its recorded window
+- **THEN** both views keep the unavailable observation as the reason and show how to check it
+- **AND** the reply that creates a Task names both possible causes, because it cannot tell them apart
+
 #### Scenario: The callback that ends a turn is lost
 
 - **WHEN** a window last reported work more than 60 seconds ago without a pending tool approval

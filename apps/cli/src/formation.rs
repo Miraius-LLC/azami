@@ -1439,7 +1439,13 @@ pub fn write_task_create_result(
             ("not_confirmed", None, "cli-task-create-not-confirmed")
         }
     };
-    let values = [("reason", MessageValue::Text(deferral_reason))];
+    // This reply cannot tell a working agent from a window Azami cannot see.
+    let explained = if deferral_reason == "observation_unavailable" {
+        "agent_working_or_unobserved"
+    } else {
+        deferral_reason
+    };
+    let values = [("reason", MessageValue::Text(explained))];
     let language = if json { Language::English } else { language };
     let mut message = render_run_message(language, key, &values).unwrap_or_else(|| status.into());
     let arrives_later =
@@ -4365,6 +4371,13 @@ mod tests {
                 "席あり・会話の開始待ち",
             ),
             (
+                TaskCreateDeliveryStatus::Deferred,
+                DeliveryDeferralReason::ObservationUnavailable,
+                "deferred",
+                "the agent is working or its window is not visible yet",
+                "担当者が作業中か、窓の状態をまだ確認できません",
+            ),
+            (
                 TaskCreateDeliveryStatus::WorkerConnectionEnded,
                 DeliveryDeferralReason::Unspecified,
                 "not_confirmed",
@@ -4582,6 +4595,45 @@ mod tests {
         let json = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
         assert!(json["next_retry_at_unix_ms"].is_null());
         assert_eq!(json["reason_code"], "worker_at_capacity");
+    }
+
+    #[test]
+    fn a_task_waiting_for_a_working_agent_does_not_ask_to_check_the_worker() {
+        let mut summary = azami_client::DeliveryRecoverySummary {
+            state: "waiting".into(),
+            reason_code: "agent_working".into(),
+            ..Default::default()
+        };
+        for (language, working, missing) in [
+            (
+                Language::English,
+                "the agent is working; the Task arrives automatically when it is free",
+                "the pane observation is unavailable",
+            ),
+            (
+                Language::Japanese,
+                "担当者が作業中です。手が空くと自動で届きます",
+                "ペインの観測を取得できません",
+            ),
+        ] {
+            let render = |summary: &azami_client::DeliveryRecoverySummary| {
+                let mut text = Vec::new();
+                RecoveryOutput::from(summary)
+                    .write(&mut text, language, true)
+                    .unwrap();
+                String::from_utf8(text).unwrap()
+            };
+            let text = render(&summary);
+            assert!(text.contains(working), "{text}");
+            assert!(!text.contains("azami pane list"), "{text}");
+            summary.reason_code = "observation_unavailable".into();
+            let text = render(&summary);
+            assert!(text.contains(missing), "{text}");
+            assert!(text.contains("azami pane list"), "{text}");
+            summary.reason_code = "agent_working".into();
+        }
+        let json = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
+        assert!(json.get("guidance").is_none() && json.get("next_commands").is_none());
     }
 
     #[test]

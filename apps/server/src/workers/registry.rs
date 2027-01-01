@@ -1963,6 +1963,18 @@ impl WorkerConnections {
             .then(|| read(&connection.generation, &node.projection))
     }
 
+    /// Whether the recorded conversation is visible and busy in a shared agent server.
+    pub(crate) fn shared_agent_working(&self, destination: &SeatBinding) -> bool {
+        self.with_active_projection(&destination.node_id, |_, projection| {
+            matches!(projection.pane(&destination.pane_id), PaneView::Current(pane)
+            if pane.observation.shared_receiver_busy()
+                && pane.observation.session.as_ref().is_some_and(|session| {
+                    session.session_id == destination.session_id
+                }))
+        })
+        .unwrap_or_default()
+    }
+
     pub(crate) fn member_observation(
         &self,
         binding: Option<&SeatBinding>,
