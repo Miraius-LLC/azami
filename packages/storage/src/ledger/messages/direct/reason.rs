@@ -63,8 +63,8 @@ pub(super) fn holds(marker: &str) -> bool {
 }
 
 /// The reason a sender sees. Waiting for the recipient's turn needs none.
-pub(in crate::ledger::messages) fn sender_reason(marker: String) -> Option<String> {
-    (marker != RECEIVER_BUSY).then(|| display_owned(marker))
+pub(in crate::ledger::messages) fn sender_reason(stage: &str, marker: String) -> Option<String> {
+    (stage != "waiting" || marker != RECEIVER_BUSY).then(|| display_owned(marker))
 }
 
 pub(in crate::ledger::messages) fn display(marker: &str) -> &str {

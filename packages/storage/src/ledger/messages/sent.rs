@@ -303,8 +303,10 @@ impl SentRow {
             }),
             accepted_ms: self.accepted_ms,
             delivery_ms: self.delivery_ms,
+            reason: self
+                .reason
+                .and_then(|marker| direct::reason::sender_reason(&self.stage, marker)),
             stage: self.stage,
-            reason: self.reason.and_then(direct::reason::sender_reason),
             awaiting_outcome_at: self.awaiting_outcome_at,
             unoffered_node: self.unoffered_node,
             unoffered_window: self.unoffered_window,
