@@ -94,11 +94,29 @@ Adopted. Planning takes its Teams and their latest sequences from the
 current-seat projection and uses the committed history cache. The commit
 repeats the plan under the writer and checks each Team once for newer
 Events before it moves the seat. A cold cache still reads the full history.
-Planning now reserves one of the shared replay slots, as other history
-reads do. Authentication, lineage order, stale-plan rejection, and outcomes
+Authentication, lineage order, stale-plan rejection, and outcomes
 are unchanged.
+
+### Correction on 2027-01-01
+
+The adopted change made planning reserve one of the two shared replay slots.
+While two larger reads held them, a plan could outlast the two seconds that a
+Worker waits, and the seat stayed on the previous conversation. Planning no
+longer waits for a slot. A test holds both slots and requires the plan to
+finish. It timed out before the correction.
+
+One cohort of 15 samples with the same fixture, after the correction, kept the
+read counts of the candidate. Times are milliseconds at p50.
+
+| Backend | Plan | Commit | Total |
+| --- | --- | --- | --- |
+| SQLite | 0.44 | 6.58 | 7.02 |
+| PostgreSQL 19 | 3.07 | 52.0 | 55.1 |
+
+The load average was 11.6, higher than in the original cohorts. The plan and
+commit columns belong to the sample with the median total.
 
 ## Revisit conditions
 
 Measure again if a continuation regularly finds its Teams missing from the
-cache, or if planning waits for a replay slot.
+cache.

@@ -172,7 +172,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         use_event: &ContinuationUse<'_>,
     ) -> Result<ContinuationPlan, LedgerError> {
-        let mut read = self.begin_ledger_history_read().await?;
+        let mut read = self.begin_ledger_read().await?;
         let result = plan(&mut read.0, credential, use_event).await;
         read.finish(result).await
     }
@@ -418,8 +418,9 @@ async fn plan(
     let cache = tx.committed_histories.clone();
     for (team, through) in member_entry::directory_snapshots(tx.connection(), Some(&source)).await?
     {
+        // The Worker waits briefly for its plan, so do not queue for a replay slot.
         let history = cache
-            .snapshot(tx, &RunId(team), Some(through))
+            .snapshot_with_optional_replay_slot(tx, &RunId(team), Some(through))
             .await?
             .ok_or(LedgerError::InvalidEvent)?;
         let run = history.projection()?;

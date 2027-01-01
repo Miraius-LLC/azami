@@ -5704,10 +5704,22 @@ async fn check_continuation_warm_histories(url: &str, backend: &str) {
             destination_launch: &destination_launch,
             destination_transcript: &destination_transcript,
         };
-        let ((plan_res, plan_statements, plan_ranged), plan_streamed) = counted_streamed_rows(
-            counted_rows(Box::pin(storage.plan_continuation(credential, &use_event))),
+        // A Worker waits two seconds for its plan. Larger reads that hold every
+        // replay slot must not keep the seat on the previous conversation.
+        let histories = &storage.writer_histories;
+        let busy = [
+            histories.acquire_replay_slot().await.unwrap(),
+            histories.acquire_replay_slot().await.unwrap(),
+        ];
+        let ((plan_res, plan_statements, plan_ranged), plan_streamed) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            counted_streamed_rows(counted_rows(Box::pin(
+                storage.plan_continuation(credential, &use_event),
+            ))),
         )
-        .await;
+        .await
+        .expect("a continuation plan must not wait for a replay slot");
+        drop(busy);
         let plan = plan_res.unwrap();
         let scope = plan.scope_revision(Some("observed-source")).unwrap();
         use_event.scope_revision = &scope;
