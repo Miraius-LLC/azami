@@ -88,6 +88,11 @@ struct Launch {
     tui_start: NonZeroU64,
     server_start: NonZeroU64,
     selection: Option<std::ffi::OsString>,
+    /// The window started without the variable that Claude Code sets for its commands.
+    ///
+    /// Windows from older versions do not say so, and can pass on an inherited one.
+    #[serde(default)]
+    without_claude: bool,
 }
 
 pub(super) fn publish(
@@ -113,6 +118,7 @@ pub(super) fn publish(
         tui_start: stamp(tui)?,
         server_start: stamp(server)?,
         selection,
+        without_claude: std::env::var_os("CLAUDE_CODE_SESSION_ID").is_none(),
     };
     let mut file = OpenOptions::new()
         .write(true)
@@ -234,6 +240,54 @@ pub(super) fn caller(root: Option<&Path>, pid: u32) -> Option<Option<Route>> {
             .and_then(|_| read(directory))
             .filter(|route| route.socket.process_id == child || route.foreground.process.0 == child)
     })
+}
+
+/// Whether `pid` runs inside a managed Codex window.
+pub(super) fn contains_caller(pid: u32) -> bool {
+    caller_guardian(pid).is_some()
+}
+
+/// Whether the managed Codex window that `pid` runs in started without a Claude Code variable.
+pub(super) fn opened_without_claude(pid: u32) -> bool {
+    caller_guardian(pid)
+        .and_then(|(args, _)| read_record(Path::new(args.get(2)?)))
+        .is_some_and(|launch| launch.without_claude)
+}
+
+/// The App Server of the managed Codex window that `pid` runs in.
+fn caller_socket(pid: u32) -> Option<NativeSocket> {
+    let (args, child) = caller_guardian(pid)?;
+    let directory = Path::new(args.get(2)?);
+    let (launch, _) = read_launch(directory)?;
+    (launch.server == child || launch.tui == child).then(|| NativeSocket {
+        path: directory.join("app.sock"),
+        process_id: launch.server,
+        process_generation: launch.server_start,
+        #[cfg(target_os = "macos")]
+        identity: NativeSessionIdentity {
+            target: TargetId(String::new()),
+            binding: SessionId(String::new()),
+            agent_label: "codex".into(),
+            id: String::new(),
+        },
+    })
+}
+
+/// Whether the managed Codex window that `pid` runs in says that the command's `session`
+/// and the `seated` conversation are not both its own.
+///
+/// A window that cannot answer leaves the seat to the other checks.
+pub(super) async fn is_foreign_session(pid: u32, session: &str, seated: &str) -> bool {
+    let socket = tokio::task::spawn_blocking(move || caller_socket(pid)).await;
+    let Ok(Some(socket)) = socket else {
+        return false;
+    };
+    let conversations = [session, seated];
+    let open = crate::native_input::codex_has_loaded(&socket, &conversations);
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), open).await,
+        Ok(Some(false))
+    )
 }
 
 fn managed_directory(directory: &Path) -> bool {

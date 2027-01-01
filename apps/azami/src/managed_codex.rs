@@ -105,7 +105,20 @@ fn launch(
         _ => &arguments,
     };
     let resume = resume_session(codex_arguments).unwrap_or_default();
-    let mut guardian = std::process::Command::new(std::env::current_exe()?)
+    let mut guardian = std::process::Command::new(std::env::current_exe()?);
+    // A conversation that ran this command must not identify the new one.
+    for agent in azami_agent_runtime::bundled_definitions()
+        .into_iter()
+        .flatten()
+    {
+        for variable in [agent.invocation_env, agent.session_env]
+            .into_iter()
+            .flatten()
+        {
+            guardian.env_remove(variable);
+        }
+    }
+    let mut guardian = guardian
         .process_group(0)
         .stdin(Stdio::from(OwnedFd::from(guardian_control)))
         .arg(GUARDIAN)
@@ -378,18 +391,34 @@ async fn guard(
             .and_then(|id| i32::try_from(id).ok())
             .and_then(Pid::from_raw)
             .ok_or_else(|| io::Error::other("The Codex terminal process is unavailable"))?;
-        loop {
+        let tui_stopped = || {
+            rustix::io::retry_on_intr(|| {
+                waitid(
+                    WaitId::Pid(display_pid),
+                    WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+                )
+            })
+            .is_ok_and(|status| status.is_some_and(|status| status.stopped()))
+        };
+        'running: loop {
             tokio::select! {
                 biased;
                 status = child.wait() => return app_server_exit(directory, RUNNING_LOG, Some(status?)),
                 status = display.wait() => return status?.success().then_some(ExitCode::SUCCESS).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
                 _ = child_changed.recv() => {
-                    let status = rustix::io::retry_on_intr(|| {
-                        waitid(WaitId::Pid(display_pid), WaitIdOptions::STOPPED | WaitIdOptions::NOHANG)
-                    });
-                    if status.is_ok_and(|status| status.is_some_and(|status| status.stopped()))
-                        && terminal.owns_foreground()
-                    {
+                    if !tui_stopped() {
+                        continue;
+                    }
+                    // A stop of the whole group can reach the TUI just before this process.
+                    // The first wait can then end as the group resumes, while the TUI still
+                    // looks stopped. The second one always runs after that.
+                    for _ in 0..2 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        if !tui_stopped() {
+                            continue 'running;
+                        }
+                    }
+                    if terminal.owns_foreground() {
                         // A stop of only the TUI should suspend the private job.
                         kill_process_group(getpgrp(), Signal::STOP)?;
                     }

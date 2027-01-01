@@ -1,5 +1,6 @@
 //! Repository tasks: `cargo xtask check` runs the same checks as CI.
 
+mod cargo_environment;
 mod command_surface;
 mod decisions;
 mod e2e;
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 fn run(args: &[&str]) -> bool {
-    Command::new("cargo")
+    cargo_environment::cargo()
         .args(args)
         .status()
         .is_ok_and(|status| status.success())
@@ -318,7 +319,7 @@ fn run_workspace_tests(postgres: bool) -> bool {
         "ci",
     ];
     #[cfg(windows)]
-    let passed = windows_test_temp::run(Command::new("cargo").args(args))
+    let passed = windows_test_temp::run(cargo_environment::cargo().args(args))
         .inspect_err(|error| {
             eprintln!("Could not run or clean up the Windows workspace tests: {error}")
         })
@@ -659,7 +660,7 @@ fn postgres_selection_errors(inventory: &str, selection: &str) -> serde_json::Re
 }
 
 fn nextest_listing(filter: &[&str]) -> io::Result<String> {
-    let output = Command::new("cargo")
+    let output = cargo_environment::cargo()
         .args(["nextest", "list", "--message-format", "json"])
         .args(POSTGRES_TEST_ARGS)
         .args(filter)
@@ -992,7 +993,7 @@ impl WorkspaceMetadata {
 
 fn workspace_metadata(root: &Path) -> Option<WorkspaceMetadata> {
     // Read declared edges, including dev, build, optional, and target-specific dependencies.
-    let output = Command::new("cargo")
+    let output = cargo_environment::cargo()
         .current_dir(root)
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
         .stderr(std::process::Stdio::inherit())

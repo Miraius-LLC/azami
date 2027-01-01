@@ -68,6 +68,7 @@ const MEMBER_MOVE_ROLE: &str = "member/move-role";
 const MEMBER_SHOW: &str = "member/show";
 const PANE_LIST: &str = "pane/list";
 const MEMBER_RESUME: &str = "member/resume-elsewhere";
+const MEMBER_NESTED: &str = "member/reject-nested-agent";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
 const AGENT_REPLACE: &str = "member/replace-agent";
 const PICKER_ADD: &str = "picker/add";
@@ -124,6 +125,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_SHOW
                     | PANE_LIST
                     | MEMBER_RESUME
+                    | MEMBER_NESTED
                     | COORDINATOR_RESUME
                     | AGENT_REPLACE
                     | PICKER_ADD
@@ -176,6 +178,9 @@ async fn main() -> azami_e2e::Result<()> {
                 AGENT_REPLACE => {
                     member_show::replace_agents(binary, &peer, &herdr, providers[0], providers[1])
                         .await
+                }
+                MEMBER_NESTED => {
+                    member_show::reject_nested_agent(binary, &peer, &herdr, &providers).await
                 }
                 COORDINATOR_RESUME => {
                     member_show::resume_coordinator(
@@ -299,6 +304,7 @@ fn list_scenarios() {
     println!("{MEMBER_SHOW}\t@substitute");
     println!("{PANE_LIST}\t@substitute");
     println!("{MEMBER_RESUME}\t@substitute");
+    println!("{MEMBER_NESTED}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
     println!("{AGENT_REPLACE}\t@substitute");
     println!("{PICKER_ADD}");
@@ -310,7 +316,7 @@ fn list_scenarios() {
     println!("{PICKER_SEATS}\t@substitute");
     println!("{SERVER_RESTART}");
     println!("{SERVER_AUTO_RESUME}\t@substitute");
-    println!("{SERVER_FOREGROUND_REBIND}\t@substitute");
+    println!("{SERVER_FOREGROUND_REBIND}\t@substitute\t@distinct");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");
     println!("{WORKER_START}");

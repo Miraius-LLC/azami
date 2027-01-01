@@ -508,18 +508,40 @@ fn antigravity_tool_conversation() -> Option<OsString> {
     )
 }
 
+/// Name the agent whose sandbox may have hidden the caller's window.
+///
+/// Codex sets its variable only for a command inside the macOS sandbox. Antigravity names its
+/// conversation to every command, so only a missing window suggests its sandbox.
+fn sandboxed_agent(
+    reason: azami_cli::DiagnosticReason,
+    antigravity: bool,
+    codex_sandbox: bool,
+) -> Option<&'static str> {
+    use azami_cli::DiagnosticReason::{MemberBindingRejected, MemberPaneContextMissing};
+    match reason {
+        MemberPaneContextMissing if antigravity => Some("Antigravity"),
+        // Inside Herdr, the window is known but the sandbox hides its Worker.
+        MemberPaneContextMissing | MemberBindingRejected if codex_sandbox => Some("Codex"),
+        _ => None,
+    }
+}
+
 fn report_failure(failure: Failure, json: bool, language: Language) -> u8 {
     let language = if json { Language::English } else { language };
     let mut report = failure.terminal_report(language);
-    if report.diagnostic.as_ref().is_some_and(|diagnostic| {
-        matches!(
+    let codex_sandbox = std::env::var_os("CODEX_SANDBOX").is_some_and(|name| !name.is_empty());
+    if let Some(agent) = report.diagnostic.as_ref().and_then(|diagnostic| {
+        sandboxed_agent(
             diagnostic.reason,
-            azami_cli::DiagnosticReason::MemberPaneContextMissing
+            antigravity_tool_conversation().is_some(),
+            codex_sandbox,
         )
-    }) && antigravity_tool_conversation().is_some()
-        && let Ok(message) = azami_cli::product_catalog(language)
-            .and_then(|catalog| catalog.render("cli-member-no-pane-agy", &[]))
-    {
+    }) && let Ok(message) = azami_cli::product_catalog(language).and_then(|catalog| {
+        catalog.render(
+            "cli-member-unverified-in-sandbox",
+            &[("agent", azami_i18n::MessageValue::Text(agent))],
+        )
+    }) {
         report.message = message;
     }
     if json {
@@ -3062,7 +3084,8 @@ impl MemberConfiguration {
         }
 
         #[cfg(unix)]
-        let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
+        let claude_session =
+            std::env::var_os("CLAUDE_CODE_SESSION_ID").filter(|session| !session.is_empty());
         #[cfg(all(unix, feature = "bundled-herdr"))]
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
             return Self::new(
@@ -3325,6 +3348,10 @@ async fn observe_member_connection(
         any(target_os = "linux", target_os = "macos")
     )))]
     let (target, missing_source) = (pane.clone(), None);
+    // The conversation of the window around this command. Claude Code proves its seat from
+    // its own process, so it needs no such window.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut around = None;
     let (host, session, owned_generation): (Arc<dyn WorkerHost>, Option<SessionId>, String) =
         tokio::time::timeout_at(deadline, async {
             match &configuration.caller {
@@ -3376,6 +3403,17 @@ async fn observe_member_connection(
                         }
                         None => None,
                     };
+                    // A Claude Code inside the window set the variable, unless the window
+                    // inherited it.
+                    if session.is_some()
+                        && caller.is_some()
+                        && azami_worker::claude::codex_opened_without_claude()
+                    {
+                        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                            MemberBindingFailure::CallerSessionMismatch,
+                        )));
+                    }
+                    around = session.as_ref().map(|session| session.0.clone());
                     Ok((host, session, String::new()))
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3440,7 +3478,9 @@ async fn observe_member_connection(
                         {
                             // The host can still list the agent that ended in this pane. The
                             // conversation in front of the terminal proves itself without it.
+                            // Inside a Codex window, that window's agent is still running.
                             if let Some(caller) = caller
+                                && !azami_worker::claude::inside_codex()
                                 && let Some(pane) =
                                     azami_worker::claude::ClaudeHost::local_caller_target(caller)
                                 && let Some(session) =
@@ -3458,6 +3498,12 @@ async fn observe_member_connection(
                             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                                 MemberBindingFailure::CallerSessionMismatch,
                             )));
+                        }
+                        if !*adopted && expected.is_none() {
+                            around = resolution.source_session.clone().map(|session| {
+                                azami_plugin_herdr::parse_codex_binding(&SessionId(session.clone()))
+                                    .unwrap_or(session)
+                            });
                         }
                         // An Antigravity command authorizes through Shared, never an inherited pane.
                         if !*adopted && resolution.shared_terminal {
@@ -3494,6 +3540,14 @@ async fn observe_member_connection(
     let session = session.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
         MemberBindingFailure::ObservationMissing,
     )))?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(around) = around
+        && azami_worker::claude::nested_codex_caller(&around).await
+    {
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::CallerSessionMismatch,
+        )));
+    }
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url

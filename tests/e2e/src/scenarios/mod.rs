@@ -56,9 +56,17 @@ pub async fn departures(
             "K2e open another agent in the same terminal",
             member::show::open_another_agent
         ),
+        "member/reject-nested-agent" => run!(
+            "run commands from another agent inside the seated window",
+            member::show::reject_nested_agent
+        ),
         "member/resume-before-closing" => run!(
             "resume before closing the first window",
             member::show::resume_before_closing
+        ),
+        "member/resume-while-worker-stopped" => run!(
+            "resume in a new terminal while the Worker is stopped",
+            member::show::resume_while_worker_stopped
         ),
         "member/reject-other-conversation" => {
             run!("E20 close the terminal", member::show::close_window)

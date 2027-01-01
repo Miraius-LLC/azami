@@ -1185,7 +1185,11 @@ impl RpcTrace {
                             Ok(capture) = capture_response => {
                                 let mut stream = BufReader::new(&mut server_read);
                                 let mut reply = Vec::new();
-                                stream.read_until(b'}', &mut reply).await?;
+                                stream.read_until(b'\n', &mut reply).await?;
+                                // Only a refusal carries a JSON body to wait for.
+                                if !reply.starts_with(b"HTTP/1.1 200 ") {
+                                    stream.read_until(b'}', &mut reply).await?;
+                                }
                                 let _ = capture.send(String::from_utf8_lossy(&reply).into_owned());
                                 front_write.write_all(&reply).await?;
                                 tokio::io::copy(&mut stream, &mut front_write).await?;
@@ -4921,6 +4925,8 @@ async fn check_team_write_references(database: Option<&str>) {
     let command = "start-abcdabcd0123456789abcdef01234567";
     let team = format!("run:{command}");
     let colliding = "abcdabcd";
+    // The lead's seat has no native route, so the Worker defers its formation notice.
+    let (deferral, resume, deferred) = trace.pause_deferral();
     let created = successful_member(
         &fixture,
         binary,
@@ -4975,8 +4981,26 @@ async fn check_team_write_references(database: Option<&str>) {
         .await
         .unwrap();
     let duplicate = duplicate_id.0.as_str();
+    // That deferral is the last Event the Team creation leaves to the background.
+    tokio::time::timeout_at(
+        tokio::time::Instant::now() + Duration::from_secs(20),
+        async {
+            deferral.await.unwrap();
+            resume.send(()).unwrap();
+            deferred.await.unwrap();
+        },
+    )
+    .await
+    .expect("the formation notice's deferral was recorded");
     let original_before = storage.read_run_events(&original_id).await.unwrap();
     let duplicate_before = storage.read_run_events(&duplicate_id).await.unwrap();
+    assert!(
+        original_before.iter().any(|row| matches!(
+            row.entry.event.transition,
+            azami_formation::RunTransition::DeferDelivery { .. }
+        )),
+        "the comparison must start after the formation notice settles"
+    );
     for (selector, code) in [
         ("absent-team", "team_name_not_found"),
         (colliding, "team_name_ambiguous"),
@@ -10580,7 +10604,24 @@ async fn check_member_rebind(database: Option<&str>) {
     let lost = fixture.invoke_from(binary, PANE, &apply, None, false).await;
     assert!(!lost.0.success(), "{}", lost.1);
     assert_eq!(lost.1["retry_safe"], false);
-    let settled = history(&storage).await;
+    // The move hands its Deliveries to recovery, which records each outcome in the background.
+    let settled = history_after(&storage, "recovery of every moved Delivery", |events| {
+        let moved: Vec<_> = events[before.len()..]
+            .iter()
+            .filter(|row| row.entry.event_id.starts_with("delivery:rebind-"))
+            .collect();
+        !moved.is_empty()
+            && moved.iter().all(|moved| {
+                events.iter().any(|row| {
+                    matches!(
+                        &row.entry.event.transition,
+                        RunTransition::RecordDeliveryRecovery { delivery, .. }
+                            if delivery.0 == moved.entry.event_id
+                    )
+                })
+            })
+    })
+    .await;
     let command_id = settled[before.len()..]
         .iter()
         .find_map(|row| {

@@ -133,6 +133,57 @@ pub(super) async fn resume(
     Ok(())
 }
 
+/// Open a managed Codex in a terminal that carries the pane of a seated window.
+pub(super) async fn reject_nested_agent(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    providers: &[&Provider],
+) -> Result<()> {
+    let [first, second] = providers else {
+        return Err(io::Error::other("select the coordinator and a Codex Member").into());
+    };
+    let mut world = World::start(binary, peer).await?;
+    let host = Session::start(herdr, &world).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let mut main = TeamPanes::start(&world, &host, "outer", first, second).await?;
+    main.await_windows().await?;
+    let roles = ["reviewer", "verifier"];
+    let team = main.form_as("outer", roles).await?;
+
+    let terminal = host.workspace_pane(world.root()).await?;
+    let mut inner = host
+        .start_member_inside(&world, second, "inner", &terminal, &main.members[0].pane)
+        .await?;
+    let refusal = inner.invoke_failure(&["member", "show"], None).await?;
+    assert_eq!(
+        refusal["diagnostic"]["reason"], "member_caller_session_mismatch",
+        "{refusal}"
+    );
+    main.check_roles(&team, None, None, &[], &[], roles).await?;
+
+    if first.terminal_agent() == "claude" {
+        // A stopped Codex still holds its seat while a Claude Code is open in its pane.
+        let pane = main.members[0].pane.clone();
+        host.invoke(&["pane", "send-keys", &pane, "ctrl+z"]).await?;
+        await_shell(&host, &pane, &world).await?;
+        let mut beside = host.start_member(&world, first, "beside", &pane).await?;
+        let refusal = beside.invoke_failure(&["member", "show"], None).await?;
+        println!("Claude Code in front of a stopped Codex: {refusal}");
+        host.invoke(&["pane", "send-keys", &pane, "ctrl+z"]).await?;
+        await_shell(&host, &pane, &world).await?;
+        host.invoke(&["pane", "run", &pane, "bg"]).await?;
+        let refusal = beside.invoke_failure(&["member", "show"], None).await?;
+        println!("Claude Code behind a stopped Codex: {refusal}");
+        host.invoke(&["pane", "run", &pane, "kill %2; fg %1"])
+            .await?;
+        main.check_roles(&team, None, None, &[], &[], roles).await?;
+    }
+    host.stop().await?;
+    world.finish().await
+}
+
 /// End agents and open new conversations in their panes, for a Member and then
 /// for the coordinator.
 pub(super) async fn replace_agents(

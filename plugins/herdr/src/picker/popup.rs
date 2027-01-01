@@ -1110,13 +1110,18 @@ impl<B: Backend> Popup<B> {
     }
 
     async fn confirm_create(&mut self) {
-        let Some(intent) = self.review.take() else {
+        let Some(intent) = &self.review else {
             return;
         };
         match self.backend.create(intent).await {
             Ok(outcome) => self.outcome = Some(outcome),
-            Err(error) => self.message = Some(Notice::Label(error)),
+            Err(CreateError::NotSent(error)) => {
+                self.message = Some(Notice::Label(error));
+                return;
+            }
+            Err(CreateError::ReviewAgain(error)) => self.message = Some(Notice::Label(error)),
         }
+        self.review = None;
     }
 
     fn explain_addition(&mut self) {
@@ -1299,7 +1304,10 @@ impl<B: Backend> Popup<B> {
                     self.review_scroll.saturating_sub(1)
                 };
             }
-            Action::RefreshPanes => self.refresh_panes(),
+            Action::RefreshPanes => {
+                self.review = None;
+                self.refresh_panes();
+            }
             Action::SwitchPlace => {
                 self.place = self.place.next();
                 self.panes.sort_by_key(|pane| pane.place != self.place);
@@ -1585,6 +1593,7 @@ mod tests {
         Pane {
             node: "node".into(),
             id: "pane".into(),
+            host_window: None,
             unobserved_member: None,
             window_id: Some(window.into()),
             session: session.into(),
@@ -2107,6 +2116,7 @@ mod tests {
         let pane = |name: &str| Pane {
             node: "node".into(),
             id: name.into(),
+            host_window: None,
             unobserved_member: None,
             window_id: Some("window".into()),
             session: "conversation".into(),
@@ -2200,6 +2210,7 @@ mod tests {
     struct CreationFixture {
         submitted: std::sync::Mutex<Vec<String>>,
         lookups: std::sync::Mutex<Vec<String>>,
+        unread: std::sync::atomic::AtomicBool,
         refuse: bool,
     }
 
@@ -2299,10 +2310,16 @@ mod tests {
             unreachable!()
         }
 
-        async fn create(&self, intent: Intent) -> Result<Outcome<String>, &'static str> {
-            self.submitted.lock().unwrap().push(intent.name);
+        async fn create(&self, intent: &Intent) -> Result<Outcome<String>, CreateError> {
+            if self
+                .unread
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(CreateError::NotSent(reads::READ_TIMEOUT));
+            }
+            self.submitted.lock().unwrap().push(intent.name.clone());
             if self.refuse {
-                return Err("herdr-picker-create-refused");
+                return Err(CreateError::ReviewAgain("herdr-picker-create-refused"));
             }
             Ok(Outcome::Unknown {
                 run_id: "run:original".into(),
@@ -2384,6 +2401,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn focus_stays_on_a_window_when_its_adopted_address_arrives() {
+        let mut popup = creation_popup(false);
+        popup.button = None;
+        popup.origin.pane = Some("source".into());
+        let windows = ["source", "chosen"].map(|id| crate::picker::PickerWindow {
+            adopted: None,
+            id: id.into(),
+            name: id.into(),
+            group: String::new(),
+            group_id: String::new(),
+            nearby: true,
+            activity: Activity::Unknown,
+            agent: None,
+            agent_reported: true,
+            window_id: Some(format!("{id}-terminal")),
+            repo_unverified: false,
+        });
+        popup.update_panes(Update::Windows(windows.to_vec(), false));
+        popup.key(KeyCode::Down).await;
+        assert_eq!(popup.panes[popup.draft.focus].label, "chosen");
+
+        let adopted = windows.clone().map(|mut window| {
+            window.adopted = Some((format!("{}-adopted", window.id), None));
+            window
+        });
+        popup.update_panes(Update::Windows(adopted.to_vec(), true));
+        let observed = ["source", "chosen"].map(|id| Pane {
+            node: "node".into(),
+            id: format!("{id}-adopted"),
+            ..Pane::default()
+        });
+        popup.update_panes(Update::Panes("node".into(), observed.to_vec()));
+        assert_eq!(popup.panes[popup.draft.focus].label, "chosen");
+
+        let mut replaced = adopted;
+        replaced[1].window_id = Some("another-terminal".into());
+        replaced[1].adopted = Some(("another-adopted".into(), None));
+        popup.update_panes(Update::Windows(replaced.to_vec(), true));
+        assert_eq!(popup.panes[popup.draft.focus].label, "source");
+    }
+
+    #[tokio::test]
     async fn a_creation_draft_clears_a_role_when_only_the_window_revision_changes() {
         let mut popup = creation_popup(false);
         popup.button = None;
@@ -2429,6 +2488,48 @@ mod tests {
         assert_eq!(popup.message, Some(Notice::Label("herdr-picker-changed")));
         popup.key(KeyCode::Char(' ')).await;
         assert_eq!(popup.draft.placements, [(current, 0)]);
+        assert!(popup.backend.submitted.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_creation_review_survives_a_window_check_that_timed_out() {
+        let mut popup = creation_popup(false);
+        popup.backend = Arc::new(CreationFixture {
+            unread: true.into(),
+            ..Default::default()
+        });
+        popup.key(KeyCode::Enter).await;
+        popup.key(KeyCode::Enter).await;
+        assert_eq!(popup.message, Some(Notice::Label(reads::READ_TIMEOUT)));
+        assert!(popup.review.is_some(), "an unsent Team lost its review");
+        assert!(popup.backend.submitted.lock().unwrap().is_empty());
+
+        popup.key(KeyCode::Enter).await;
+        assert_eq!(*popup.backend.submitted.lock().unwrap(), ["fixture"]);
+        assert!(popup.review.is_none() && popup.outcome.is_some());
+    }
+
+    #[tokio::test]
+    async fn background_reads_leave_an_open_creation_review_alone() {
+        for failure in [Some(PaneReadFailure::Timeout), None] {
+            let mut popup = creation_popup(false);
+            popup.key(KeyCode::Enter).await;
+            popup.background_updates = Some(Vec::new());
+            popup.update_panes(Update::Panes("node".into(), Vec::new()));
+            popup.update_panes(Update::Finished(failure));
+            assert!(popup.review.is_some(), "{failure:?} closed the review");
+            popup.key(KeyCode::Enter).await;
+            assert_eq!(*popup.backend.submitted.lock().unwrap(), ["fixture"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn refreshing_leaves_a_creation_review_for_the_window_list() {
+        let mut popup = creation_popup(false);
+        popup.key(KeyCode::Enter).await;
+        popup.key(KeyCode::Char('r')).await;
+        assert!(popup.review.is_none() && popup.pane_load.is_some());
+        assert_eq!(popup.draft.name, "fixture");
         assert!(popup.backend.submitted.lock().unwrap().is_empty());
     }
 

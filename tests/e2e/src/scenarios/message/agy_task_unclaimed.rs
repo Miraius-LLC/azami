@@ -37,8 +37,9 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
     let outcome = async {
         let config = world.root().join("config/azami");
         std::fs::create_dir_all(&config)?;
-        // Leave time to move the seat while the first notice is unclaimed.
-        let deadline_ms = if case == Case::SeatMoved { 12000 } else { 4000 };
+        // Leave time to move the seat while the first notice is unclaimed. The
+        // Server's five-second input lease caps any longer deadline.
+        let deadline_ms = if case == Case::SeatMoved { 5000 } else { 4000 };
         std::fs::write(
             config.join("config.toml"),
             format!("version = 1\n[delivery]\ndeadline_ms = {deadline_ms}\n"),

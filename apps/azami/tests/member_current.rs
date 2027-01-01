@@ -51,6 +51,44 @@ fn missing_local_pane_is_failure_without_operator_fallback() {
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
+#[test]
+fn a_command_in_the_codex_sandbox_learns_how_to_leave_it() {
+    let home = tempfile::tempdir().unwrap();
+    for (sandbox, language, hint) in [
+        (
+            "seatbelt",
+            "en",
+            Some("through Codex's normal approval process"),
+        ),
+        (
+            "seatbelt",
+            "ja",
+            Some("Codex の通常の許可手順で sandbox の外"),
+        ),
+        ("", "en", None),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("CODEX_SANDBOX", sandbox)
+            .current_dir(home.path())
+            .args(["--lang", language, "member", "show"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains("client_member_credential_rejected"),
+            "{error}"
+        );
+        match hint {
+            Some(hint) => assert!(error.contains(hint), "{error}"),
+            None => assert!(!error.contains("sandbox"), "{error}"),
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn reconnect_lookup_preserves_command_id_after_an_unverified_caller() {

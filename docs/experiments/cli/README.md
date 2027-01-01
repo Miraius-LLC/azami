@@ -29,6 +29,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-02 | Latency | Ask the seated Codex window about another session | Adopted | The median command stayed within 5 ms of the baseline, below the registered 10 ms limit, and only a side conversation needs the question. | [Record](../cli/member/nested-codex-caller.md) |
 | 2026-12-28 | Latency | Screen everyday CLI commands before release | Adopted | All 34 successful forms were below the 100 ms p95 threshold on the fixed release screen. | [Record](../cli/startup/everyday-release-latency.md) |
 | 2026-12-28 | Latency | Screen everyday CLI latency with a PostgreSQL Server on another host | Adopted | All 35 command forms passed the warm latency gate, including Node status and ten forms checked across hosts with PostgreSQL 19. | [Record](../cli/startup/everyday-remote-latency.md) |
 | 2026-12-27 | Latency | Project waiting Message counts into Formation Prepare | Adopted | The two-Message follow-up met the paired latency limit for all three commands and kept the existing RPC exchange. | [Record](../cli/member/waiting-inbox-hint.md#results) |

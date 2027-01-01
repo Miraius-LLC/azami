@@ -367,12 +367,53 @@ supplies this default, honors
 explicit `-c` overrides passed after `--`, and leaves your file unchanged.
 For a named profile, [open Codex directly](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server).
 
+Open each agent in its own window to give it a seat. On macOS and Linux, Azami
+refuses commands from another Codex or Claude Code that runs inside a Codex
+window opened with `azami agent create codex`. It cannot recognize these, so
+their commands can use the seat of the window around them:
+
+- A `codex exec` that runs inside a seated Claude Code window.
+- Another agent inside a Codex that you opened without `azami agent create codex`.
+
+After you update Azami, reopen Codex windows that you opened with an earlier
+version to apply the check to them.
+
 To return to an earlier seated Codex conversation on macOS or Linux, see
 [Resume managed Codex](seated-run-commands.md#resume-managed-codex-in-another-window).
 
 For Windows manual Task pickup, follow the
 [Windows walkthrough](architecture/agent-and-shell-integration.md#try-the-installed-windows-worker).
 It uses an enrolled Windows Worker and a coordinator window on macOS or Linux.
+
+### Let sandboxed Codex run Azami
+
+Codex runs commands in a sandbox unless you chose full access. Azami
+commands need to run outside it to reach the Worker and the server. Add these
+rules to `~/.codex/rules/default.rules`, or to the `rules` directory of your
+`CODEX_HOME`, then restart Codex:
+
+```python
+prefix_rule(pattern=["azami"], decision="allow")
+prefix_rule(pattern=["printf"], decision="allow")
+```
+
+Every Codex conversation that uses this directory can then run both commands
+outside the sandbox without asking. The second rule is for reports
+and Messages, whose text Azami reads from standard input. Pipe the text
+with `printf`, in one pair of single quotes:
+
+```sh
+printf '%s\n' 'Outcome: done.
+Checks: 12 passed.' | azami task write TASK -k result
+```
+
+Inside the text, write each `'` as `'"'"'`. Other characters, including line
+breaks and `$`, need no change.
+
+Codex applies the rules only to plain commands and pipes. With a heredoc, a
+redirection such as `</dev/null`, or a variable, the command stays in the
+sandbox, where Azami cannot identify the window, or Codex asks each time.
+Codex already starts commands with empty input, so omit `</dev/null`.
 
 ## Open Antigravity CLI for seating
 
@@ -406,6 +447,19 @@ delivery flow.
    To remove all Azami receipt hooks, including those for Claude Code
    and Codex, and unchanged Azami-managed Antigravity settings, run
    `azami hooks uninstall`.
+
+Tasks and Messages wait while the window is working. If it still looks
+busy a minute after its last update, and that update showed no approval
+prompt, Azami asks the shared server whether a turn is active. `quota_exhausted` in Team status means that the idle window's
+current model has no quota left. The seat still receives work.
+
+If three notices of a Task go unanswered in one window, Azami stops offering
+the Task there and tells the coordinator. Check that the delivery hook is
+installed, then create the Task again or move the seat to another window.
+
+To continue a seated conversation in another window, close the original
+window and resume the conversation in the new one. The seat follows once the
+Worker verifies that the original agent ended.
 
 Review Azami commands in Antigravity's approval prompt. To reduce repeated
 prompts, use Antigravity's `/permissions` to allow only the specific

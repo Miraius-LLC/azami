@@ -152,7 +152,7 @@ impl ObservationReports {
         Some((self.host.as_ref()?.clone(), self.catalog.clone()))
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn recover_ended_terminals(&self, worker: &ConnectedWorker) {
         let (Some(host), Some(uid)) = (
             &self.host,

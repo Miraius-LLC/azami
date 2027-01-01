@@ -50,6 +50,8 @@ the shared server and receiver lifecycle.
    An explicit empty callback before the receiver has reported a
    conversation permits a window-only seat. Work stays queued until the
    receiver reports its first conversation.
+   The callback runs once per change, so a busy report older than a minute
+   is checked against the shared server's count of active turns.
    SessionStart and PreInvocation can corroborate a conversation already
    tied to the receiver. Shared hook ancestry cannot identify the window.
    Ambiguous evidence leaves the work recorded and waiting.

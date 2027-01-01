@@ -1374,7 +1374,8 @@ impl Storage {
                 sqlx::query_scalar::<_, String>(
                     "UPDATE azami_direct_deliveries
                      SET offer_route = 'direct', outcome_ms = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN outcome_ms END,
-                         reason = CASE WHEN input_unknown = 2 AND reason IS DISTINCT FROM $11
+                         reason = CASE WHEN (input_unknown = 2 AND reason IS DISTINCT FROM $11)
+                                  OR (offer_route IS NULL AND reason = $19)
                                   THEN NULL ELSE reason END,
                          input_unknown = CASE
                              WHEN offer_route = 'direct' AND (outcome_ms IS NULL
@@ -1446,6 +1447,7 @@ impl Storage {
                 .bind(reason::INPUT_UNCONFIRMED)
                 .bind(first_input_notice)
                 .bind(reconciliation_only)
+                .bind(reason::WINDOW_MISSING)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {

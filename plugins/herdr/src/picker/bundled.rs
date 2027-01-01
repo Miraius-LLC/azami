@@ -18,6 +18,15 @@ pub struct Placement {
     pub binding: Binding,
 }
 
+/// Why a reviewed Team was not created.
+#[derive(Debug)]
+pub enum CreateError {
+    /// Nothing reached the Server, so the same review can be confirmed again.
+    NotSent(&'static str),
+    /// The selection must be reviewed again.
+    ReviewAgain(&'static str),
+}
+
 #[derive(Debug)]
 pub struct Intent {
     pub formation: Formation,
@@ -442,8 +451,8 @@ pub trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<ClosureResult, CloseError>>;
     fn create(
         &self,
-        intent: Intent,
-    ) -> impl Future<Output = Result<Outcome<Self::Lookup>, &'static str>>;
+        intent: &Intent,
+    ) -> impl Future<Output = Result<Outcome<Self::Lookup>, CreateError>>;
     fn lookup(&self, pending: &Self::Lookup) -> impl Future<Output = Option<Creation>>;
 }
 

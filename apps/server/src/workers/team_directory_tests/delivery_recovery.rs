@@ -4009,10 +4009,19 @@ async fn verify_replacement_rediscovers_initial_observation_waits(url: &str) {
                 resume.notify_one();
                 expected.push(5);
             }
+            // The stages share one deadline, so a late one names where the time went.
+            let late = |assignment: &str, stage: &str, since: Duration| -> ! {
+                panic!(
+                    "{replacement} did not {stage} {assignment}: waited from {since:?} to {:?}, {} deferred pages",
+                    started.elapsed(),
+                    after.connections.deferred_page_reads.load(std::sync::atomic::Ordering::Relaxed),
+                )
+            };
             for index in expected {
                 let assignment = format!("task:{original}-{index}");
+                let since = started.elapsed();
                 let check = tokio::time::timeout_at(started + NORMAL_WAIT, stream.next())
-                    .await.expect("replacement did not recover a pending check").unwrap().unwrap();
+                    .await.unwrap_or_else(|_| late(&assignment, "check", since)).unwrap().unwrap();
                 assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
                 assert_eq!(check.assignment_id, assignment);
                 after.connections.complete_recovery_check(
@@ -4022,8 +4031,9 @@ async fn verify_replacement_rediscovers_initial_observation_waits(url: &str) {
                     azami_formation::DeliveryRecoveryOutcome::Ready,
                     (&fixture.origin, &credential),
                 ).await.unwrap();
+                let since = started.elapsed();
                 let work = tokio::time::timeout_at(started + NORMAL_WAIT, stream.next())
-                    .await.expect("replacement did not offer the pending Task").unwrap().unwrap();
+                    .await.unwrap_or_else(|_| late(&assignment, "offer", since)).unwrap().unwrap();
                 assert_eq!(work.action.as_known(), Some(DeliveryAction::FencedHandOff));
                 assert_eq!(work.assignment_id, assignment);
                 let delivery = DeliveryId(work.delivery_id);
@@ -5125,7 +5135,8 @@ async fn verify_refused_tasks_slow_down(
         .expect("an idle transition wakes the waiting Task")
         .unwrap()
         .unwrap();
-    refuse_task(fixture, generation, &mut stream, woken, (route, reason)).await;
+    let refused = refuse_task(fixture, generation, &mut stream, woken, (route, reason)).await;
+    await_scheduled(connections, &mut stream, &refused).await;
     set_clock(now + Duration::from_secs(59));
     connections.wake_delivery_recovery("node", Some(generation));
     assert!(
@@ -5169,7 +5180,8 @@ async fn verify_refused_tasks_slow_down(
 }
 
 /// Wait for the scan that records when a refused Task is next tried.
-/// Only reading the stream drives that scan.
+/// It runs in its own task and measures the delay from the clock it finds, so
+/// advancing the clock first would postpone that attempt.
 async fn await_scheduled(
     connections: &WorkerConnections,
     stream: &mut ServiceStream<Delivery>,

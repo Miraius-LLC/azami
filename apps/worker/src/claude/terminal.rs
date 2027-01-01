@@ -73,19 +73,34 @@ impl TerminalWindow {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Prove from its recorded name alone that a terminal's session leader ended.
 pub(crate) fn ended_native_terminal(window: &str, uid: u32) -> bool {
     use azami_plugin::unix_process::{LaunchState, launch_state};
 
     let leader = || {
-        let (device, leader) = window.strip_prefix("tty::")?.split_once(':')?;
+        let (boot, terminal) = window.strip_prefix("tty:")?.split_once(':')?;
+        let (device, leader) = terminal.split_once(':')?;
         let (pid, start) = leader.split_once(':')?;
         u32::from_str_radix(device, 16).ok()?;
         let pid = u32::from_str_radix(pid, 16).ok()?;
         let start = NonZeroU64::new(u64::from_str_radix(start, 16).ok()?)?;
-        Some((pid, start))
+        Some((boot, (pid, start)))
     };
-    leader().is_some_and(|leader| launch_state(leader, uid) == LaunchState::Ended)
+    let Some((boot, leader)) = leader() else {
+        return false;
+    };
+    // Linux start times count from boot, so they only compare within one.
+    #[cfg(target_os = "linux")]
+    match linux_boot_id() {
+        Some(current) if boot == current => {}
+        Some(_) => return !boot.is_empty(),
+        None => return false,
+    }
+    #[cfg(target_os = "macos")]
+    if !boot.is_empty() {
+        return false;
+    }
+    launch_state(leader, uid) == LaunchState::Ended
 }
 
 #[cfg(target_os = "linux")]
@@ -204,6 +219,45 @@ mod tests {
         assert_eq!(after.leader, *leader);
         assert_eq!(before.id(), after.id());
         assert!(before.id().len() <= 256);
+    }
+
+    #[test]
+    fn a_recorded_terminal_ends_only_with_its_own_session_leader() {
+        let uid = azami_plugin::claude_process::worker_effective_uid().unwrap();
+        #[cfg(target_os = "linux")]
+        let (boot, other_boot) = (
+            linux_boot_id().unwrap(),
+            "00000000-0000-0000-0000-000000000000",
+        );
+        #[cfg(target_os = "macos")]
+        let (boot, other_boot) = ("", "00000000-0000-0000-0000-000000000000");
+        let mut leader = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = leader.id();
+        let start = process_stamp(pid, uid).unwrap().0;
+        let name = |boot: &str, start: NonZeroU64| format!("tty:{boot}:8800:{pid:x}:{start:x}");
+        let recorded = name(boot, start);
+        let while_open = ended_native_terminal(&recorded, uid);
+        let reused = ended_native_terminal(&name(boot, start.checked_add(1).unwrap()), uid);
+        let rebooted = ended_native_terminal(&name(other_boot, start), uid);
+        let unreadable = [
+            format!("tty:{boot}:8800:{pid:x}"),
+            format!("tty:{boot}:8800:{pid:x}:0"),
+            format!("tty:{boot}:8800:{pid:x}:{start:x}:1"),
+            format!("tty:8800:{pid:x}:{start:x}"),
+            "adapter-window".into(),
+        ]
+        .map(|window| ended_native_terminal(&window, uid));
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+
+        assert!(!while_open, "the terminal was still open");
+        assert!(reused, "another process reused the leader PID");
+        assert_eq!(rebooted, cfg!(target_os = "linux"));
+        assert_eq!(unreadable, [false; 5]);
+        assert!(ended_native_terminal(&recorded, uid));
     }
 
     #[cfg(target_os = "linux")]

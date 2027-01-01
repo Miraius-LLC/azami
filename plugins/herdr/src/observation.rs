@@ -2265,6 +2265,12 @@ pub fn parse_claude_binding(binding: &SessionId) -> Option<String> {
     (source == CLAUDE_SOURCE && agent == CLAUDE_AGENT).then_some(session)
 }
 
+/// Recover the native conversation ID from a Herdr Codex binding.
+pub fn parse_codex_binding(binding: &SessionId) -> Option<String> {
+    let [source, agent, session] = serde_json::from_str::<[String; 3]>(&binding.0).ok()?;
+    (source == "herdr:codex" && agent == "codex").then_some(session)
+}
+
 pub(crate) fn runtime_id(label: &str) -> Option<&'static str> {
     match label {
         "claude" => Some("claude-code"),
@@ -2582,6 +2588,11 @@ mod tests {
         assert_eq!(
             parse_claude_binding(&session_binding("herdr:codex", "codex", "legacy-session")),
             None
+        );
+        assert_eq!(parse_codex_binding(&stored), None);
+        assert_eq!(
+            parse_codex_binding(&session_binding("herdr:codex", "codex", "shown")).as_deref(),
+            Some("shown")
         );
     }
 

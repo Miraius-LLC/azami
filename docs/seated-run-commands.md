@@ -135,7 +135,7 @@ with `azami member show`.
 
 While the original process is running, the seat stays in its original
 window. If the old terminal closes while the Worker is stopped, automatic
-recovery on macOS requires proof that the saved terminal ended. If Azami
+recovery requires proof that the saved terminal ended. If Azami
 cannot prove that, delivery waits on the recorded seat until it can be
 [restored](#restore-a-members-seat). If an earlier Message offer is
 uncertain, follow the [original-offer guidance](#restore-delivery-after-a-machine-restarts).
@@ -153,7 +153,7 @@ same registered machine. Use `--team TEAM-ID` and, if needed,
 `--member MEMBER-ID` before `--` to keep the launch scoped to that seat.
 This works in ordinary terminals and Herdr. Check the new window with
 `azami member show` after the Worker verifies the continuation and that the
-original window has ended. In an ordinary macOS terminal, the Worker can
+original window has ended. In an ordinary macOS or Linux terminal, the Worker can
 also verify that the old terminal ended while the Worker was stopped.
 
 The resumed conversation keeps its Member, open Tasks, and pending work

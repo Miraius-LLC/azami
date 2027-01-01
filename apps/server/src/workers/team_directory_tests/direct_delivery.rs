@@ -7413,6 +7413,10 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
             offered.action.as_known(),
             Some(DeliveryAction::DirectHandOff)
         );
+        // The window is back, so the sender no longer reads that it is missing.
+        let sending = storage.sent_messages(scope, true).await.unwrap();
+        assert_eq!(sending.messages[0].stage, "unknown");
+        assert_eq!(sending.messages[0].reason, None);
         assert!(!offered.retransmission);
         assert_eq!(offered.message.body.as_bytes(), body);
         assert!(deliveries.next().now_or_never().is_none());
