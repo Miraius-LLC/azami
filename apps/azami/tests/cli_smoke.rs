@@ -1310,12 +1310,12 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
         .args(["server", "start"])
         .output()
         .expect("start azami");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(78));
     assert_failure(
         &output.stderr,
-        "server_failed",
+        "server_configuration_invalid",
         false,
-        "azami server --help",
+        "azami server show config",
     );
 }
 
@@ -1586,6 +1586,250 @@ async fn postgres_ledger_used_by_a_newer_server_is_explained() {
     assert_newer_ledger_is_refused(database.url()).await;
 }
 
+/// Start the Server in every output form and check the shared startup classification.
+fn assert_start_refused(
+    fixture: &ServerConfigFixture,
+    args: &[&str],
+    (code, exit): (&str, i32),
+    next: &str,
+    (english, japanese): (&[&str], &[&str]),
+) {
+    for (flags, expected) in [
+        (&["--lang", "en"][..], english),
+        (&["--lang", "ja"][..], japanese),
+        (&["--lang", "ja", "--json"][..], english),
+    ] {
+        let output = fixture
+            .azami()
+            .args(flags)
+            .args(["server", "start"])
+            .args(args)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{stderr}\n{stdout}");
+        for text in [&stdout, &stderr] {
+            assert!(!text.contains("private-value"), "{text}");
+        }
+        assert!(stdout.contains(&format!(r#""code":"{code}""#)), "{stdout}");
+        assert!(!stdout.contains("Server listening"), "{stdout}");
+        if flags.contains(&"--json") {
+            let report: serde_json::Value =
+                serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], code);
+            assert_eq!(report["retry_safe"], false);
+            assert_eq!(report["exit_code"], exit);
+            assert_eq!(report["next_commands"], serde_json::json!([next]));
+            let message = report["message"].as_str().unwrap();
+            for part in expected {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+        } else {
+            assert_failure(stderr.as_bytes(), code, false, next);
+            for part in expected {
+                assert!(stderr.contains(part), "{part}: {stderr}");
+            }
+        }
+    }
+}
+
+#[test]
+fn server_start_names_the_configuration_file_and_setting_to_correct() {
+    let fixture = ServerConfigFixture::new("explain-configuration-file");
+    std::fs::create_dir_all(fixture.0.join("directory.toml")).unwrap();
+    for (file, source, english, japanese) in [
+        (
+            "missing.toml",
+            None,
+            &["missing.toml does not exist", "AZAMI_CONFIG"][..],
+            &["missing.toml がありません", "AZAMI_CONFIG"][..],
+        ),
+        (
+            "directory.toml",
+            None,
+            &["Cannot read", "directory.toml"],
+            &["directory.toml を読めません"],
+        ),
+        (
+            "unknown.toml",
+            Some("# 設定\nlisten = '127.0.0.1:0'\ndatabse_url = 'private-value'\n"),
+            &["Line 3", "unknown.toml", "databse_url"],
+            &["unknown.toml の 3 行目", "databse_url"],
+        ),
+        (
+            "nested.toml",
+            Some("[enrollment_admin]\nbootstrap_sha = 'private-value'\n"),
+            &["Line 2", "nested.toml", "enrollment_admin.bootstrap_sha"],
+            &["nested.toml の 2 行目", "enrollment_admin.bootstrap_sha"],
+        ),
+        (
+            "type.toml",
+            Some("listen = '127.0.0.1:0'\nhealth_port = 'private-value'\n"),
+            &["Line 2", "type.toml", "health_port"],
+            &["type.toml の 2 行目", "health_port"],
+        ),
+        (
+            "syntax.toml",
+            Some("database_url = postgres://azami:private-value@db/azami\n"),
+            &["line 1", "syntax.toml"],
+            &["syntax.toml の 1 行目"],
+        ),
+        (
+            "quoted.toml",
+            Some("'postgres://azami:private-value@db' = 1\n"),
+            &["line 1", "quoted.toml"],
+            &["quoted.toml の 1 行目"],
+        ),
+    ] {
+        if let Some(source) = source {
+            fixture.write(file, source);
+        }
+        assert_start_refused(
+            &fixture,
+            &["--config", file],
+            ("server_configuration_invalid", 78),
+            &format!("azami server show config --config '{file}'"),
+            (english, japanese),
+        );
+    }
+
+    for (source, english, japanese) in [
+        (
+            "version = 1\n[server]\nhealth_prot = 'private-value'\n",
+            "server.health_prot",
+            "server.health_prot",
+        ),
+        ("version = 2\n", "version = 1", "version = 1"),
+    ] {
+        fixture.write("xdg/azami/config.toml", source);
+        assert_start_refused(
+            &fixture,
+            &[],
+            ("server_configuration_invalid", 78),
+            "azami server show config",
+            (&["config.toml", english], &["config.toml", japanese]),
+        );
+    }
+    assert!(!fixture.0.join("ledger.sqlite").exists());
+}
+
+#[test]
+fn server_start_identifies_the_port_that_is_in_use() {
+    use std::io::{BufRead as _, BufReader};
+
+    let fixture = ServerConfigFixture::new("explain-port-in-use");
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_port = held.local_addr().unwrap().port();
+    // Another program that accepts connections without speaking HTTP.
+    std::thread::spawn(move || held.incoming().for_each(drop));
+    let start = |config: &str| {
+        let command = format!("start --config '{config}'");
+        if cfg!(windows) {
+            format!(
+                "if ([string]::IsNullOrEmpty($env:AZAMI_DATABASE_URL)) {{ throw 'Restore the original AZAMI_DATABASE_URL' }}; azami server {command}"
+            )
+        } else {
+            format!(
+                r#"AZAMI_DATABASE_URL="${{AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}}" azami server {command}"#
+            )
+        }
+    };
+    let write = |file: &str, api: &str, health: &str| {
+        fixture.write(
+            file,
+            &format!("listen = '127.0.0.1:{api}'\nhealth_port = {health}\n"),
+        );
+    };
+    let held_port = held_port.to_string();
+    write("api.toml", &held_port, &available_health_port());
+    write("health.toml", &available_health_port(), &held_port);
+    for (file, english, japanese) in [
+        ("api.toml", "API port", "API のポート"),
+        ("health.toml", "Health check port", "ヘルスチェックのポート"),
+    ] {
+        assert_start_refused(
+            &fixture,
+            &["--config", file],
+            ("listener_address_in_use", 1),
+            &start(file),
+            (&[english, &held_port], &[japanese, &held_port]),
+        );
+    }
+
+    let health = available_health_port();
+    write("server.toml", &available_health_port(), &health);
+    let running = fixture
+        .azami()
+        .args(["server", "start", "--config", "server.toml"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut running = core::mem::DropGuard::new(running, |mut running| {
+        let _ = running.kill();
+        let _ = running.wait();
+    });
+    let mut log = BufReader::new(running.stdout.take().unwrap()).lines();
+    assert!(
+        log.any(|line| line.unwrap().contains("Server listening")),
+        "the first Server must start"
+    );
+    assert_start_refused(
+        &fixture,
+        &["--config", "server.toml"],
+        ("listener_address_in_use", 1),
+        "azami server show --config 'server.toml'",
+        (
+            &["Another Server is already running", &health],
+            &["別の Server がすでに動いています", &health],
+        ),
+    );
+}
+
+#[test]
+fn server_start_names_the_port_setting_to_correct() {
+    let fixture = ServerConfigFixture::new("explain-port-setting");
+    for (file, source, code, english, japanese) in [
+        (
+            "listen.toml",
+            "listen = '127.0.0.1:private-value'\n",
+            "invalid_port",
+            &["listen", "from 1 to 65535"][..],
+            &["listen", "1 から 65535"][..],
+        ),
+        (
+            "no-port.toml",
+            "listen = 'private-value'\n",
+            "invalid_port",
+            &["listen", "from 1 to 65535"],
+            &["listen", "1 から 65535"],
+        ),
+        (
+            "health.toml",
+            "health_port = 0\n",
+            "invalid_port",
+            &["health_port", "from 1 to 65535"],
+            &["health_port", "1 から 65535"],
+        ),
+        (
+            "same.toml",
+            "listen = '127.0.0.1:7999'\nhealth_port = 7999\n",
+            "port_conflict",
+            &["both use port 7999", "AZAMI_HEALTH_PORT"],
+            &["同じポート 7999", "AZAMI_HEALTH_PORT"],
+        ),
+    ] {
+        fixture.write(file, source);
+        assert_start_refused(
+            &fixture,
+            &["--config", file],
+            (code, 78),
+            &format!("azami server show config --config '{file}'"),
+            (english, japanese),
+        );
+    }
+}
+
 fn postgres_failure_fixture_url(
     database: &azami_storage::PostgresDatabase,
     replaced_options: &[&str],
@@ -1673,15 +1917,15 @@ fn rejects_api_and_health_port_conflict_before_binding() {
         .env("AZAMI_HEALTH_PORT", &port)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(78));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("\"code\":\"port_conflict\""), "{stdout}");
     assert!(!stdout.contains("Server listening"), "{stdout}");
     assert_failure(
         &output.stderr,
-        "server_failed",
+        "port_conflict",
         false,
-        "azami server --help",
+        "azami server show config --listen '127.0.0.1:7420'",
     );
 }
 
@@ -2133,14 +2377,14 @@ fn readiness_with_invalid_port_is_a_configuration_failure() {
         .env("PORT", "0")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(78));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains(r#""code":"invalid_port""#), "{stdout}");
     assert_failure(
         &output.stderr,
-        "server_failed",
+        "invalid_port",
         false,
-        "azami server --help",
+        "azami server show config",
     );
 }
 
@@ -2508,13 +2752,13 @@ fn server_config_check_loads_only_explicit_deployment_files() {
         .env("AZAMI_CONFIG", ".azami/config.toml")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(78));
     assert!(!String::from_utf8_lossy(&output.stdout).contains("private-value"));
     assert_failure(
         &output.stderr,
-        "server_failed",
+        "server_configuration_invalid",
         false,
-        "azami server --help",
+        "azami server show config --config '.azami/config.toml'",
     );
 
     let output = fixture
@@ -2530,12 +2774,12 @@ fn server_config_check_loads_only_explicit_deployment_files() {
         .args(["server", "show", "config", "--config", "missing.toml"])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(78));
     assert_failure(
         &output.stderr,
-        "server_failed",
+        "server_configuration_invalid",
         false,
-        "azami server --help",
+        "azami server show config --config 'missing.toml'",
     );
 }
 
@@ -2558,14 +2802,14 @@ fn versioned_and_legacy_user_files_preserve_the_health_port() {
             .env("AZAMI_TLS_KEY", fixture.0.join("missing-key.pem"))
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(78));
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(stdout.contains(r#""code":"port_conflict""#), "{stdout}");
         assert_failure(
             &output.stderr,
-            "server_failed",
+            "port_conflict",
             false,
-            "azami server --help",
+            "azami server show config --listen '127.0.0.1:7420'",
         );
     }
 }

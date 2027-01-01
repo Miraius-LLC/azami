@@ -187,6 +187,16 @@
 - **Explain a Ledger that a newer Server has used.** Starting an earlier
   Server on it now reports `ledger_reader_incompatible` and asks you to
   update the Server. The Ledger is not changed.
+- **Find the configuration mistake that stops the Server.** Startup names a
+  missing or unreadable configuration file, and the line and setting to
+  correct, without showing values. It now reports
+  `server_configuration_invalid` and exits with status 78.
+- **See which port is taken when the Server cannot start.** The message names
+  the API or health check port and how to change it, and says when another
+  Server is already running. Unusable port settings are named too.
+- **Correct refused enrollment settings.** Startup says whether the
+  enrollment reset is unfinished, the bootstrap digest differs from the one
+  used for the reset, or the digest was used before.
 - **Recover the managed Worker on macOS and Linux.** It can recover its
   delivery process after a verified exit. Check `azami node show` for
   recovery guidance. A failed restart is reported even when plugin removal

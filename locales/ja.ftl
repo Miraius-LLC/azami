@@ -208,6 +208,11 @@ cli-error-invalid-task-list-cursor = この席の Task 一覧のカーソルを 
 cli-error-invalid-task-report-page-token = この Task の続きは読めません。ページトークンが無効です。下のコマンドで最初のページを読んでください。
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
 cli-error-server-enrollment-admin-busy = 別の Server がすでに動いています。もう 1 つ起動する前に、azami server show で確かめてください。
+cli-server-running-health-port = ヘルスチェックのポート { $port } を使っています。
+cli-error-invalid-port = { $setting } のポート番号は、1 から 65535 で指定してください。
+cli-error-port-conflict = API とヘルスチェックが同じポート { $port } を使う設定です。API のポートは PORT、--listen、設定ファイルの listen で、ヘルスチェックのポートは AZAMI_HEALTH_PORT か health_port で変えられます。
+cli-error-server-api-port-in-use = API のポート { $port } はすでに使われています。使っているプログラムを止めるか、PORT、--listen、設定ファイルの listen のどれかで別のポートを指定してください。
+cli-error-server-health-port-in-use = ヘルスチェックのポート { $port } はすでに使われています。使っているプログラムを止めるか、AZAMI_HEALTH_PORT か設定ファイルの health_port で別のポートを指定してください。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
 -cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server show を実行してもらってください。
@@ -246,6 +251,14 @@ cli-error-readiness-listener-unreachable = 準備状態の確認先に接続で�
 cli-service-readiness-ready = サーバーは準備完了です。
 cli-service-server-configuration-valid = サーバー設定は有効です。
 cli-error-server-configuration-invalid = サーバーを起動する前に設定を修正してください。
+cli-server-config-file-missing = { $path } がありません。--config か AZAMI_CONFIG で指定したパスを確かめてください。
+cli-server-config-file-unreadable = { $path } を読めません。UTF-8 のテキストファイルであることと、Server を動かすアカウントに読む権限があることを確かめてください。
+cli-server-config-file-setting = { $path } の { $line } 行目にある設定 { $setting } は、名前か値が正しくありません。
+cli-server-config-file-syntax = { $path } の { $line } 行目の TOML を直してください。
+cli-server-config-file-version = { $path } に version = 1 を指定してください。
+cli-error-enrollment-reset-required = この台帳は、登録のリセットが済んでいません。enrollment_recovery_required = true と新しい enrollment_admin.bootstrap_sha256 を指定して Server を起動し、azami server node delete --all ですべての登録を取り消してください。その後、enrollment_recovery_required を外して起動し直してください。
+cli-error-enrollment-reset-bootstrap-mismatch = enrollment_admin.bootstrap_sha256 が、前回の登録のリセットに使った値と違います。リセットに使った値に戻してください。
+cli-error-enrollment-bootstrap-reused = enrollment_admin.bootstrap_sha256 は、この台帳で以前に使われた値です。今の値に戻すか、新しい bootstrap の資格情報のダイジェストを指定してください。
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-server-restart-unavailable = 元の場所の実行ファイルを起動できなかったため、稼働中のサーバーを維持しました。元の場所に実行ファイルを戻すか、サービスマネージャーまたはコンテナの管理ツールを使ってください。
