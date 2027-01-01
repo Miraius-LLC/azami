@@ -25,7 +25,7 @@ if ! jq -e -f .config/third-party-notices/check-mit.jq "$scratch/licenses.json" 
     exit 1
 fi
 
-# Cargo's per-target graph includes the Apple Keychain dependencies that
+# Cargo's per-target graph can include target-specific dependencies that
 # cargo-about 0.9.3 omits. Require a packaged license for any missing entry.
 for platform in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
     cargo tree --locked --package azami --target "$platform" --edges normal \
@@ -57,34 +57,6 @@ jq --slurpfile extra "$scratch/extra.json" '
         .[0] + {used_by: (map(.used_by[]) | unique_by([.crate.name, .crate.version]))}
     ))
 ' "$scratch/licenses.json" > "$scratch/all.json"
-
-dbus_attributions() {
-    local directory=$1 source
-    printf '%s\n' \
-        'D-Bus 1.14.4 (statically linked on Linux): AFL-2.1 is selected for' \
-        'the C library. The Tcl-derived code retains its own license.' \
-        'Corresponding vendored source (vendor/dbus) and build recipe:' \
-        'https://static.crates.io/crates/libdbus-sys/libdbus-sys-0.2.7.crate' \
-        'Upstream release: https://dbus.freedesktop.org/releases/dbus/dbus-1.14.4.tar.xz' ''
-
-    # The pinned crate lists its Linux C inputs in these three arrays.
-    awk '
-        /^const (SOURCE_FILES|INTERNAL_FILES|UNIX_SOURCES):/ { in_sources=1; next }
-        /^\];/ { in_sources=0 }
-        in_sources && /^[[:space:]]+"\.\/vendor\/dbus\/dbus\/[^"]+\.c",$/ {
-            sub(/^[[:space:]]+"\.\//, ""); sub(/",$/, ""); print
-        }
-    ' "$directory/build_vendored.rs" |
-        while IFS= read -r source; do
-            printf '%s\n\n' "$source"
-            awk '/^#/ { exit } { print }' "$directory/$source"
-        done
-
-    for source in "$directory"/vendor/dbus/dbus/*.h; do
-        printf '%s\n\n' "${source#"$directory"/}"
-        awk '/^#/ { exit } { print }' "$source"
-    done
-}
 
 {
     printf '%s\n\n' 'Third-party notices for Azami'
@@ -121,14 +93,6 @@ dbus_attributions() {
     ' "$scratch/all.json" |
         while IFS=$'\t' read -r crate version directory; do
             case "$crate" in
-                libdbus-sys)
-                    if [[ "$version" != 0.2.7 || ! -s "$directory/vendor/dbus/COPYING" || \
-                          ! -s "$directory/vendor/dbus/dbus/dbus-hash.c" ]]; then
-                        printf 'Review the vendored D-Bus licenses for %s %s.\n' "$crate" "$version" >&2
-                        exit 1
-                    fi
-                    dbus_attributions "$directory"
-                    ;;
                 regex-syntax)
                     if [[ ! -s "$directory/src/unicode_tables/LICENSE-UNICODE" ]]; then
                         printf 'Review the Unicode table license for %s %s.\n' "$crate" "$version" >&2
@@ -144,11 +108,7 @@ dbus_attributions() {
                 while IFS= read -r notice; do
                     relative=${notice#"$directory"/}
                     case "$crate:$relative" in
-                        libdbus-sys:vendor/dbus/cmake/modules/COPYING-CMAKE-SCRIPTS)
-                            # Linux builds the library with cc, without these CMake modules.
-                            continue
-                            ;;
-                        libdbus-sys:vendor/dbus/COPYING|regex-syntax:src/unicode_tables/LICENSE-UNICODE|\
+                        regex-syntax:src/unicode_tables/LICENSE-UNICODE|\
                         ring:third_party/fiat/LICENSE|ring:src/polyfill/once_cell/LICENSE-*|\
                         tracing-core:src/spin/LICENSE)
                             ;;

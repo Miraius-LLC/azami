@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 #[cfg(unix)]
 use azami_client::code_enrollment::CodeEnrollmentEffect;
 #[cfg(unix)]
-use azami_config::{Environment, KeyringError, load_worker_origin, save_worker_origin};
+use azami_config::{Environment, OsKeyring, load_worker_origin, save_worker_origin};
 #[cfg(unix)]
 use std::path::Path;
 
@@ -309,29 +309,7 @@ impl EnrollmentTerminal for TestTerminal {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Default)]
-struct Keyring;
-
-#[cfg(unix)]
-impl CredentialKeyring for Keyring {
-    fn read(
-        &self,
-        _: &CredentialTarget,
-    ) -> std::result::Result<Option<SecretString>, KeyringError> {
-        Err(KeyringError::Unavailable)
-    }
-
-    fn write(
-        &self,
-        _: &CredentialTarget,
-        _: &SecretString,
-    ) -> std::result::Result<(), KeyringError> {
-        Err(KeyringError::Unavailable)
-    }
-}
-
-#[cfg(unix)]
-fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>) {
+fn fixture(directory: &Path) -> (Paths, CredentialStore) {
     let config = directory.join("config/azami/config.toml");
     let paths = Paths {
         worker: Some(config.with_file_name("worker-origin")),
@@ -341,7 +319,7 @@ fn fixture(directory: &Path) -> (Paths, CredentialStore<Keyring>) {
     };
     (
         paths,
-        CredentialStore::new(Some(directory.join("credentials")), Keyring),
+        CredentialStore::new(Some(directory.join("credentials")), OsKeyring),
     )
 }
 
