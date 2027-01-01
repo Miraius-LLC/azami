@@ -35,3 +35,22 @@ Tasks add. An index for the shared-window order is not a candidate. The
 release has one baseline migration, and the Server refuses a Ledger whose
 checksum differs. An index would therefore keep existing Ledgers from opening
 unless the migration policy changed for it.
+
+### Cold rebind confirmation
+
+Registered on 2027-01-01 after the rebind trial and before the runs below.
+
+With 10 cold samples per arm on PostgreSQL, the cold rebind took 187.7 ms in
+arm A and 209.1 ms in arm B. That is 11.4% and 21.3 ms more, while the two A
+runs differed by 11.8 ms. Read literally, the rule above declines the change.
+The two B runs differed by 29.3 ms, so five samples per run cannot separate
+the change from the variation. The rule stays as it is, and the first result
+stays in the record.
+
+- **Runs.** The same two executables and probe on PostgreSQL 19, in the order
+  A, B, B, A, three times. Each run gives 5 cold samples, 30 per arm.
+- **A/A difference.** The absolute difference between the medians of the
+  first three and the last three A runs.
+- **Decision.** The new runs alone decide the cold point. Decline the rebind
+  change if the pooled B median exceeds the pooled A median by more than 10%
+  and by more than the A/A difference. There is no further repeat.
