@@ -269,7 +269,17 @@ pub async fn child_thread(
     )
     .await?;
     println!("One started Message and one Result while the Codex side chat remained open");
-    Ok(())
+    check_team(
+        &Seat {
+            team: &seats.team,
+            member: &seats.lead_id,
+        },
+        &mut lead,
+        (&seats.reviewer_id, &mut recipient),
+        (&seats.author_id, &mut witness),
+        TeamCheck::new(&seats.team),
+    )
+    .await
 }
 
 async fn child_round_trip(
