@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod brand_logo;
 mod build_identity;
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
+mod claude_start;
 mod code_enrollment;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod codex_stdio;

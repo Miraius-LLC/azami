@@ -3,13 +3,17 @@
 use std::{
     ffi::OsStr,
     fs::File,
-    io::Read as _,
+    io::{self, Read as _},
     path::{Path, PathBuf},
 };
 
+use tokio::{
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
+    time::timeout,
+};
 use uuid::Uuid;
 
-const HOOK: &str = "--azami-managed-claude-start";
+use crate::claude_start::{FRAME_BUDGET, launch_session};
 
 /// Where npm keeps the executable, next to the `claude.cmd` it puts on `PATH`.
 const NPM_EXECUTABLE: &str = "node_modules/@anthropic-ai/claude-code/bin/claude.exe";
@@ -53,11 +57,12 @@ fn is_windows_executable(path: &Path) -> bool {
 ///
 /// Claude Code adds these settings to the user's own and runs each distinct hook once.
 /// The exec form starts Azami without a shell.
-fn launch_settings(azami: &str, pipe: &str) -> String {
+fn launch_settings(azami: &str, arguments: &[&str], pipe: &str) -> String {
+    let arguments: Vec<_> = arguments.iter().chain([&pipe]).collect();
     serde_json::json!({
         "hooks": {"SessionStart": [{
             "matcher": azami_cli::CLAUDE_LAUNCH_START_MATCHER,
-            "hooks": [{"type": "command", "command": azami, "args": [HOOK, pipe]}],
+            "hooks": [{"type": "command", "command": azami, "args": arguments}],
         }]}
     })
     .to_string()
@@ -72,9 +77,63 @@ fn launch_arguments(conversation: Uuid, settings: String) -> [String; 4] {
     ]
 }
 
+/// Report a start hook's conversation and wait until the launcher has checked it.
+///
+/// The launcher reads this process's ancestry, so the process must outlive the check.
+async fn report_conversation<S>(mut launcher: S, input: &[u8]) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let Some(conversation) = launch_session(input) else {
+        return Ok(());
+    };
+    timeout(FRAME_BUDGET, async {
+        launcher.write_all(conversation.as_bytes()).await?;
+        launcher.read_u8().await.map(drop)
+    })
+    .await?
+}
+
+/// Wait for the launched Claude Code to report the conversation this launch chose.
+///
+/// The user can read the folder trust dialog for as long as they like, and no hook runs
+/// until they answer. The caller ends this wait when Claude Code exits. `accept` returns a
+/// connected hook and the launch it descends from.
+async fn conversation_started<S, L>(
+    mut accept: impl AsyncFnMut() -> io::Result<(S, Option<L>)>,
+    launch: &L,
+    conversation: Uuid,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    L: Eq,
+{
+    let conversation = conversation.to_string();
+    loop {
+        let (mut hook, Some(observed)) = accept().await? else {
+            continue;
+        };
+        let mut reported = [0; 36];
+        if !matches!(
+            timeout(FRAME_BUDGET, hook.read_exact(&mut reported)).await,
+            Ok(Ok(_))
+        ) {
+            continue;
+        }
+        if std::str::from_utf8(&reported).is_ok_and(|reported| {
+            azami_worker::matches_claude_session(launch, &observed, &conversation, reported)
+        }) {
+            // The report is already verified, even if its hook has just stopped waiting.
+            let _ = hook.write_u8(1).await;
+            return Ok(());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude_start::HOOK;
     use std::fs;
 
     const EXECUTABLE: &[u8] = b"MZ fixture";
@@ -152,7 +211,7 @@ mod tests {
         let azami = r"C:\Program Files\Azami\azami.exe";
         let pipe = r"\\.\pipe\azami-claude-fixture";
         let settings: serde_json::Value =
-            serde_json::from_str(&launch_settings(azami, pipe)).unwrap();
+            serde_json::from_str(&launch_settings(azami, &[HOOK], pipe)).unwrap();
         assert_eq!(
             settings,
             serde_json::json!({
@@ -176,5 +235,111 @@ mod tests {
                 "{}"
             ]
         );
+    }
+
+    /// A launch the operating system confirmed, and one it did not.
+    const LAUNCHED: u32 = 42;
+    const NEIGHBOR: u32 = 43;
+
+    fn start_hook(conversation: Uuid) -> Vec<u8> {
+        serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "source": "startup",
+            "session_id": conversation.to_string(),
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    type Report = (tokio::io::DuplexStream, Option<u32>);
+
+    /// Send a complete hook report from a process of the given launch.
+    async fn report(
+        reports: &tokio::sync::mpsc::UnboundedSender<Report>,
+        launch: Option<u32>,
+        conversation: Uuid,
+    ) -> io::Result<()> {
+        let (hook, launcher) = tokio::io::duplex(64);
+        reports.send((launcher, launch)).unwrap();
+        report_conversation(hook, &start_hook(conversation)).await
+    }
+
+    /// Run a launcher that waits for the conversation while `reporting` sends reports.
+    async fn while_waiting(
+        conversation: Uuid,
+        reporting: impl AsyncFnOnce(tokio::sync::mpsc::UnboundedSender<Report>),
+    ) {
+        let (reports, mut received) = tokio::sync::mpsc::unbounded_channel::<Report>();
+        let accept = async || {
+            received
+                .recv()
+                .await
+                .ok_or(io::ErrorKind::BrokenPipe.into())
+        };
+        let (started, ()) = tokio::join!(
+            conversation_started(accept, &LAUNCHED, conversation),
+            reporting(reports)
+        );
+        started.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_report_leaves_the_launch_able_to_start() {
+        let conversation = Uuid::new_v4();
+        for (launch, reported) in [
+            (Some(NEIGHBOR), conversation),
+            (None, conversation),
+            (Some(LAUNCHED), Uuid::new_v4()),
+        ] {
+            while_waiting(conversation, async |reports| {
+                assert!(report(&reports, launch, reported).await.is_err());
+                report(&reports, Some(LAUNCHED), conversation)
+                    .await
+                    .unwrap();
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_connection_does_not_hold_back_the_next_report() {
+        let conversation = Uuid::new_v4();
+        while_waiting(conversation, async |reports| {
+            let (_silent, launcher) = tokio::io::duplex(64);
+            reports.send((launcher, Some(LAUNCHED))).unwrap();
+            tokio::time::sleep(FRAME_BUDGET * 2).await;
+            report(&reports, Some(LAUNCHED), conversation)
+                .await
+                .unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_report_after_a_long_trust_decision_still_starts() {
+        let conversation = Uuid::new_v4();
+        while_waiting(conversation, async |reports| {
+            tokio::time::sleep(std::time::Duration::from_hours(1)).await;
+            report(&reports, Some(LAUNCHED), conversation)
+                .await
+                .unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_conversation_that_is_not_a_launch_is_not_reported() {
+        let (hook, mut launcher) = tokio::io::duplex(64);
+        let cleared = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "source": "clear",
+            "session_id": Uuid::new_v4().to_string(),
+        });
+        report_conversation(hook, cleared.to_string().as_bytes())
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        launcher.read_to_end(&mut received).await.unwrap();
+        assert!(received.is_empty());
     }
 }
