@@ -51,7 +51,8 @@
   cleanup and follow a verified `/clear`, resume, or Herdr restart. A
   coordinator's seat returns when the same live conversation moves to a new
   window and the old address is gone. A Member can recover at a new address
-  without taking the seat from a live conversation. Use a window ID for a
+  without taking the seat from a live conversation. A seat that moves while
+  a Message is being offered withdraws the old offer first. Use a window ID for a
   move across Nodes. Pending Tasks whose input has not started can follow
   the coordinator to the new Node. Use the original Command ID to look up
   an uncertain move, including one that deferred a Task offer. See
