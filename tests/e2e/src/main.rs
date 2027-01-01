@@ -20,6 +20,7 @@ const SCENARIOS: &[&str] = &[
     "member/show",
     "member/resume-elsewhere",
     "member/resume-before-closing",
+    "member/resume-while-worker-stopped",
     "member/reject-other-conversation",
     "pane/list",
     "message/list",
@@ -96,6 +97,7 @@ fn main() -> ExitCode {
                     | "server/restart"
                     | "member/resume-elsewhere"
                     | "member/resume-before-closing"
+                    | "member/resume-while-worker-stopped"
                     | "member/reject-other-conversation"
             ) {
                 print!("\t@fixture");
@@ -175,6 +177,7 @@ fn main() -> ExitCode {
                     | "member/show"
                     | "member/resume-elsewhere"
                     | "member/resume-before-closing"
+                    | "member/resume-while-worker-stopped"
                     | "member/reject-other-conversation"
                     | "worker/start"
                     | "worker/restart-late-start-receipt"

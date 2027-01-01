@@ -23,7 +23,6 @@ use azami_plugin::{
 
 use crate::continuation::{ClaudeHookCaller, ContinuationHost, ForegroundClaudePrompt};
 
-#[cfg(target_os = "macos")]
 pub(crate) use terminal::ended_native_terminal;
 
 pub(crate) use qualified::{
