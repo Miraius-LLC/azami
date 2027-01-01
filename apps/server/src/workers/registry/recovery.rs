@@ -39,6 +39,11 @@ struct CheckSchedule {
     observation_after_retry: Option<i64>,
 }
 
+/// Double the wait from one second to one minute.
+fn retry_seconds(attempts: u32) -> u64 {
+    (1_u64 << attempts.min(6)).min(60)
+}
+
 impl DeferredRecovery {
     pub(super) fn next_first_check(&self) -> Option<Instant> {
         self.next_first_check
@@ -444,12 +449,10 @@ impl DeliveryRecovery {
                 && let Some(due) = self.deferred.due.get_mut(&check.candidate.delivery)
             {
                 let after = check.candidate.registration_sequence.saturating_sub(1);
-                if now < due.at {
-                    due.observation_after_retry = Some(after);
-                    let next = self.deferred.next_observation_retry;
-                    self.deferred.next_observation_retry =
-                        Some(next.map_or(due.at, |retry| retry.min(due.at)));
-                }
+                due.observation_after_retry = Some(after);
+                let next = self.deferred.next_observation_retry;
+                self.deferred.next_observation_retry =
+                    Some(next.map_or(due.at, |retry| retry.min(due.at)));
                 if let Ok(as_of) = now_ms() {
                     let mut schedule = self.connections.recovery_schedule.lock().unwrap();
                     schedule.retain(|_, retry| *retry >= as_of.saturating_sub(120_000));
@@ -461,10 +464,10 @@ impl DeliveryRecovery {
                         ),
                     );
                 }
-                self.connections.remember_observation_task_wait(
+                self.connections.remember_task_turn_wait(
                     &check.candidate.destination,
                     check.candidate.registration_sequence,
-                    Some(&self.generation),
+                    &self.generation,
                 );
             }
             self.connections.release_capacity_offer(
@@ -795,7 +798,9 @@ impl DeliveryRecovery {
                         now + Duration::from_secs(if candidate.last_outcome.is_some() {
                             60
                         } else {
-                            1
+                            // A refused offer gets a new successor. Continue its
+                            // predecessors' delay.
+                            retry_seconds(candidate.prior_attempts)
                         })
                     },
                     attempts: 0,
@@ -856,6 +861,15 @@ impl DeliveryRecovery {
                         due.require_original_window = true;
                     }
                 }
+            }
+            if current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                .finished_turn_positions
+                .remove(&after)
+                && before_retry
+                && due.early_revision.take().is_some()
+            {
+                // Spend the one early opportunity before the scheduled check.
+                due.require_original_window = true;
             }
             let early = before_retry && !initial_observation_wait;
             let watch_observation = initial_observation_wait || due.require_original_window;
@@ -939,11 +953,19 @@ impl DeliveryRecovery {
                         .unwrap()
                         .insert(candidate.delivery.clone(), as_of.saturating_add(1_000));
                 }
-                if (watch_observation || recoverable_observation_wait) && !waits_for_order {
+                if (watch_observation || (recoverable_observation_wait && !before_retry))
+                    && !waits_for_order
+                {
                     self.connections.remember_observation_task_wait(
                         binding,
                         candidate.registration_sequence,
                         Some(&self.generation),
+                    );
+                } else if recoverable_observation_wait && !waits_for_order {
+                    self.connections.remember_task_turn_wait(
+                        binding,
+                        candidate.registration_sequence,
+                        &self.generation,
                     );
                 }
                 if first_check && before_retry {
@@ -997,8 +1019,9 @@ impl DeliveryRecovery {
             if !early {
                 due.attempts = due.attempts.saturating_add(1);
                 due.at = now
-                    + Duration::from_secs(1_u64 << due.attempts.min(6))
-                        .min(Duration::from_secs(60));
+                    + Duration::from_secs(retry_seconds(
+                        candidate.prior_attempts.saturating_add(due.attempts),
+                    ));
             }
             // An early check cannot renew its opportunity before the scheduled check.
             due.early_revision = (!early).then(|| revision.clone());

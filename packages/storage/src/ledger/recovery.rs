@@ -148,6 +148,9 @@ pub struct DeliveryRecoveryCandidate {
     pub destination: SeatBinding,
     pub task: Task,
     pub root: DeliveryId,
+    /// Earlier offers in the same recovery chain. Retries keep slowing down
+    /// when each refused offer gets a new successor.
+    pub prior_attempts: u32,
     pub last_outcome: Option<DeliveryRecoveryOutcome>,
 }
 
@@ -400,6 +403,7 @@ impl Storage {
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
+                        prior_attempts: projection.delivery_prior_attempts(&delivery),
                         run, root,
                         task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
                         destination: destination.clone(), delivery,

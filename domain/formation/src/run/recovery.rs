@@ -88,6 +88,21 @@ impl Run {
         Some(id)
     }
 
+    /// How many earlier offers this handoff intent has made to the same seat.
+    pub fn delivery_prior_attempts(&self, delivery: &DeliveryId) -> u32 {
+        let mut attempts = 0;
+        let mut current = self.deliveries.get(delivery);
+        while let Some(state) = current {
+            current = state
+                .predecessor
+                .as_ref()
+                .and_then(|predecessor| self.deliveries.get(predecessor))
+                .filter(|prior| prior.destination == state.destination);
+            attempts += u32::from(current.is_some());
+        }
+        attempts
+    }
+
     pub fn delivery_successor(&self, delivery: &DeliveryId) -> Option<&DeliveryId> {
         self.deliveries.get(delivery)?.successor.as_ref()
     }
