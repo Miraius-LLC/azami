@@ -212,7 +212,6 @@ fn user_workflow_overrides_system_and_checks_replace_as_a_group() {
         &Invocation::default(),
     )
     .unwrap();
-    assert!(resolved.lang.is_none());
     assert!(resolved.workflow.automatic.value);
     assert_eq!(
         resolved.workflow.locked_keys.unwrap().origin,

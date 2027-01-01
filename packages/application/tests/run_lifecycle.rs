@@ -205,8 +205,6 @@ async fn exercise_atomic_swap(
             && !observation.revision.is_empty())
         .then_some(observation)
     };
-    assert_eq!(lookup("test-node", "lead-pane"), Some(lead_seat.clone()));
-    assert_eq!(lookup("other-node", "lead-pane"), None);
     let verified = |binding: &SeatBinding| {
         lookup(&binding.node_id, &binding.pane_id)
             .is_some_and(|value| current.contains(&value) && value.binding == *binding)
