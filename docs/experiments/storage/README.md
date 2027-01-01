@@ -116,6 +116,7 @@ Experiments for the storage adapter in `packages/storage`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2027-01-01 | Latency | Reuse committed Team histories during continuation claims | In progress | Preregistered comparison of continuation planning and writer-held commit history reads on SQLite and PostgreSQL 19. | [Record](../storage/continuation-claim-history-reads.md) |
+| 2027-01-01 | Latency | Reuse committed source Team history when creating a derived Team | In progress | Preregistered comparison of writer-held source Team history reads during derived Team creation on SQLite and PostgreSQL 19. | [Record](../storage/derived-team-source-history-reads.md) |
 
 ## Stopped
 

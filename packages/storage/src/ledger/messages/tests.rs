@@ -5619,6 +5619,245 @@ async fn check_continuation_warm_histories(url: &str, backend: &str) {
     );
 }
 
+#[tokio::test]
+async fn sqlite_derived_team_creation_reuses_warm_source_history() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    check_derived_team_warm_source_history(fixture.url(), "sqlite").await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_derived_team_creation_reuses_warm_source_history() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    check_derived_team_warm_source_history(database.url(), "postgres").await;
+}
+
+async fn check_derived_team_warm_source_history(url: &str, backend: &str) {
+    use crate::SeatingAdmission;
+    use crate::ledger::member_discovery_tests::counted_rows;
+
+    let cohort = std::env::var("J28_DERIVED_MEASURE").ok();
+    let source_events = if cohort.is_some() { 20_000 } else { 5_000 };
+    let warmups = if cohort.is_some() { 2 } else { 0 };
+    let samples = if cohort.is_some() { 15 } else { 1 };
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    let node = "derived-warm-node";
+    worker(&storage, node, 1).await;
+    let [lead, worker_seat] = seed_team(&storage, "run:derived-source", "owner", node, 1).await;
+    let source_team = lead.team();
+    writer_trial::fill_history(
+        &storage,
+        &source_team,
+        source_events,
+        "derived-source-fill-",
+    )
+    .await;
+
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&source_team).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+
+    let base_start = || {
+        let RunTransition::Start(mut start) = v1::decode(
+            include_str!("../../../tests/fixtures/ledger-v1.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        start.definition.roles = vec![azami_formation::Role {
+            id: RoleId("lead".into()),
+        }];
+        start.enrolled_create = Some(azami_formation::EnrolledCreate {
+            node_id: node.into(),
+            pane_id: lead.binding.pane_id.clone(),
+            intent_digest: [9; 32],
+        });
+        *start
+    };
+
+    let actor = SeatingActor::Member {
+        member: lead.placement.seat.member.clone(),
+        role: lead.placement.seat.role.clone(),
+        session_id: lead.binding.session_id.clone(),
+    };
+
+    let mut warm_failures = Vec::new();
+    for step in 1..=(warmups + samples) {
+        let derived_id = format!("derived-cmd-{step}");
+        let derived_run = RunId(format!("run:derived-{step}"));
+        let derived_name = TeamName::parse(&format!("derived-{step}")).unwrap();
+        let command = crate::SeatingCommand {
+            run: &derived_run,
+            command_id: &derived_id,
+            occurred_at: 100 + i64::try_from(step).unwrap(),
+            actor: &actor,
+        };
+        let header = RunTransition::StartWithSeating {
+            name: Some(derived_name),
+            start: Box::new(base_start()),
+            operator_id: "owner".into(),
+            communication_tag: None,
+            source_run: Some(source_team.clone()),
+            seats: 1,
+        };
+        let seat_add = RunTransition::ChangeSeat(SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: lead.placement.seat.member.clone(),
+            binding: lead.binding.clone(),
+        });
+        let mut entries = crate::seating_entries(&command, header, vec![seat_add]);
+        entries[0].actor.expected_placement_event = Some(lead.placement.event_id.clone());
+        let admission = SeatingAdmission {
+            member: None,
+            derived_team_credential: Some((ORIGIN, &lead.digest)),
+            binding_window: Box::new(|_| Ok(None)),
+            confirm_commit: None,
+        };
+
+        let started = std::time::Instant::now();
+        let (result, statements, rows) = counted_rows(
+            storage.append_seating_with_notice(&entries, &actor, None, None, admission, None),
+        )
+        .await;
+        let elapsed_us = started.elapsed().as_micros();
+        let created = result.unwrap();
+        assert_eq!(created.sequences.len(), 2);
+
+        if step > warmups {
+            let sample = step - warmups;
+            if let Some(label) = &cohort {
+                println!(
+                    "derived_team_sample\t{backend}\t{label}\t{sample}\t{elapsed_us}\t{statements}\t{rows}"
+                );
+            }
+            // Placement, authorization, and the new Team each check for a suffix.
+            if rows != 0 || statements > 3 {
+                warm_failures.push((sample, statements, rows));
+            }
+        }
+    }
+
+    if cohort.is_none() {
+        let try_rejected = async |tag: &str,
+                                  bad_actor: &SeatingActor,
+                                  placement: &str,
+                                  owner: &str,
+                                  mut start: Box<azami_formation::RunStart>,
+                                  source: RunId| {
+            let derived_run = RunId(format!("run:rejected-{tag}"));
+            let command = crate::SeatingCommand {
+                run: &derived_run,
+                command_id: tag,
+                occurred_at: 500,
+                actor: bad_actor,
+            };
+            let header = RunTransition::StartWithSeating {
+                name: Some(TeamName::parse(&format!("rej-{tag}")).unwrap()),
+                start: start.as_mut().clone().into(),
+                operator_id: owner.into(),
+                communication_tag: None,
+                source_run: Some(source),
+                seats: 1,
+            };
+            let seat_add = RunTransition::ChangeSeat(SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: lead.placement.seat.member.clone(),
+                binding: lead.binding.clone(),
+            });
+            let mut entries = crate::seating_entries(&command, header, vec![seat_add]);
+            entries[0].actor.expected_placement_event = Some(placement.into());
+            storage
+                .append_seating_with_notice(
+                    &entries,
+                    bad_actor,
+                    None,
+                    None,
+                    SeatingAdmission {
+                        member: None,
+                        derived_team_credential: Some((ORIGIN, &lead.digest)),
+                        binding_window: Box::new(|_| Ok(None)),
+                        confirm_commit: None,
+                    },
+                    None,
+                )
+                .await
+        };
+
+        let non_coordinator = SeatingActor::Member {
+            member: worker_seat.placement.seat.member.clone(),
+            role: worker_seat.placement.seat.role.clone(),
+            session_id: worker_seat.binding.session_id.clone(),
+        };
+        assert_eq!(
+            try_rejected(
+                "worker",
+                &non_coordinator,
+                &worker_seat.placement.event_id,
+                "owner",
+                Box::new(base_start()),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            try_rejected(
+                "owner",
+                &actor,
+                &lead.placement.event_id,
+                "other-owner",
+                Box::new(base_start()),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        let mut wrong_def = base_start();
+        wrong_def.definition.id = azami_formation::FormationId("other-formation".into());
+        assert_eq!(
+            try_rejected(
+                "def",
+                &actor,
+                &lead.placement.event_id,
+                "owner",
+                Box::new(wrong_def),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        let mut wrong_pane = base_start();
+        wrong_pane.enrolled_create.as_mut().unwrap().pane_id = "other-pane".into();
+        assert_eq!(
+            try_rejected(
+                "pane",
+                &actor,
+                &lead.placement.event_id,
+                "owner",
+                Box::new(wrong_pane),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+    }
+
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+    assert!(
+        warm_failures.is_empty(),
+        "derived Team creation reread committed source Team history on {backend}: {warm_failures:?}"
+    );
+}
+
 async fn same_pane_reconnect_contract(storage: Storage) {
     use std::collections::BTreeMap;
 
