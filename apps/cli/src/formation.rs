@@ -1435,8 +1435,9 @@ pub fn write_task_create_result(
     let values = [("reason", MessageValue::Text(deferral_reason))];
     let language = if json { Language::English } else { language };
     let mut message = render_run_message(language, key, &values).unwrap_or_else(|| status.into());
-    if status == "deferred"
-        && arrives_when_ready(result.delivery_deferral_reason.as_known())
+    let arrives_later =
+        status == "deferred" && arrives_when_ready(result.delivery_deferral_reason.as_known());
+    if arrives_later
         && let Some(later) = render_run_message(language, "cli-task-create-arrives-later", &[])
     {
         if language == Language::English {
@@ -1444,8 +1445,11 @@ pub fn write_task_create_result(
         }
         message.push_str(&later);
     }
-    let guidance =
-        render_run_message(language, "cli-task-create-retry-guidance", &[]).unwrap_or_default();
+    let guidance = if arrives_later {
+        None
+    } else {
+        render_run_message(language, "cli-task-create-retry-guidance", &[])
+    };
     if json {
         write_json(
             output,
@@ -1472,7 +1476,8 @@ pub fn write_task_create_result(
         language,
     )
     .and_then(|()| {
-        writeln!(output, "{message}\n{guidance}\nnext: {next}").map_err(Failure::OutputFailed)
+        let guidance = guidance.map(|text| format!("{text}\n")).unwrap_or_default();
+        writeln!(output, "{message}\n{guidance}next: {next}").map_err(Failure::OutputFailed)
     })
     .map_err(|failure| recorded.output_failure(failure))?;
     Ok(recorded)
@@ -4451,11 +4456,15 @@ mod tests {
                 terminal.contains(japanese) && terminal.contains(next),
                 "{terminal}"
             );
+            let arrives = expected == "deferred" && arrives_when_ready(Some(deferral_reason));
             assert_eq!(
                 terminal.contains("自動で届きます。送り直さないでください"),
-                expected == "deferred" && arrives_when_ready(Some(deferral_reason)),
+                arrives,
                 "{terminal}"
             );
+            assert_eq!(terminal.contains("再試行の前に"), !arrives, "{terminal}");
+            assert!(!terminal.contains("\n\n"), "{terminal}");
+            assert_eq!(value["result"]["guidance"].is_null(), arrives, "{value}");
         }
     }
 
@@ -4491,7 +4500,7 @@ mod tests {
         let mixed = render(&[seat("started", false), seat("fresh", true)]);
         assert!(
             mixed.ends_with(
-                "この窓の会話はまだ始まっていません（fresh）。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。\n"
+                "次の役の窓では、会話がまだ始まっていません：fresh。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。\n"
             ),
             "{mixed}"
         );

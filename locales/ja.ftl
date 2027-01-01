@@ -515,7 +515,7 @@ cli-error-member-selection-candidates = 一致する席が複数あります。�
 cli-error-positional-team-selection-candidates = 一致する席が複数あります。目的の Team を位置引数で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
-cli-member-added-awaiting-conversation = この窓の会話はまだ始まっていません（{ $roles }）。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。
+cli-member-added-awaiting-conversation = 次の役の窓では、会話がまだ始まっていません：{ $roles }。その窓で最初の一言を送ると、Task とメッセージが自動で届きます。
 cli-error-member-add-role-unavailable = その Role にはすでに Member がいます。azami team show で空いている Role を選んでください。
 cli-error-member-add-role-unknown = 選んだ Team にその Role はありません。azami team show で Role 名を確認してください。
 cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE[@LABEL] は既存の空き Role を埋めます。別々に実行してください。

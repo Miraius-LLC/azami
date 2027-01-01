@@ -515,7 +515,7 @@ cli-error-member-selection-candidates = Several seats match. Candidates include 
 cli-error-positional-team-selection-candidates = Several seats match. Give the intended Team as a positional argument. Candidates include { $candidates }.
 
 cli-member-added = Added { $count } Members.
-cli-member-added-awaiting-conversation = The conversation in this window has not started: { $roles }. Send a first message there, and Tasks and Messages arrive automatically.
+cli-member-added-awaiting-conversation = The conversation has not started in the window of each of these roles: { $roles }. Send a first message there, and Tasks and Messages arrive automatically.
 cli-error-member-add-role-unavailable = That Role already has a Member. Use azami team show and choose a vacant Role.
 cli-error-member-add-role-unknown = That Role does not exist in the selected Team. Use azami team show to check the Role name.
 cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE[@LABEL] fill existing vacant Roles. Invoke the two modes separately.

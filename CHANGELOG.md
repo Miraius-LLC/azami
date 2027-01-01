@@ -106,8 +106,8 @@
   Reports are preserved when a Worker registers again. Use the original
   Command ID to look up uncertain writes.
 - **Know whether to wait.** Task creation says when a waiting Task will arrive
-  by itself. Member addition names the windows whose conversation has not
-  started yet.
+  by itself, and then leaves out the retry advice. Member addition names the
+  roles whose conversation has not started yet.
 - **Learn when a start is unconfirmed.** The sender or coordinator is
   notified when a first Message, Task, or Report cannot be confirmed,
   including after Claude Code exits. Azami allows time for confirmation
