@@ -28,6 +28,9 @@ use azami_plugin::claude_process::{
     read_claude_registration, worker_effective_uid,
 };
 
+/// Names a conversation in the window history when its binding is the provider's own ID.
+const SESSION_KEY: &str = "session";
+
 #[derive(Clone, Default)]
 pub(super) struct PlainClaude {
     configs: Arc<Mutex<HashSet<PathBuf>>>,
@@ -472,7 +475,7 @@ impl PlainClaude {
                 continue;
             }
             let key = PlainClaudeSession::parse(&source.session_id).map_or_else(
-                || ("codex", source.session_id.clone()),
+                || (SESSION_KEY, source.session_id.clone()),
                 |plain| ("claude", plain.conversation.to_owned()),
             );
             sources
@@ -499,11 +502,12 @@ impl PlainClaude {
             let previous = self.current.lock().expect("Claude routes").clone();
             let (routes, duplicates) = self.verified_routes(&previous).await?;
             let mut panes = observed_panes(&routes);
-            add_shared_receivers(&mut panes).await;
+            let shared = add_shared_receivers(&mut panes).await;
             let pending = self.retain_pending(&mut panes).await?;
             follow(
                 &mut self.history.lock().unwrap(),
                 &routes,
+                &shared,
                 &duplicates,
                 &mut panes,
                 mixed,
@@ -689,15 +693,24 @@ fn observed_panes(routes: &HashMap<TargetId, Route>) -> HashMap<TargetId, PaneOb
         .collect()
 }
 
-async fn add_shared_receivers(panes: &mut HashMap<TargetId, PaneObservation>) {
-    for pane in crate::antigravity::panes().await {
-        panes.entry(pane.target.clone()).or_insert(pane);
+/// The foreground process of each window attached to a shared agent server.
+type SharedReceivers = HashMap<TargetId, (u32, NonZeroU64)>;
+
+async fn add_shared_receivers(panes: &mut HashMap<TargetId, PaneObservation>) -> SharedReceivers {
+    let mut receivers = HashMap::new();
+    for (pane, process) in crate::antigravity::panes().await {
+        if let std::collections::hash_map::Entry::Vacant(entry) = panes.entry(pane.target.clone()) {
+            receivers.insert(pane.target.clone(), process);
+            entry.insert(pane);
+        }
     }
+    receivers
 }
 
 fn follow(
     history: &mut HashMap<(&'static str, String), WindowFollow>,
     routes: &HashMap<TargetId, Route>,
+    shared: &SharedReceivers,
     duplicates: &HashSet<String>,
     panes: &mut HashMap<TargetId, PaneObservation>,
     mixed: bool,
@@ -712,11 +725,14 @@ fn follow(
         let managed = routes.get(target).and_then(|route| route.managed.as_ref());
         let (provider, conversation, process, can_follow) = if let Some(foreground) = managed {
             (
-                "codex",
+                SESSION_KEY,
                 session.id.0.as_str(),
                 foreground.process,
                 foreground.resume.as_deref() == Some(session.id.0.as_str()),
             )
+        } else if let Some(process) = shared.get(target) {
+            // The scan withholds a conversation that two live windows report.
+            (SESSION_KEY, session.id.0.as_str(), *process, true)
         } else if let Some(current) = PlainClaudeSession::parse(&session.id.0)
             .filter(|_| !mixed && session.window_rebind_verified)
         {
@@ -800,7 +816,7 @@ impl ObservationUpdates for Updates {
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
                 let mut current = observed_panes(&next);
-                add_shared_receivers(&mut current).await;
+                let shared = add_shared_receivers(&mut current).await;
                 let pending = self
                     .host
                     .retain_pending(&mut current)
@@ -841,6 +857,7 @@ impl ObservationUpdates for Updates {
                 follow(
                     &mut self.host.history.lock().unwrap(),
                     &next,
+                    &shared,
                     &duplicates,
                     &mut current,
                     self.mixed,
@@ -1085,12 +1102,88 @@ mod tests {
         let process = (std::process::id(), NonZeroU64::MIN);
         let new = || source("new", "one");
         let mut history = host.history.lock().unwrap();
-        assert!(!history.contains_key(&("codex", "two".into())));
-        let key = ("codex", "one".into());
+        assert!(!history.contains_key(&(SESSION_KEY, "two".into())));
+        let key = (SESSION_KEY, "one".into());
         assert!(follow_window(&mut history, key.clone(), process, new, false, 0).is_none());
         assert_eq!(
             follow_window(&mut history, key, process, new, true, 0).as_deref(),
             Some(&old),
+        );
+    }
+
+    #[test]
+    fn a_shared_conversation_follows_only_its_ended_window() {
+        use azami_plugin::worker::TargetKind;
+
+        let uid = worker_effective_uid().unwrap();
+        let launch = || {
+            let child = std::process::Command::new("/bin/sleep")
+                .arg("60")
+                .spawn()
+                .unwrap();
+            let start = process_stamp(child.id(), uid).unwrap().0;
+            (child, start)
+        };
+        let mut history = HashMap::new();
+        let mut observe = |target: &str, conversation: &str, process| {
+            let target = TargetId(target.into());
+            let mut panes = HashMap::from([(
+                target.clone(),
+                PaneObservation {
+                    alternate_target_id: None,
+                    kind: TargetKind::AttachedSharedTerminal,
+                    window_id: Some(target.0.clone()),
+                    target: target.clone(),
+                    workspace_id: None,
+                    label: None,
+                    session: Some(SessionObservation {
+                        ended_predecessor: None,
+                        window_rebind_verified: false,
+                        id: SessionId(conversation.into()),
+                        agent_label: Some("shared-agent".into()),
+                        activity: None,
+                    }),
+                },
+            )]);
+            follow(
+                &mut history,
+                &HashMap::new(),
+                &HashMap::from([(target.clone(), process)]),
+                &HashSet::new(),
+                &mut panes,
+                true,
+            );
+            let session = panes.remove(&target).unwrap().session.unwrap();
+            assert_eq!(
+                session.window_rebind_verified,
+                session.ended_predecessor.is_some()
+            );
+            session.ended_predecessor.map(|old| *old)
+        };
+        let (mut old, old_start) = launch();
+        let (mut new, new_start) = launch();
+        let old_process = (old.id(), old_start);
+        let new_process = (new.id(), new_start);
+
+        assert!(observe("tty:old", "one", old_process).is_none());
+        let while_open = observe("tty:new", "one", new_process);
+        old.kill().unwrap();
+        old.wait().unwrap();
+        let another = observe("tty:new", "two", new_process);
+        let reopened = observe("tty:new", "one", new_process);
+        new.kill().unwrap();
+        new.wait().unwrap();
+
+        assert!(while_open.is_none(), "the original window was still open");
+        assert!(another.is_none(), "another conversation took the seat");
+        assert_eq!(
+            reopened,
+            Some(EndedWindow {
+                destination_alias: None,
+                pane_id: "tty:old".into(),
+                session_id: "one".into(),
+                window_id: "tty:old".into(),
+            })
         );
     }
 

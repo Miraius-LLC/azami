@@ -637,7 +637,8 @@ pub(crate) fn for_window(
 }
 
 /// Publish verified terminal identities alongside the other native windows.
-pub(crate) async fn panes() -> Vec<PaneObservation> {
+/// Each one carries the receiver process, which ends when its window closes.
+pub(crate) async fn panes() -> Vec<(PaneObservation, (u32, NonZeroU64))> {
     let receivers = receivers().await;
     if receivers.is_empty() {
         return Vec::new();
@@ -647,7 +648,13 @@ pub(crate) async fn panes() -> Vec<PaneObservation> {
     };
     receivers
         .iter()
-        .map(|(receiver, idle)| receiver.observation(runtime, *idle))
+        .map(|(receiver, idle)| {
+            let process = receiver.receiver;
+            (
+                receiver.observation(runtime, *idle),
+                (process.pid, process.generation),
+            )
+        })
         .collect()
 }
 

@@ -138,6 +138,64 @@ pub(crate) async fn resume_in_new_window(
     resume(binary, peer, sender, receiver, false, false).await
 }
 
+/// Open the seated conversation in a second window before closing the first one.
+pub(crate) async fn resume_before_closing(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    let (world, [mut lead, mut original, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
+    let session = original
+        .session_id()
+        .ok_or_else(|| io::Error::other("the original conversation has no saved ID"))?
+        .to_owned();
+    let seat = own_pane(&mut original, &team.id, &team.reviewer_id).await?;
+    let mut second = receiver.resume(&world, "second", None, &session).await?;
+    let label = format!(" ({})", second.provider_pid()?);
+    let target = lead
+        .await_inventory(world.deadline.at(), None, |rows| {
+            rows.iter()
+                .find(|row| {
+                    row["label"]
+                        .as_str()
+                        .is_some_and(|text| text.ends_with(&label))
+                })
+                .and_then(|row| row["target_id"].as_str().map(str::to_owned))
+        })
+        .await?;
+    assert_ne!(target, seat);
+    // Another Member's delivery gives an incorrect move time to take effect.
+    let body = "Message to another Member while the conversation is open twice.";
+    send(&mut lead, &team.id, &team.verifier_id, body).await?;
+    verifier.conversation_shows_once(body).await?;
+    assert_eq!(
+        own_pane(&mut lead, &team.id, &team.reviewer_id).await?,
+        seat,
+        "the seat left its open window"
+    );
+
+    original.close_terminal().await?;
+    wait_for_departure(&mut lead, world.deadline.at(), &seat).await?;
+    let body = "Message sent after the first window closed.";
+    let message = send(&mut lead, &team.id, &team.reviewer_id, body).await?;
+    let delivery = verify_reopened_member(
+        &mut lead,
+        &mut second,
+        &team.id,
+        &team.reviewer_id,
+        &target,
+        (&message, body),
+    )
+    .await;
+    if let Err(error) = &delivery {
+        eprintln!("After closing the first window: {error}");
+    }
+    let team_check = verify(world, [lead, second, verifier], team).await;
+    delivery.and(team_check)
+}
+
 async fn resume(
     binary: &Path,
     peer: &Path,
@@ -146,8 +204,10 @@ async fn resume(
     same_window: bool,
     notice_only: bool,
 ) -> Result<()> {
+    // The held stage loses a whole body. A notice reader queues only a reference.
+    let hold = notice_only || (!same_window && !receiver.reads_notices());
     let (world, [mut lead, mut subject, verifier], team, held) =
-        working_team(binary, peer, sender, receiver, notice_only || !same_window).await?;
+        working_team(binary, peer, sender, receiver, hold).await?;
     let session = subject
         .session_id()
         .ok_or_else(|| io::Error::other("the original conversation has no saved ID"))?
