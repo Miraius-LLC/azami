@@ -718,7 +718,10 @@ pub async fn replace_first_event_schema(
         }
     }
     .await;
-    tx.finish(outcome).await
+    let outcome = tx.finish(outcome).await;
+    // Recorded Events never change outside fixtures, so a kept copy hides this edit.
+    storage.writer_histories.forget_fixture_prefixes();
+    outcome
 }
 
 /// Toggle a fault after SQLite inserts a replacement Delivery reservation.

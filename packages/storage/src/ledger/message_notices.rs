@@ -287,11 +287,9 @@ pub(super) async fn try_register_coordinator_guide(
     )?;
     if let Err(error) = register_coordinator_guide(tx, command, run).await {
         tracing::debug!(%error, "Coordinator guide registration failed");
-        write!(
-            tx,
-            |c| sqlx::query("ROLLBACK TO SAVEPOINT coordinator_guide").execute(c),
-            LedgerError::Write
-        )?;
+        tx.0.rollback_to_savepoint("ROLLBACK TO SAVEPOINT coordinator_guide")
+            .await
+            .map_err(|_| LedgerError::Write)?;
     }
     write!(
         tx,
@@ -451,15 +449,11 @@ pub(super) async fn state(
         _ => {}
     }
     let team = RunId(team);
-    let history;
-    let replay;
-    let run = if tx.writer_history.is_some() {
-        history = tx.current_writer_history(&team).await?;
-        history.projection()?
-    } else {
-        replay = load_reoffer_run_from(tx.connection(), &team).await?;
-        &replay
-    };
+    let history = tx
+        .team_history(&team)
+        .await?
+        .ok_or(LedgerError::InvalidEvent)?;
+    let run = history.projection()?;
     let delivery = DeliveryId(delivery);
     let codex_thread_missing = run.message_notice_codex_thread_missing(&delivery);
     if status == "expired" {
@@ -875,7 +869,7 @@ async fn sweep_page(
             *history.sweep_after.lock().expect("Notice sweep cursor") =
                 (row.team_id.clone(), row.delivery_id.clone());
         }
-        let mut current = None::<(RunId, Option<Run>)>;
+        let mut current = None::<(RunId, Option<Arc<TeamHistory>>)>;
         let mut changes = Vec::new();
         for row in rows {
             let delivery = DeliveryId(row.delivery_id.clone());
@@ -884,20 +878,20 @@ async fn sweep_page(
                 Some(facts) => facts,
                 None => {
                     if current.as_ref().is_none_or(|(loaded, _)| loaded != &team) {
-                        let projection = match load_reoffer_run_from(read.connection(), &team).await {
-                            Ok(run) => Some(run),
+                        let history = match read.0.team_history(&team).await {
+                            Ok(history) => history,
                             Err(error @ (LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_))) => {
                                 tracing::warn!(team_id = %team.0, reason = error.code(), "Skipping unreadable Team during Message cleanup");
                                 None
                             }
                             Err(error) => return Err(error),
                         };
-                        current = Some((team.clone(), projection));
+                        current = Some((team.clone(), history));
                     }
-                    let Some((_, Some(run))) = &current else {
+                    let Some((_, Some(team_history))) = &current else {
                         continue;
                     };
-                    let facts = NoticeFacts::read(run, &delivery);
+                    let facts = NoticeFacts::read(team_history.projection()?, &delivery);
                     history.remember(&delivery, &team, row.sequence, facts.clone());
                     facts
                 }

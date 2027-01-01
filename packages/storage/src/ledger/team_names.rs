@@ -12,7 +12,8 @@ pub struct TeamRename<'a> {
     pub member: Option<(&'a SeatBinding, &'a str)>,
 }
 
-pub(super) fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
+#[cfg(test)]
+fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
     let history: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
 }
@@ -44,17 +45,13 @@ impl Storage {
         actor: &SeatingActor,
         binding: &SeatBinding,
     ) -> Result<String, LedgerError> {
-        let rows = self.read_run_events(run).await?;
-        if rows.is_empty() {
-            return Err(LedgerError::SeatBindingChanged);
-        }
-        placement(
-            &projection(&rows)?,
-            HistoryEvents::from_slice(&rows),
-            actor,
-            binding,
-        )
-        .map(str::to_owned)
+        let mut tx = self.begin_team_history_read(Some(run), None).await?;
+        let history = tx.0.team_history(run).await;
+        let history = tx
+            .finish(history)
+            .await?
+            .ok_or(LedgerError::SeatBindingChanged)?;
+        placement(history.projection()?, history.events(), actor, binding).map(str::to_owned)
     }
 
     /// Rename with the proof admitted under the Team name writer fence.
