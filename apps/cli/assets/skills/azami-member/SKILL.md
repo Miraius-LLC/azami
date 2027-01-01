@@ -21,6 +21,16 @@ azami --json task write TASK --team TEAM -k result <<'AZAMI_REPORT'
 AZAMI_REPORT
 ```
 
+In Codex, a command that cannot identify your window or connect probably ran
+in the sandbox. Run it again outside the sandbox through the normal approval.
+For a body, use the pipe below instead of a heredoc or file, so that
+saved rules apply. Put the whole body in one pair of single quotes, and write
+each `'` inside it as `'"'"'`. Omit `</dev/null`.
+
+```sh
+printf '%s\n' 'BODY' | azami --json task write TASK --team TEAM -k result
+```
+
 In PowerShell, pipe the report text to the same command. In JSON,
 `result.report_id` confirms recording and `result.delivery_stage` describes
 notification. End the turn after recording the Result. Read one Task's latest
