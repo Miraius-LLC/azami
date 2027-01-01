@@ -2,4 +2,5 @@ version = 1
 id = "codex"
 display_name = "Codex"
 invocation_env = "CODEX_THREAD_ID"
+session_env = "CODEX_SESSION_ID"
 native_routes = ["session-queue"]

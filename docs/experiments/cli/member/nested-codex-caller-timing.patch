@@ -1,0 +1,53 @@
+diff --git a/tests/e2e/src/peer.rs b/tests/e2e/src/peer.rs
+index 7a0277a8a..a66bf0db3 100644
+--- a/tests/e2e/src/peer.rs
++++ b/tests/e2e/src/peer.rs
+@@ -209,7 +209,7 @@ pub(super) async fn invoke_cli(
+     configure: &impl Fn(&mut Command),
+ ) -> io::Result<Value> {
+     let args = request["args"].as_array().ok_or_else(invalid)?;
+-    let binary = variable("AZAMI_E2E_BINARY")?;
++    let binary = match request["binary"].as_str() { Some(path) => path.into(), None => variable("AZAMI_E2E_BINARY")? };
+     // An agent started by this process can run the command instead.
+     let mut command = match request["through"].as_str() {
+         Some(agent) => {
+diff --git a/tests/e2e/src/providers/codex/mod.rs b/tests/e2e/src/providers/codex/mod.rs
+index b5f84616f..bb0ebf4c1 100644
+--- a/tests/e2e/src/providers/codex/mod.rs
++++ b/tests/e2e/src/providers/codex/mod.rs
+@@ -462,7 +462,7 @@ async fn respond(
+                     && (matches!(mode, QueueReplies::HideAcknowledged)
+                         || variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("compaction-finished").try_exists()?);
+                 let status = if busy && !observed_idle { "active" } else { "idle" };
+-                json!({"thread":{"id":params["threadId"],"status":{"type":status},"turns": &*turns}})
++                json!({"thread":{"id":params["threadId"],"threadSource": if params["threadId"] != session.as_str() { json!("tui_side_chat") } else { Value::Null },"status":{"type":status},"turns": &*turns}})
+             }
+             "thread/turns/list" if hiding_input => {
+                 json!({"data":[{"id":active_turn.as_ref().ok_or_else(invalid)?,"status":"inProgress","itemsView":"summary","items":[]}]})
+diff --git a/tests/e2e/src/scenarios/member/show.rs b/tests/e2e/src/scenarios/member/show.rs
+index 48409021f..f5153ac40 100644
+--- a/tests/e2e/src/scenarios/member/show.rs
++++ b/tests/e2e/src/scenarios/member/show.rs
+@@ -350,6 +350,22 @@ pub(crate) async fn reject_nested_agent(
+         })
+     };
+ 
++    let own = reviewer.session_id().unwrap().to_owned();
++    std::fs::write(world.root().join("original/loaded-threads.json"), serde_json::to_vec(&[&own, &other])?)?;
++    for round in 0..21 {
++        for (form, session) in [("own", &own), ("side", &other)] {
++            let mut order = [("before", "AZ_BEFORE"), ("after", "AZ_AFTER")];
++            if round % 2 == 1 { order.reverse(); }
++            for (name, variable) in order {
++                let request = serde_json::json!({"args":["member","show"], "binary": std::env::var(variable).unwrap(),
++                    "env": {"CODEX_THREAD_ID": session, "CODEX_SESSION_ID": session}});
++                let started = std::time::Instant::now();
++                let reply = reviewer.invoke_inside(request).await?;
++                assert_eq!(reply["status"], 0, "{name} {form} {reply}");
++                if round > 0 { println!("LAT {form} {name} {}", started.elapsed().as_micros()); }
++            }
++        }
++    }
+     // A child agent has its own thread in the session of the seated conversation.
+     let child = reviewer
+         .invoke_inside(report(

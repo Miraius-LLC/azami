@@ -428,6 +428,118 @@ async fn verify(
     checked.and(stopped)
 }
 
+/// Start other agents inside the seated Codex window and run their commands.
+pub(crate) async fn reject_nested_agent(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    let (world, [mut lead, mut reviewer, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
+    let task = crate::scenarios::task::create::issue(
+        &mut lead,
+        &format!("id={}", team.reviewer_id),
+        "Work that only the seated conversation may report.",
+    )
+    .await?;
+    let other = uuid::Uuid::new_v4().to_string();
+    let report = |body: &str, through: &str, env: serde_json::Value| {
+        serde_json::json!({
+            "args": ["task", "write", task, "-k", "progress"],
+            "stdin": body, "through": through, "env": env,
+        })
+    };
+
+    // A child agent has its own thread in the session of the seated conversation.
+    let child = reviewer
+        .invoke_inside(report(
+            "From a child.",
+            "codex",
+            serde_json::json!({"CODEX_THREAD_ID": other}),
+        ))
+        .await?;
+    assert_eq!(child["status"], 0, "a child agent lost the seat: {child}");
+    let unnamed = reviewer
+        .invoke_inside(report(
+            "From an older Codex.",
+            "codex",
+            serde_json::json!({"CODEX_SESSION_ID": ""}),
+        ))
+        .await?;
+    assert_eq!(
+        unnamed["status"], 0,
+        "an unnamed session lost the seat: {unnamed}"
+    );
+
+    for (agent, env) in [
+        (
+            "codex",
+            serde_json::json!({"CODEX_THREAD_ID": other, "CODEX_SESSION_ID": other}),
+        ),
+        (
+            "claude",
+            serde_json::json!({"CLAUDE_CODE_SESSION_ID": other}),
+        ),
+    ] {
+        let nested = reviewer
+            .invoke_inside(report("From another agent.", agent, env))
+            .await?;
+        assert_ne!(
+            nested["status"], 0,
+            "another {agent} used the seat: {nested}"
+        );
+        let refusal = format!("{}{}", nested["stdout"], nested["stderr"]);
+        assert!(
+            refusal.contains("member_caller_session_mismatch"),
+            "{nested}"
+        );
+    }
+
+    // A side conversation has its own session, which the window has open.
+    let side = uuid::Uuid::new_v4().to_string();
+    let window = world.root().join("original");
+    std::fs::write(
+        window.join("side-threads.json"),
+        serde_json::to_vec(&[&side])?,
+    )?;
+    let env = serde_json::json!({"CODEX_THREAD_ID": side, "CODEX_SESSION_ID": side});
+    let side = reviewer
+        .invoke_inside(report("From a side conversation.", "codex", env))
+        .await?;
+    assert_eq!(
+        side["status"], 0,
+        "a side conversation lost the seat: {side}"
+    );
+
+    // An empty variable names no conversation.
+    let env = serde_json::json!({"CLAUDE_CODE_SESSION_ID": ""});
+    let empty = reviewer
+        .invoke_inside(report("With an empty variable.", "codex", env))
+        .await?;
+    assert_eq!(
+        empty["status"], 0,
+        "an empty variable lost the seat: {empty}"
+    );
+
+    // An earlier version opened the window from Claude Code without recording so.
+    let (_, socket): (u32, std::path::PathBuf) =
+        serde_json::from_slice(&std::fs::read(window.join("provider-socket"))?)?;
+    let record = socket.with_file_name("launch.json");
+    let mut launch: serde_json::Value = serde_json::from_slice(&std::fs::read(&record)?)?;
+    launch
+        .as_object_mut()
+        .and_then(|launch| launch.remove("without_claude"))
+        .ok_or_else(|| io::Error::other("the launch does not rule out Claude Code"))?;
+    std::fs::write(&record, serde_json::to_vec(&launch)?)?;
+    let env = serde_json::json!({"CLAUDE_CODE_SESSION_ID": other});
+    let older = reviewer
+        .invoke_inside(report("From an older window.", "codex", env))
+        .await?;
+    assert_eq!(older["status"], 0, "an older window lost the seat: {older}");
+    verify(world, [lead, reviewer, verifier], team).await
+}
+
 /// Qualify the live native launch independently of closed-window resumes.
 pub(in crate::scenarios) async fn codex_lifecycle(
     binary: &Path,

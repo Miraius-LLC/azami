@@ -19,6 +19,7 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2027-01-02 | check | Keep xtask's package variables out of its Cargo commands | Adopted | Switching between xtask and plain Cargo no longer rebuilds 21 crates. | [Record](../check/xtask-cargo-environment.md) |
+| 2027-01-02 | cli | Ask the seated Codex window about another session | Adopted | The median command stayed within 5 ms of the baseline, below the registered 10 ms limit, and only a side conversation needs the question. | [Record](../cli/member/nested-codex-caller.md) |
 | 2027-01-01 | application | Read a Task's Reports in one Ledger view | Adopted | Task read authorizes and reads Report bodies in one transaction instead of two. The paired median saving was 2.288 ms on PostgreSQL 19 and 0.159 ms on SQLite. | [Record](../application/task-read-single-view.md) |
 | 2027-01-01 | server | Assemble only the canceled Task's notice | Adopted | A cancellation response assembles one notice instead of every notice in the Team. With 65 to 89 notices, the median lookup fell from about 53 to 1.6 microseconds. Command latency did not change measurably. | [Record](../server/cancellation-response-notice.md) |
 | 2027-01-01 | storage | Reuse committed Team histories during continuation claims | Adopted | Warm claims decoded no committed Events instead of about 120,000, and the median total fell from at least 815 ms to at most 53 ms on both backends. | [Record](../storage/continuation-claim-history-reads.md) |

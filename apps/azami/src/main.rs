@@ -3084,7 +3084,8 @@ impl MemberConfiguration {
         }
 
         #[cfg(unix)]
-        let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
+        let claude_session =
+            std::env::var_os("CLAUDE_CODE_SESSION_ID").filter(|session| !session.is_empty());
         #[cfg(all(unix, feature = "bundled-herdr"))]
         if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
             return Self::new(
@@ -3347,6 +3348,10 @@ async fn observe_member_connection(
         any(target_os = "linux", target_os = "macos")
     )))]
     let (target, missing_source) = (pane.clone(), None);
+    // The conversation of the window around this command. Claude Code proves its seat from
+    // its own process, so it needs no such window.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut around = None;
     let (host, session, owned_generation): (Arc<dyn WorkerHost>, Option<SessionId>, String) =
         tokio::time::timeout_at(deadline, async {
             match &configuration.caller {
@@ -3398,6 +3403,17 @@ async fn observe_member_connection(
                         }
                         None => None,
                     };
+                    // A Claude Code inside the window set the variable, unless the window
+                    // inherited it.
+                    if session.is_some()
+                        && caller.is_some()
+                        && azami_worker::claude::codex_opened_without_claude()
+                    {
+                        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                            MemberBindingFailure::CallerSessionMismatch,
+                        )));
+                    }
+                    around = session.as_ref().map(|session| session.0.clone());
                     Ok((host, session, String::new()))
                 }
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3464,6 +3480,12 @@ async fn observe_member_connection(
                                 MemberBindingFailure::CallerSessionMismatch,
                             )));
                         }
+                        if !*adopted && expected.is_none() {
+                            around = resolution.source_session.clone().map(|session| {
+                                azami_plugin_herdr::parse_codex_binding(&SessionId(session.clone()))
+                                    .unwrap_or(session)
+                            });
+                        }
                         // An Antigravity command authorizes through Shared, never an inherited pane.
                         if !*adopted && resolution.shared_terminal {
                             return Err(no_member_pane_context());
@@ -3499,6 +3521,14 @@ async fn observe_member_connection(
     let session = session.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
         MemberBindingFailure::ObservationMissing,
     )))?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(around) = around
+        && azami_worker::claude::nested_codex_caller(&around).await
+    {
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::CallerSessionMismatch,
+        )));
+    }
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url

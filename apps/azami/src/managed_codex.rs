@@ -105,7 +105,20 @@ fn launch(
         _ => &arguments,
     };
     let resume = resume_session(codex_arguments).unwrap_or_default();
-    let mut guardian = std::process::Command::new(std::env::current_exe()?)
+    let mut guardian = std::process::Command::new(std::env::current_exe()?);
+    // A conversation that ran this command must not identify the new one.
+    for agent in azami_agent_runtime::bundled_definitions()
+        .into_iter()
+        .flatten()
+    {
+        for variable in [agent.invocation_env, agent.session_env]
+            .into_iter()
+            .flatten()
+        {
+            guardian.env_remove(variable);
+        }
+    }
+    let mut guardian = guardian
         .process_group(0)
         .stdin(Stdio::from(OwnedFd::from(guardian_control)))
         .arg(GUARDIAN)

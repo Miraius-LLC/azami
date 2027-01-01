@@ -147,7 +147,10 @@ pub(super) fn configure_child_process(command: &mut Command) {
     // Codex starts tools and hooks in their own process groups.
     command.process_group(0);
     if let Some(thread) = env::var_os("AZAMI_E2E_THREAD") {
-        command.env("CODEX_THREAD_ID", thread);
+        // A child agent has its own thread, but shares the session of its root.
+        command
+            .env("CODEX_THREAD_ID", &thread)
+            .env("CODEX_SESSION_ID", thread);
     }
 }
 
@@ -421,6 +424,13 @@ async fn respond(
             }
             Err(error) => return Err(error),
         };
+        // The user can open side conversations next to the one that the window shows.
+        let side: Vec<String> = match std::fs::read(inventory.path.with_file_name("side-threads.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let threads = [threads, side.clone()].concat();
         if params.get("threadId").is_some_and(|id| !threads.iter().any(|thread| id == thread)) {
             socket.send(Message::Text(json!({
                 "id": request["id"], "error": {"code": -32602, "message": "thread not found"}
@@ -459,7 +469,8 @@ async fn respond(
                     && (matches!(mode, QueueReplies::HideAcknowledged)
                         || variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("compaction-finished").try_exists()?);
                 let status = if busy && !observed_idle { "active" } else { "idle" };
-                json!({"thread":{"id":params["threadId"],"status":{"type":status},"turns": &*turns}})
+                let source = side.iter().any(|id| params["threadId"] == **id).then_some("tui_side_chat");
+                json!({"thread":{"id":params["threadId"],"threadSource":source,"status":{"type":status},"turns": &*turns}})
             }
             "thread/turns/list" if hiding_input => {
                 json!({"data":[{"id":active_turn.as_ref().ok_or_else(invalid)?,"status":"inProgress","itemsView":"summary","items":[]}]})

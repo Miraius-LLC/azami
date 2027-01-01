@@ -224,6 +224,9 @@ pub(super) async fn invoke_cli(
         command.arg("--json");
     }
     configure(&mut command);
+    for (name, value) in request["env"].as_object().into_iter().flatten() {
+        command.env(name, value.as_str().ok_or_else(invalid)?);
+    }
     for arg in args {
         command.arg(arg.as_str().ok_or_else(invalid)?);
     }
