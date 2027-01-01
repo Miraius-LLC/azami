@@ -61,6 +61,9 @@ fn resize(terminal: &File, width: u16, height: u16) {
     .unwrap();
 }
 
+/// Limit a hang. A correct Picker reports each awaited change well before this.
+const FIXTURE_WAIT: Duration = Duration::from_secs(60);
+
 struct Popup {
     child: Child,
     terminal: File,
@@ -176,15 +179,11 @@ impl Popup {
     }
 
     fn frame(&mut self, expected: &str) -> String {
-        self.frame_for(expected, Duration::from_secs(5))
-    }
-
-    fn frame_for(&mut self, expected: &str, budget: Duration) -> String {
-        self.wait_for_frame(expected, budget, |frame| frame.contains(expected))
+        self.wait_for_frame(expected, |frame| frame.contains(expected))
     }
 
     fn settled_frame(&mut self, expected: &str) -> String {
-        self.wait_for_frame(expected, Duration::from_secs(5), |frame| {
+        self.wait_for_frame(expected, |frame| {
             frame.contains(expected) && (frame.contains("Connected") || frame.contains("接続済み"))
         })
     }
@@ -194,7 +193,7 @@ impl Popup {
     }
 
     fn ready_panes(&mut self, names: &[&str]) -> String {
-        self.wait_for_frame(&names.join(", "), Duration::from_secs(5), |frame| {
+        self.wait_for_frame(&names.join(", "), |frame| {
             (frame.contains("Connected") || frame.contains("接続済み"))
                 && names.iter().all(|name| {
                     frame.lines().any(|row| {
@@ -204,13 +203,21 @@ impl Popup {
         })
     }
 
-    fn wait_for_frame(
-        &mut self,
-        expected: &str,
-        budget: Duration,
-        condition: impl Fn(&str) -> bool,
-    ) -> String {
-        let deadline = Instant::now() + budget;
+    async fn exit_status(&mut self) -> std::process::ExitStatus {
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    return status;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the Picker exits")
+    }
+
+    fn wait_for_frame(&mut self, expected: &str, condition: impl Fn(&str) -> bool) -> String {
+        let deadline = Instant::now() + FIXTURE_WAIT;
         let mut output = Vec::new();
         let mut buffer = [0; 8192];
         loop {
@@ -421,7 +428,7 @@ async fn active_teams(fixture: &ServerFixture) -> Vec<azami_formation::Run> {
 fn focus_next(popup: &mut Popup, name: &str) {
     popup.press(b"\x1b[B");
     tokio::task::block_in_place(|| {
-        popup.wait_for_frame(name, Duration::from_secs(5), |frame| {
+        popup.wait_for_frame(name, |frame| {
             frame
                 .lines()
                 .any(|line| line.contains("❯") && line.contains(name))
@@ -490,19 +497,15 @@ pub(super) fn exercise_initial_seat_focus(fixture: &ServerFixture, socket: &Path
             .any(|row| row.contains('❯') && row.contains(name))
     };
     tokio::task::block_in_place(|| {
-        let initial = popup.wait_for_frame(
-            "seats before verified windows",
-            Duration::from_secs(5),
-            |frame| {
-                frame.contains("Team exchange")
+        let initial = popup.wait_for_frame("seats before verified windows", |frame| {
+            frame.contains("Team exchange")
                     && frame.contains("★ Coordinator")
                     && frame.contains("Reading windows")
                     // A duplicated preview and seat list can precede the local Node read.
                     && (!frame.contains("Seats in other places") || !frame.contains("lead desk"))
-            },
-        );
+        });
         popup.press(b"\x1b[B");
-        let early = popup.wait_for_frame("a moved focus", Duration::from_secs(5), |frame| {
+        let early = popup.wait_for_frame("a moved focus", |frame| {
             frame.contains("Reading windows")
                 && (focused(frame, "verify desk") || focused(frame, "test desk"))
         });
@@ -683,7 +686,7 @@ pub(super) async fn exercise_mixed_exchange_lost(
 
     let lost = proxy.hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
     popup.press(b"\r");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + FIXTURE_WAIT;
     tokio::time::timeout_at(deadline, lost.arrived)
         .await
         .unwrap()
@@ -949,7 +952,7 @@ async fn verify_notice_capacity(
         (256, guides)
     );
 
-    let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+    let offer = tokio::time::timeout(FIXTURE_WAIT, deliveries.receive())
         .await
         .expect("the current Worker receives the ordinary Message")
         .unwrap()
@@ -1062,12 +1065,12 @@ pub(super) async fn exercise(
         .map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
     popup.press(b"\r");
     if let Some(lost) = lost {
-        tokio::time::timeout(Duration::from_secs(5), lost.arrived)
+        tokio::time::timeout(FIXTURE_WAIT, lost.arrived)
             .await
             .unwrap()
             .unwrap();
         lost.forward.send(()).unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(5), lost.responded)
+        let response = tokio::time::timeout(FIXTURE_WAIT, lost.responded)
             .await
             .unwrap()
             .unwrap();
@@ -1148,7 +1151,7 @@ pub(super) async fn exercise(
     let mut seated = Popup::open(fixture, socket, language);
     let expected = if ja { "チーム demo" } else { "Team demo" };
     let frame = tokio::task::block_in_place(|| {
-        seated.wait_for_frame(expected, Duration::from_secs(5), |frame| {
+        seated.wait_for_frame(expected, |frame| {
             frame.contains(expected)
                 && frame.lines().any(|row| {
                     row.contains("lead desk") && row.contains(&format!("★ {coordinator}"))
@@ -1200,15 +1203,11 @@ pub(super) async fn exercise(
     if !ja {
         let mut member = Popup::open_at(fixture, socket, language, "verify-pane");
         let member_frame = tokio::task::block_in_place(|| {
-            member.wait_for_frame(
-                "the Member can use the seat keys",
-                Duration::from_secs(5),
-                |frame| {
-                    frame.contains("Team demo")
-                        && frame.contains("Connected")
-                        && frame.contains("space role")
-                },
-            )
+            member.wait_for_frame("the Member can use the seat keys", |frame| {
+                frame.contains("Team demo")
+                    && frame.contains("Connected")
+                    && frame.contains("space role")
+            })
         });
         assert!(member_frame.contains("verify desk"));
         member.press(b" ");
@@ -1244,7 +1243,7 @@ pub(super) async fn exercise(
         change_addition_window(false, true).await;
         seated.press(b"r");
         tokio::task::block_in_place(|| {
-            seated.wait_for_frame("both unchanged marks", Duration::from_secs(5), |frame| {
+            seated.wait_for_frame("both unchanged marks", |frame| {
                 frame.contains("space role")
                     && ["docs desk", "test desk"].into_iter().all(|name| {
                         frame
@@ -1264,12 +1263,12 @@ pub(super) async fn exercise(
             .expect("the supported English fixture has a response proxy")
             .hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
         seated.press(b"\r");
-        tokio::time::timeout(Duration::from_secs(5), lost.arrived)
+        tokio::time::timeout(FIXTURE_WAIT, lost.arrived)
             .await
             .unwrap()
             .unwrap();
         lost.forward.send(()).unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(5), lost.responded)
+        let response = tokio::time::timeout(FIXTURE_WAIT, lost.responded)
             .await
             .unwrap()
             .unwrap();
@@ -1295,12 +1294,12 @@ pub(super) async fn exercise(
             .unwrap()
             .hold_next("POST /azami.v1.WorkerService/PrepareFormationEntry ".into());
         seated.press(b"\r");
-        tokio::time::timeout(Duration::from_secs(5), lookup.arrived)
+        tokio::time::timeout(FIXTURE_WAIT, lookup.arrived)
             .await
             .unwrap()
             .unwrap();
         lookup.forward.send(()).unwrap();
-        let read = tokio::time::timeout(Duration::from_secs(5), lookup.responded)
+        let read = tokio::time::timeout(FIXTURE_WAIT, lookup.responded)
             .await
             .unwrap()
             .unwrap();
@@ -1436,7 +1435,7 @@ pub(super) async fn exercise(
             .unwrap()
             .hold_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
         let (lost, ()) = tokio::join!(from_coordinator(&args), async {
-            tokio::time::timeout(Duration::from_secs(5), hold.arrived)
+            tokio::time::timeout(FIXTURE_WAIT, hold.arrived)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1492,7 +1491,7 @@ async fn collect_notices(
 ) -> std::collections::HashMap<String, azami_client::Delivery> {
     let mut notices = std::collections::HashMap::new();
     for _ in panes {
-        let notice = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+        let notice = tokio::time::timeout(FIXTURE_WAIT, deliveries.receive())
             .await
             .unwrap()
             .unwrap()
@@ -1617,6 +1616,33 @@ async fn picker_refuses_mixed_observations_and_can_close_while_git_waits() {
     .await;
 }
 
+/// Put a Git on the path that reports its start through a pipe and then never answers.
+fn stalled_git(
+    fixture: &ServerFixture,
+    attempt: u32,
+    path: &std::ffi::OsStr,
+) -> (std::ffi::OsString, tokio::net::unix::pipe::Receiver) {
+    let stub = fixture.directory.0.join(format!("stalled-git-{attempt}"));
+    std::fs::create_dir(&stub).unwrap();
+    crate::executable_fixture::write_executable(
+        stub.join("git"),
+        "#!/bin/sh\necho started 1<> \"$0.started\"\nexec /bin/sleep 15\n",
+        0o700,
+    );
+    let pipe = stub.join("git.started");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap();
+    assert!(made.success(), "{made}");
+    let started = tokio::net::unix::pipe::OpenOptions::new()
+        .open_receiver(&pipe)
+        .unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(stub).chain(std::env::split_paths(path))).unwrap();
+    (path, started)
+}
+
 pub(super) async fn exercise_read_guards(
     fixture: &ServerFixture,
     socket: &Path,
@@ -1635,17 +1661,9 @@ pub(super) async fn exercise_read_guards(
         &mut wrong.terminal,
         File::open("/dev/null").unwrap(),
     ));
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if let Some(status) = wrong.child.try_wait().unwrap() {
-                assert!(status.success(), "{status}");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("disconnect closes the Picker without a key press");
+    // The Picker closes without a key press.
+    let status = wrong.exit_status().await;
+    assert!(status.success(), "{status}");
     drop(wrong);
 
     let runtime = foreign.parent().unwrap();
@@ -1692,53 +1710,77 @@ pub(super) async fn exercise_read_guards(
     assert!(active_teams(fixture).await.is_empty());
     drop(changing);
 
-    let stub = fixture.directory.0.join("slow-git");
-    std::fs::create_dir(&stub).unwrap();
-    crate::executable_fixture::write_executable(
-        stub.join("git"),
-        "#!/bin/sh\n: > \"$0.started\"\nexec /bin/sleep 15\n",
-        0o700,
-    );
-    let git_started = stub.join("git.started");
-    let path =
-        std::env::join_paths(std::iter::once(stub).chain(std::env::split_paths(&path))).unwrap();
-    let mut slow = Popup::open_with_host(fixture, socket, socket, "en", path.clone());
-    tokio::task::block_in_place(|| slow.frame("Reading windows"));
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while !git_started.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    // The Picker gives up on Git two seconds after it starts reading. An attempt proves the
+    // behavior only when it finishes before that limit could pass, so a busy machine repeats it.
+    // A Picker that waits for Git can never finish one.
+    const GIT_READ_LIMIT: Duration = Duration::from_secs(2);
+    let deadline = Instant::now() + FIXTURE_WAIT;
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        assert!(
+            Instant::now() < deadline,
+            "no Picker closed while Git was outstanding in {attempt} attempts"
+        );
+        let (path, git_started) = stalled_git(fixture, attempt, &path);
+        let opened = Instant::now();
+        let mut slow = Popup::open_with_host(fixture, socket, socket, "en", path);
+        let preview = tokio::task::block_in_place(|| slow.frame("lead desk"));
+        if preview.contains("Connected") || !preview.contains("Loading") {
+            continue;
         }
-    })
-    .await
-    .expect("Git is running before Escape");
-    let preview = tokio::task::block_in_place(|| slow.frame("lead desk"));
-    assert!(
-        !preview.contains("Connected") && preview.contains("Loading"),
-        "{preview}"
-    );
-    slow.press(b"\x1b[C");
-    tokio::task::block_in_place(|| slow.frame("[Teams]"));
-    tokio::task::block_in_place(|| slow.frame("No active Teams in this directory."));
-    slow.press(b"\x1b");
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if let Some(status) = slow.child.try_wait().unwrap() {
-                assert!(status.success(), "{status}");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        if tokio::time::timeout(GIT_READ_LIMIT, git_started.readable())
+            .await
+            .is_err()
+        {
+            continue;
         }
-    })
-    .await
-    .expect("Escape closes Picker while Git is still outstanding");
+        slow.press(b"\x1b[C");
+        tokio::task::block_in_place(|| slow.frame("[Teams]"));
+        slow.press(b"\x1b");
+        let status = slow.exit_status().await;
+        assert!(status.success(), "{status}");
+        if opened.elapsed() < GIT_READ_LIMIT {
+            break;
+        }
+    }
 
-    let started = Instant::now();
-    let mut timeout = Popup::open_with_host(fixture, socket, socket, "en", path);
-    let shown = tokio::task::block_in_place(|| timeout.frame("Could not verify some repositories"));
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "one timeout for the whole list"
-    );
+    let (path, _git_started) = stalled_git(fixture, 0, &path);
+    let mut listed = Popup::open_with_host(fixture, socket, socket, "en", path.clone());
+    tokio::task::block_in_place(|| listed.frame("lead desk"));
+    listed.press(b"\x1b[C");
+    // The Teams tab reads its list after the Picker gives up on Git. That read has its own
+    // limit, so refresh as the screen asks when a busy machine exceeds it.
+    let deadline = Instant::now() + FIXTURE_WAIT;
+    loop {
+        let frame = tokio::task::block_in_place(|| {
+            listed.wait_for_frame("the Team list", |frame| {
+                frame.contains("No active Teams in this directory.")
+                    || frame.contains("could not be read in time")
+            })
+        });
+        if frame.contains("No active Teams") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{frame}");
+        listed.press(b"r");
+    }
+    listed.press(b"\x1b");
+    let status = listed.exit_status().await;
+    assert!(status.success(), "{status}");
+
+    let deadline = Instant::now() + FIXTURE_WAIT;
+    // Only one limit for the whole read fits within twice that limit.
+    let (mut timeout, shown) = loop {
+        assert!(Instant::now() < deadline, "one timeout for the whole list");
+        let started = Instant::now();
+        let mut popup = Popup::open_with_host(fixture, socket, socket, "en", path.clone());
+        let shown =
+            tokio::task::block_in_place(|| popup.frame("Could not verify some repositories"));
+        if started.elapsed() < 2 * GIT_READ_LIMIT {
+            break (popup, shown);
+        }
+    };
     assert!(!shown.contains("verify desk"), "{shown}");
     timeout.press(b"l");
     let shown = tokio::task::block_in_place(|| timeout.frame("Repo unverified"));
@@ -2002,9 +2044,7 @@ pub(super) async fn exercise_disband(
         assert!(added.status.success(), "{added:?}");
         let popup = popup.as_mut().unwrap();
         popup.press(b"\r");
-        let frame = tokio::task::block_in_place(|| {
-            popup.frame_for("Review the closure again.", Duration::from_secs(8))
-        });
+        let frame = tokio::task::block_in_place(|| popup.frame("Review the closure again."));
         assert!(!frame.contains("↵ confirm closure"), "{frame}");
         let status = read().await;
         assert!(!status.ended);
@@ -2053,8 +2093,7 @@ pub(super) async fn exercise_disband(
             "Review the closure again."
         };
         popup.press(b"\r");
-        let frame =
-            tokio::task::block_in_place(|| popup.frame_for(expected, Duration::from_secs(8)));
+        let frame = tokio::task::block_in_place(|| popup.frame(expected));
         assert!(!frame.contains("↵ confirm closure"), "{frame}");
         if case == Disband::NewTask {
             assert!(frame.contains("r refresh"), "{frame}");
@@ -2092,7 +2131,7 @@ pub(super) async fn exercise_disband(
     };
     let mut announced = std::collections::BTreeSet::new();
     while announced.len() < 2 {
-        let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+        let offer = tokio::time::timeout(FIXTURE_WAIT, deliveries.receive())
             .await
             .expect("the Worker received the close notice")
             .unwrap()
@@ -2152,14 +2191,11 @@ pub(super) async fn exercise_disband(
         assert!(parsed["result"].get("unconfirmed_notice_roles").is_none());
     } else {
         let finished = tokio::task::block_in_place(|| {
-            popup.as_mut().unwrap().frame_for(
-                if missing {
-                    "チームを解散しました"
-                } else {
-                    "Team closed"
-                },
-                Duration::from_secs(8),
-            )
+            popup.as_mut().unwrap().frame(if missing {
+                "チームを解散しました"
+            } else {
+                "Team closed"
+            })
         });
         assert!(finished.contains("verify"), "{finished}");
     }

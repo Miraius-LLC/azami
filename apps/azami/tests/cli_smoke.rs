@@ -5104,6 +5104,12 @@ mod worker_connection {
             );
         }
         let cwd = fixture.directory.0.clone();
+        // A second directory distinguishes one Git limit for the whole read from one for each.
+        let docs_cwd = if matches!(popup, Some(picker::Scenario::ReadGuards)) {
+            cwd.join("xdg")
+        } else {
+            cwd.clone()
+        };
         let verify_changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(matches!(
             popup,
             Some(picker::Scenario::ReadGuards)
@@ -5116,6 +5122,7 @@ mod worker_connection {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let cwd = cwd.clone();
+                let docs_cwd = docs_cwd.clone();
                 let verify_changed = herdr_verify_changed.clone();
                 let addition_window_changed = herdr_addition_window_changed.clone();
                 tokio::spawn(async move {
@@ -5143,7 +5150,7 @@ mod worker_connection {
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }) }},
-                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":if localized_pending { "unknown" } else { "idle" },"agent_session":if localized_pending {
+                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":docs_cwd,"agent_status":if localized_pending { "unknown" } else { "idle" },"agent_session":if localized_pending {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id","value":"docs-session"
