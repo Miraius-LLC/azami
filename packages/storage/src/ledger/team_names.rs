@@ -384,6 +384,43 @@ pub(super) async fn team_name_storage_contract(
         )
         .await
         .unwrap();
+
+    // Ledgers can hold a rename that an Operator recorded without a seat.
+    let recorded_name = TeamName::parse("team-recorded").unwrap();
+    let recorded = entry(
+        &second,
+        "operator-rename-names-second",
+        RunTransition::TeamRenamed {
+            operator_id: "names-owner".into(),
+            previous: Some(old_name.clone()),
+            name: recorded_name.clone(),
+            placement_event_id: None,
+        },
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append(tx.connection(), &recorded, Some(&owner), None, None)
+        .await
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let history = storage.read_run_events(&second).await.unwrap();
+    assert_eq!(history.last().unwrap().entry, recorded);
+    assert_eq!(projection(&history).unwrap().name(), Some(&recorded_name));
+    assert_eq!(
+        active_team_run_id(storage, "names-owner", &recorded_name).await,
+        Some(second.clone())
+    );
+    assert_eq!(
+        active_team_run_id(storage, "names-owner", &old_name).await,
+        None
+    );
+    assert!(
+        storage
+            .read_team_directory_snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .any(|team| team.id() == &second && team.name() == Some(&recorded_name))
+    );
 }
 
 #[cfg(test)]
