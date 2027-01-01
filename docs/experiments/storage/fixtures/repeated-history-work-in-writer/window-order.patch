@@ -1,0 +1,126 @@
+diff --git a/domain/formation/src/run.rs b/domain/formation/src/run.rs
+index 9ea6d15b1..8c5f6a7d2 100644
+--- a/domain/formation/src/run.rs
++++ b/domain/formation/src/run.rs
+@@ -702,6 +702,7 @@ pub struct Run {
+     event_count: usize,
+     last_seating_change: usize,
+     last_open_work_change: HashMap<MemberId, usize>,
++    deferral_recorded: bool,
+ }
+ 
+ impl Run {
+@@ -729,6 +730,7 @@ impl Run {
+             event_count: 1,
+             last_seating_change: 0,
+             last_open_work_change: HashMap::new(),
++            deferral_recorded: false,
+         })
+     }
+ 
+@@ -1476,6 +1478,7 @@ impl Run {
+             return Err(TransitionError::DeliveryOutcomeRecorded);
+         }
+         state.deferred = Some(reason);
++        self.deferral_recorded = true;
+         Ok(())
+     }
+ 
+diff --git a/domain/formation/src/run/recovery.rs b/domain/formation/src/run/recovery.rs
+index 83f8f771b..a85fce903 100644
+--- a/domain/formation/src/run/recovery.rs
++++ b/domain/formation/src/run/recovery.rs
+@@ -296,6 +296,12 @@ impl Run {
+         })
+     }
+ 
++    /// Whether this Team ever deferred a Delivery. Without one, no Task waits
++    /// for window capacity.
++    pub fn has_recorded_deferral(&self) -> bool {
++        self.deferral_recorded
++    }
++
+     /// Whether a pending window Task precedes this offer in the Team.
+     pub fn has_earlier_window_task(
+         &self,
+diff --git a/packages/storage/src/ledger/recovery.rs b/packages/storage/src/ledger/recovery.rs
+index 5ab7af72a..15a8f4cbe 100644
+--- a/packages/storage/src/ledger/recovery.rs
++++ b/packages/storage/src/ledger/recovery.rs
+@@ -183,10 +183,23 @@ pub(super) async fn window_has_earlier_delivery(
+     order: WindowTaskOrder<'_>,
+     histories: &mut HashMap<RunId, Option<Arc<Run>>>,
+ ) -> Result<bool, LedgerError> {
+-    let clock = match transaction.connection() {
+-        LedgerConnection::Sqlite(_) => SQLITE_DATABASE_TIME,
+-        LedgerConnection::Postgres(_) => POSTGRES_DATABASE_TIME,
++    let (clock, read_through) = match transaction.connection() {
++        LedgerConnection::Sqlite(_) => (
++            SQLITE_DATABASE_TIME,
++            "(SELECT value FROM json_each($12) WHERE key = seat.team_id)",
++        ),
++        LedgerConnection::Postgres(_) => (
++            POSTGRES_DATABASE_TIME,
++            "CAST(CAST(CAST($12 AS TEXT) AS JSONB) ->> seat.team_id AS BIGINT)",
++        ),
++    };
++    // A kept history without a deferral leaves only later Events to search.
++    let searched = if matches!(order, WindowTaskOrder::Capacity) {
++        transaction.committed_histories.read_without_deferral()
++    } else {
++        HashMap::new()
+     };
++    let searched = serde_json::to_string(&searched).map_err(|_| LedgerError::Read)?;
+     let hold = i64::from(messages::AGENT_UNAVAILABLE_RETRY_MS);
+     let sql = format!("SELECT gate.active, EXISTS (
+           SELECT 1 FROM azami_delivery_seats AS seat
+@@ -209,6 +222,7 @@ pub(super) async fn window_has_earlier_delivery(
+               AND EXISTS (
+                 SELECT 1 FROM azami_ledger_events AS event
+                 WHERE event.run_id = seat.team_id
++                  AND event.sequence > COALESCE({read_through}, 0)
+                   AND (
+                       event.event_type IN ('delivery_capacity_deferred', 'delivery_deferred')
+                       OR ($9 AND event.event_type = $10)
+@@ -233,6 +247,7 @@ pub(super) async fn window_has_earlier_delivery(
+                 .bind(!matches!(order, WindowTaskOrder::Capacity))
+                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
+                 .bind(messages::direct::reason::AGENT_UNAVAILABLE)
++                .bind(&searched)
+                 .fetch_all(c)
+                 .await
+         }
+@@ -249,6 +264,7 @@ pub(super) async fn window_has_earlier_delivery(
+                 .bind(!matches!(order, WindowTaskOrder::Capacity))
+                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
+                 .bind(messages::direct::reason::AGENT_UNAVAILABLE)
++                .bind(&searched)
+                 .fetch_all(c)
+                 .await
+         }
+diff --git a/packages/storage/src/ledger/writer_history.rs b/packages/storage/src/ledger/writer_history.rs
+index 861c1c6bf..20b6fc6ff 100644
+--- a/packages/storage/src/ledger/writer_history.rs
++++ b/packages/storage/src/ledger/writer_history.rs
+@@ -193,6 +193,21 @@ pub(super) struct WriterHistory {
+ }
+ 
+ impl WriterHistories {
++    /// The last Event up to which each kept Team is known to have no deferral.
++    pub(super) fn read_without_deferral(&self) -> HashMap<String, i64> {
++        let entries = self
++            .entries
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        entries
++            .iter()
++            .filter_map(|history| {
++                let run = history.run.as_deref()?;
++                (!run.has_recorded_deferral()).then(|| (run.id().0.clone(), history.sequence()))
++            })
++            .collect()
++    }
++
+     fn prefix(&self, id: &RunId, through: i64) -> Option<Arc<TeamHistory>> {
+         let entries = self
+             .entries
