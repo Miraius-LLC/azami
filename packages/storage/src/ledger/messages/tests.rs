@@ -5832,7 +5832,7 @@ async fn check_derived_team_warm_source_history(url: &str, backend: &str) {
         let command = crate::SeatingCommand {
             run: &derived_run,
             command_id: &derived_id,
-            occurred_at: 100 + i64::try_from(step).unwrap(),
+            occurred_at: 100 + i64::from(step),
             actor: &actor,
         };
         let header = RunTransition::StartWithSeating {

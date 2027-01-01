@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | storage | Reuse committed source Team history when creating a derived Team | Adopted | Warm creation decoded no source Events instead of 20,000, and the median fell from at least 120 ms to at most 7 ms on both backends. | [Record](../storage/derived-team-source-history-reads.md) |
 | 2026-12-31 | server | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
 | 2026-12-31 | server | Exercise Task recovery and cancellation for ten minutes | Adopted | The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-31 | server | Overlap a snapshot backup with Server replacement | Adopted | The pinned no-migration pair recovered a new backup after snapshot loss and rolled back on the current Ledger with all four writes preserved. | [Record](../server/server-replacement-snapshot-backup.md) |
@@ -399,7 +400,6 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2027-01-01 | storage | Reuse committed source Team history when creating a derived Team | In progress | Preregistered comparison of writer-held source Team history reads during derived Team creation on SQLite and PostgreSQL 19. | [Record](../storage/derived-team-source-history-reads.md) |
 | 2027-01-01 | storage | Fetch placement rows with Message coordinator route candidates | In progress | Preregistered comparison of per-seat placement lookups when resolving a Team coordinator Message destination on SQLite and PostgreSQL 19. | [Record](../storage/message-coordinator-route-placement.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
