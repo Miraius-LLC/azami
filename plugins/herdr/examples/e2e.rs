@@ -309,7 +309,7 @@ fn list_scenarios() {
     println!("{PICKER_SEATS}\t@substitute");
     println!("{SERVER_RESTART}");
     println!("{SERVER_AUTO_RESUME}\t@substitute");
-    println!("{SERVER_FOREGROUND_REBIND}\t@substitute");
+    println!("{SERVER_FOREGROUND_REBIND}\t@substitute\t@distinct");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");
     println!("{WORKER_START}");
