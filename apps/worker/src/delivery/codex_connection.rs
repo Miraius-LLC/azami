@@ -13,6 +13,10 @@ use super::input_write::{InputDeadline, InputWriteOutcome, InputWriter};
 
 #[cfg(unix)]
 pub(super) type LocalStream = tokio::net::UnixStream;
+/// Tokio has no Windows type for local sockets. Its TCP stream carries the same readiness
+/// and bytes. Do not use its TCP addresses or options.
+#[cfg(windows)]
+pub(super) type LocalStream = tokio::net::TcpStream;
 
 pub(super) async fn until<T>(deadline: Instant, operation: impl Future<Output = T>) -> Option<T> {
     if Instant::now() >= deadline {
@@ -170,6 +174,10 @@ pub(super) struct CodexStdio {
 }
 
 pub(super) enum CodexConnection {
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "every Windows server has a socket")
+    )]
     Stdio(Box<CodexStdio>),
     Socket(Box<CodexSocket>),
 }
@@ -275,15 +283,6 @@ impl CodexConnection {
         } else {
             InputWriteOutcome::Uncertain
         }
-    }
-
-    pub(super) async fn reply(&mut self, id: u64) -> Option<serde_json::Value> {
-        self.read_reply(id).await.ok()
-    }
-
-    pub(super) async fn read_reply(&mut self, id: u64) -> io::Result<serde_json::Value> {
-        self.read_matching(32, |value| value["id"].as_u64() == Some(id))
-            .await
     }
 
     pub(super) async fn read_matching(

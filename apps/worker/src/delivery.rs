@@ -19,8 +19,12 @@ use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
 
+#[cfg(any(unix, windows))]
 mod codex_connection;
+#[cfg(any(unix, windows))]
 mod input_write;
+#[cfg(any(windows, test))]
+pub mod launched_codex;
 
 pub(crate) enum DirectInput {
     Unobserved,
@@ -3636,6 +3640,15 @@ pub mod native_input {
                 codex::verify_window_peer(&stream, window)?;
             }
             Self::over(stream).await
+        }
+
+        async fn reply(&mut self, id: u64) -> Option<serde_json::Value> {
+            self.read_reply(id).await.ok()
+        }
+
+        async fn read_reply(&mut self, id: u64) -> io::Result<serde_json::Value> {
+            self.read_matching(32, |value| value["id"].as_u64() == Some(id))
+                .await
         }
 
         async fn active_turn(&mut self, session: &str, id: u64) -> io::Result<Option<String>> {
