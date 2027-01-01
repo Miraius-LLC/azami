@@ -20,6 +20,15 @@ Registration SHALL reuse the user's Worker configuration, enrollment and trust.
 - **AND** repeated installation with the same settings leaves one task and
   at most one managed instance
 
+#### Scenario: Run at normal priority
+
+- **WHEN** Azami registers the login task
+- **THEN** the task has Task Scheduler priority 4, whose CPU, I/O and memory
+  priorities are all normal
+- **AND** a task registered by an earlier build at another priority is still
+  accepted and is updated once the next time Azami starts it
+- **AND** a running or foreign task is not updated
+
 #### Scenario: Report an installed Worker that has yet to connect
 
 - **WHEN** the task is registered and the Worker is stopped, starting or
