@@ -138,7 +138,7 @@ Track exact-build acceptance in one checklist per outcome.
 
 | Outcome | Checklist |
 | --- | --- |
-| Installed delivery and seats | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [cancellation](../../openspec/changes/deliver-task-cancellation/tasks.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md) |
+| Installed delivery and seats | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [cancellation](../../openspec/changes/archive/2027-01-01-deliver-task-cancellation/tasks.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md) |
 | Installed login, authority, repair, and removal | [Unix services](../../openspec/changes/autostart-services/tasks.md), [installation convergence](../../openspec/changes/converge-local-installations/tasks.md), [Windows Worker](../../openspec/changes/support-native-windows-worker/tasks.md), [Windows coordinator](../../openspec/changes/use-enrolled-nodes-for-daily-operations/tasks.md) |
 | Replacement, restore, and publication | [Stage 1 matrix](#same-build-server-replacement), [Server deployment](../../openspec/changes/define-central-server-deployment/tasks.md), [release criteria](../roadmap/v0-0-3.md#completion-criteria), [publication](../release.md#publication-checks) |
 
