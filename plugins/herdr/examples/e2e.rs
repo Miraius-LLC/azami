@@ -69,6 +69,7 @@ const MEMBER_SHOW: &str = "member/show";
 const PANE_LIST: &str = "pane/list";
 const MEMBER_RESUME: &str = "member/resume-elsewhere";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
+const AGENT_REPLACE: &str = "member/replace-agent";
 const PICKER_ADD: &str = "picker/add";
 const PICKER_ADD_ORDINARY_AGY: &str = "picker/add-ordinary-agy";
 const PICKER_ADD_EMBEDDED_AGY: &str = "picker/add-embedded-agy";
@@ -124,6 +125,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | PANE_LIST
                     | MEMBER_RESUME
                     | COORDINATOR_RESUME
+                    | AGENT_REPLACE
                     | PICKER_ADD
                     | PICKER_ADD_ORDINARY_AGY
                     | PICKER_ADD_EMBEDDED_AGY
@@ -170,6 +172,10 @@ async fn main() -> azami_e2e::Result<()> {
                 PANE_LIST => pane_list::run(binary, &peer, &herdr, providers[0]).await,
                 MEMBER_RESUME => {
                     member_show::resume(binary, &peer, &herdr, &providers, false).await
+                }
+                AGENT_REPLACE => {
+                    member_show::replace_agents(binary, &peer, &herdr, providers[0], providers[1])
+                        .await
                 }
                 COORDINATOR_RESUME => {
                     member_show::resume_coordinator(
@@ -294,6 +300,7 @@ fn list_scenarios() {
     println!("{PANE_LIST}\t@substitute");
     println!("{MEMBER_RESUME}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
+    println!("{AGENT_REPLACE}\t@substitute");
     println!("{PICKER_ADD}");
     for scenario in [PICKER_ADD_ORDINARY_AGY, PICKER_ADD_EMBEDDED_AGY] {
         println!("{scenario}\t@substitute\t@fixture\t@fixture-recipient\t@distinct");

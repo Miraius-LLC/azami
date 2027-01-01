@@ -282,6 +282,13 @@ pub trait WorkerHost: Send + Sync {
     /// Accept OS-verified terminal terminations from this authenticated connection.
     fn seed_ended_terminals(&self, _ended: Vec<EndedWindow>) {}
 
+    /// Conversations that an earlier Worker recorded for terminals still open.
+    /// Read before the first observation replaces those records.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn recorded_terminals(&self) -> HostFuture<'_, Vec<(String, WindowOccupant)>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+
     /// Read the current identity of the window, independent of its conversation.
     fn window_id_at<'a>(
         &'a self,
@@ -497,6 +504,11 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
 
     fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
         (**self).seed_ended_terminals(ended);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn recorded_terminals(&self) -> HostFuture<'_, Vec<(String, WindowOccupant)>> {
+        (**self).recorded_terminals()
     }
 
     fn supports_owned_observations(&self) -> bool {
@@ -798,6 +810,11 @@ pub trait ObservationUpdates: Send {
         None
     }
 
+    /// The process that alone owns the last reported conversation at this pane.
+    fn conversation_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        self.qualified_foreground_process(target)
+    }
+
     /// The native conversation belonging to the same verified foreground report.
     fn foreground_claude_conversation(&self, _target: &TargetId) -> Option<&str> {
         None
@@ -946,6 +963,74 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
         *ended = changed_binding.then(|| Box::new(old));
     }
     ended.clone()
+}
+
+/// The agent launch and conversation last seen in the foreground of one terminal.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub struct WindowOccupant {
+    process: (u32, std::num::NonZeroU64),
+    conversation: EndedWindow,
+    previous: Option<Box<EndedWindow>>,
+    /// A launch first seen while the recorded one could still be running.
+    nested: Option<(u32, std::num::NonZeroU64)>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl WindowOccupant {
+    pub fn new(process: (u32, std::num::NonZeroU64), conversation: EndedWindow) -> Self {
+        Self {
+            process,
+            conversation,
+            previous: None,
+            nested: None,
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Return the conversation that this one replaced in the same terminal.
+///
+/// The earlier launch must be known ended before the new one is first seen. An
+/// agent started from inside another therefore never follows it, even after the
+/// outer agent ends. `can_switch` allows a change within one running launch.
+pub fn replaced_conversation(
+    terminals: &mut std::collections::HashMap<String, WindowOccupant>,
+    terminal: String,
+    process: (u32, std::num::NonZeroU64),
+    conversation: EndedWindow,
+    can_switch: bool,
+    uid: u32,
+) -> Option<Box<EndedWindow>> {
+    use crate::unix_process::{LaunchState, launch_state};
+    use std::collections::hash_map::Entry;
+    if terminals.len() >= 512 && !terminals.contains_key(&terminal) {
+        terminals.clear();
+    }
+    let occupant = match terminals.entry(terminal) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            entry.insert(WindowOccupant::new(process, conversation));
+            return None;
+        }
+    };
+    let same_launch = occupant.process == process;
+    if !same_launch {
+        if occupant.nested == Some(process) {
+            return None;
+        }
+        if launch_state(occupant.process, uid) != LaunchState::Ended {
+            occupant.nested = Some(process);
+            return None;
+        }
+    }
+    let changed = occupant.conversation.session_id != conversation.session_id;
+    let old = std::mem::replace(&mut occupant.conversation, conversation);
+    if !same_launch || changed {
+        occupant.previous = (changed && (!same_launch || can_switch)).then(|| Box::new(old));
+        occupant.process = process;
+        occupant.nested = None;
+    }
+    occupant.previous.clone()
 }
 
 /// Host-reported session facts with canonical runtime IDs.

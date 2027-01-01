@@ -508,6 +508,7 @@ impl PlainClaude {
                 &mut panes,
                 mixed,
             );
+            let processes = conversation_processes(&routes, &duplicates, &panes);
             self.publish_routes(&routes, pending);
             self.report_rebind_blocks(duplicates);
             #[cfg(target_os = "linux")]
@@ -523,6 +524,7 @@ impl PlainClaude {
                     panes: panes.values().cloned().collect(),
                 },
                 updates: Box::new(Updates {
+                    processes,
                     host: self.clone(),
                     mixed,
                     #[cfg(target_os = "linux")]
@@ -752,7 +754,31 @@ fn follow(
     }
 }
 
+/// Processes that alone own a published conversation.
+fn conversation_processes(
+    routes: &HashMap<TargetId, Route>,
+    duplicates: &HashSet<String>,
+    panes: &HashMap<TargetId, PaneObservation>,
+) -> HashMap<TargetId, (u32, NonZeroU64)> {
+    panes
+        .iter()
+        .filter_map(|(target, pane)| {
+            pane.session.as_ref()?;
+            let route = routes.get(target)?;
+            if duplicates.contains(&route.identity.id) {
+                return None;
+            }
+            let process = match &route.managed {
+                Some(foreground) => foreground.process,
+                None => route.claude.as_ref().map(|_| (route.pid, route.start))?,
+            };
+            Some((target.clone(), process))
+        })
+        .collect()
+}
+
 struct Updates {
+    processes: HashMap<TargetId, (u32, NonZeroU64)>,
     host: PlainClaude,
     mixed: bool,
     #[cfg(target_os = "linux")]
@@ -782,6 +808,10 @@ impl ObservationUpdates for Updates {
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
         let route = self.routes.get(target)?;
         route.claude.as_ref().map(|_| (route.pid, route.start))
+    }
+
+    fn conversation_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        self.processes.get(target).copied()
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -846,6 +876,7 @@ impl ObservationUpdates for Updates {
                     self.mixed,
                 );
 
+                self.processes = conversation_processes(&next, &duplicates, &current);
                 self.host.publish_routes(&next, pending);
                 self.host.report_rebind_blocks(duplicates);
 

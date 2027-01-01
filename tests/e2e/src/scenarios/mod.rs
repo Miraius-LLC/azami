@@ -52,6 +52,10 @@ pub async fn departures(
             "K2d resume in a new terminal",
             member::show::resume_in_new_window
         ),
+        "member/replace-agent" => run!(
+            "K2e open another agent in the same terminal",
+            member::show::open_another_agent
+        ),
         "member/reject-other-conversation" => {
             run!("E20 close the terminal", member::show::close_window)
         }

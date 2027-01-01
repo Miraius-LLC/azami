@@ -189,7 +189,11 @@ impl ObservedWindowRebind {
 pub enum ObservedRebindSource<'a> {
     Ended(&'a SeatBinding),
     Native {
-        continues: Option<fn(&str, &str) -> bool>,
+        /// Whether one launch continues a seat's conversation. The last argument
+        /// says that the seat belongs to the coordinator.
+        continues: Option<fn(&str, &str, bool) -> bool>,
+        /// The conversation that the destination verifiably replaced in its window.
+        replaced: Option<&'a SeatBinding>,
         current_windows: Option<&'a HashSet<String>>,
         checked_snapshot: bool,
     },
@@ -221,6 +225,10 @@ impl Storage {
             } => current_windows,
             ObservedRebindSource::Owned { .. } | ObservedRebindSource::Ended(_) => None,
         };
+        let replaced = match source {
+            ObservedRebindSource::Native { replaced, .. } => replaced,
+            _ => None,
+        };
         let replacement_window = current_windows.and(window);
         let restores_window = |seat: &enrolled_seats::CurrentSeat| {
             current_windows.is_some_and(|windows| {
@@ -242,6 +250,7 @@ impl Storage {
                 &mut read.0,
                 destination,
                 replacement_window,
+                replaced,
             )
             .await;
             if !read
@@ -265,8 +274,25 @@ impl Storage {
                     &mut tx.0,
                     destination,
                     replacement_window,
+                    replaced,
                 )
                 .await?
+            };
+            // A Member's seat follows a new agent only if nothing else competes:
+            // the window holds no other seat, and the new conversation has none.
+            let replaced = match replaced {
+                Some(old)
+                    if !enrolled_seats::takeover_has_competing_seat(
+                        &mut tx.0,
+                        destination,
+                        window,
+                        old,
+                    )
+                    .await? =>
+                {
+                    Some(old)
+                }
+                _ => None,
             };
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
@@ -306,14 +332,34 @@ impl Storage {
                     }
                     continue;
                 }
+                let team = RunId(seat.team_id.clone());
+                let member = MemberId(seat.member_id.clone());
+                let old = seat.binding();
+                let mut reopened = matches!(source, ObservedRebindSource::Ended(old)
+                    if old.window_id.as_deref() == window);
+                let mut window_matches = window == seat.window_id.as_deref();
                 let (matches_launch, delivery) = match source {
                     ObservedRebindSource::Ended(_) => (true, RebindDelivery::Native),
-                    ObservedRebindSource::Native { continues, .. } => (
-                        continues.is_some_and(|verify| {
-                            verify(&seat.session_id, &destination.session_id)
-                        }),
-                        RebindDelivery::Native,
-                    ),
+                    ObservedRebindSource::Native { continues, .. } => {
+                        let history = tx.0.current_writer_history(&team).await?;
+                        let run = history.projection()?;
+                        let coordinator = run.occupant(&run.start_facts().definition.coordinator)
+                            == Some(&member);
+                        let continued = |coordinator| {
+                            continues.is_some_and(|verify| {
+                                verify(&seat.session_id, &destination.session_id, coordinator)
+                            })
+                        };
+                        let replaced = !coordinator
+                            && replaced.is_some_and(|old| {
+                                old.pane_id == seat.pane_id
+                                    && old.window_id.as_deref()
+                                        == Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
+                            });
+                        window_matches |= replaced;
+                        reopened = replaced && !continued(true);
+                        (replaced || continued(coordinator), RebindDelivery::Native)
+                    }
                     ObservedRebindSource::Owned {
                         ended_session,
                         delivery,
@@ -324,13 +370,9 @@ impl Storage {
                         (true, delivery)
                     }
                 };
-                let team = RunId(seat.team_id.clone());
-                let member = MemberId(seat.member_id.clone());
-                let old = seat.binding();
                 if !matches_launch
                     || window.is_none()
-                    || (!matches!(source, ObservedRebindSource::Ended(_))
-                        && window != seat.window_id.as_deref())
+                    || (!matches!(source, ObservedRebindSource::Ended(_)) && !window_matches)
                 {
                     // A rejected rebind can still leave a notice for the coordinator.
                     let history = tx.0.current_writer_history(&team).await?;
@@ -391,8 +433,6 @@ impl Storage {
                     (delivery, true, window),
                 )
                 .await?;
-                let reopened = matches!(source, ObservedRebindSource::Ended(old)
-                    if old.window_id.as_deref() == window);
                 messages::direct::record_moved_message_outcomes(
                     &mut tx,
                     &team,

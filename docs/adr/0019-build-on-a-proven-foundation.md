@@ -75,6 +75,15 @@ Azami makes three decisions. Each has one owner.
 2. **Whose seat is this?** Which Member of which Team holds it.
 3. **Where does this delivery go, and what became of it?**
 
+A Member's seat follows a new agent opened in its window when all of these
+hold. The earlier agent is known to have ended in the same terminal. The new
+conversation is the only one in the foreground there and is not visible
+anywhere else. Neither the window nor that conversation holds another seat.
+Without proof that the earlier agent ended, the seat waits. An agent started
+from inside another never takes its seat, and an earlier conversation that
+returns elsewhere does not take it back. The kind of agent does not matter.
+Coordinator seats keep their own continuation rule.
+
 Other code receives the answer and never works it out again. An answer that
 is still pending differs from one that was checked and remains unknown.
 

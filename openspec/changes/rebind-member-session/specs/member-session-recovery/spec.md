@@ -17,6 +17,23 @@ continuation. An explicit replacement SHALL use existing seating authority.
 - **WHEN** current Worker evidence confirms a reopened conversation continues the recorded seat
 - **THEN** the same Member, Role, Tasks, and authorized history remain available at the confirmed placement
 
+#### Scenario: A new agent opens where the earlier agent ended
+
+- **WHEN** the Worker confirms that a Member's agent ended and that one new conversation of any agent kind runs in the foreground of the same terminal
+- **AND** neither that window nor the new conversation holds another seat
+- **THEN** the Member's seat and open work follow the new conversation
+- **AND** input that the earlier conversation may have received is not sent again
+
+#### Scenario: The earlier conversation returns after a new agent took the seat
+
+- **WHEN** the earlier conversation reopens in another window
+- **THEN** the seat stays with the new conversation
+
+#### Scenario: The earlier agent may still be running
+
+- **WHEN** an agent starts from inside the seated agent, or the Worker cannot confirm that the seated agent ended
+- **THEN** the seat stays recorded for the earlier conversation
+
 #### Scenario: There is insufficient continuity evidence
 
 - **WHEN** a window is reused or a successor cannot be verified

@@ -261,6 +261,8 @@ async fn subscribe(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_claude: claude.evidence.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        reported_codex: dedicated_codex.processes.clone(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         claude,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         dedicated_codex,
@@ -474,6 +476,17 @@ async fn verify_window_rebinds(
         .filter(|id| !seen.insert(id.clone()))
         .collect();
     let foregrounds = std::mem::take(&mut dedicated_codex.foregrounds);
+    dedicated_codex.processes = foregrounds
+        .iter()
+        .filter(|(id, probe)| {
+            probe.verified
+                && current[*id]
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| !duplicates.contains(&session.id.0))
+        })
+        .map(|(id, probe)| (id.clone(), probe.foreground.process))
+        .collect();
     let codex = foregrounds
         .iter()
         .filter(|(_, probe)| probe.verified)
@@ -680,6 +693,8 @@ impl DedicatedCodexSession {
 struct DedicatedSessions {
     next_probe: Option<String>,
     foregrounds: HashMap<String, ForegroundProbe>,
+    /// Verified owners of the conversations in the latest view.
+    processes: HashMap<String, (u32, std::num::NonZeroU64)>,
     history: HashMap<String, WindowFollow>,
     sessions: BTreeMap<String, DedicatedCodexSession>,
     waits: BTreeMap<String, (String, SocketProcess, HostFuture<'static, Option<()>>)>,
@@ -1036,6 +1051,8 @@ struct Updates {
     reported_continuity: BTreeSet<String>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     reported_claude: BTreeMap<String, ClaudeEvidence>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reported_codex: HashMap<String, (u32, std::num::NonZeroU64)>,
     owned: Option<tokio::sync::watch::Receiver<PaneLaunches>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     reported_owned: PaneLaunches,
@@ -1181,6 +1198,7 @@ impl Updates {
                 let old = self.reported_claude.get(id);
                 let new = self.claude.evidence.get(id);
                 if old == new
+                    && self.reported_codex.get(id) == self.dedicated_codex.processes.get(id)
                     && self.reported_continuity.contains(id) == continuity_only.contains(id)
                 {
                     continue;
@@ -1265,6 +1283,12 @@ impl ObservationUpdates for Updates {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn conversation_process(&self, target: &TargetId) -> Option<(u32, std::num::NonZeroU64)> {
+        self.qualified_foreground_process(target)
+            .or_else(|| self.reported_codex.get(&target.0).copied())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
         let evidence = self.reported_claude.get(&target.0)?;
         (!evidence.continuity_only).then_some(evidence.owner.session_id.as_str())
@@ -1292,6 +1316,11 @@ impl ObservationUpdates for Updates {
                                 self.reported_claude.insert(id.clone(), evidence.clone());
                             } else {
                                 self.reported_claude.remove(id);
+                            }
+                            if let Some(process) = self.dedicated_codex.processes.get(id) {
+                                self.reported_codex.insert(id.clone(), *process);
+                            } else {
+                                self.reported_codex.remove(id);
                             }
                         }
                     }

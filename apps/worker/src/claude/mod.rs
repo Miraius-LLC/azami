@@ -124,6 +124,15 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         .map(SessionId)
 }
 
+/// Name the terminal whose foreground holds this exact process launch.
+pub(crate) fn foreground_terminal(
+    (pid, start): (u32, std::num::NonZeroU64),
+    uid: u32,
+) -> Option<String> {
+    let window = terminal::TerminalWindow::foreground(pid, uid)?;
+    window.still_hosts(pid, uid, start).then(|| window.id())
+}
+
 /// Verify a process is the foreground owner of an ordinary terminal.
 pub fn native_foreground(pid: u32) -> Option<(TargetId, azami_plugin::worker::TerminalForeground)> {
     let window = terminal::TerminalWindow::foreground(
@@ -471,6 +480,12 @@ impl ClaudeHost {
 impl WorkerHost for ClaudeHost {
     fn seed_ended_terminals(&self, ended: Vec<azami_plugin::worker::EndedWindow>) {
         self.plain.seed_ended_terminals(ended);
+    }
+
+    fn recorded_terminals(
+        &self,
+    ) -> HostFuture<'_, Vec<(String, azami_plugin::worker::WindowOccupant)>> {
+        Box::pin(self.windows.recorded_terminals())
     }
 
     fn supports_owned_observations(&self) -> bool {

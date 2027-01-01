@@ -88,7 +88,8 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
             ..binding.clone()
         };
         let source = ObservedRebindSource::Native {
-            continues: Some(|_, _| true),
+            continues: Some(|_, _, _| true),
+            replaced: None,
             current_windows: None,
             checked_snapshot: false,
         };

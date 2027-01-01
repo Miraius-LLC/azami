@@ -79,6 +79,17 @@ impl WorkerObservations {
         updates.qualified_foreground_process(target)
     }
 
+    pub(crate) fn conversation_process(
+        &self,
+        target: &TargetId,
+    ) -> Option<(u32, std::num::NonZeroU64)> {
+        let updates = self.updates.as_ref().ok()?;
+        if updates.continuity_only(target) {
+            return None;
+        }
+        updates.conversation_process(target)
+    }
+
     pub(crate) fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
         self.updates.as_ref().ok()?.owned_launch(target)
     }

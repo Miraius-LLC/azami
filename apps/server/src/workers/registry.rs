@@ -515,9 +515,24 @@ fn unique_seating_window(projection: &ObservationProjection, pane_id: &str) -> O
         .then(|| window.clone())
 }
 
-pub(super) fn same_window_continuation(old: &str, new: &str) -> bool {
+fn claude_conversation(binding: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if let Some(native) = PlainClaudeSession::parse(binding) {
+        return Some(native.conversation.into());
+    }
+    let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(binding).ok()?;
+    (agent == PlainClaudeSession::ADAPTER_AGENT).then(|| conversation.into())
+}
+
+/// Whether the bindings themselves show that a seat's launch continues.
+///
+/// Adapter bindings name only the agent. A coordinator keeps following that,
+/// while a Member needs the Worker to name the conversation it replaced.
+pub(super) fn same_window_continuation(old: &str, new: &str, coordinator: bool) -> bool {
     if let Some((old, new)) = PlainClaudeSession::parse(old).zip(PlainClaudeSession::parse(new)) {
         return new.continues(old);
+    }
+    if !coordinator {
+        return false;
     }
 
     let agent = |session: &str| {
@@ -2414,15 +2429,49 @@ impl WorkerConnections {
         .ok_or(LedgerError::TargetSessionIneligible)
     }
 
-    pub(super) fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
-        fn claude_conversation(binding: &str) -> Option<std::borrow::Cow<'_, str>> {
-            if let Some(native) = PlainClaudeSession::parse(binding) {
-                return Some(native.conversation.into());
+    /// The earlier conversation that this one replaced in the same window.
+    ///
+    /// The Worker proved that the earlier agent ended, or changed conversations
+    /// within one launch. Neither conversation may be visible anywhere else.
+    pub(super) fn replaced_conversation(&self, destination: &SeatBinding) -> Option<SeatBinding> {
+        self.with_active_projection(&destination.node_id, |_, view| {
+            if !view.is_current() {
+                return None;
             }
-            let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(binding).ok()?;
-            (agent == PlainClaudeSession::ADAPTER_AGENT).then(|| conversation.into())
-        }
+            let PaneView::Current(pane) = view.pane(&destination.pane_id) else {
+                return None;
+            };
+            let window = pane.observation.window_id.as_ref()?;
+            let session = pane.observation.session.as_ref()?;
+            let old = session.ended_predecessor.as_deref()?;
+            let same = |left: &str, right: &str| {
+                left == right
+                    || claude_conversation(left)
+                        .is_some_and(|id| claude_conversation(right).as_ref() == Some(&id))
+            };
+            (session.session_id == destination.session_id
+                && session.window_rebind_verified
+                && old.destination_alias.is_none()
+                && !same(&old.session_id, &destination.session_id)
+                && !view.panes().any(|other| {
+                    let other = &other.observation;
+                    other.pane_id != destination.pane_id
+                        && (other.window_id.as_ref() == Some(window)
+                            || other.session.as_ref().is_some_and(|seen| {
+                                same(&seen.session_id, &destination.session_id)
+                                    || same(&seen.session_id, &old.session_id)
+                            }))
+                }))
+            .then(|| SeatBinding {
+                node_id: destination.node_id.clone(),
+                pane_id: old.pane_id.clone(),
+                session_id: old.session_id.clone(),
+                window_id: Some(old.window_id.clone()),
+            })
+        })?
+    }
 
+    pub(super) fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
         self.with_active_projection(&destination.node_id, |_, view| {
             let PaneView::Current(pane) = view.pane(&destination.pane_id) else {
                 return None;

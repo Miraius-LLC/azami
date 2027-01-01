@@ -55,6 +55,7 @@ impl WorkerTransport {
             .connections
             .observed_window_rebind_verified(&destination);
         let predecessor = self.connections.ended_predecessor(&destination);
+        let replaced = self.connections.replaced_conversation(&destination);
         #[cfg(test)]
         if predecessor.is_some() {
             self.window_follow_reads
@@ -70,6 +71,7 @@ impl WorkerTransport {
                     predecessor.as_ref().map_or(
                         azami_storage::ObservedRebindSource::Native {
                             continues: verified.then_some(same_window_continuation),
+                            replaced: replaced.as_ref(),
                             current_windows: current_windows.as_ref(),
                             checked_snapshot,
                         },
@@ -96,6 +98,7 @@ impl WorkerTransport {
                         && predecessor.as_ref().is_none_or(|old| {
                             self.connections.ended_predecessor(&destination).as_ref() == Some(old)
                         })
+                        && self.connections.replaced_conversation(&destination) == replaced
                         && (!restored_window
                             || self.connections.observed_window_ids(node, generation)
                                 == current_windows))
