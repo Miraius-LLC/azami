@@ -588,11 +588,19 @@ impl LedgerTransaction {
             .map(|pending| pending.history.clone())
     }
 
-    /// Drop reads that may include Events removed by a savepoint rollback.
-    pub(super) fn forget_writer_reads(&mut self) {
+    /// Roll back to a savepoint and drop this writer's reads, which may include
+    /// Events that the rollback removes.
+    pub(super) async fn rollback_to_savepoint(
+        &mut self,
+        sql: &'static str,
+    ) -> Result<(), sqlx::Error> {
         if let Some(writer) = &mut self.writer_history {
             writer.pending.clear();
             writer.unreadable.clear();
+        }
+        match self.connection() {
+            LedgerConnection::Sqlite(conn) => sqlx::query(sql).execute(conn).await.map(|_| ()),
+            LedgerConnection::Postgres(conn) => sqlx::query(sql).execute(conn).await.map(|_| ()),
         }
     }
 

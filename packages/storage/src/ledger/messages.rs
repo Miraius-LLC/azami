@@ -1314,10 +1314,9 @@ async fn close_submission(
     rollback: bool,
 ) -> Result<(), MessageError> {
     if rollback {
-        message_savepoint(tx, "ROLLBACK TO SAVEPOINT message_submission")
+        tx.0.rollback_to_savepoint("ROLLBACK TO SAVEPOINT message_submission")
             .await
             .map_err(|_| MessageError::CommitUnknown)?;
-        tx.0.forget_writer_reads();
     }
     message_savepoint(tx, "RELEASE SAVEPOINT message_submission")
         .await
@@ -1915,10 +1914,9 @@ async fn try_formation_notice(
             return Err(LedgerError::Write);
         }
         tracing::debug!(%error, "Formation Message could not be registered");
-        message_savepoint(tx, "ROLLBACK TO SAVEPOINT formation_notice")
+        tx.0.rollback_to_savepoint("ROLLBACK TO SAVEPOINT formation_notice")
             .await
             .map_err(|_| LedgerError::Write)?;
-        tx.0.forget_writer_reads();
     }
     message_savepoint(tx, "RELEASE SAVEPOINT formation_notice")
         .await

@@ -287,12 +287,9 @@ pub(super) async fn try_register_coordinator_guide(
     )?;
     if let Err(error) = register_coordinator_guide(tx, command, run).await {
         tracing::debug!(%error, "Coordinator guide registration failed");
-        write!(
-            tx,
-            |c| sqlx::query("ROLLBACK TO SAVEPOINT coordinator_guide").execute(c),
-            LedgerError::Write
-        )?;
-        tx.0.forget_writer_reads();
+        tx.0.rollback_to_savepoint("ROLLBACK TO SAVEPOINT coordinator_guide")
+            .await
+            .map_err(|_| LedgerError::Write)?;
     }
     write!(
         tx,

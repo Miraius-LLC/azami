@@ -849,3 +849,66 @@ async fn recorded_command_survives_a_later_unreadable_event(url: &str) {
     let cold = Storage::connect(url).await.unwrap();
     assert_eq!(cold.append_run_command(retry).await.unwrap(), answer);
 }
+
+#[tokio::test]
+async fn sqlite_rolled_back_savepoint_leaves_no_history() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    rolled_back_savepoint_leaves_no_history(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_rolled_back_savepoint_leaves_no_history() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    rolled_back_savepoint_leaves_no_history(database.url()).await;
+}
+
+async fn rolled_back_savepoint_leaves_no_history(url: &str) {
+    let storage = scan_storage(url).await;
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let binding = scan_binding("node", "pane");
+    let team = RunId("rolled-back".into());
+    seed(&storage, &team.0, &binding, false).await;
+    storage.with_run_history(&team, |_, _| ()).await.unwrap();
+
+    let mut tx = ledger_write!(&storage).await.unwrap();
+    let sql = "SAVEPOINT fixture";
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(sql).execute(conn).await.map(|_| ()),
+        LedgerConnection::Postgres(conn) => sqlx::query(sql).execute(conn).await.map(|_| ()),
+    }
+    .unwrap();
+    let (event_id, transition) = issue("withdrawn");
+    let withdrawn = NewLedgerEvent {
+        event_id,
+        command_id: None,
+        occurred_at: 1,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition,
+        },
+    };
+    append(tx.connection(), &withdrawn, None, None, None)
+        .await
+        .unwrap();
+    let task = TaskId("task:withdrawn".into());
+    let seen = tx.0.current_writer_history(&team).await.unwrap();
+    assert!(seen.projection().unwrap().task(&task).is_some());
+    drop(seen);
+    tx.0.rollback_to_savepoint("ROLLBACK TO SAVEPOINT fixture")
+        .await
+        .unwrap();
+    // The same writer must not decide from the withdrawn Task either.
+    let after = tx.0.current_writer_history(&team).await.unwrap();
+    assert!(after.projection().unwrap().task(&task).is_none());
+    drop(after);
+    tx.finish(Ok(())).await.unwrap();
+
+    // SQLite can give the withdrawn sequence to this Event.
+    append_events(&storage, &team.0, &binding, [issue("recorded")]).await;
+    assert_history_is_current(&storage, &team, &binding).await;
+}
