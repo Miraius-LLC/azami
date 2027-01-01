@@ -139,6 +139,17 @@ fn main() -> ExitCode {
                     "-D",
                     "warnings",
                 ])
+                // Development dependencies hide code that only tests can compile.
+                // Lint the shipped package without them.
+                && run(&[
+                    "clippy",
+                    "-p",
+                    "azami",
+                    "--locked",
+                    "--",
+                    "-D",
+                    "warnings",
+                ])
                 && run(&[
                     "check",
                     "--workspace",
