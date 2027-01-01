@@ -52,6 +52,10 @@ pub async fn departures(
             "K2d resume in a new terminal",
             member::show::resume_in_new_window
         ),
+        "member/resume-before-closing" => run!(
+            "resume before closing the first window",
+            member::show::resume_before_closing
+        ),
         "member/reject-other-conversation" => {
             run!("E20 close the terminal", member::show::close_window)
         }
