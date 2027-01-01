@@ -5123,7 +5123,8 @@ async fn verify_refused_tasks_slow_down(
         .expect("an idle transition wakes the waiting Task")
         .unwrap()
         .unwrap();
-    refuse_task(fixture, generation, &mut stream, woken, (route, reason)).await;
+    let refused = refuse_task(fixture, generation, &mut stream, woken, (route, reason)).await;
+    await_scheduled(connections, &mut stream, &refused).await;
     set_clock(now + Duration::from_secs(59));
     connections.wake_delivery_recovery("node", Some(generation));
     assert!(
@@ -5167,7 +5168,8 @@ async fn verify_refused_tasks_slow_down(
 }
 
 /// Wait for the scan that records when a refused Task is next tried.
-/// Only reading the stream drives that scan.
+/// It runs in its own task and measures the delay from the clock it finds, so
+/// advancing the clock first would postpone that attempt.
 async fn await_scheduled(
     connections: &WorkerConnections,
     stream: &mut ServiceStream<Delivery>,
