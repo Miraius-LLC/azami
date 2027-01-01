@@ -17,6 +17,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::hook_receipts::{ensure_private_directory, read_private_file};
 
+/// Ended conversations to keep for a later Worker start. The Worker follows at most 512 at once.
+const ENDED_CONVERSATIONS: usize = 128;
+
 pub(super) struct WindowPins(pub(super) PathBuf);
 
 pub(super) type Process = (u32, NonZeroU64);
@@ -79,11 +82,23 @@ impl WindowPins {
         serde_json::from_slice(&read_private_file(path, uid, 4096)?).map_err(io::Error::other)
     }
 
+    fn remove(path: &Path) -> io::Result<()> {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Read the saved windows and drop the records that nothing can use again.
+    ///
+    /// An ended window stays until its conversation has a newer record, so that it can
+    /// still be followed if the Worker restarts again first.
     pub(super) fn prepare(&self) -> io::Result<Restored> {
         let uid = Self::uid()?;
         fs::create_dir_all(self.0.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         ensure_private_directory(&self.0, uid)?;
         let mut pins = Vec::new();
+        let mut newest_open = HashMap::new();
         let mut ended = Vec::new();
         for entry in fs::read_dir(&self.0)? {
             let path = entry?.path();
@@ -106,35 +121,46 @@ impl WindowPins {
             };
             #[cfg(not(target_os = "linux"))]
             let old_boot = false;
+            let conversation = pin
+                .alias
+                .as_ref()
+                .and_then(|alias| alias.verified_conversation.clone());
+            let saved = fs::metadata(&path).and_then(|file| file.modified()).ok();
             if !old_boot && !pin.leader.ended() {
+                if let Some(conversation) = conversation {
+                    let newest = newest_open.entry(conversation).or_insert(saved);
+                    *newest = saved.max(*newest);
+                }
                 pins.push(pin);
+            } else if let Some((alias, conversation)) = pin.alias.zip(conversation) {
+                let window = EndedWindow {
+                    destination_alias: None,
+                    pane_id: alias.target,
+                    session_id: alias.binding,
+                    window_id: alias.window,
+                };
+                ended.push((saved, conversation, window, path));
             } else {
-                if let Some(alias) = pin.alias
-                    && let Some(conversation) = alias.verified_conversation
-                {
-                    let saved = fs::metadata(&path).and_then(|file| file.modified()).ok();
-                    let window = EndedWindow {
-                        destination_alias: None,
-                        pane_id: alias.target,
-                        session_id: alias.binding,
-                        window_id: alias.window,
-                    };
-                    ended.push((saved, conversation, window));
-                }
-                match fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
+                Self::remove(&path)?;
             }
         }
-        ended.sort_by_key(|(saved, ..)| *saved);
+        ended.sort_by_key(|(saved, ..)| std::cmp::Reverse(*saved));
+        let mut last = HashMap::new();
+        for (saved, conversation, window, path) in ended {
+            let replaced = newest_open
+                .get(&conversation)
+                .is_some_and(|open| *open > saved);
+            let known = last.contains_key(&conversation);
+            if replaced || known || last.len() >= ENDED_CONVERSATIONS {
+                Self::remove(&path)?;
+            }
+            if !known && last.len() < ENDED_CONVERSATIONS {
+                last.insert(conversation, window);
+            }
+        }
         Ok(Restored {
             open: pins,
-            ended: ended
-                .into_iter()
-                .map(|(_, conversation, window)| (conversation, window))
-                .collect(),
+            ended: last,
         })
     }
 
@@ -294,7 +320,7 @@ mod tests {
         for (age, terminal, leader, alias) in [
             (30, "tty:first", ended, Some(alias("first", Some("one")))),
             (10, "tty:last", ended, Some(alias("last", Some("one")))),
-            (0, "tty:open", live, Some(alias("open", Some("one")))),
+            (20, "tty:open", live, Some(alias("open", Some("one")))),
             (0, "tty:old-format", ended, Some(alias("old", None))),
             (0, "tty:native", ended, None),
         ] {
@@ -307,8 +333,15 @@ mod tests {
                 .unwrap();
         }
 
+        pins.prepare().unwrap();
+        assert!(
+            !pins.path("tty:first").exists(),
+            "a later window replaced it"
+        );
+        // Nothing reopened the conversation, so a second restart can still follow it.
+        fs::remove_file(pins.path("tty:open")).unwrap();
         let restored = pins.prepare().unwrap();
-        assert_eq!(restored.open.len(), 1);
+        assert!(restored.open.is_empty());
         assert_eq!(
             restored.ended,
             HashMap::from([(
@@ -321,5 +354,14 @@ mod tests {
                 },
             )])
         );
+        pins.save(
+            "tty:reopened",
+            live,
+            (live.0, live.1),
+            Some(&alias("reopened", Some("one"))),
+        )
+        .unwrap();
+        assert_eq!(pins.prepare().unwrap().ended.len(), 1);
+        assert!(pins.prepare().unwrap().ended.is_empty());
     }
 }

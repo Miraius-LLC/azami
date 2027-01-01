@@ -100,9 +100,14 @@ pub(super) async fn resume(
                         world.stop_worker().await?;
                     }
                     host.invoke(&["pane", "close", &old.pane]).await?;
-                    if !worker_stopped {
-                        wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
-                            .await?;
+                    if worker_stopped {
+                        // The seat must survive another restart before anyone reopens it.
+                        world.start_worker().await?;
+                    }
+                    wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
+                        .await?;
+                    if worker_stopped {
+                        world.stop_worker().await?;
                     }
                     host.workspace_pane(world.root()).await?
                 };
