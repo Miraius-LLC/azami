@@ -11,7 +11,7 @@ pub use notice::{reply_to_invocation, take_response, write_response};
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{DirBuilder, File, Metadata, OpenOptions},
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     net::SocketAddrV4,
     num::NonZeroU64,
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
@@ -305,16 +305,16 @@ fn read_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option<
         return None;
     }
     let path = directory.join(status_name(receiver));
-    let info = path.symlink_metadata().ok()?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+        .ok()?;
+    let info = file.metadata().ok()?;
     if !info.is_file() || !private(&info, uid) || info.len() > 2048 {
         return None;
     }
-    let file = File::open(path).ok()?;
-    let opened = file.metadata().ok()?;
-    if (info.dev(), info.ino()) != (opened.dev(), opened.ino()) {
-        return None;
-    }
-    serde_json::from_reader(file).ok()
+    serde_json::from_reader(file.take(2049)).ok()
 }
 
 /// Record only the conversation from a status callback invoked by the receiver.
@@ -433,16 +433,15 @@ fn observed(
     {
         return None;
     }
-    Some((
-        SharedReceiver {
-            target,
-            conversation: connection.as_ref().and(status.conversation_id),
-            receiver,
-            connection,
-            fresh_window: status.fresh_window == Some(true),
-        },
-        current.idle,
-    ))
+    let shared = SharedReceiver {
+        target,
+        conversation: connection.as_ref().and(status.conversation_id),
+        receiver,
+        connection,
+        fresh_window: status.fresh_window == Some(true),
+    };
+    let idle = current.idle && !notice::blocks_observation(directory, &shared, uid);
+    Some((shared, idle))
 }
 
 /// Verify the current Antigravity conversation for a selected foreground PID.
@@ -633,6 +632,24 @@ pub(crate) fn for_window(
             .filter(|(receiver, _)| receiver.target == target);
         let (first, _) = matches.next()?;
         matches.next().is_none().then_some(first)
+    }
+}
+
+/// The idle receiver in this window, unless an earlier notice is outstanding.
+pub(crate) fn ready_receiver(
+    target: &TargetId,
+) -> impl Future<Output = Option<SharedReceiver>> + Send + use<> {
+    let target = target.clone();
+    async move {
+        let mut matches = receivers()
+            .await
+            .into_iter()
+            .filter(|(receiver, _)| receiver.target == target);
+        let (first, idle) = matches.next()?;
+        if matches.next().is_some() || !idle {
+            return None;
+        }
+        (!notice::held_by_reservation(&first)).then_some(first)
     }
 }
 

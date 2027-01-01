@@ -246,6 +246,26 @@ pub(crate) async fn emit_daemon_hook(world: &crate::World, session: &str) -> cra
     .await?)
 }
 
+pub(crate) async fn daemon_cli_command(
+    world: &crate::World,
+    session: &str,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> crate::Result<Value> {
+    Ok(shared::request(
+        &world.root().join(shared::SOCKET).with_extension("hk"),
+        json!({
+            "conversationId": session,
+            "rootConversationId": session,
+            "cliProbe": {
+                "args": args,
+                "stdin": stdin,
+            },
+        }),
+    )
+    .await?)
+}
+
 pub(crate) async fn daemon_task_commands(
     world: &crate::World,
     foreign: bool,

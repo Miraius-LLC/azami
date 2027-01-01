@@ -127,6 +127,19 @@ command ID, belongs in the matching hook response.
 - **THEN** Azami leaves its start unconfirmed and invalidates its hook response before admitting another notice, including when the original history is missing or was replaced
 - **AND** a late hook cannot retrieve the expired body or create new start evidence
 
+#### Scenario: A Task notice expires before its body is taken
+
+- **WHEN** the deadline passes and the Worker confirms that no hook took the admitted Task's body
+- **THEN** Azami records that the Task was not submitted and keeps it waiting
+- **AND** offers the Task once more when the receiver is next verified idle
+- **AND** a late hook for the expired notice receives no body
+
+#### Scenario: No status callback follows an expired notice
+
+- **WHEN** the receiver still reports the same conversation as idle one further delivery deadline after the notice expired, and no newer status callback has arrived
+- **THEN** the expired notice stops holding new work for that conversation
+- **AND** its start stays unconfirmed
+
 #### Scenario: The hook result is lost
 
 - **WHEN** the hook result might have been returned but there is no matching body in the conversation history

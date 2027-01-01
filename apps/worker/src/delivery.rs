@@ -267,6 +267,24 @@ pub(crate) async fn defer_capacity_offer(
     OfferDeferralReason::AtCapacity.report(worker, offer).await
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn report_unclaimed_shared_notice(
+    worker: ConnectedWorker,
+    delivery_id: String,
+    admission_event_id: String,
+) -> Result<Option<String>, ClientError> {
+    let request = confirmed_non_submission_request(
+        NativeRoute::SessionSocket,
+        DeferralReason::DeadlineExpired,
+        &delivery_id,
+        &admission_event_id,
+    );
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || handle.block_on(report_offer_deferral(&worker, request)))
+        .await
+        .map_err(|_| ClientError::OutcomeUnknown)?
+}
+
 async fn report_offer_deferral(
     worker: &ConnectedWorker,
     request: ReportDeliveryDeferralRequest,
@@ -1375,7 +1393,7 @@ pub mod native_input {
                     text,
                     deadline,
                 },
-                (worker, cancelled),
+                (worker, cancelled, None),
                 || watch(&identity.id, Route::SessionSocket),
             )
             .await
@@ -1962,7 +1980,11 @@ pub mod native_input {
         receiver: crate::antigravity::SharedReceiver,
         offer: &Delivery,
         request: Submission<'_>,
-        (worker, cancelled): (&ConnectedWorker, tokio::sync::watch::Receiver<bool>),
+        (worker, cancelled, unclaimed_deferral): (
+            &ConnectedWorker,
+            tokio::sync::watch::Receiver<bool>,
+            Option<(String, String)>,
+        ),
         allow_submit: impl FnOnce() -> bool,
     ) -> Result<SubmissionOutcome, crate::antigravity::NoticeReservationError> {
         use crate::antigravity::NoticeReservationError::Unavailable;
@@ -2017,7 +2039,7 @@ pub mod native_input {
             reference,
             request.deadline,
             cancelled,
-            worker,
+            (worker, unclaimed_deferral),
         )?;
         match startup_notice::launch(&executable, &directory, &conversation, reservation.notice()) {
             Ok(()) => Ok(SubmissionOutcome::Uncertain),
@@ -2118,7 +2140,7 @@ pub mod native_input {
         let route = if shared {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
-                endpoint = until(deadline, crate::antigravity::for_window(&target))
+                endpoint = until(deadline, crate::antigravity::ready_receiver(&target))
                     .await
                     .flatten()
                     .filter(|receiver| {
@@ -3372,11 +3394,15 @@ pub mod native_input {
                                 NonSubmissionReason::DeadlineExpired,
                             );
                         }
+                        let unclaimed_deferral = Some((
+                            self.offer.delivery_id.clone(),
+                            permit.admission_event_id().to_owned(),
+                        ));
                         submit_shared_notice(
                             receiver.clone(),
                             self.offer,
                             request,
-                            (worker, cancelled.clone()),
+                            (worker, cancelled.clone(), unclaimed_deferral),
                             || !input_deadline.expired(),
                         )
                         .await

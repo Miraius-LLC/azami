@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -25,6 +25,8 @@ struct PendingNotice {
     response: Mutex<Option<serde_json::Value>>,
     deadline: Instant,
     observed_deadline: Option<Duration>,
+    /// A missed status callback cannot hold the reservation beyond this time.
+    release_after: Instant,
     cancelled: watch::Receiver<bool>,
     reference: String,
     history: PathBuf,
@@ -32,6 +34,7 @@ struct PendingNotice {
     previous_status: u64,
     worker: Mutex<Option<azami_client::ConnectedWorker>>,
     releasable_invocation: AtomicU64,
+    held_delivery: AtomicBool,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Arc<PendingNotice>>>> =
@@ -105,24 +108,12 @@ fn notice_response(
     response
 }
 
-pub(crate) fn reserve_notice(
-    receiver: SharedReceiver,
-    notice: String,
-    (body, guidance, identity): (&str, &str, Option<&str>),
-    reference: &str,
-    deadline: Instant,
-    cancelled: watch::Receiver<bool>,
-    worker: &azami_client::ConnectedWorker,
-) -> Result<NoticeReservation, NoticeReservationError> {
-    use NoticeReservationError::{ReceiverBusy, Unavailable};
-
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
-    let conversation = receiver.conversation.clone().ok_or(Unavailable)?;
-    let history = history_path(&conversation).ok_or(Unavailable)?;
-    let response = notice_response(body, guidance, identity, reference);
-    let uid = worker_effective_uid().ok_or(Unavailable)?;
-    let status_directory = super::scope().ok_or(Unavailable)?;
+fn prune_pending_notices(
+    status_directory: &Path,
+    uid: u32,
+    receiver: &SharedReceiver,
+    conversation: &str,
+) {
     prune_notices(&PENDING, |id, pending| {
         let previous = &pending.receiver;
         let daemon_live = previous.connection.as_ref().is_some_and(|connection| {
@@ -146,7 +137,7 @@ pub(crate) fn reserve_notice(
         };
         if expired
             && receiver.receiver != previous.receiver
-            && super::read_status(&status_directory, receiver.receiver, uid).is_some_and(|status| {
+            && super::read_status(status_directory, receiver.receiver, uid).is_some_and(|status| {
                 status.idle
                     && status.conversation_id.as_deref() == Some(id)
                     && idle_after_expiry(&status)
@@ -156,14 +147,20 @@ pub(crate) fn reserve_notice(
             // reservation without granting its old hook a body or a Receipt.
             return false;
         }
-        let idle = super::read_status(&status_directory, previous.receiver, uid).filter(|status| {
-            status.idle
-                && status.callback_started.get() > invocation.max(pending.previous_status)
-                && status.conversation_id.as_deref() == Some(id)
-        });
+        let idle = super::read_status(status_directory, previous.receiver, uid)
+            .filter(|status| status.idle && status.conversation_id.as_deref() == Some(id));
         let Some(idle) = idle else {
             return true;
         };
+        if pending.release_after <= Instant::now() {
+            // The receiver reads as idle, but no callback followed this notice.
+            // Waiting for one would hold new work forever. The expired body
+            // stays unavailable to a late hook.
+            return false;
+        }
+        if idle.callback_started.get() <= invocation.max(pending.previous_status) {
+            return true;
+        }
         if invocation != 0 {
             return false;
         }
@@ -177,6 +174,69 @@ pub(crate) fn reserve_notice(
                 inspect_history(&history, &pending.notice, &pending.reference, None).finished
             })
     });
+}
+
+pub(super) fn blocks_observation(
+    status_directory: &Path,
+    receiver: &SharedReceiver,
+    uid: u32,
+) -> bool {
+    let Some(conversation) = receiver.conversation.as_deref() else {
+        return false;
+    };
+    if !PENDING
+        .lock()
+        .expect("pending notice")
+        .contains_key(conversation)
+    {
+        return false;
+    }
+    prune_pending_notices(status_directory, uid, receiver, conversation);
+    PENDING
+        .lock()
+        .expect("pending notice")
+        .get(conversation)
+        .is_some_and(|pending| {
+            pending.releasable_invocation.load(Ordering::Acquire) != 0
+                || pending.held_delivery.load(Ordering::Acquire)
+        })
+}
+
+/// Keep the receiver reported as busy until the reservation that refused new
+/// work ends, so its release reaches the Server as an idle observation.
+pub(super) fn held_by_reservation(receiver: &SharedReceiver) -> bool {
+    let Some(conversation) = receiver.conversation.as_deref() else {
+        return false;
+    };
+    PENDING
+        .lock()
+        .expect("pending notice")
+        .get(conversation)
+        .is_some_and(|pending| {
+            pending.held_delivery.store(true, Ordering::Release);
+            true
+        })
+}
+
+pub(crate) fn reserve_notice(
+    receiver: SharedReceiver,
+    notice: String,
+    (body, guidance, identity): (&str, &str, Option<&str>),
+    reference: &str,
+    deadline: Instant,
+    cancelled: watch::Receiver<bool>,
+    (worker, unclaimed_deferral): (&azami_client::ConnectedWorker, Option<(String, String)>),
+) -> Result<NoticeReservation, NoticeReservationError> {
+    use NoticeReservationError::{ReceiverBusy, Unavailable};
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
+    let conversation = receiver.conversation.clone().ok_or(Unavailable)?;
+    let history = history_path(&conversation).ok_or(Unavailable)?;
+    let response = notice_response(body, guidance, identity, reference);
+    let uid = worker_effective_uid().ok_or(Unavailable)?;
+    let status_directory = super::scope().ok_or(Unavailable)?;
+    prune_pending_notices(&status_directory, uid, &receiver, &conversation);
     let history_cursor = open_history(&history)
         .and_then(|file| file.metadata().ok())
         .map(|info| HistoryCursor {
@@ -201,6 +261,9 @@ pub(crate) fn reserve_notice(
         response: Mutex::new(Some(response)),
         deadline,
         observed_deadline,
+        // One more lease lets a late callback release the notice first, so two
+        // queued notices do not share a turn.
+        release_after: deadline + remaining,
         cancelled,
         reference: reference.to_owned(),
         history,
@@ -208,22 +271,48 @@ pub(crate) fn reserve_notice(
         previous_status,
         worker: Mutex::new(Some(worker.clone())),
         releasable_invocation: AtomicU64::new(0),
+        held_delivery: AtomicBool::new(false),
     });
     let mut notices = PENDING.lock().expect("pending notice");
-    let Entry::Vacant(entry) = notices.entry(conversation) else {
-        return Err(Unavailable);
-    };
-    entry.insert(Arc::clone(&pending));
+    match notices.entry(conversation) {
+        Entry::Occupied(existing) => {
+            existing.get().held_delivery.store(true, Ordering::Release);
+            return Err(Unavailable);
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(Arc::clone(&pending));
+        }
+    }
     drop(notices);
     let expires = Arc::downgrade(&pending);
     tokio::spawn(async move {
         tokio::time::sleep_until(deadline.into()).await;
         if let Some(pending) = expires.upgrade() {
-            pending
+            let unclaimed = pending
                 .response
                 .lock()
                 .expect("pending notice reply")
-                .take();
+                .take()
+                .is_some();
+            if unclaimed
+                && !*pending.cancelled.borrow()
+                && let Some((delivery_id, admission_event_id)) = unclaimed_deferral
+            {
+                pending.held_delivery.store(true, Ordering::Release);
+                let worker = pending
+                    .worker
+                    .lock()
+                    .expect("pending notice Worker")
+                    .clone();
+                if let Some(worker) = worker {
+                    let _ = crate::delivery::report_unclaimed_shared_notice(
+                        worker,
+                        delivery_id,
+                        admission_event_id,
+                    )
+                    .await;
+                }
+            }
         }
     });
     Ok(NoticeReservation(pending))
