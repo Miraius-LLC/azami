@@ -603,9 +603,8 @@ mod tests {
             .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(
-            error
-                .to_string()
-                .starts_with("Invalid server TOML settings at byte ")
+            error.to_string().contains("deployment.toml:1:23: "),
+            "{error}"
         );
         assert!(!format!("{error:?} {error}").contains("fixture-private-value"));
         for path in [system, user, deployment] {

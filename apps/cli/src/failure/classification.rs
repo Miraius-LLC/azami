@@ -272,7 +272,8 @@ impl Failure {
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config show", 78)
             }
-            Self::ServerConfiguration { check_command, .. } => (
+            Self::ServerConfiguration { check_command, .. }
+            | Self::ServerConfigurationFile { check_command, .. } => (
                 "server_configuration_invalid",
                 false,
                 check_command.as_str(),

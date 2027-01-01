@@ -1486,15 +1486,16 @@ async fn run_command(
             } else {
                 azami_server::Config::load
             };
-            let config = load(config.as_deref(), listen.clone(), bind_address)
-                .map_err(|error| log_server_failure(error, None, None))?;
-            let config_path = config.deployment_file();
+            let deployment = config.or_else(|| std::env::var_os("AZAMI_CONFIG").map(PathBuf::from));
             let configuration_command = server_retry_command(
                 "azami server show config",
-                config_path,
+                deployment.as_deref(),
                 listen.as_deref(),
                 bind_address,
             );
+            let config = load(deployment.as_deref(), listen.clone(), bind_address)
+                .map_err(|error| log_server_failure(error, None, configuration_command.clone()))?;
+            let config_path = config.deployment_file();
             if matches!(
                 action,
                 ServerCommand::Show {
@@ -4637,6 +4638,14 @@ fn log_server_failure(
     {
         Failure::ServerConfiguration {
             diagnostic: error.to_string(),
+            check_command: configuration_command
+                .unwrap_or_else(|| "azami server show config --help".to_owned()),
+        }
+    } else if let Some(error) =
+        cause.and_then(|cause| cause.downcast_ref::<azami_config::ConfigError>())
+    {
+        Failure::ServerConfigurationFile {
+            error: error.clone(),
             check_command: configuration_command
                 .unwrap_or_else(|| "azami server show config --help".to_owned()),
         }

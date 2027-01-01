@@ -246,6 +246,11 @@ cli-error-readiness-listener-unreachable = The readiness listener could not be r
 cli-service-readiness-ready = Server ready.
 cli-service-server-configuration-valid = Server configuration is valid.
 cli-error-server-configuration-invalid = Fix the Server configuration before starting it.
+cli-server-config-file-missing = { $path } does not exist. Check the path given with --config or AZAMI_CONFIG.
+cli-server-config-file-unreadable = Cannot read { $path }. Check that it is a UTF-8 text file and that the account running the Server can read it.
+cli-server-config-file-setting = Line { $line } of { $path } has an unknown setting or an invalid value: { $setting }. Check its name and value.
+cli-server-config-file-syntax = Correct the TOML on line { $line } of { $path }.
+cli-server-config-file-version = Set version = 1 in { $path }.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-server-restart-unavailable = The running Server could not start the executable at its original location and is still serving. Restore an executable at that location or use the service manager or container runtime.

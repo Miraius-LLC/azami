@@ -259,6 +259,11 @@ pub enum Failure {
         diagnostic: String,
         check_command: String,
     },
+    /// A Server configuration file is missing, unreadable, or has an invalid setting.
+    ServerConfigurationFile {
+        error: azami_config::ConfigError,
+        check_command: String,
+    },
     ServerFailed,
     ServerEnrollmentAdminBusy,
     LedgerUnavailable {
@@ -1405,6 +1410,9 @@ impl Failure {
                 );
                 format!("{message} {reason}")
             }
+            Self::ServerConfigurationFile { error, .. } => {
+                format!("{message} {}", server_file_message(error, language))
+            }
             Self::InvalidConfiguration { diagnostic }
             | Self::ServerConfiguration { diagnostic, .. }
             | Self::AgentLaunch { diagnostic } => {
@@ -1422,6 +1430,48 @@ impl Failure {
             _ => message,
         }
     }
+}
+
+/// Point to the file, line, and setting to correct without repeating its value.
+fn server_file_message(error: &azami_config::ConfigError, language: Language) -> String {
+    use azami_config::{ConfigError, InvalidConfig};
+
+    let (key, path, location) = match error {
+        ConfigError::Read { path, kind } if *kind == std::io::ErrorKind::NotFound => {
+            ("cli-server-config-file-missing", path, None)
+        }
+        ConfigError::Read { path, .. } => ("cli-server-config-file-unreadable", path, None),
+        ConfigError::Invalid {
+            path,
+            kind: InvalidConfig::Schema,
+            line,
+            setting,
+            ..
+        } => match setting {
+            Some(setting) => (
+                "cli-server-config-file-setting",
+                path,
+                Some((line, setting.as_str())),
+            ),
+            None => ("cli-server-config-file-syntax", path, Some((line, ""))),
+        },
+        ConfigError::Invalid { path, .. } => ("cli-server-config-file-version", path, None),
+        ConfigError::DuplicateRepositoryFiles { .. } => return error.to_string(),
+    };
+    let path = azami_config::diagnostic_path(path);
+    let path = crate::formation::escape_terminal_text(&path.to_string_lossy(), false);
+    let (line, setting) = location.map_or_else(Default::default, |(line, setting)| {
+        (line.to_string(), setting)
+    });
+    crate::diagnostics::render(
+        language,
+        key,
+        &[
+            ("path", MessageValue::Text(&path)),
+            ("line", MessageValue::Text(&line)),
+            ("setting", MessageValue::Text(setting)),
+        ],
+    )
 }
 
 fn message_key_for_code(code: &str) -> String {

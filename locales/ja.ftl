@@ -246,6 +246,11 @@ cli-error-readiness-listener-unreachable = 準備状態の確認先に接続で�
 cli-service-readiness-ready = サーバーは準備完了です。
 cli-service-server-configuration-valid = サーバー設定は有効です。
 cli-error-server-configuration-invalid = サーバーを起動する前に設定を修正してください。
+cli-server-config-file-missing = { $path } がありません。--config か AZAMI_CONFIG で指定したパスを確かめてください。
+cli-server-config-file-unreadable = { $path } を読めません。UTF-8 のテキストファイルであることと、Server を動かすアカウントに読む権限があることを確かめてください。
+cli-server-config-file-setting = { $path } の { $line } 行目にある設定 { $setting } は、名前か値が正しくありません。
+cli-server-config-file-syntax = { $path } の { $line } 行目の TOML を直してください。
+cli-server-config-file-version = { $path } に version = 1 を指定してください。
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-server-restart-unavailable = 元の場所の実行ファイルを起動できなかったため、稼働中のサーバーを維持しました。元の場所に実行ファイルを戻すか、サービスマネージャーまたはコンテナの管理ツールを使ってください。
