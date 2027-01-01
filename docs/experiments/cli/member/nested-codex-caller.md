@@ -63,7 +63,8 @@ the machine, and Linux was not measured.
 On 2027-01-02, a later check found that the candidate had compared a Herdr
 seat in Herdr's own form, so every Codex command in Herdr asked the question.
 The shipped comparison uses the native conversation ID in both places. It also
-requires the seated conversation to be open in the same App Server. 
+requires the seated conversation to be open in the same App Server.
+
 The same day, one run of each comparison timed those changes in a Herdr pane,
 with baseline `733ae3051` and candidate `8e0aef0dd`. Both were release builds,
 with 20 rounds after a warm-up. The one-minute load was 8 to 13.
@@ -86,6 +87,8 @@ its loaded-thread reply grows beyond one page. Apply the same 10 ms limit.
 ## Originals
 
 - [Samples](nested-codex-caller-samples.tsv), SHA-256
-  `443bc72501b1822c9b0d4a9adcd9e64b0d901cd8c7693b8f12d7d3a1dee19ead`.
+  `a0af3277e0a95425d9df5c1ac069c1429da5ca3fe7e7479126f07f5fbb96d722`.
 - [Timing patch](nested-codex-caller-timing.patch), SHA-256
   `e73e02d7eb4db98ae7d7c2b0e8dd93da38fe8f76d825964f624f4bc85b8016f1`.
+- [Herdr timing patch](nested-codex-caller-herdr-timing.patch), SHA-256
+  `47e0b1329ee8828a7b922d504e49325b989450b88764f2712a54752c09f2c490`.
