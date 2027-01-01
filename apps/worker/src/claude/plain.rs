@@ -468,6 +468,16 @@ impl PlainClaude {
             .send_if_modified(|known| std::mem::replace(known, duplicates) != *known);
     }
 
+    /// Remember ended adapter windows unless the Server already named the conversation's seat.
+    pub(super) fn seed_published(&self, ended: HashMap<String, EndedWindow>) {
+        let mut history = self.history.lock().unwrap();
+        for (conversation, source) in ended {
+            history
+                .entry(("claude", conversation))
+                .or_insert_with(|| WindowFollow::from_ended_source(source));
+        }
+    }
+
     /// Remember the one recorded window of each conversation. An ended window comes first,
     /// and an open one keeps its seat until the given process ends.
     pub(super) fn seed_terminals(

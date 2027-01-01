@@ -46,7 +46,15 @@ pub(super) async fn run(
         }
         return real_cross_window(binary, peer, herdr, coordinator, member).await;
     }
-    resume(binary, peer, herdr, providers, true).await
+    resume(binary, peer, herdr, providers, Reopen::SamePane).await
+}
+
+/// Where the conversation comes back, and whether the Worker sees its first pane close.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Reopen {
+    SamePane,
+    NewPane,
+    NewPaneWhileWorkerStopped,
 }
 
 pub(super) async fn resume(
@@ -54,8 +62,10 @@ pub(super) async fn resume(
     peer: &Path,
     herdr: &Path,
     providers: &[&Provider],
-    same_pane: bool,
+    reopen: Reopen,
 ) -> Result<()> {
+    let same_pane = reopen == Reopen::SamePane;
+    let worker_stopped = reopen == Reopen::NewPaneWhileWorkerStopped;
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
             let mut world = World::start(binary, peer).await?;
@@ -86,9 +96,14 @@ pub(super) async fn resume(
                     await_shell(&host, &old.pane, &world).await?;
                     old.pane.clone()
                 } else {
+                    if worker_stopped {
+                        world.stop_worker().await?;
+                    }
                     host.invoke(&["pane", "close", &old.pane]).await?;
-                    wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
-                        .await?;
+                    if !worker_stopped {
+                        wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
+                            .await?;
+                    }
                     host.workspace_pane(world.root()).await?
                 };
 
@@ -98,6 +113,9 @@ pub(super) async fn resume(
                 let reopened = host
                     .resume_member(&world, second, &label, &pane, &session)
                     .await?;
+                if worker_stopped {
+                    world.start_worker().await?;
+                }
                 host.invoke(&["pane", "rename", &pane, &label]).await?;
                 main.lead.member.await_target_labels(&[&label]).await?;
                 println!("Published resumed pane {pane} (previous label {old_label})");

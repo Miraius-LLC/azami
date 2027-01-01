@@ -208,6 +208,8 @@ struct Choices {
     fallback: HashMap<TargetId, TargetId>,
     hidden: HashSet<TargetId>,
     resolved_adapters: HashMap<TargetId, Target>,
+    /// Adapter windows whose terminal ended before this Worker started.
+    closed: HashSet<String>,
 }
 
 impl Windows {
@@ -905,10 +907,12 @@ impl Windows {
                     window_id: window.clone(),
                 });
                 // Same-format adapter recovery needs the observer's own source proof.
+                // A terminal that ended before this Worker started is proof by itself.
                 if PlainClaudeSession::parse(&session.id.0).is_some()
-                    || ended
-                        .as_ref()
-                        .is_some_and(|old| PlainClaudeSession::parse(&old.session_id).is_some())
+                    || ended.as_ref().is_some_and(|old| {
+                        PlainClaudeSession::parse(&old.session_id).is_some()
+                            || choices.closed.contains(&old.window_id)
+                    })
                 {
                     session.ended_predecessor = ended;
                 }
@@ -940,7 +944,13 @@ impl Windows {
                 .and_then(|result| result)
             {
                 Ok((pins, known)) => {
-                    self.restore_pins(known);
+                    self.choices
+                        .lock()
+                        .expect("window choices")
+                        .closed
+                        .extend(known.ended.values().map(|window| window.window_id.clone()));
+                    plain.seed_published(known.ended);
+                    self.restore_pins(known.open);
                     Some(pins)
                 }
                 Err(error) => {
@@ -1842,7 +1852,7 @@ mod tests {
             drop(original);
 
             let replacement = Windows::persistent(directory, true);
-            replacement.restore_pins(replacement.pins.as_ref().unwrap().prepare().unwrap());
+            replacement.restore_pins(replacement.pins.as_ref().unwrap().prepare().unwrap().open);
             if expected == "tty:plain" {
                 replacement.merge(
                     &Panes::new(),

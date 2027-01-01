@@ -148,6 +148,10 @@ This works in ordinary terminals and Herdr. Check the new window with
 `azami member show` after the Worker verifies the continuation and that the
 original window has ended. In an ordinary macOS or Linux terminal, the Worker can
 also verify that the old terminal ended while the Worker was stopped.
+This check assumes that the Worker keeps its machine and process namespace.
+Do not copy a Node credential to another machine, or move a Worker into
+another container while its old windows stay open: a live window could look
+closed.
 
 The resumed conversation keeps its Member, open Tasks, and pending work
 that Azami knows was not submitted. An earlier delivery with an unknown

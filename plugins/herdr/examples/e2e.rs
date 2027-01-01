@@ -68,6 +68,7 @@ const MEMBER_MOVE_ROLE: &str = "member/move-role";
 const MEMBER_SHOW: &str = "member/show";
 const PANE_LIST: &str = "pane/list";
 const MEMBER_RESUME: &str = "member/resume-elsewhere";
+const MEMBER_RESUME_STOPPED: &str = "member/resume-while-worker-stopped";
 const MEMBER_NESTED: &str = "member/reject-nested-agent";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
 const PICKER_ADD: &str = "picker/add";
@@ -124,6 +125,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_SHOW
                     | PANE_LIST
                     | MEMBER_RESUME
+                    | MEMBER_RESUME_STOPPED
                     | MEMBER_NESTED
                     | COORDINATOR_RESUME
                     | PICKER_ADD
@@ -171,7 +173,12 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
                 PANE_LIST => pane_list::run(binary, &peer, &herdr, providers[0]).await,
                 MEMBER_RESUME => {
-                    member_show::resume(binary, &peer, &herdr, &providers, false).await
+                    let reopen = member_show::Reopen::NewPane;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                MEMBER_RESUME_STOPPED => {
+                    let reopen = member_show::Reopen::NewPaneWhileWorkerStopped;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
                 }
                 MEMBER_NESTED => {
                     member_show::reject_nested_agent(binary, &peer, &herdr, &providers).await
@@ -298,6 +305,7 @@ fn list_scenarios() {
     println!("{MEMBER_SHOW}\t@substitute");
     println!("{PANE_LIST}\t@substitute");
     println!("{MEMBER_RESUME}\t@substitute");
+    println!("{MEMBER_RESUME_STOPPED}\t@substitute");
     println!("{MEMBER_NESTED}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
     println!("{PICKER_ADD}");

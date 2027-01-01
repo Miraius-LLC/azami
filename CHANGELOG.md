@@ -55,7 +55,8 @@
   window and the old address is gone. A Member can recover at a new address
   without taking the seat from a live conversation. On macOS and Linux, a
   seat in an ordinary terminal also follows its conversation when you close
-  the window and reopen it while the Worker is stopped.
+  the window and reopen it while the Worker is stopped, and so does the
+  seat of a Claude Code window in Herdr.
   It also follows when the conversation was open in two windows as the Worker
   restarted and you then close the seated one.
   Use a window ID for
