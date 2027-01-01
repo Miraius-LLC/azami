@@ -77,6 +77,8 @@ mod owned_worker;
 #[cfg(all(test, windows))]
 mod windows_formation_cli;
 #[cfg(windows)]
+mod windows_launch;
+#[cfg(windows)]
 mod windows_worker_service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;

@@ -1,58 +1,23 @@
 //! Windows private rendezvous and ownership evidence for native launches.
 
-use interprocess::os::windows::{
-    named_pipe::{PipeListenerOptions, pipe_mode::Bytes, tokio::PipeListener},
-    security_descriptor::SecurityDescriptor,
-};
-use widestring::U16CString;
 use winsafe::{HPROCESSLIST, co};
 
 pub use azami_plugin::windows_process::{LocalPipe as OwnedPipe, Process, image};
-pub type OwnedListener = PipeListener<Bytes, Bytes>;
 
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
 }
 
-/// Select the local rendezvous for this Windows logon.
-pub fn rendezvous() -> io::Result<std::path::PathBuf> {
-    let local = current_logon()?;
-    let id = local.authentication;
-    Ok(format!(
-        r"\\.\pipe\azami-owned-{:08x}-{:08x}",
-        id.high_part(),
-        id.low_part()
-    )
-    .into())
-}
-
-/// Listen locally with a DACL scoped to this Windows logon.
-pub fn listen(path: &Path) -> io::Result<OwnedListener> {
-    let local = current_logon()?;
-    let dacl =
-        U16CString::from_str(format!("D:P(A;;GA;;;{})", local.sid)).map_err(io::Error::other)?;
-    PipeListenerOptions::new()
-        .path(local_pipe(path)?)
-        .security_descriptor(Some(SecurityDescriptor::deserialize(&dacl)?))
-        .create_tokio_duplex::<Bytes>()
-}
-
-/// Connect to Azami's local rendezvous and verify its server image.
-pub fn connect(path: &Path, expected_image: (u64, u64)) -> io::Result<OwnedPipe> {
-    connect_peer(path, expected_image).map(|(pipe, _)| pipe)
-}
-
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
-    path::Path,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 use azami_plugin::{
     HostUnavailable, TargetId,
-    windows_process::{RegisteredProcess, connect_peer, current_logon, local_pipe},
+    windows_process::RegisteredProcess,
     worker::{
         ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
         ObservationSubscription, ObservationUpdates, OwnedLaunch, OwnedMessageSubmission,
@@ -494,7 +459,8 @@ impl WorkerHost for WindowsOwnedHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::windows_launch::spawn_in_job;
+    use std::path::{Path, PathBuf};
 
     const FOREGROUND_RETRY: Duration = Duration::from_millis(140);
     const SHELL_PID: u32 = 10;
@@ -658,46 +624,11 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
-    #[tokio::test]
-    async fn matching_pipe_endpoints_pin_the_same_process_and_image() {
-        let mut path = rendezvous().unwrap().into_os_string();
-        path.push(format!("-fixture-{}", std::process::id()));
-        let path = PathBuf::from(path);
-        let listener = listen(&path).unwrap();
-        let executable = std::env::current_exe().unwrap();
-        let expected = image(&executable).unwrap();
-        timeout(Duration::from_secs(5), async {
-            let reject = async {
-                assert_eq!(
-                    connect(&path, (0, 0)).unwrap_err().kind(),
-                    io::ErrorKind::PermissionDenied
-                );
-            };
-            let (_, server) = tokio::join!(reject, listener.accept());
-            drop(server.unwrap());
-        })
-        .await
-        .unwrap();
-        let (client, server) = timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                async { connect(&path, expected).unwrap() },
-                listener.accept()
-            )
-        })
-        .await
-        .unwrap();
-        let server = server.unwrap();
-        let server = Process::peer(&server).unwrap();
-        let client = Process::peer(&client).unwrap();
-        assert_eq!(server.pid, std::process::id());
-        assert_eq!(client.pid, server.pid);
-        assert_eq!(client.birth, server.birth);
-        assert_eq!(client.image().unwrap(), expected);
-    }
-
     #[cfg(feature = "bundled-herdr")]
     #[tokio::test]
     async fn replacing_the_terminal_generation_never_runs_the_pane_query() {
+        use crate::windows_launch::{listen, rendezvous};
+
         let mut path = rendezvous().unwrap().into_os_string();
         path.push(format!("-generation-fixture-{}", std::process::id()));
         let path = PathBuf::from(path);
@@ -746,7 +677,6 @@ mod tests {
 
     #[tokio::test]
     async fn registered_processes_require_the_same_launch_and_live_job() {
-        use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
         use std::process::Stdio;
 
         let exe = std::env::current_exe().unwrap();
@@ -761,11 +691,7 @@ mod tests {
         command
             .args(["/D", "/Q", "/C", "set /p fixture="])
             .stdin(Stdio::piped());
-        let mut child = CommandWrap::from(command)
-            .wrap(KillOnDrop)
-            .wrap(JobObject)
-            .spawn()
-            .unwrap();
+        let mut child = spawn_in_job(command).unwrap();
         let child_pid = child.id().unwrap();
         let registered = RegisteredProcess::new(
             Process::open(child_pid).unwrap(),
@@ -821,11 +747,5 @@ mod tests {
             ),
             _ => panic!("expected allow or deny"),
         }
-    }
-
-    #[test]
-    fn remote_pipe_paths_are_rejected_before_connection() {
-        assert!(local_pipe(Path::new(r"\\remote\pipe\azami")).is_err());
-        assert!(local_pipe(Path::new(r"\\.\pipe\azami")).is_ok());
     }
 }
