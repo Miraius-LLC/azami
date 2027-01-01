@@ -806,7 +806,9 @@ async fn serve_connection(
     };
     let replay = tokio::select! {
         biased;
-        () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
+        () = &mut shutdown => {
+            return ConnectionEnd::Stopped(withdraw_after(worker, std::future::ready(Ok(()))).await);
+        }
         result = replay_receipt => result,
     };
     if let Err(error) = replay

@@ -140,6 +140,48 @@ async fn heartbeat_continues_while_observation_storage_is_blocked() {
     assert_eq!(count, 2, "heartbeats received during the blocked write");
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_stop_before_the_receipt_replay_ends_reports_an_untaken_task() {
+    let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_reply_gate(
+        vec![(
+            "/azami.v1.WorkerService/ReportDeliveryDeferral",
+            "200 OK",
+            "application/proto",
+            b"\x0a\x08deferred".to_vec(),
+        )],
+        crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+        |_| Duration::ZERO,
+        "fixture-generation",
+        |_| std::future::ready(()),
+        3_000,
+    )
+    .await;
+    crate::antigravity::hold_untaken_task(&worker, "delivery:task");
+    let mut shutdown = std::pin::pin!(std::future::ready(()));
+    let result = serve_connection(
+        &worker,
+        None,
+        azami_config::WorkerDeployment::default().resolve().unwrap(),
+        shutdown.as_mut(),
+        &mut false,
+        ConnectionDelivery {
+            deliver: &mut async |_, _, _| panic!("no offers in the fixture"),
+            receipt_slot: &HookReceiptQueue::default(),
+            worker_receipt: &Arc::default(),
+            control: None,
+        },
+        (None, &|_| {}, Arc::default(), None),
+    )
+    .await;
+    assert!(matches!(result, ConnectionEnd::Stopped(Ok(()))));
+    let bodies = tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .expect("the stop must report the untaken Task")
+        .unwrap();
+    assert!(bodies[0].windows(13).any(|part| part == b"delivery:task"));
+}
+
 #[test]
 fn transient_connection_loss_reconnects_but_retirement_refusal_does_not() {
     use azami_client::MemberBindingFailure as Binding;

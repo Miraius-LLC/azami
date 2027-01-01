@@ -997,6 +997,48 @@ fn matches_body(observed: &str, expected: &str) -> bool {
             .is_some_and(|middle| middle.len() == bytes && bytes > 0)
 }
 
+/// Hold an admitted Task body that no hook has taken.
+#[cfg(test)]
+pub(crate) fn hold_untaken_task(worker: &azami_client::ConnectedWorker, delivery_id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let receiver = SharedReceiver {
+        target: azami_plugin::TargetId("window".into()),
+        conversation: Some("conversation".into()),
+        receiver: shared::Process {
+            pid: std::process::id(),
+            generation: std::num::NonZeroU64::MIN,
+        },
+        connection: None,
+        fresh_window: false,
+    };
+    let pending = PendingNotice {
+        receiver,
+        notice: String::new(),
+        response: Mutex::new(Some(serde_json::json!({}))),
+        deadline,
+        observed_deadline: None,
+        release_after: deadline,
+        cancelled: watch::channel(false).1,
+        reference: String::new(),
+        history: PathBuf::new(),
+        history_cursor: None,
+        previous_status: 0,
+        worker: Mutex::new(None),
+        admission: Some(NoticeAdmission {
+            node: worker.node_id().to_owned(),
+            generation: worker.generation().to_owned(),
+            delivery_id: delivery_id.to_owned(),
+            event_id: "event:admission".into(),
+        }),
+        releasable_invocation: AtomicU64::new(0),
+        held_delivery: AtomicBool::new(false),
+    };
+    PENDING
+        .lock()
+        .expect("pending notice")
+        .insert("conversation".into(), Arc::new(pending));
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

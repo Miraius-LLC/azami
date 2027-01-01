@@ -2,6 +2,8 @@
 
 mod notice;
 
+#[cfg(test)]
+pub(crate) use notice::hold_untaken_task;
 pub(crate) use notice::{
     ExistingNotice, NoticeReservationError, connect_notice_worker, reconcile_original_notice,
     recovery_notice, reserve_notice, retire_notice_worker, withdraw_unclaimed_notices,
