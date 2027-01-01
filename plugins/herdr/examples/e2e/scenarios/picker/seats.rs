@@ -342,6 +342,8 @@ async fn create(host: &Session, picker: &str, member: &str, name: &str) -> Resul
     .await?;
     keys(host, picker, &["space", "tab", "enter"]).await?;
     visible(host, picker, "--match", "Review initial seating").await?;
+    // On a busy machine this can fail with the review still open and a timeout notice:
+    // the two-second window check expired before anything was sent.
     keys(host, picker, &["enter"]).await?;
     visible(host, picker, "--match", "Team created").await?;
     keys(host, picker, &["q"]).await
