@@ -2993,9 +2993,6 @@ async fn contract(storage: Storage) {
 
 async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Seat) {
     const BODY: &str = "Private Message for the original Team.";
-    let actor = SeatingActor::Operator {
-        operator_id: "owner".into(),
-    };
     let seed = async |id: &str, name| {
         seed_team_with_name(storage, id, "owner", "node-a", 1, Some(name)).await
     };
@@ -3003,7 +3000,7 @@ async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Se
         let name = TeamName::parse_selector(selector).unwrap();
         let route = || MessageDestination::TeamName(name.clone());
         let original_id = format!("run:original-{selector}");
-        seed(&original_id, name.clone()).await;
+        let [coordinator, _] = seed(&original_id, name.clone()).await;
         let record = existing_prepare(storage, lead, route(), BODY).await;
         storage
             .submit_message(lead.scope(), &record.command_id, BODY)
@@ -3016,8 +3013,9 @@ async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Se
             command_id: &format!("release-{selector}"),
             occurred_at: 2,
             name: &TeamName::parse(&format!("released-{selector}")).unwrap(),
-            actor: &actor,
-            member: None,
+            actor: &coordinator.actor(),
+            seat: &coordinator.binding,
+            placement_event_id: &coordinator.placement.event_id,
         };
         storage
             .rename_team_with_admission(rename, || Ok(()), None)

@@ -136,32 +136,35 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
             )
             .await
             .unwrap();
+        let coordinator = |seat: &SeatBinding| SeatingActor::Member {
+            member: MemberId("coordinator-member".into()),
+            role: RoleId("chair".into()),
+            session_id: seat.session_id.clone(),
+        };
+        let seat = binding(lead_node, "coordinator-member");
         if closed {
             storage
                 .append_run_end_with_admission(
                     &event("end", "close-inventory-team", RunTransition::End),
-                    &SeatingActor::Member {
-                        member: MemberId("coordinator-member".into()),
-                        role: RoleId("chair".into()),
-                        session_id: "coordinator-member".into(),
-                    },
-                    &binding(lead_node, "coordinator-member"),
+                    &coordinator(&seat),
+                    &seat,
                     None,
                     None,
                 )
                 .await
                 .unwrap();
         } else if team == "renamed" {
+            let destination = SeatBinding {
+                session_id: "new-session".into(),
+                ..seat
+            };
             storage
                 .rebind_member_with_delivery(
                     MemberRebind {
                         run: &run,
                         member: &MemberId("coordinator-member".into()),
                         previous_placement: &format!("{team}-chair"),
-                        destination: &SeatBinding {
-                            session_id: "new-session".into(),
-                            ..binding(node, "coordinator-member")
-                        },
+                        destination: &destination,
                         binding_revision: "new-revision",
                         command_id: "rebind-inventory-team",
                         occurred_at: 2,
@@ -185,8 +188,9 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
                         command_id: "rename-inventory-team",
                         occurred_at: 3,
                         name: &TeamName::parse("current-name").unwrap(),
-                        actor: &actor,
-                        member: None,
+                        actor: &coordinator(&destination),
+                        seat: &destination,
+                        placement_event_id: "member-rebind:rebind-inventory-team",
                     },
                     || Ok(()),
                     None,
