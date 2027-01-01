@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
@@ -583,8 +583,9 @@ fn check(options: &Options) -> io::Result<bool> {
             plan,
         ));
     }
-    if prepared.iter().all(|(_, runs, _)| runs.is_empty()) {
-        return Ok(!discovery_failed);
+    if prepared.iter().all(|(_, runs, _, _)| runs.is_empty()) {
+        let reasons = prepared.into_iter().flat_map(|(.., reasons)| reasons);
+        return Ok(named_scene_ran(selector, 0, &reasons.collect()) && !discovery_failed);
     }
     if options.azami.is_none()
         && !cargo()
@@ -602,7 +603,10 @@ fn check(options: &Options) -> io::Result<bool> {
     }
     let version = String::from_utf8(version.stdout).map_err(io::Error::other)?;
     let mut all_passed = !discovery_failed;
-    for (plan, (ledger, planned, mut skipped)) in options.plans.iter().zip(prepared) {
+    let mut executed = 0;
+    let mut reasons = BTreeSet::new();
+    for (plan, (ledger, planned, mut skipped, mut unplanned)) in options.plans.iter().zip(prepared)
+    {
         let database = postgres.as_ref().filter(|_| plan.ledger == "postgres");
         let mut totals = planned
             .iter()
@@ -694,7 +698,11 @@ fn check(options: &Options) -> io::Result<bool> {
             plan.mode
         );
         all_passed &= failed == 0;
+        executed += passed + failed;
+        reasons.append(&mut unplanned);
     }
+    reasons.insert("no attempt got past its prerequisites".into());
+    all_passed &= named_scene_ran(selector, executed, &reasons);
     println!(
         "Scenes {:.3} s | total {:.3} s.",
         running.elapsed().as_secs_f64(),
@@ -863,7 +871,7 @@ fn prepare<'a>(
     explicit: bool,
     requested_members: usize,
     plan: &Plan,
-) -> (&'static str, Vec<Scheduled<'a>>, usize) {
+) -> (&'static str, Vec<Scheduled<'a>>, usize, BTreeSet<String>) {
     let groups = groups(active, |agent| agent.0, plan, explicit);
     let ledger = if plan.ledger == "postgres" {
         "PostgreSQL 19"
@@ -873,6 +881,7 @@ fn prepare<'a>(
     let database = postgres.filter(|_| plan.ledger == "postgres");
     let mut planned = Vec::new();
     let mut skipped = 0;
+    let mut unplanned = BTreeSet::new();
     for Scenario {
         suite,
         name,
@@ -964,6 +973,7 @@ fn prepare<'a>(
                     missing.join("; ")
                 );
                 skipped += runs;
+                unplanned.extend(missing);
                 continue;
             }
             let group = group.expect("an available team was selected");
@@ -1018,7 +1028,18 @@ fn prepare<'a>(
         plan.mode,
         planned.iter().map(|attempt| attempt.runs).sum::<usize>()
     );
-    (ledger, planned, skipped)
+    (ledger, planned, skipped, unplanned)
+}
+
+/// Someone who names one scene expects its result, so running none of it is a
+/// failure. A family or the whole matrix can leave scenes out.
+fn named_scene_ran(selector: Option<&str>, executed: usize, reasons: &BTreeSet<String>) -> bool {
+    let Some(scene) = selector.filter(|name| executed == 0 && name.contains('/')) else {
+        return true;
+    };
+    let reasons = reasons.iter().map(String::as_str).collect::<Vec<_>>();
+    eprintln!("FAIL {scene} did not run: {}", reasons.join("; "));
+    false
 }
 
 fn print_tool(name: &str, probe: &io::Result<Installed>) {
@@ -1590,6 +1611,45 @@ mod tests {
         )?;
         seen.sort_unstable();
         assert_eq!(seen, [(0, 1), (0, 2), (1, 1), (1, 2)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_scene_that_never_runs_fails_with_its_reason() -> io::Result<()> {
+        let tool = Tool::parse(&["only", "only", "TEST_ONLY", "Install it", ""])?;
+        let installed = Installed {
+            path: PathBuf::new(),
+            version: String::new(),
+        };
+        let suite = Suite::Plain(PathBuf::new());
+        let scenes = [Scenario {
+            suite: &suite,
+            name: "member/move".into(),
+            events: Vec::new(),
+            distinct: true,
+            required_mode: None,
+            sized: false,
+            fixture: false,
+            fixture_recipient: false,
+            event_mode: EventMode::Always,
+            unsupported: None,
+        }];
+        let plan = &Options::parse(std::iter::empty())?.plans[0];
+        let hosts = BTreeMap::new();
+        let members = counts::MEMBER_WINDOWS;
+        let active = [(&tool, &installed)];
+        let (_, planned, skipped, reasons) =
+            prepare(&scenes, &hosts, None, &active, true, members, plan);
+        assert!(planned.is_empty());
+        assert_eq!(skipped, 1);
+        assert_eq!(
+            reasons.iter().collect::<Vec<_>>(),
+            ["the scene requires two different agents"]
+        );
+        assert!(!named_scene_ran(Some("member/move"), 0, &reasons));
+        assert!(named_scene_ran(Some("member/move"), 1, &reasons));
+        assert!(named_scene_ran(Some("member"), 0, &reasons));
+        assert!(named_scene_ran(None, 0, &reasons));
         Ok(())
     }
 
