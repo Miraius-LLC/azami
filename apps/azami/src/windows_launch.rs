@@ -7,6 +7,8 @@ use interprocess::os::windows::{
     named_pipe::{PipeListenerOptions, pipe_mode::Bytes, tokio::PipeListener},
     security_descriptor::SecurityDescriptor,
 };
+#[cfg(test)]
+use process_wrap::tokio::CreationFlags;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
 use tokio::{process::Command, time::timeout};
 use widestring::U16CString;
@@ -43,6 +45,20 @@ pub(crate) fn connect(path: &Path, expected_image: (u64, u64)) -> io::Result<Loc
     connect_peer(path, expected_image).map(|(pipe, _)| pipe)
 }
 
+/// Connect to an agent's local socket without a readiness driver for that socket type.
+///
+/// Tokio has no Windows type for local sockets. Its TCP stream carries the same
+/// readiness and bytes. Do not use its TCP addresses or options.
+#[cfg(test)]
+pub(crate) fn connect_socket(path: &Path) -> io::Result<tokio::net::TcpStream> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+    socket.connect(&SockAddr::unix(path)?)?;
+    socket.set_nonblocking(true)?;
+    tokio::net::TcpStream::from_std(socket.into())
+}
+
 /// Keep the launcher's Azami and terminal identity out of the agent it starts.
 ///
 /// Call this before setting variables for the new launch. The caller also removes
@@ -61,6 +77,17 @@ pub(crate) fn remove_inherited_identity(command: &mut Command) {
 /// Start the command in a job that ends its descendants with the returned child.
 pub(crate) fn spawn_in_job(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
     CommandWrap::from(command)
+        .wrap(KillOnDrop)
+        .wrap(JobObject)
+        .spawn()
+}
+
+/// Start a background command in its own job, apart from the launcher's console.
+#[cfg(test)]
+pub(crate) fn spawn_in_job_without_window(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    CommandWrap::from(command)
+        .wrap(CreationFlags(CREATE_NO_WINDOW))
         .wrap(KillOnDrop)
         .wrap(JobObject)
         .spawn()
@@ -121,5 +148,46 @@ mod tests {
     fn remote_pipe_paths_are_rejected_before_connection() {
         assert!(local_pipe(Path::new(r"\\remote\pipe\azami")).is_err());
         assert!(local_pipe(Path::new(r"\\.\pipe\azami")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn local_sockets_carry_both_directions_and_end_of_file() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("app.sock");
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        listener.listen(1).unwrap();
+        let mut client = connect_socket(&path).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut server = tokio::net::TcpStream::from_std(server.into()).unwrap();
+
+        // Exceed the socket buffers so both sides must wait for readiness.
+        let body = vec![7; 1 << 20];
+        let (reply, received) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async {
+                    client.write_all(&body).await.unwrap();
+                    client.shutdown().await.unwrap();
+                    let mut reply = Vec::new();
+                    client.read_to_end(&mut reply).await.unwrap();
+                    reply
+                },
+                async {
+                    let mut received = Vec::new();
+                    server.read_to_end(&mut received).await.unwrap();
+                    server.write_all(b"accepted").await.unwrap();
+                    server.shutdown().await.unwrap();
+                    received
+                }
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(reply, b"accepted");
+        assert_eq!(received, body);
     }
 }
