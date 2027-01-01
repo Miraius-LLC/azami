@@ -5196,6 +5196,77 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         #[tokio::test]
+        async fn codex_queue_errors_release_the_input_only_when_it_was_not_stored() {
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                expected_session_id: BINDING.into(),
+                window_id: Some(WINDOW.into()),
+                ..offer()
+            };
+            // Codex reports a failure after storing the input as an internal error.
+            for (code, not_stored) in [
+                (-32600, true),
+                (-32601, true),
+                (-32602, true),
+                (-32001, true),
+                (-32603, false),
+                (-32000, false),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let executable = queue_fixture(directory.path());
+                let script = std::fs::read_to_string(&executable).unwrap();
+                let error = serde_json::json!({
+                    "id": 2, "error": {"code": code, "message": "fixture"},
+                });
+                std::fs::write(
+                    &executable,
+                    script.replace(r#"{"id":2,"result":{}}"#, &error.to_string()),
+                )
+                .unwrap();
+                let outcome = try_direct_input_with(
+                    &host,
+                    &AgentCatalog::bundled().unwrap(),
+                    &offer,
+                    &TargetId(offer.pane_id.clone()),
+                    "Message body",
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        CodexReconciliation::None,
+                        false,
+                        &CodexDeliveryProbe::default(),
+                        None,
+                        None,
+                    ),
+                    (
+                        async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
+                        |_: &str, _| true,
+                        || std::future::ready(Ok(())),
+                    ),
+                )
+                .await;
+                let expected = if not_stored {
+                    SubmissionOutcome::DefinitiveNonSubmission(
+                        NonSubmissionReason::RejectedBeforeInput,
+                    )
+                } else {
+                    SubmissionOutcome::Uncertain
+                };
+                assert!(
+                    matches!(&outcome, Ok(DirectInput::Native(_, actual)) if *actual == expected),
+                    "code {code}"
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn direct_codex_uses_the_pinned_thread_and_submits_the_whole_body() {
             let directory = tempfile::tempdir().unwrap();
             let executable = queue_fixture(directory.path());

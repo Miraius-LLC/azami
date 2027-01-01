@@ -594,10 +594,22 @@ fn content_has_reference(content: &Value, reference: &str) -> Option<bool> {
     Some(false)
 }
 
+/// Return whether Codex refused to queue this input before storing it. Codex can report an
+/// internal error after it stores the input, so only these codes prove that it did not.
+fn queue_refused(reply: &Value) -> bool {
+    const INVALID_REQUEST: i64 = -32600;
+    const METHOD_NOT_FOUND: i64 = -32601;
+    const INVALID_PARAMS: i64 = -32602;
+    const OVERLOADED: i64 = -32001;
+    reply.get("result").is_none()
+        && matches!(
+            reply["error"]["code"].as_i64(),
+            Some(INVALID_REQUEST | METHOD_NOT_FOUND | INVALID_PARAMS | OVERLOADED)
+        )
+}
+
 pub(super) fn record_queue_reply(reply: Option<Value>, delivery: &str) -> QueueReply {
-    let refused = reply.as_ref().is_some_and(|reply| {
-        reply.get("result").is_none() && reply.get("error").is_some_and(Value::is_object)
-    });
+    let refused = reply.as_ref().is_some_and(queue_refused);
     let reason = match reply {
         Some(reply) if reply.get("result").is_some() && reply.get("error").is_none() => {
             return QueueReply::Accepted;
