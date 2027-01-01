@@ -40,7 +40,9 @@
   From a registered Node, `team show` accepts an eight-digit Team reference
   before you take a seat, and answers while the Server is reading other
   Teams' histories. Member status and the Picker distinguish a window
-  that cannot be checked from a confirmed conversation change. Status JSON
+  that cannot be checked from a confirmed conversation change. An idle
+  Antigravity window whose current model has no quota left shows
+  `quota_exhausted` until the reset time and still receives work. Status JSON
   includes Task start Receipts after a seat move or Team closure.
 - **Keep long-running Teams fast.** Once the Server has read a Team's
   history, it no longer rereads all of it to move a seat after a conversation
@@ -54,7 +56,9 @@
   without taking the seat from a live conversation. A seat that moves while
   a Message is being offered withdraws the old offer first. Use a window ID for a
   move across Nodes. Pending Tasks whose input has not started can follow
-  the coordinator to the new Node. Use the original Command ID to look up
+  the coordinator to the new Node. A Task also follows its moved
+  seat when the Worker confirms afterward that the earlier window never
+  received it. Use the original Command ID to look up
   an uncertain move, including one that deferred a Task offer. See
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
   A window update during an observation no longer leaves a Claude Code

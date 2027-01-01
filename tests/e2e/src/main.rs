@@ -39,6 +39,7 @@ const SCENARIOS: &[&str] = &[
     "task/create-agy-hook",
     "task/create-agy-busy",
     "task/create-agy-busy-hook-loss",
+    "task/create-agy-quota",
     "task/create-agy-server-restart",
     "task/create-agy-reconnect",
     "task/create-agy-worker-stopped",
@@ -50,6 +51,7 @@ const SCENARIOS: &[&str] = &[
     "task/create-agy-approval-shown",
     "task/create-agy-new-turn",
     "task/create-agy-window-resumed",
+    "task/create-agy-seat-moved",
     "task/create-agy-hook-restart",
     "task/create-agy-hook-reconnect",
     "task/create-agy-reference-restart",
@@ -118,6 +120,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-hook"
                     | "task/create-agy-busy"
                     | "task/create-agy-busy-hook-loss"
+                    | "task/create-agy-quota"
                     | "task/create-agy-server-restart"
                     | "task/create-agy-reconnect"
                     | "task/create-agy-worker-stopped"
@@ -129,6 +132,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-approval-shown"
                     | "task/create-agy-new-turn"
                     | "task/create-agy-window-resumed"
+                    | "task/create-agy-seat-moved"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
@@ -145,6 +149,7 @@ fn main() -> ExitCode {
                         | "task/create-agy-hook"
                         | "task/create-agy-busy"
                         | "task/create-agy-busy-hook-loss"
+                        | "task/create-agy-quota"
                         | "task/create-agy-server-restart"
                         | "task/create-agy-reconnect"
                         | "task/create-agy-worker-stopped"
@@ -156,6 +161,7 @@ fn main() -> ExitCode {
                         | "task/create-agy-approval-shown"
                         | "task/create-agy-new-turn"
                         | "task/create-agy-window-resumed"
+                        | "task/create-agy-seat-moved"
                         | "task/write-agy-hook"
                         | "task/write-agy-reference"
                         | "task/write-agy-reference-restart"
@@ -201,6 +207,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-hook"
                     | "task/create-agy-busy"
                     | "task/create-agy-busy-hook-loss"
+                    | "task/create-agy-quota"
                     | "task/create-agy-server-restart"
                     | "task/create-agy-reconnect"
                     | "task/create-agy-worker-stopped"
@@ -212,6 +219,7 @@ fn main() -> ExitCode {
                     | "task/create-agy-approval-shown"
                     | "task/create-agy-new-turn"
                     | "task/create-agy-window-resumed"
+                    | "task/create-agy-seat-moved"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
@@ -325,6 +333,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     "task/create-agy-hook-absent" => Some(message::agy_task_unclaimed::Case::HookAbsent),
                     "task/create-agy-slow-sender" => Some(message::agy_task_unclaimed::Case::SlowSender),
                     "task/create-agy-window-resumed" => Some(message::agy_task_unclaimed::Case::WindowResumed),
+                    "task/create-agy-seat-moved" => Some(message::agy_task_unclaimed::Case::SeatMoved),
                     _ => None,
                 } {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
@@ -351,6 +360,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         selection == "task/create-agy-busy-hook-loss",
                     )
                     .await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection == "task/create-agy-quota" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_quota::run(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if matches!(selection, "task/create-agy-hook-restart" | "task/create-agy-reference-restart" | "task/create-agy-hook-reconnect") {

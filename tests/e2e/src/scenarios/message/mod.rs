@@ -4,6 +4,7 @@ pub mod agy_missing_trace;
 pub mod agy_restart;
 pub mod agy_task_busy;
 pub mod agy_task_interrupted;
+pub mod agy_task_quota;
 pub mod agy_task_restart;
 pub mod agy_task_unclaimed;
 pub mod list;

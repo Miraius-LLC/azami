@@ -4389,6 +4389,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     }),
                     None,
                     None,
+                    None,
                 ),
                 || Ok(()),
             )
@@ -6584,7 +6585,7 @@ id = 'other'
                     } else {
                         DeliveryDeferralReason::WorkerAtCapacity
                     },
-                    (None, None),
+                    (None, None, None),
                     || Ok(()),
                 )
                 .await

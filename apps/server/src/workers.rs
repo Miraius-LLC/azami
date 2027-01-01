@@ -2131,6 +2131,11 @@ impl WorkerService for WorkerTransport {
                         let _ = destination.set(binding.clone());
                         Ok(route)
                     }),
+                    Some(&|seat, relocated| {
+                        self.connections
+                            .rebind_delivery(seat, relocated)
+                            .unwrap_or(azami_storage::RebindDelivery::OwnedManual)
+                    }),
                 ),
                 || {
                     self.connections

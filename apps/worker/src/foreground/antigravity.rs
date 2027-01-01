@@ -19,7 +19,7 @@ use std::{
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use azami_agent_runtime::{AgentDefinition, agy::StatusObservation, bundled_definitions};
@@ -61,12 +61,31 @@ struct SharedAttachment {
     peer: SocketAddrV4,
 }
 
+/// What the receiver reports about its turn, for display and readiness.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Activity {
+    Working,
+    Idle,
+    /// Ready for input, although none of the current model's quota remains.
+    QuotaExhausted,
+}
+
+impl Activity {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::QuotaExhausted => "quota_exhausted",
+        }
+    }
+}
+
 impl SharedReceiver {
     pub fn attached(&self) -> bool {
         self.connection.is_some()
     }
 
-    fn observation(&self, runtime: &AgentDefinition, idle: bool) -> PaneObservation {
+    fn observation(&self, runtime: &AgentDefinition, activity: Activity) -> PaneObservation {
         PaneObservation {
             alternate_target_id: None,
             kind: if !self.attached() {
@@ -86,7 +105,7 @@ impl SharedReceiver {
                 .map(|session| SessionObservation {
                     id: SessionId(session.clone()),
                     agent_label: Some(runtime.id.as_str().into()),
-                    activity: Some(if idle { "idle" } else { "working" }.into()),
+                    activity: Some(activity.as_str().into()),
                     window_rebind_verified: false,
                     ended_predecessor: None,
                 }),
@@ -291,6 +310,9 @@ struct StoredStatus {
     idle: bool,
     #[serde(default)]
     approval_shown: bool,
+    // Callbacks can stop until the next turn, so readers compare this time.
+    #[serde(default)]
+    quota_resets_at: Option<SystemTime>,
     // A valid empty callback proves a fresh window only until this receiver
     // has reported a conversation. Invalid callbacks cannot prove either.
     #[serde(default)]
@@ -345,6 +367,9 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
         .as_ref()
         .is_some_and(|status| status.approval_shown);
     let mut idle = observation.as_ref().is_some_and(|status| status.idle);
+    let quota_resets_at = observation
+        .as_ref()
+        .and_then(|status| SystemTime::now().checked_add(status.quota_resets_in?));
     let mut fresh_window = observation
         .as_ref()
         .map(|status| status.conversation_id.is_none());
@@ -372,6 +397,7 @@ pub fn record_status(input: impl io::Read) -> Option<()> {
         conversation_id,
         idle,
         approval_shown,
+        quota_resets_at,
         fresh_window,
     };
     store_status(&directory, receiver, uid, &status)
@@ -426,14 +452,17 @@ fn stale_status(directory: &Path, receiver: shared::Process, uid: u32) -> Option
 
 /// The provider runs its status callback once per change, so one lost callback
 /// would leave a finished window busy. Ask its server whether any turn runs.
-fn recheck_stale_statuses(receivers: &[(SharedReceiver, bool)]) {
+fn recheck_stale_statuses(receivers: &[(SharedReceiver, Activity)]) {
     static ASKED: LazyLock<Mutex<HashMap<shared::Process, Instant>>> =
         LazyLock::new(Mutex::default);
     let Some((directory, uid)) = status_directory().zip(worker_effective_uid()) else {
         return;
     };
     let mut stale: HashMap<shared::Process, Vec<_>> = HashMap::new();
-    for (receiver, _) in receivers.iter().filter(|(_, idle)| !idle) {
+    for (receiver, _) in receivers
+        .iter()
+        .filter(|(_, activity)| *activity == Activity::Working)
+    {
         if let Some(connection) = &receiver.connection
             && let Some(status) = stale_status(&directory, receiver.receiver, uid)
         {
@@ -521,7 +550,7 @@ fn observed(
     directory: &Path,
     daemons: &[shared::Process],
     uid: u32,
-) -> Option<(SharedReceiver, bool)> {
+) -> Option<(SharedReceiver, Activity)> {
     let status = read_status(directory, receiver, uid)?;
     let (target, _) = crate::claude::native_foreground(receiver.pid)?;
     let connection = attachment(receiver, daemons, uid);
@@ -540,8 +569,17 @@ fn observed(
         connection,
         fresh_window: status.fresh_window == Some(true),
     };
-    let idle = current.idle && !notice::blocks_observation(directory, &shared, uid);
-    Some((shared, idle))
+    let activity = if !current.idle || notice::blocks_observation(directory, &shared, uid) {
+        Activity::Working
+    } else if current
+        .quota_resets_at
+        .is_some_and(|reset| SystemTime::now() < reset)
+    {
+        Activity::QuotaExhausted
+    } else {
+        Activity::Idle
+    };
+    Some((shared, activity))
 }
 
 /// Verify the current Antigravity conversation for a selected foreground PID.
@@ -662,14 +700,14 @@ fn status_directory() -> Option<PathBuf> {
     scope().filter(|directory| directory.is_dir())
 }
 
-async fn receivers() -> Vec<(SharedReceiver, bool)> {
+async fn receivers() -> Vec<(SharedReceiver, Activity)> {
     let Some(directory) = status_directory() else {
         return Vec::new();
     };
     scan_receivers(directory).await
 }
 
-async fn scan_receivers(directory: PathBuf) -> Vec<(SharedReceiver, bool)> {
+async fn scan_receivers(directory: PathBuf) -> Vec<(SharedReceiver, Activity)> {
     tokio::task::spawn_blocking(move || {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let Some((cache, uid)) = unix::open(&directory, flags, Mode::empty())
@@ -765,8 +803,8 @@ pub(crate) fn ready_receiver(
             .await
             .into_iter()
             .filter(|(receiver, _)| receiver.target == target);
-        let (first, idle) = matches.next()?;
-        if matches.next().is_some() || !idle {
+        let (first, activity) = matches.next()?;
+        if matches.next().is_some() || activity == Activity::Working {
             return None;
         }
         (!notice::held_by_reservation(&first)).then_some(first)
@@ -786,10 +824,10 @@ pub(crate) async fn panes() -> Vec<(PaneObservation, (u32, NonZeroU64))> {
     };
     receivers
         .iter()
-        .map(|(receiver, idle)| {
+        .map(|(receiver, activity)| {
             let process = receiver.receiver;
             (
-                receiver.observation(runtime, *idle),
+                receiver.observation(runtime, *activity),
                 (process.pid, process.generation),
             )
         })
@@ -842,7 +880,7 @@ pub(crate) async fn qualify_adapter_panes(
                 .any(|process| process.pid == receiver.receiver.pid)
                 && shared::Process::read(receiver.receiver.pid, uid) == Some(receiver.receiver)
         });
-        let (Some((receiver, idle)), None) = (matches.next(), matches.next()) else {
+        let (Some((receiver, activity)), None) = (matches.next(), matches.next()) else {
             continue;
         };
         let Ok(Ok(Some(current))) = timeout_at(deadline, terminal.pane_at(&pane.target)).await
@@ -855,7 +893,7 @@ pub(crate) async fn qualify_adapter_panes(
         {
             continue;
         }
-        let observed = receiver.observation(runtime, *idle);
+        let observed = receiver.observation(runtime, *activity);
         if !observed.kind.is_shared_terminal() {
             continue;
         }
@@ -913,12 +951,12 @@ mod tests {
         let runtime = shared_runtime().unwrap();
         let mut fresh = receiver(true, None);
         assert_eq!(
-            fresh.observation(runtime, true).kind,
+            fresh.observation(runtime, Activity::Idle).kind,
             TargetKind::AttachedSharedTerminal,
         );
         fresh.fresh_window = false;
         assert_eq!(
-            fresh.observation(runtime, true).kind,
+            fresh.observation(runtime, Activity::Idle).kind,
             TargetKind::NativeTerminal
         );
         let reopened = receiver(true, Some("previous-conversation"))

@@ -319,8 +319,9 @@ impl Storage {
         tx.finish(result).await
     }
 
-    /// Return the registration sequence and current recovery destination for a
-    /// committed Delivery so post-admission deferrals can wake targeted scans.
+    /// Return the registration sequence and current recovery destination of a
+    /// committed Delivery's latest attempt, so post-admission deferrals can wake
+    /// targeted scans even when the seat moved.
     pub async fn delivery_recovery_wake_target(
         &self,
         delivery: &DeliveryId,
@@ -355,10 +356,21 @@ impl Storage {
             else {
                 return Ok(None);
             };
-            Ok(projection
-                .delivery_recovery_target(delivery)
-                .cloned()
-                .map(|binding| (sequence, binding)))
+            let mut head = delivery;
+            while let Some(next) = projection.delivery_successor(head) {
+                head = next;
+            }
+            let Some(binding) = projection.delivery_recovery_target(head).cloned() else {
+                return Ok(None);
+            };
+            let sequence = if head == delivery {
+                sequence
+            } else {
+                delivery_registration_sequence(tx.connection(), head)
+                    .await?
+                    .ok_or(LedgerError::InvalidEvent)?
+            };
+            Ok(Some((sequence, binding)))
         }
         .await;
         tx.finish(result).await

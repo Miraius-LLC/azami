@@ -601,6 +601,28 @@ async fn receive(
                 publish_status(None).await?;
                 Ok(json!({"reported":null}))
             }
+            event if event.starts_with("quota-") => {
+                let (state, reset) = event
+                    .strip_prefix("quota-")
+                    .and_then(|event| event.split_once(':'))
+                    .ok_or_else(crate::peer::invalid)?;
+                let state = match state {
+                    "idle" => "idle",
+                    "busy" => "working",
+                    _ => return Err(crate::peer::invalid()),
+                };
+                let reset: u64 = reset.parse().map_err(io::Error::other)?;
+                publish_hook(
+                    json!({
+                        "conversation_id":current, "agent_state":state,
+                        "model":{"quota_bucket":"gemini-5h"},
+                        "quota":{"gemini-5h":{"remaining_fraction":0,"reset_in_seconds":reset}}
+                    }),
+                    true,
+                )
+                .await?;
+                Ok(json!({"idle":state == "idle"}))
+            }
             "turn-idle" | "turn-busy" => {
                 let state = if event == "turn-idle" { "idle" } else { "working" };
                 publish_hook(

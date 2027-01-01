@@ -12,7 +12,7 @@ use crate::{
 };
 
 use super::{
-    agy_task_busy::{TASK_PREFIX, await_working},
+    agy_task_busy::{TASK_PREFIX, await_activity},
     input_once, seat_at,
 };
 
@@ -48,7 +48,7 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                 "turn-busy"
             };
             receiver.provider_event(busy).await?;
-            await_working(&world, &mut lead, &team, &member).await?;
+            await_activity(&world, &mut lead, &team, &member, "working").await?;
 
             let summary = "Start this Task although the last callback was lost.";
             let created = lead

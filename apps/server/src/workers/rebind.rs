@@ -225,24 +225,16 @@ impl WorkerTransport {
     ) -> Result<MemberRebindResult, ConnectError> {
         let relocate = authority.relocates_coordinator();
         let destination = target.binding;
-        let delivery = match ExternalSession::classify(&destination.session_id) {
-            ExternalSession::Native => RebindDelivery::Native,
-            ExternalSession::Owned { .. } if authority.relocates_coordinator() => {
-                RebindDelivery::OwnedManual
-            }
-            ExternalSession::Owned { .. } => {
-                self.connections
-                    .refresh_owned_delivery_events(&self.storage)
-                    .await
-                    .map_err(rebind_error)?;
-                if self.connections.owned_rebind_delivery_ready(&destination) {
-                    RebindDelivery::OwnedTask
-                } else {
-                    RebindDelivery::OwnedManual
-                }
-            }
-            _ => return Err(rebind_error(LedgerError::TargetSessionIneligible)),
-        };
+        if !relocate && !ExternalSession::classify(&destination.session_id).is_native() {
+            self.connections
+                .refresh_owned_delivery_events(&self.storage)
+                .await
+                .map_err(rebind_error)?;
+        }
+        let delivery = self
+            .connections
+            .rebind_delivery(&destination, relocate)
+            .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
         let outcome = self
             .storage
             .rebind_member_with_delivery(
