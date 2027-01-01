@@ -171,6 +171,8 @@ impl RebindAuthority<'_> {
 pub struct RebindOutcome {
     pub projection: Run,
     pub continued: Vec<(TaskId, DeliveryId)>,
+    /// False when the seat was already at the destination.
+    pub moved: bool,
 }
 
 #[derive(Default)]
@@ -721,6 +723,7 @@ impl Storage {
                     let outcome = RebindOutcome {
                         projection: run,
                         continued: Vec::new(),
+                        moved: false,
                     };
                     Ok((outcome, true))
                 });
@@ -786,6 +789,7 @@ impl Storage {
                     RebindOutcome {
                         projection: run,
                         continued,
+                        moved: true,
                     },
                     false,
                 )),
@@ -1160,6 +1164,7 @@ pub(super) fn rebind_outcome(
     Ok(RebindOutcome {
         projection,
         continued,
+        moved: true,
     })
 }
 

@@ -1033,7 +1033,9 @@ async fn postgres_explicit_rebind_requires_fresh_evidence_that_the_source_conver
 }
 
 async fn exercise_explicit_rebind_source(url: &str) {
-    use azami_protocol::azami::v1::RebindMember;
+    use azami_protocol::azami::v1::{
+        ExecuteFormationEntryResponse, RebindMember, execute_formation_entry_response,
+    };
 
     let exercise = async |fixture: &mut Fixture| {
         let transport = &fixture.transport;
@@ -1208,15 +1210,69 @@ async fn exercise_explicit_rebind_source(url: &str) {
         assert_eq!(placements[member].1, recovered);
 
         // The seat can follow its conversation before the coordinator names the same window.
+        let lead = MemberId(coordinator.into());
+        let lead_role = RoleId("lead".into());
+        let lead_binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: coordinator.into(),
+            session_id: caller.into(),
+            window_id: None,
+        };
+        transport
+            .storage
+            .append_task_fenced_delivery_ordered(
+                &azami_storage::NewLedgerEvent {
+                    event_id: "open-task".into(),
+                    command_id: Some("open-task".into()),
+                    occurred_at: 2,
+                    source_at: None,
+                    actor: azami_storage::LedgerActor {
+                        member: Some(lead.clone()),
+                        role: Some(lead_role),
+                        session_id: Some(caller.into()),
+                        ..Default::default()
+                    },
+                    node_id: None,
+                    causation_id: None,
+                    event: azami_formation::RunEvent {
+                        run: run.clone(),
+                        transition: RunTransition::IssueTask {
+                            by: lead,
+                            task: azami_formation::Task {
+                                id: azami_formation::TaskId("task:open".into()),
+                                member: MemberId(member.into()),
+                                summary: "Keep working while the seat is confirmed".into(),
+                                touching: vec![],
+                                acceptance: vec![],
+                            },
+                        },
+                    },
+                },
+                &lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| Ok(("generation".into(), true)),
+            )
+            .await
+            .unwrap();
         let recorded = transport
             .storage
             .read_run_latest_sequence(&run)
             .await
             .unwrap();
-        rebind("already-seated", recovered)
-            .await
-            .error_for_status()
-            .unwrap();
+        let response = rebind("already-seated", recovered).await;
+        let status = response.status();
+        let body = response.bytes().await.unwrap();
+        assert!(status.is_success(), "{}", String::from_utf8_lossy(&body));
+        let response: ExecuteFormationEntryResponse = decode_proto(&body).unwrap();
+        let Some(execute_formation_entry_response::Result::MemberRebound(result)) = response.result
+        else {
+            panic!("unexpected result: {response:?}");
+        };
+        assert_eq!(result.restored.pane_id, recovered);
+        assert!(
+            result.unsent_task_ids.is_empty(),
+            "a seat that stayed must not report its open Tasks as unsent"
+        );
         for (sequence, session, continuity_only, window) in [
             (7, replacement, true, recovered),
             (8, later, false, recovered),
