@@ -205,6 +205,10 @@ pub(crate) async fn resume_beside_shell(
     world.stop_worker().await?;
     world.start_worker().await?;
     let seat = ready_target(&world, &mut original).await?;
+    // The list can still come from the previous Worker. A delivery needs the new one.
+    let body = "Message sent after the Worker restarted.";
+    send(&mut lead, &team.id, &team.reviewer_id, body).await?;
+    original.conversation_shows_once(body).await?;
     let shell = original.end_agent().await?;
     wait_for_departure(&mut lead, world.deadline.at(), &seat).await?;
     let body = "Message sent while only the first window's shell was open.";
