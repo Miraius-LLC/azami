@@ -61,6 +61,8 @@
   received it. Use the original Command ID to look up
   an uncertain move, including one that deferred a Task offer. See
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+  When a closed window returns, the sender no longer reads that it is missing
+  while the waiting Message is being delivered.
   A window update during an observation no longer leaves a Claude Code
   seat unavailable until the Worker restarts. Claude Code can take its seat
   however long you take to answer its folder trust question.
