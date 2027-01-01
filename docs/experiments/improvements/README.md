@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-02 | cli | Ask the seated Codex window about another session | Adopted | The median command stayed within 5 ms of the baseline, below the registered 10 ms limit, and only a side conversation needs the question. | [Record](../cli/member/nested-codex-caller.md) |
 | 2026-12-31 | server | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
 | 2026-12-31 | server | Exercise Task recovery and cancellation for ten minutes | Adopted | The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-31 | server | Overlap a snapshot backup with Server replacement | Adopted | The pinned no-migration pair recovered a new backup after snapshot loss and rolled back on the current Ledger with all four writes preserved. | [Record](../server/server-replacement-snapshot-backup.md) |
