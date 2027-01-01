@@ -70,7 +70,7 @@ pub(super) async fn configure(
     authority: Option<&Digest>,
     key: Option<&Digest>,
     recovery: bool,
-) -> Result<(), LedgerError> {
+) -> Result<Result<(), RegistryRefusal>, LedgerError> {
     let previous = control(tx).await?;
     if recovery {
         if previous.recovery == 0 {
@@ -79,13 +79,13 @@ pub(super) async fn configure(
             )
             .execute(conn))?;
         }
-        return Ok(());
+        return Ok(Ok(()));
     }
     if previous.recovery == 1 {
-        return Err(LedgerError::InvalidCommand);
+        return Ok(Err(RegistryRefusal::AwaitingReset));
     }
     if previous.recovery == 2 && !authority.is_some_and(|digest| previous.authorizes(digest)) {
-        return Err(LedgerError::InvalidCommand);
+        return Ok(Err(RegistryRefusal::ResetAuthorityMismatch));
     }
     let authority_tag = authority.map(authority_id);
     let code_key_tag = key.map(key_id);
@@ -93,12 +93,12 @@ pub(super) async fn configure(
         && previous.authority.as_deref() == authority_tag.as_ref().map(|id| id.as_slice())
         && previous.code_key.as_deref() == code_key_tag.as_ref().map(|id| id.as_slice())
     {
-        return Ok(());
+        return Ok(Ok(()));
     }
     if let Some(digest) = authority
         && (is_reserved(tx, digest).await? || retired_bootstrap(tx, digest).await?)
     {
-        return Err(LedgerError::InvalidCommand);
+        return Ok(Err(RegistryRefusal::AuthorityReused));
     }
     if previous.code_key.is_some()
         && previous.code_key.as_deref() != code_key_tag.as_ref().map(|id| id.as_slice())
@@ -131,7 +131,7 @@ pub(super) async fn configure(
     .bind(authority_tag.as_ref().map(|id| id.as_slice()))
     .bind(code_key_tag.as_ref().map(|id| id.as_slice()))
     .execute(conn))?;
-    Ok(())
+    Ok(Ok(()))
 }
 
 pub(super) async fn reset(tx: &mut LedgerWriteTx, authority: &Digest) -> Result<bool, LedgerError> {

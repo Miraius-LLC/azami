@@ -43,6 +43,7 @@ use azami_application::RunPrincipal;
 use azami_core::{Hooks, ServerStarted};
 use azami_storage::{
     Backend, LedgerError, LedgerReaderLease, MIGRATION_STARTUP_BUDGET, MigrationMode, Storage,
+    code_enrollment::RegistryConfigurationError,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 #[cfg(test)]
@@ -902,11 +903,19 @@ async fn serve_inner(
         result = migrate_at_startup(database_url) => result?,
     };
     let startup = async {
-        storage.configure_enrollment_registry(
-            config.enrollment_authority().as_ref(),
-            enrollment_code_key.as_ref(),
-            config.enrollment_recovery_required,
-        ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
+        storage
+            .configure_enrollment_registry(
+                config.enrollment_authority().as_ref(),
+                enrollment_code_key.as_ref(),
+                config.enrollment_recovery_required,
+            )
+            .await
+            .map_err(|error| match error {
+                RegistryConfigurationError::Refused(refusal) => {
+                    io::Error::new(io::ErrorKind::InvalidInput, refusal)
+                }
+                RegistryConfigurationError::Ledger(error) => io::Error::other(error),
+            })?;
         let storage = Arc::new(storage);
         let listener = match api_listener {
             Some(listener) => listener,

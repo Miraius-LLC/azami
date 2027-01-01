@@ -276,6 +276,11 @@ pub enum Failure {
     ServerEnrollmentAdminBusy {
         show_command: String,
     },
+    /// The enrollment settings do not fit the registry in the Ledger.
+    ServerEnrollmentRefused {
+        cause: &'static str,
+        start_command: String,
+    },
     /// Another program already listens on a port that the Server needs.
     ServerPortInUse {
         listener: ServerListenerKind,
@@ -780,7 +785,8 @@ impl Failure {
             log_code,
             message,
             cause: match self {
-                Self::LedgerUnavailable { cause, .. } => Some(cause),
+                Self::LedgerUnavailable { cause, .. }
+                | Self::ServerEnrollmentRefused { cause, .. } => Some(cause),
                 Self::ServerMigrationTimedOut { .. } => Some("startup_deadline_exceeded"),
                 Self::ServerMigrationBudgetInsufficient { .. } => {
                     Some("startup_budget_insufficient")
@@ -1428,6 +1434,13 @@ impl Failure {
                     &[("detail", MessageValue::Text(detail))],
                 );
                 format!("{message} {reason}")
+            }
+            Self::ServerEnrollmentRefused { cause, .. } => {
+                let key = message_key_for_code(cause);
+                format!(
+                    "{message} {}",
+                    crate::diagnostics::render(language, &key, &[])
+                )
             }
             Self::ServerConfigurationFile { error, .. } => {
                 format!("{message} {}", server_file_message(error, language))

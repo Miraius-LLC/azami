@@ -254,6 +254,9 @@ cli-server-config-file-unreadable = { $path } を読めません。UTF-8 のテ�
 cli-server-config-file-setting = { $path } の { $line } 行目にある設定 { $setting } は、名前か値が正しくありません。
 cli-server-config-file-syntax = { $path } の { $line } 行目の TOML を直してください。
 cli-server-config-file-version = { $path } に version = 1 を指定してください。
+cli-error-enrollment-reset-required = この台帳は、登録のリセットが済んでいません。enrollment_recovery_required = true と新しい enrollment_admin.bootstrap_sha256 を指定して Server を起動し、azami server node delete --all ですべての登録を取り消してください。その後、enrollment_recovery_required を外して起動し直してください。
+cli-error-enrollment-reset-bootstrap-mismatch = enrollment_admin.bootstrap_sha256 が、前回の登録のリセットに使った値と違います。リセットに使った値に戻してください。
+cli-error-enrollment-bootstrap-reused = enrollment_admin.bootstrap_sha256 は、この台帳で以前に使われた値です。今の値に戻すか、新しい bootstrap の資格情報のダイジェストを指定してください。
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-server-restart-unavailable = 元の場所の実行ファイルを起動できなかったため、稼働中のサーバーを維持しました。元の場所に実行ファイルを戻すか、サービスマネージャーまたはコンテナの管理ツールを使ってください。

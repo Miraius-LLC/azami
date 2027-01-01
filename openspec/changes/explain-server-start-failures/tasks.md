@@ -9,3 +9,8 @@
 
 - [x] 2.1 Start the executable while another program holds the API port, while another program holds the health check port, and while the same Server runs. Verify the listener, port, next command, exit status, and both languages.
 - [x] 2.2 Document the code in the CLI conventions.
+
+## 3. Distinguish refused enrollment settings
+
+- [x] 3.1 Start the executable on a Ledger awaiting a reset, with a bootstrap digest that differs from the reset, and with a retired digest. Verify the cause, next command, exit status, both languages, and that no digest or database URL reaches the output or log.
+- [x] 3.2 Document the causes in the Server guide.

@@ -279,6 +279,12 @@ impl Failure {
                 check_command.as_str(),
                 78,
             ),
+            Self::ServerEnrollmentRefused { start_command, .. } => (
+                "server_configuration_invalid",
+                false,
+                start_command.as_str(),
+                78,
+            ),
             Self::ServerEnrollmentAdminBusy { show_command } => (
                 "server_enrollment_admin_busy",
                 false,

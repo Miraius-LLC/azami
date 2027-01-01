@@ -4659,6 +4659,18 @@ fn log_server_failure(
             check_command: configuration_command
                 .unwrap_or_else(|| "azami server show config --help".to_owned()),
         }
+    } else if let Some(refusal) = cause
+        .and_then(|cause| cause.downcast_ref::<azami_storage::code_enrollment::RegistryRefusal>())
+    {
+        use azami_storage::code_enrollment::RegistryRefusal;
+        Failure::ServerEnrollmentRefused {
+            cause: match refusal {
+                RegistryRefusal::AwaitingReset => "enrollment_reset_required",
+                RegistryRefusal::ResetAuthorityMismatch => "enrollment_reset_bootstrap_mismatch",
+                RegistryRefusal::AuthorityReused => "enrollment_bootstrap_reused",
+            },
+            start_command: retry_command.unwrap_or_else(|| "azami server start --help".to_owned()),
+        }
     } else if let Some(listener) =
         cause.and_then(|cause| cause.downcast_ref::<azami_server::ListenerInUse>())
     {

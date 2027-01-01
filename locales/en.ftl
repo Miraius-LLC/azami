@@ -254,6 +254,9 @@ cli-server-config-file-unreadable = Cannot read { $path }. Check that it is a UT
 cli-server-config-file-setting = Line { $line } of { $path } has an unknown setting or an invalid value: { $setting }. Check its name and value.
 cli-server-config-file-syntax = Correct the TOML on line { $line } of { $path }.
 cli-server-config-file-version = Set version = 1 in { $path }.
+cli-error-enrollment-reset-required = This Ledger is waiting for an enrollment reset. Start the Server with enrollment_recovery_required = true and a new enrollment_admin.bootstrap_sha256, then run azami server node delete --all to revoke every registration. Remove enrollment_recovery_required and start the Server again.
+cli-error-enrollment-reset-bootstrap-mismatch = enrollment_admin.bootstrap_sha256 is not the one used for the last enrollment reset. Restore the value used for that reset.
+cli-error-enrollment-bootstrap-reused = enrollment_admin.bootstrap_sha256 was already used with this Ledger. Restore the current value, or set the digest of a new bootstrap credential.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-server-restart-unavailable = The running Server could not start the executable at its original location and is still serving. Restore an executable at that location or use the service manager or container runtime.
