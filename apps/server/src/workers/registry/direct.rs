@@ -71,10 +71,28 @@ impl DirectOffer {
                 delivery_id: delivery.to_owned(),
                 pane_id: self.pane.clone(),
                 window_id: self.window_id.clone(),
+                expected_session_id: self.session.clone(),
+                direct_offer_reference: self.reference.clone(),
                 action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
                 ..Default::default()
             });
             self.withdrawn = true;
+        }
+    }
+
+    /// Withdraw an offer that the Worker received for another seat or window. A dispatch can read
+    /// a moved seat before it learns of the move, so call this before recording the new one.
+    fn withdraw_superseded(
+        &mut self,
+        delivery: &str,
+        sender: &mpsc::UnboundedSender<Delivery>,
+        placement: &str,
+        window: Option<&str>,
+    ) {
+        if self.reference.is_some()
+            && (self.placement != placement || self.window_id.as_deref() != window)
+        {
+            self.withdraw(delivery, sender);
         }
     }
 
@@ -545,6 +563,14 @@ impl WorkerConnections {
             let codex_retry = !offer.recovery_check_id.is_empty();
             let reference = uuid::Uuid::new_v4().to_string();
             offer.direct_offer_reference = Some(reference.clone());
+            if let Some(previous) = direct.offered.get_mut(&delivery_id) {
+                previous.withdraw_superseded(
+                    &delivery_id,
+                    &direct.sender,
+                    &placement,
+                    window_id.as_deref(),
+                );
+            }
             if direct.sender.send(offer).is_ok() {
                 let current = direct.offered.entry(delivery_id).or_default();
                 current.window_reused = window_id.as_ref().is_some_and(|window| {
@@ -844,6 +870,13 @@ impl WorkerConnections {
         if !offer.withdrawn && offer.outcome.is_none() && offer.window_id.is_some() {
             return false;
         }
+        offer.withdraw_superseded(
+            &item.delivery_id,
+            &direct.sender,
+            &item.placement_event_id,
+            Some(window),
+        );
+        offer.placement.clone_from(&item.placement_event_id);
         if let Some(previous) = offer.window_id.replace(window.to_owned())
             && previous != window
         {
@@ -1175,5 +1208,107 @@ mod selected_window_tests {
             ],
         );
         assert!(connections.direct_window("node", "window-0").is_none());
+    }
+
+    #[test]
+    fn holding_a_moved_codex_message_withdraws_the_offer_to_its_old_window() {
+        let connections = observed_windows(2, false);
+        let mut offers = connections
+            .nodes()
+            .get_mut("node")
+            .unwrap()
+            .connection
+            .as_mut()
+            .unwrap()
+            .subscribe_direct()
+            .unwrap();
+        let offer = |window: &str, session: &str| Delivery {
+            delivery_id: "delivery:message:held".into(),
+            pane_id: "pane-0".into(),
+            window_id: Some(window.into()),
+            expected_session_id: session.into(),
+            action: DeliveryAction::DirectHandOff.into(),
+            ..Default::default()
+        };
+        assert!(connections.send_direct(
+            "node",
+            "generation",
+            "old-seat".into(),
+            offer("window-0", "session-0"),
+            None,
+        ));
+        let sent = offers.try_recv().unwrap();
+        connections.finish_direct_offer(
+            "node",
+            "generation",
+            &sent.delivery_id,
+            "window-0",
+            (DirectOfferOutcome::Failed, None, false, false),
+        );
+        let held = azami_storage::messages::DirectMessage {
+            delivery_id: sent.delivery_id.clone(),
+            recipient: azami_formation::message::MessageEndpoint {
+                team: RunId("run:team".into()),
+                member: azami_formation::MemberId("leader".into()),
+            },
+            pane_id: "pane-1".into(),
+            window_id: Some("window-1".into()),
+            placement_event_id: "new-seat".into(),
+            message_id: "message:held".into(),
+            source_team: String::new(),
+            source_member: String::new(),
+            announcement: false,
+            body: String::new(),
+            report: None,
+            notice: None,
+            socket_start_notice: None,
+            first_input_notice: false,
+            require_loaded_codex: true,
+            waiting_for_codex_load: true,
+            message_needs_reconciliation: false,
+            agent_unavailable_ms: None,
+            expires_ms: None,
+        };
+        let check = || {
+            connections.codex_ready_to_claim(
+                ("node", "generation"),
+                &held,
+                ("pane-1", "window-1", "session-1"),
+                None,
+            )
+        };
+        assert!(!check());
+        let withdrawn = offers.try_recv().unwrap();
+        assert_eq!(withdrawn.action, DeliveryAction::WithdrawDirect);
+        assert_eq!(withdrawn.window_id.as_deref(), Some("window-0"));
+        assert_eq!(withdrawn.expected_session_id, "session-0");
+        assert_eq!(
+            withdrawn.direct_offer_reference,
+            sent.direct_offer_reference
+        );
+
+        assert!(!check());
+        connections.retry_loaded_codex(
+            "node",
+            "generation",
+            &held.delivery_id,
+            "window-1",
+            "session-1",
+        );
+        assert!(check());
+        assert!(connections.send_direct(
+            "node",
+            "generation",
+            "new-seat".into(),
+            Delivery {
+                pane_id: "pane-1".into(),
+                ..offer("window-1", "session-1")
+            },
+            None,
+        ));
+        let moved = offers.try_recv().unwrap();
+        assert_eq!(moved.action, DeliveryAction::DirectHandOff);
+        assert_eq!(moved.window_id.as_deref(), Some("window-1"));
+        assert!(offers.try_recv().is_err());
     }
 }
