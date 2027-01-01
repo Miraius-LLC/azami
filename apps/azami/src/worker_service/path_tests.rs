@@ -41,7 +41,7 @@ fn fixture() -> (tempfile::TempDir, Paths, Plan) {
 
 /// A missed deadline looks the same as a missing Codex, so allow more than the product does.
 async fn resolve(paths: &Paths, plan: &Plan) -> Option<PathBuf> {
-    service_codex_until(paths, plan, Instant::now() + Duration::from_secs(20)).await
+    service_codex_until(paths, plan, Instant::now() + crate::HANG_GUARD).await
 }
 
 #[tokio::test]
