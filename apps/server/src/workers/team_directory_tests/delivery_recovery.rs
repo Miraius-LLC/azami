@@ -5167,6 +5167,26 @@ async fn verify_refused_tasks_slow_down(
         scheduled.action.as_known(),
         Some(DeliveryAction::CheckRecovery)
     );
+
+    // A window that is still busy at the scheduled time has no next time to show.
+    let refused = refuse_task(fixture, generation, &mut stream, scheduled, (route, reason)).await;
+    await_scheduled(connections, &mut stream, &refused).await;
+    observe(5, "working");
+    set_clock(now + Duration::from_secs(60));
+    connections.wake_delivery_recovery("node", Some(generation));
+    assert!(
+        timeout(Duration::from_millis(300), stream.next())
+            .await
+            .is_err(),
+        "a busy window was offered the Task"
+    );
+    assert_eq!(connections.recovery_next_retry(&refused.delivery_id), None);
+    observe(6, "idle");
+    timeout(NORMAL_WAIT, stream.next())
+        .await
+        .expect("the overdue attempt follows the next idle observation")
+        .unwrap()
+        .unwrap();
 }
 
 /// Wait for the scan that records when a refused Task is next tried.

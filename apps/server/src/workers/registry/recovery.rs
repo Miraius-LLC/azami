@@ -946,12 +946,12 @@ impl DeliveryRecovery {
                     self.deferred.next_observation_retry =
                         Some(next.map_or(due.at, |retry| retry.min(due.at)));
                 } else if !before_retry && !capacity_triggered {
-                    let as_of = now_ms()?;
+                    // The next attempt waits for the window, not for a time.
                     self.connections
                         .recovery_schedule
                         .lock()
                         .unwrap()
-                        .insert(candidate.delivery.clone(), as_of.saturating_add(1_000));
+                        .remove(&candidate.delivery);
                 }
                 if (watch_observation || (recoverable_observation_wait && !before_retry))
                     && !waits_for_order
