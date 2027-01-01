@@ -91,6 +91,7 @@ async fn paired_worker_status_on_an_isolated_launch_agent() {
         working_directory: home.clone(),
         provider_socket: None,
         provider_source: String::new(),
+        interactive: false,
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
             (

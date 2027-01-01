@@ -93,6 +93,7 @@ fn fixture(platform: Platform) -> (tempfile::TempDir, Paths, Plan) {
         working_directory: root.clone(),
         provider_socket: None,
         provider_source: String::new(),
+        interactive: platform == Platform::Mac,
         environment: BTreeMap::from([
             ("HOME".into(), root.display().to_string()),
             ("PATH".into(), MINIMAL_PATH.into()),
@@ -486,7 +487,9 @@ async fn status_checks_only_an_enabled_endpoint_without_observing_windows() {
 #[tokio::test]
 async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confirms() {
     for platform in [Platform::Linux, Platform::Mac] {
-        let (_home, paths, plan) = fixture(platform);
+        let (_home, paths, mut plan) = fixture(platform);
+        // The installed definition can predate the launchd process type.
+        plan.interactive = false;
         let old = plan.provider_socket.as_deref().unwrap();
         let new = paths.home.join("new.sock");
         // The documented restart applies the approved socket even when the
@@ -536,6 +539,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
         assert!(!request.exists());
         assert_eq!(applied.adapter_settings, Some(AdapterSettings::Applied));
         let mut expected = plan.clone();
+        expected.interactive = platform == Platform::Mac;
         set_adapter(&mut expected, Some(new.clone()), "plugin").unwrap();
         assert_eq!(applied.plan.unwrap(), expected);
         let started = load_host_plan(
@@ -1147,6 +1151,45 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
             std::io::ErrorKind::WouldBlock
         );
     }
+}
+
+#[tokio::test]
+async fn restart_lifts_the_launchd_throttle_from_an_installed_worker() {
+    let (_home, paths, mut plan) = fixture(Platform::Mac);
+    plan.interactive = false;
+    set_adapter(&mut plan, None, "plugin").unwrap();
+    let manager = FakeManager {
+        paths: &paths,
+        job: RefCell::new(None),
+        actions: RefCell::new(Vec::new()),
+        fail_bootstrap: Cell::new(false),
+        needs_reload: Cell::new(false),
+    };
+    {
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+        start(&paths, &manager).await.unwrap();
+    }
+    let interactive = "<key>ProcessType</key><string>Interactive</string>";
+    let installed = fs::read_to_string(&paths.plist).unwrap();
+    assert!(!installed.contains(interactive));
+    // The replacement build accepts the installed definition until a restart.
+    assert!(systemd::validate_managed_start(&paths).is_ok());
+    assert!(desired_plan(&paths, &plan).is_ok_and(|desired| desired == plan));
+
+    for _ in 0..2 {
+        apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
+            .await
+            .unwrap();
+        let replaced = fs::read_to_string(&paths.plist).unwrap();
+        assert_eq!(replaced.replace(&format!("{interactive}\n"), ""), installed);
+        assert!(replaced.contains(interactive));
+    }
+    let actions = manager.actions.borrow();
+    assert_eq!(
+        actions.iter().filter(|action| *action == "bootout").count(),
+        1
+    );
 }
 
 #[tokio::test]

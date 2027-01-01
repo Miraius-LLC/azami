@@ -166,6 +166,9 @@
   and enrollment socket path without opening the Ledger. If a second Server
   tries to use the same enrollment directory, startup points you to
   `azami server show`.
+- **Verify your window while a Mac is busy.** The Worker service no longer runs
+  at the reduced priority that launchd gives a job by default. Run
+  `azami worker restart` once to apply this to an installed service.
 - **Keep the Server responsive under load.** PostgreSQL reads stay
   responsive while many Ledger writes wait. Health probes keep answering
   while the Server prepares its Ledger after migrations, and readiness

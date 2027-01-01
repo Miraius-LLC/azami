@@ -30,6 +30,7 @@ fn fixture() -> (tempfile::TempDir, Paths, Plan) {
         working_directory: home.clone(),
         provider_socket: Some(home.join("herdr.sock")),
         provider_source: "default".into(),
+        interactive: false,
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
             ("PATH".into(), MINIMAL_PATH.into()),
