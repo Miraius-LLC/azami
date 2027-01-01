@@ -27,7 +27,7 @@ use azami_client::{
 };
 use azami_config::{
     CredentialError, CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget,
-    KeyringError, PendingEnrollmentSlot,
+    PendingEnrollmentSlot,
 };
 use azami_i18n::MessageValue::Text;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -48,8 +48,6 @@ enum Error {
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
-    CredentialSave(CredentialError),
-    #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
     #[error("the Server rejected the saved Worker credential")]
     SavedCredentialRejected,
@@ -66,7 +64,6 @@ impl From<CredentialError> for Error {
         match error {
             CredentialError::ProtectedStorageUnsupported => Self::ProtectedStorageUnsupported,
             CredentialError::EnrollmentBusy => LocalError::Busy.into(),
-            CredentialError::Keyring(KeyringError::WriteUnconfirmed) => Self::CredentialSave(error),
             _ => LocalError::Store.into(),
         }
     }
@@ -83,10 +80,6 @@ impl Error {
                 next_command: "azami setup --help",
             },
             Self::Local(error) => Failure::Enrollment { error, next },
-            Self::CredentialSave(error) => Failure::NodeCredentialSave {
-                error,
-                resume: Some(next),
-            },
             Self::Registry(error) => Failure::CodeEnrollment {
                 error,
                 next,

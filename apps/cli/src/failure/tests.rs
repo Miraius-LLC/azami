@@ -722,6 +722,10 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::WorkerCredentialStore,
         Failure::WorkerEnrollmentMissing,
         Failure::WorkerSavedCredentialRejected,
+        Failure::Enrollment {
+            error: crate::EnrollmentFailure::WorkerCredentialSave,
+            next: "azami node add https://fixture.example".into(),
+        },
         Failure::HookInstallFailed,
         Failure::CodexHookInstallFailedAfterClaude,
         Failure::HookUninstallFailed,
@@ -1338,29 +1342,28 @@ fn readiness_guidance_points_to_the_target_server_environment() {
 }
 
 #[test]
-fn unconfirmed_node_credential_save_guides_inspection_or_resume_in_both_languages() {
+fn unconfirmed_worker_credential_save_guides_resume_in_both_languages() {
     let command = "azami node add https://fixture.example";
-    for (resume, expected_next) in [(None, "azami node show"), (Some(command.into()), command)] {
-        let failure = Failure::NodeCredentialSave {
-            error: azami_config::CredentialError::Keyring(
-                azami_config::KeyringError::WriteUnconfirmed,
-            ),
-            resume,
-        };
-        for (language, expected_text) in [
-            (Language::English, "The keyring did not confirm the save."),
-            (
-                Language::Japanese,
-                "キーリングへの保存を確認できませんでした。",
-            ),
-        ] {
-            let report = failure.terminal_report(language);
-            assert_eq!(report.code, "node_credential_save_unconfirmed");
-            assert_eq!(report.exit_code, 78);
-            assert!(!report.retry_safe);
-            assert_eq!(report.next_commands, [expected_next]);
-            assert!(report.message.contains(expected_text), "{}", report.message);
-        }
+    let failure = Failure::Enrollment {
+        error: crate::EnrollmentFailure::WorkerCredentialSave,
+        next: command.into(),
+    };
+    for (language, expected_text) in [
+        (
+            Language::English,
+            "Credential Manager could not confirm the Worker credential.",
+        ),
+        (
+            Language::Japanese,
+            "資格情報マネージャーで Worker の資格情報を確認できませんでした。",
+        ),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "enrollment_worker_credential_save_unconfirmed");
+        assert_eq!(report.exit_code, 5);
+        assert!(report.retry_safe);
+        assert_eq!(report.next_commands, [command]);
+        assert!(report.message.contains(expected_text), "{}", report.message);
     }
 }
 

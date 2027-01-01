@@ -62,7 +62,7 @@ impl CredentialTarget {
         self.scope
     }
 
-    fn account(&self) -> String {
+    pub fn account(&self) -> String {
         format!(
             "{}{}:{}",
             if self.pending { "pending-" } else { "" },

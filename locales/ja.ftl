@@ -1023,10 +1023,6 @@ cli-error-managed-parent-unavailable = 終了後に待機している管理端�
 cli-error-managed-restart-work-unresolved = この席には未完了の仕事、確認できていない入力、または行方の決まっていない便りが残っています。Team を確認し、残っているものを解決してから再起動してください。
 cli-details-agent = 対象と権限: agent create は今の端末で Claude Code または Codex を起動します。Team の席がなくても起動できます。
 
-cli-error-node-credential-invalid = 空白や制御文字を含まないトークンを入力してください。
-cli-error-node-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
-cli-error-node-credential-save-failed = Node の資格情報を保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
-
 worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
 worker-continuation-conflict = 使用中の Claude の会話ブランチには別のメンバーがいるため、Azami は { $address } の席を維持しました。
 cli-message-notice-retrying-codex-thread-missing = 再試行待ちです。Worker の Codex の保存先に窓のセッションが見つかりません。

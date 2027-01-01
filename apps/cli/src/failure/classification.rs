@@ -443,19 +443,6 @@ impl Failure {
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),
-            Self::NodeCredentialSave { error, resume } => {
-                use azami_config::{CredentialError, KeyringError};
-                let (code, next, exit) = match error {
-                    CredentialError::InvalidToken => {
-                        ("node_credential_invalid", "azami setup --help", 2)
-                    }
-                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => {
-                        ("node_credential_save_unconfirmed", "azami node show", 78)
-                    }
-                    _ => ("node_credential_save_failed", "azami setup --help", 78),
-                };
-                (code, false, resume.as_deref().unwrap_or(next), exit)
-            }
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {

@@ -204,12 +204,6 @@ pub enum Failure {
     InvalidArguments,
     ManagedCodexProfile,
     ParseArguments(Box<crate::ParseDiagnostic>),
-    #[error("Could not save the Node credential.")]
-    NodeCredentialSave {
-        #[source]
-        error: azami_config::CredentialError,
-        resume: Option<String>,
-    },
     InvalidTaskCommandId,
     TaskIdPrefixRequired {
         help: String,

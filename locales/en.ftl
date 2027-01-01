@@ -1023,10 +1023,6 @@ cli-error-managed-parent-unavailable = Azami cannot verify a managed terminal wa
 cli-error-managed-restart-work-unresolved = This seat has unfinished work, unconfirmed input, or a pending Message. Check the Team and settle what remains before restarting.
 cli-details-agent = Targets and authority: agent create starts Claude Code or Codex in your current terminal; a Team seat is optional.
 
-cli-error-node-credential-invalid = Enter a token without whitespace or control characters.
-cli-error-node-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
-cli-error-node-credential-save-failed = The Node credential could not be saved. Check keyring access and the permissions of the local credential directory.
-
 worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
 worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.
 cli-message-notice-retrying-codex-thread-missing = Held for retry. The Worker could not find the thread in its Codex store.
