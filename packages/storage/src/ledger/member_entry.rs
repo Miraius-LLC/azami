@@ -764,6 +764,8 @@ async fn member_read_snapshot(
     id: &RunId,
     scope: MemberReadScope<'_>,
 ) -> Result<std::sync::Arc<super::writer_history::TeamHistory>, LedgerError> {
+    #[cfg(feature = "test-fixtures")]
+    crate::test_fixtures::record_member_read_snapshot();
     check_member_read_credential(transaction, id, scope).await?;
     let cache = transaction.committed_histories.clone();
     let history = cache
@@ -976,6 +978,68 @@ impl Storage {
         }
         .await;
         transaction.finish(result).await
+    }
+
+    /// Select authorized Report metadata and read retained bodies in one Ledger view.
+    ///
+    /// # Errors
+    /// Returns a Ledger or placement error, or the caller's selection error.
+    pub async fn with_report_bodies_history<T: Send, E: Send>(
+        &self,
+        id: &RunId,
+        scope: Option<MemberReadScope<'_>>,
+        select: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<(T, Vec<i64>), E> + Send,
+    ) -> Result<Option<Result<(T, std::collections::BTreeMap<i64, String>), E>>, LedgerError> {
+        let mut tx = if scope
+            .and_then(|scope| scope.proof_access)
+            .is_some_and(MemberEntryAccess::uses_writer)
+        {
+            crate::ledger::ledger_write!(self).await?.0
+        } else {
+            self.begin_ledger_history_read().await?.0
+        };
+        let result = async {
+            let history = if let Some(scope) = scope {
+                member_read_snapshot(&mut tx, id, scope).await?
+            } else {
+                let Some(history) = self.writer_histories.snapshot(&mut tx, id, None).await? else {
+                    return Ok(None);
+                };
+                history
+            };
+            let selected = select(history.projection()?, history.events());
+            let outcome = match selected {
+                Ok((page, sequences)) => {
+                    let bodies = if sequences.is_empty() {
+                        std::collections::BTreeMap::new()
+                    } else {
+                        let cutoff = report_content::retention_cutoff().ok_or(LedgerError::Read)?;
+                        report_content::read_bodies(tx.connection(), id, &sequences, cutoff).await?
+                    };
+                    if let Some(scope) = scope {
+                        (scope.confirm_live)()?;
+                    }
+                    Ok((page, bodies))
+                }
+                Err(error) => {
+                    if let Some(scope) = scope {
+                        (scope.confirm_live)()?;
+                    }
+                    Err(error)
+                }
+            };
+            Ok(Some(outcome))
+        }
+        .await;
+        tx.finish(result.map_err(|error| match error {
+            LedgerError::SeatBindingChanged | LedgerError::WorkerCredentialRejected
+                if scope.is_some_and(|scope| scope.proof_access.is_some()) =>
+            {
+                LedgerError::FormationPreparationRejected
+            }
+            error => error,
+        }))
+        .await
     }
 }
 
