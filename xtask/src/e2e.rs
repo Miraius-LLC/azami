@@ -614,6 +614,7 @@ fn check(options: &Options) -> io::Result<bool> {
                 passes: 0,
                 checks: 0,
                 unreached: 0,
+                unreached_reasons: BTreeSet::new(),
                 events: vec![RunCounts::default(); scene.events.len()],
             })
             .collect::<Vec<_>>();
@@ -660,8 +661,11 @@ fn check(options: &Options) -> io::Result<bool> {
                     );
                 }
                 total.passes += usize::from(matches!(outcome, SceneResult::Passed));
-                total.unreached += usize::from(matches!(outcome, SceneResult::Unreached));
                 total.checks += usize::from(checked);
+                if let SceneResult::Unreached(reason) = outcome {
+                    total.unreached += 1;
+                    total.unreached_reasons.insert(reason);
+                }
                 Ok(())
             },
         )?;
@@ -678,11 +682,17 @@ fn check(options: &Options) -> io::Result<bool> {
                 passes,
                 checks,
                 unreached,
+                mut unreached_reasons,
                 events: event_totals,
             } = total;
+            let explained = unreached_reasons
+                .iter()
+                .map(|reason| format!(" | unreached: {reason}"))
+                .collect::<String>();
             println!(
-                "SCENE {context} | {passes}/{runs} passed | {unreached} unreached | reached team_alive {checks}/{runs}"
+                "SCENE {context} | {passes}/{runs} passed | {unreached} unreached | reached team_alive {checks}/{runs}{explained}"
             );
+            reasons.append(&mut unreached_reasons);
             for (event, totals) in events.iter().zip(event_totals) {
                 println!(
                     "EVENT {context} | {event} | {}/{runs} passed | reached team_alive {}/{runs}",
@@ -701,7 +711,6 @@ fn check(options: &Options) -> io::Result<bool> {
         executed += passed + failed;
         reasons.append(&mut unplanned);
     }
-    reasons.insert("no attempt got past its prerequisites".into());
     all_passed &= named_scene_ran(selector, executed, &reasons);
     println!(
         "Scenes {:.3} s | total {:.3} s.",
@@ -790,6 +799,7 @@ struct SceneTotals {
     passes: usize,
     checks: usize,
     unreached: usize,
+    unreached_reasons: BTreeSet<String>,
     events: Vec<RunCounts>,
 }
 
@@ -1164,10 +1174,13 @@ fn record_events(stdout: &str, names: &[String], totals: &mut [RunCounts]) -> bo
     valid
 }
 
+/// A scene exits with this code after it prints `SKIP <scene>: <reason>`.
+const SKIPPED: i32 = 77;
+
 enum SceneResult {
     Passed,
     Failed,
-    Unreached,
+    Unreached(String),
 }
 
 #[derive(Clone, Deserialize)]
@@ -1297,16 +1310,21 @@ fn report_scene(
     let event_success = record_events(&stdout, events, event_totals);
     let checked = calls != 0;
     let seconds = elapsed.as_secs_f64();
-    if output.status.success()
-        && !checked
+    let scene = context.split(" | ").next().unwrap_or(context);
+    let skip = format!("SKIP {scene}: ");
+    let explanation = match output.status.code() {
+        Some(0) if events.is_empty() => Some("UNREACHED "),
+        Some(SKIPPED) => Some(skip.as_str()),
+        _ => None,
+    };
+    if !checked
         && healthy == 0
-        && events.is_empty()
-        && let Some(reason) = stdout
-            .lines()
-            .find_map(|line| line.strip_prefix("UNREACHED "))
+        && let Some(reason) = explanation
+            .and_then(|prefix| stdout.lines().find_map(|line| line.strip_prefix(prefix)))
+            .filter(|reason| !reason.trim().is_empty())
     {
         println!("SKIP {context} | {seconds:.3} s | unreached: {reason}");
-        return Ok((SceneResult::Unreached, false));
+        return Ok((SceneResult::Unreached(reason.to_owned()), false));
     }
     if output.status.success() && checked && calls == healthy && event_success {
         println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
@@ -1534,7 +1552,53 @@ mod tests {
             .env(FIXTURE, "1")
             .output();
         let (result, checked) = report_scene(output, Duration::ZERO, "early window", &[], &mut [])?;
-        assert!(matches!(result, SceneResult::Unreached) && !checked);
+        assert!(matches!(result, SceneResult::Unreached(_)) && !checked);
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_explained_skip_before_any_team_check_is_unexecuted() -> io::Result<()> {
+        const TEXT: &str = "AZAMI_E2E_SKIP_TEXT";
+        const STATUS: &str = "AZAMI_E2E_SKIP_STATUS";
+        if let Ok(text) = std::env::var(TEXT) {
+            println!("\n{text}");
+            let status = std::env::var(STATUS)
+                .ok()
+                .and_then(|code| code.parse().ok());
+            std::process::exit(status.unwrap_or_default());
+        }
+        let report = |text: &str, status: i32| {
+            let output = Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "e2e::tests::only_an_explained_skip_before_any_team_check_is_unexecuted",
+                    "--nocapture",
+                ])
+                .env(TEXT, text)
+                .env(STATUS, status.to_string())
+                .output();
+            let context = "task/create | ordinary terminals | SQLite";
+            report_scene(output, Duration::ZERO, context, &[], &mut [])
+        };
+        let skip = "SKIP task/create: the recipient cannot signal the boundary";
+        let (result, checked) = report(skip, 77)?;
+        assert!(!checked);
+        assert!(matches!(
+            result,
+            SceneResult::Unreached(reason) if reason == "the recipient cannot signal the boundary"
+        ));
+        for (text, status) in [
+            (format!("CHECK team_alive BEGIN\n{skip}"), 77),
+            (format!("{skip}\nCHECK team_alive PASS"), 77),
+            ("no explanation".into(), 77),
+            ("SKIP task/create: ".into(), 77),
+            ("SKIP task/read: another scene".into(), 77),
+            (skip.into(), 1),
+            (skip.into(), 0),
+        ] {
+            let (result, _) = report(&text, status)?;
+            assert!(matches!(result, SceneResult::Failed), "{status}: {text}");
+        }
         Ok(())
     }
 

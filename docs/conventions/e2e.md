@@ -341,6 +341,9 @@ the scene and each named event. If the launch stops early, events that did
 not run stay in the denominator.
 An explained seating refusal in `worker/start` leaves delivery unreached.
 The runner reports the reason and counts it as unexecuted.
+A scene that cannot use the selected agents prints `SKIP <scene>: <reason>`
+and exits with code 77 before any Team check. The runner reports it in the
+same way. Any other use of that code is a failure.
 A command that names one scene fails with the reason when none of its runs
 executes. A family or the whole matrix can still leave scenes out.
 
