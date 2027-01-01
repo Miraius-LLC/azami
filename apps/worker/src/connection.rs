@@ -612,6 +612,8 @@ async fn run_connections(
                 });
                 connected_once = true;
                 on_connected(&worker);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                crate::antigravity::connect_notice_worker(&worker);
                 #[cfg(unix)]
                 let replay_directory = if let Some(control) = &control {
                     ReceiptStore::replay_directory(

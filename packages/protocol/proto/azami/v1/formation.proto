@@ -1026,6 +1026,10 @@ message ReportDeliveryDeferralRequest {
   DeliveryWaitingDetail waiting_detail = 7;
   // Request another attempt after a temporary failure before binding or admission.
   uint32 notice_retry_attempt = 8;
+  // The connection generation that admitted the input, when the Worker process
+  // that still holds the body reports on a later connection. Only for an
+  // admitted SESSION_SOCKET notice that reached DEADLINE_EXPIRED untaken.
+  string admission_generation = 9;
 }
 
 message ReportDeliveryDeferralResponse {

@@ -2521,6 +2521,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
                 4,
                 Some(DeliveryNonSubmissionReport {
                     admission_event_id: Some(permit),
+                    admission_generation: None,
                     details: DeliveryNonSubmission {
                         route: DeliveryNativeRoute::SessionQueue,
                         reason: DeliveryNonSubmissionReason::DeadlineExpired,
@@ -3421,6 +3422,7 @@ async fn a_route_deadline_is_recorded_before_admission() {
                 4,
                 Some(DeliveryNonSubmissionReport {
                     admission_event_id: None,
+                    admission_generation: None,
                     details,
                 }),
                 || Ok(()),

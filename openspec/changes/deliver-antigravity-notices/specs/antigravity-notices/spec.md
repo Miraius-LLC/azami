@@ -134,6 +134,19 @@ command ID, belongs in the matching hook response.
 - **AND** offers the Task once more when the receiver is next verified idle
 - **AND** a late hook for the expired notice receives no body
 
+#### Scenario: The connection changes before a Task notice expires
+
+- **WHEN** the Worker reconnects or the server restarts while an admitted Task's body is untaken, and the same Worker process confirms at the deadline that no hook took it
+- **THEN** the Worker reports the original admission and its connection generation on the current connection
+- **AND** Azami accepts the report only when the authenticated Node, Delivery, admission and admitting generation all match, and no other outcome is recorded
+- **AND** offers the Task once more when the receiver is next verified idle
+- **AND** if the report does not succeed within one further delivery deadline, the Worker stops trying and records a diagnostic
+
+#### Scenario: The Worker process ends before a Task notice expires
+
+- **WHEN** the Worker process that held an admitted Task's body ends before anyone confirms whether a hook took it
+- **THEN** Azami keeps the Task's input unconfirmed after its lease and does not offer it again
+
 #### Scenario: No status callback follows an expired notice
 
 - **WHEN** the receiver still reports the same conversation as idle one further delivery deadline after the notice expired, and no newer status callback has arrived

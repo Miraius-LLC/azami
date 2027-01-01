@@ -19,7 +19,7 @@ use super::{
     seat_at,
 };
 
-const TASK_PREFIX: &str = "Azami Task (delivery ";
+pub(super) const TASK_PREFIX: &str = "Azami Task (delivery ";
 
 pub async fn run(
     binary: &Path,
@@ -404,7 +404,7 @@ pub async fn run(
     outcome.and(world.finish().await)
 }
 
-fn count_task_startup_attempts(world: &World) -> io::Result<usize> {
+pub(super) fn count_task_startup_attempts(world: &World) -> io::Result<usize> {
     let attempts = match std::fs::read_to_string(world.root().join(fixture::STARTUP_ATTEMPTS)) {
         Ok(attempts) => attempts,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -417,7 +417,7 @@ fn count_task_startup_attempts(world: &World) -> io::Result<usize> {
         .count())
 }
 
-async fn await_distinct_task_notice(
+pub(super) async fn await_distinct_task_notice(
     receiver: &Member,
     previous: &str,
     deadline: Instant,
@@ -483,7 +483,7 @@ async fn await_task_not_sent_waiting(
     .map_err(|_| io::Error::other(format!("timed out waiting for Task {task} not_sent recovery")))?
 }
 
-async fn await_task_recovery_state(
+pub(super) async fn await_task_recovery_state(
     lead: &mut Member,
     team: &str,
     task: &str,

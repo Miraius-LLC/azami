@@ -2124,6 +2124,11 @@ impl Storage {
     {
         let (node, generation) = worker;
         let admission_event_id = non_submission.and_then(|report| report.admission_event_id);
+        // The caller's closure verifies the reporting connection. The evidence
+        // belongs to the generation that admitted the input.
+        let generation = non_submission
+            .and_then(|report| report.admission_generation)
+            .unwrap_or(generation);
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let outcome = async {
             if let Some((origin, digest)) = credential {

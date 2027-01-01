@@ -272,13 +272,17 @@ pub(crate) async fn report_unclaimed_shared_notice(
     worker: ConnectedWorker,
     delivery_id: String,
     admission_event_id: String,
+    admission_generation: String,
 ) -> Result<Option<String>, ClientError> {
-    let request = confirmed_non_submission_request(
+    let mut request = confirmed_non_submission_request(
         NativeRoute::SessionSocket,
         DeferralReason::DeadlineExpired,
         &delivery_id,
         &admission_event_id,
     );
+    if admission_generation != worker.generation() {
+        request.admission_generation = admission_generation;
+    }
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || handle.block_on(report_offer_deferral(&worker, request)))
         .await

@@ -246,6 +246,8 @@ pub struct DeliveryNonSubmission {
 #[derive(Debug, Clone, Copy)]
 pub struct DeliveryNonSubmissionReport<'a> {
     pub admission_event_id: Option<&'a str>,
+    /// The admitting generation, when reported on a later connection.
+    pub admission_generation: Option<&'a str>,
     pub details: DeliveryNonSubmission,
 }
 

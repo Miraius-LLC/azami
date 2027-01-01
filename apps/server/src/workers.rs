@@ -2007,6 +2007,8 @@ impl WorkerService for WorkerTransport {
         };
         let admission_event_id =
             (!request.admission_event_id.is_empty()).then_some(request.admission_event_id.as_str());
+        let admission_generation = (!request.admission_generation.is_empty())
+            .then_some(request.admission_generation.as_str());
         let non_submission = match request.non_submission.as_option() {
             Some(details) if reason == DeliveryDeferralReason::NoEligibleNativeRoute => {
                 use azami_formation::{
@@ -2032,15 +2034,20 @@ impl WorkerService for WorkerTransport {
                 };
                 if admission_event_id.is_some_and(|id| id.trim().is_empty())
                     || (admission_event_id.is_none() && reason != Reason::DeadlineExpired)
+                    || (admission_generation.is_some()
+                        && (admission_event_id.is_none()
+                            || route != Route::SessionSocket
+                            || reason != Reason::DeadlineExpired))
                 {
                     return Err(invalid());
                 }
                 Some(azami_formation::DeliveryNonSubmissionReport {
                     admission_event_id,
+                    admission_generation,
                     details: azami_formation::DeliveryNonSubmission { route, reason },
                 })
             }
-            None if admission_event_id.is_none() => None,
+            None if admission_event_id.is_none() && admission_generation.is_none() => None,
             _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
         };
         // Details report earlier route selection only. An older server ignores

@@ -15571,6 +15571,12 @@ pub struct ReportDeliveryDeferralRequest {
     ///
     /// Field 8: `notice_retry_attempt`
     pub notice_retry_attempt: u32,
+    /// The connection generation that admitted the input, when the Worker process
+    /// that still holds the body reports on a later connection. Only for an
+    /// admitted SESSION_SOCKET notice that reached DEADLINE_EXPIRED untaken.
+    ///
+    /// Field 9: `admission_generation`
+    pub admission_generation: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -15585,6 +15591,7 @@ impl ::core::fmt::Debug for ReportDeliveryDeferralRequest {
             .field("non_submission", &self.non_submission)
             .field("waiting_detail", &self.waiting_detail)
             .field("notice_retry_attempt", &self.notice_retry_attempt)
+            .field("admission_generation", &self.admission_generation)
             .finish()
     }
 }
@@ -15659,6 +15666,12 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
                     + ::buffa::types::uint32_encoded_len(self.notice_retry_attempt)
                         as u64;
         }
+        if !self.admission_generation.is_empty() {
+            size
+                += 1u64
+                    + ::buffa::types::string_encoded_len(&self.admission_generation)
+                        as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -15703,6 +15716,9 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
         }
         if self.notice_retry_attempt != 0u32 {
             ::buffa::types::put_uint32_field(8u32, self.notice_retry_attempt, buf);
+        }
+        if !self.admission_generation.is_empty() {
+            ::buffa::types::put_string_field(9u32, &self.admission_generation, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -15781,6 +15797,13 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
                 )?;
                 self.notice_retry_attempt = ::buffa::types::decode_uint32(buf)?;
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.admission_generation, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -15797,6 +15820,7 @@ impl ::buffa::Message for ReportDeliveryDeferralRequest {
         self.non_submission = ::buffa::MessageField::none();
         self.waiting_detail = ::buffa::EnumValue::from(0);
         self.notice_retry_attempt = 0u32;
+        self.admission_generation.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -60883,6 +60907,12 @@ pub mod __buffa {
             ///
             /// Field 8: `notice_retry_attempt`
             pub notice_retry_attempt: u32,
+            /// The connection generation that admitted the input, when the Worker process
+            /// that still holds the body reports on a later connection. Only for an
+            /// admitted SESSION_SOCKET notice that reached DEADLINE_EXPIRED untaken.
+            ///
+            /// Field 9: `admission_generation`
+            pub admission_generation: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReportDeliveryDeferralRequestView<'a> {
@@ -61003,6 +61033,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.admission_generation = ::buffa::types::borrow_str(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -61048,6 +61087,7 @@ pub mod __buffa {
                     },
                     waiting_detail: self.waiting_detail,
                     notice_retry_attempt: self.notice_retry_attempt,
+                    admission_generation: self.admission_generation.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -61115,6 +61155,13 @@ pub mod __buffa {
                                 self.notice_retry_attempt,
                             ) as u64;
                 }
+                if !self.admission_generation.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(
+                                &self.admission_generation,
+                            ) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -61170,6 +61217,13 @@ pub mod __buffa {
                     ::buffa::types::put_uint32_field(
                         8u32,
                         self.notice_retry_attempt,
+                        buf,
+                    );
+                }
+                if !self.admission_generation.is_empty() {
+                    ::buffa::types::put_string_field(
+                        9u32,
+                        &self.admission_generation,
                         buf,
                     );
                 }
@@ -61330,6 +61384,15 @@ pub mod __buffa {
             #[must_use]
             pub fn notice_retry_attempt(&self) -> u32 {
                 self.0.reborrow().notice_retry_attempt
+            }
+            /// The connection generation that admitted the input, when the Worker process
+            /// that still holds the body reports on a later connection. Only for an
+            /// admitted SESSION_SOCKET notice that reached DEADLINE_EXPIRED untaken.
+            ///
+            /// Field 9: `admission_generation`
+            #[must_use]
+            pub fn admission_generation(&self) -> &'_ str {
+                self.0.reborrow().admission_generation
             }
         }
         impl ::core::convert::From<

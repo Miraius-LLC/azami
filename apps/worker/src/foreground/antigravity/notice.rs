@@ -40,6 +40,10 @@ struct PendingNotice {
 static PENDING: LazyLock<Mutex<HashMap<String, Arc<PendingNotice>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// The live Server connection. An expired notice may outlive the one that admitted it.
+static CONNECTED: LazyLock<watch::Sender<Option<azami_client::ConnectedWorker>>> =
+    LazyLock::new(|| watch::channel(None).0);
+
 pub(crate) struct NoticeReservation(Arc<PendingNotice>);
 
 pub(crate) enum NoticeReservationError {
@@ -285,7 +289,8 @@ pub(crate) fn reserve_notice(
     }
     drop(notices);
     let expires = Arc::downgrade(&pending);
-    tokio::spawn(async move {
+    let admitted_by = (worker.node_id().to_owned(), worker.generation().to_owned());
+    tokio::spawn(crate::diagnostics::inherit_sink(async move {
         tokio::time::sleep_until(deadline.into()).await;
         if let Some(pending) = expires.upgrade() {
             let unclaimed = pending
@@ -294,32 +299,87 @@ pub(crate) fn reserve_notice(
                 .expect("pending notice reply")
                 .take()
                 .is_some();
-            if unclaimed
-                && !*pending.cancelled.borrow()
-                && let Some((delivery_id, admission_event_id)) = unclaimed_deferral
-            {
+            let report_until = pending.release_after;
+            if unclaimed && let Some((delivery_id, admission_event_id)) = unclaimed_deferral {
                 pending.held_delivery.store(true, Ordering::Release);
-                let worker = pending
-                    .worker
-                    .lock()
-                    .expect("pending notice Worker")
-                    .clone();
-                if let Some(worker) = worker {
-                    let _ = crate::delivery::report_unclaimed_shared_notice(
-                        worker,
-                        delivery_id,
-                        admission_event_id,
-                    )
-                    .await;
-                }
+                drop(pending);
+                report_unclaimed(admitted_by, delivery_id, admission_event_id, report_until).await;
             }
         }
-    });
+    }));
     Ok(NoticeReservation(pending))
+}
+
+/// Report an untaken Task body on whichever connection is live. The body's
+/// owner is this process, so a new connection does not change the fact. Waits
+/// double between attempts and end one lease after the notice expired.
+async fn report_unclaimed(
+    (node, generation): (String, String),
+    delivery_id: String,
+    admission_event_id: String,
+    until: Instant,
+) {
+    let mut connected = CONNECTED.subscribe();
+    let mut delay = Duration::from_millis(250);
+    let mut failure = None;
+    let report = async {
+        loop {
+            let worker = connected
+                .wait_for(|worker| {
+                    worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.node_id() == node)
+                })
+                .await
+                .ok()
+                .and_then(|worker| worker.clone());
+            let Some(worker) = worker else { return };
+            match crate::delivery::report_unclaimed_shared_notice(
+                worker,
+                delivery_id.clone(),
+                admission_event_id.clone(),
+                generation.clone(),
+            )
+            .await
+            {
+                Ok(Some(_)) => return,
+                Ok(None) => {
+                    emit_unreported(&delivery_id, "the Server refused it");
+                    return;
+                }
+                Err(error) => failure = Some(error),
+            }
+            tokio::time::sleep(delay).await;
+            delay = delay.saturating_mul(2).min(Duration::from_secs(8));
+        }
+    };
+    if tokio::time::timeout_at(until.into(), report).await.is_err() {
+        let reason = failure.map_or("no Server connection", |error| error.code());
+        emit_unreported(&delivery_id, reason);
+    }
+}
+
+fn emit_unreported(delivery_id: &str, reason: &str) {
+    crate::diagnostics::emit(
+        crate::diagnostics::Priority::Routine,
+        format_args!("Could not report that Delivery {delivery_id} was not submitted: {reason}"),
+    );
+}
+
+/// Let expired notices report on a newly verified Server connection.
+pub(crate) fn connect_notice_worker(worker: &azami_client::ConnectedWorker) {
+    CONNECTED.send_replace(Some(worker.clone()));
 }
 
 /// Stop confirmations that can no longer write on this connection generation.
 pub(crate) fn retire_notice_worker(worker: &azami_client::ConnectedWorker) {
+    CONNECTED.send_if_modified(|current| {
+        current
+            .take_if(|current| {
+                current.node_id() == worker.node_id() && current.generation() == worker.generation()
+            })
+            .is_some()
+    });
     let notices = PENDING.lock().expect("pending notice");
     for pending in notices.values() {
         let mut owner = pending.worker.lock().expect("pending notice Worker");

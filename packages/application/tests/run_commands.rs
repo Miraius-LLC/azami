@@ -1977,6 +1977,7 @@ async fn capacity_deferral_preserves_an_existing_different_outcome() {
     };
     let expired = DeliveryNonSubmissionReport {
         admission_event_id: None,
+        admission_generation: None,
         details: DeliveryNonSubmission {
             route: DeliveryNativeRoute::SessionQueue,
             reason: DeliveryNonSubmissionReason::DeadlineExpired,
@@ -2090,6 +2091,7 @@ async fn an_expired_offer_can_be_deferred_without_an_input_admission() {
     };
     let report = |reason| DeliveryNonSubmissionReport {
         admission_event_id: None,
+        admission_generation: None,
         details: DeliveryNonSubmission {
             route: DeliveryNativeRoute::SessionSocket,
             reason,
@@ -2165,6 +2167,7 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
                 reason,
                 event.map(|id| DeliveryNonSubmissionReport {
                     admission_event_id: Some(id),
+                    admission_generation: None,
                     details,
                 }),
             )
@@ -3002,4 +3005,226 @@ async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
         .read_inbox(&rebound, run, member, Some(&cursor))
         .await;
     assert!(matches!(stale, Err(ReadRunError::InvalidCursor)));
+}
+
+/// An admitted offer and a report of it from a connection other than its own.
+async fn admitted_delivery(lease: (i64, i64)) -> (Fixture, TaskId, DeliveryId, String, String) {
+    let (f, task, delivery, bind) = reserved_delivery(None).await;
+    let admission = f
+        .storage
+        .append_delivery_input_admission(
+            &delivery,
+            "node",
+            DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: "session-worker",
+                bind_event_id: &bind,
+            },
+            lease,
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    (f, task, delivery, bind, admission)
+}
+
+async fn report_untaken(
+    f: &Fixture,
+    delivery: &DeliveryId,
+    (node, connection): (&str, &str),
+    admission: &str,
+    admission_generation: Option<&str>,
+) -> Result<String, azami_application::DeliveryReceiptError> {
+    use azami_formation::{
+        DeliveryNativeRoute, DeliveryNonSubmission, DeliveryNonSubmissionReason,
+        DeliveryNonSubmissionReport,
+    };
+    f.lifecycle
+        .defer_delivery(
+            node,
+            &DeliveryCommand {
+                delivery,
+                command_id: "untaken",
+                occurred_at: 4,
+            },
+            connection,
+            DeliveryDeferralReason::NoEligibleNativeRoute,
+            Some(DeliveryNonSubmissionReport {
+                admission_event_id: Some(admission),
+                admission_generation,
+                details: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionSocket,
+                    reason: DeliveryNonSubmissionReason::DeadlineExpired,
+                },
+            }),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_later_connection_reports_only_the_exact_admission_it_names() {
+    let (f, _, delivery, bind, admission) = admitted_delivery((60_000, 60_000)).await;
+    let other = TaskId("other-assignment".into());
+    f.lifecycle
+        .create_task_with_delivery(
+            &RunCommand {
+                run: &f.run,
+                command_id: "other-offer",
+                occurred_at: 4,
+            },
+            &f.leader,
+            Task {
+                id: other.clone(),
+                member: MemberId("worker".into()),
+                summary: "Another offer".into(),
+                touching: vec![],
+                acceptance: vec!["Result".into()],
+            },
+            |_| Ok("generation".into()),
+        )
+        .await
+        .unwrap();
+    let other_delivery = f
+        .storage
+        .read_run_events(&f.run)
+        .await
+        .unwrap()
+        .iter()
+        .find_map(|row| match &row.entry.event.transition {
+            RunTransition::RegisterDelivery { delivery, task, .. } if *task == other => {
+                Some(delivery.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let before = f.storage.read_run_events(&f.run).await.unwrap();
+    // Each row breaks one condition of the accepted report below.
+    for (broken, node, target, event, generation) in [
+        (
+            "node",
+            "other-node",
+            &delivery,
+            &admission,
+            Some("generation"),
+        ),
+        ("admission", "node", &delivery, &bind, Some("generation")),
+        (
+            "delivery",
+            "node",
+            &other_delivery,
+            &admission,
+            Some("generation"),
+        ),
+        ("generation", "node", &delivery, &admission, Some("later")),
+        ("no generation", "node", &delivery, &admission, None),
+    ] {
+        let refused = report_untaken(&f, target, (node, "later"), event, generation).await;
+        assert!(
+            matches!(
+                refused,
+                Err(azami_application::DeliveryReceiptError::UnknownDelivery
+                    | azami_application::DeliveryReceiptError::Ledger(
+                        LedgerError::DeliveryTransition(_)
+                    ))
+            ),
+            "{broken}: {refused:?}"
+        );
+        assert_eq!(
+            f.storage.read_run_events(&f.run).await.unwrap(),
+            before,
+            "{broken}"
+        );
+    }
+
+    let recorded = report_untaken(
+        &f,
+        &delivery,
+        ("node", "later"),
+        &admission,
+        Some("generation"),
+    )
+    .await
+    .unwrap();
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    assert_eq!(events.len(), before.len() + 1);
+    let stored = events.last().unwrap();
+    assert_eq!(stored.entry.event_id, recorded);
+    assert_eq!(stored.schema_version, 1);
+    assert!(matches!(
+        &stored.entry.event.transition,
+        RunTransition::ConfirmDeliveryNoInput { generation, .. } if generation == "generation"
+    ));
+    // A lost reply can be repeated on either connection.
+    for (connection, generation) in [("later", Some("generation")), ("generation", None)] {
+        assert_eq!(
+            report_untaken(&f, &delivery, ("node", connection), &admission, generation)
+                .await
+                .unwrap(),
+            recorded
+        );
+    }
+    assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), events);
+}
+
+#[tokio::test]
+async fn expiry_and_a_late_untaken_report_leave_one_outcome() {
+    for report_first in [None, Some(false), Some(true)] {
+        let (f, _, delivery, _, admission) = admitted_delivery((1, 0)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let (_, candidates) = f.storage.scan_delivery_input_expiries(0).await.unwrap();
+        let [candidate] = candidates.as_slice() else {
+            panic!("expected one expired admission");
+        };
+        let expire = || f.storage.expire_delivery_input(candidate, |_, _, _| Ok(()));
+        let report = || {
+            report_untaken(
+                &f,
+                &delivery,
+                ("node", "later"),
+                &admission,
+                Some("generation"),
+            )
+        };
+        let before = f.storage.read_run_events(&f.run).await.unwrap().len();
+        let reported = match report_first {
+            None => {
+                let (expired, reported) = tokio::join!(expire(), report());
+                expired.unwrap();
+                reported
+            }
+            Some(false) => {
+                expire().await.unwrap();
+                report().await
+            }
+            Some(true) => {
+                let reported = report().await;
+                expire().await.unwrap();
+                reported
+            }
+        };
+        if let Some(first) = report_first {
+            assert_eq!(reported.is_ok(), first);
+        }
+        let events = f.storage.read_run_events(&f.run).await.unwrap();
+        assert_eq!(events.len(), before + 1, "{report_first:?}");
+        let outcome = &events.last().unwrap().entry.event.transition;
+        if reported.is_ok() {
+            assert!(matches!(
+                outcome,
+                RunTransition::ConfirmDeliveryNoInput { .. }
+            ));
+        } else {
+            assert!(matches!(
+                reported,
+                Err(azami_application::DeliveryReceiptError::Ledger(
+                    LedgerError::DeliveryTransition(TransitionError::DeliveryOutcomeRecorded)
+                ))
+            ));
+            assert!(matches!(
+                outcome,
+                RunTransition::AbandonDeliveryInput { .. }
+            ));
+        }
+    }
 }
