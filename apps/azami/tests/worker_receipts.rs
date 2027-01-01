@@ -1180,19 +1180,47 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             .prepare_member_credential(binding.clone())
             .await
             .unwrap();
-        let credential = exchange
+        let _credential = exchange
             .exchange_member_credential(binding.clone(), prepared)
             .await
             .unwrap();
-        let member = Client::new(&origin, RPC_DEADLINE_MS, credential).unwrap();
-        let inbox = member
-            .read_inbox(ReadInboxRequest {
-                run_id: run.0.clone(),
-                member_id: "member".into(),
+
+        use azami_client::formation_entry::{
+            Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result,
+        };
+
+        let task_list = Intent::TaskList {
+            cursor: None,
+            open_only: false,
+        };
+        let prepared_tasks = client
+            .clone()
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(task_list.route() as u8).into(),
+                team_id: run.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                payload_digest: task_list.payload_digest().to_vec(),
                 ..Default::default()
             })
             .await
+            .unwrap()
             .unwrap();
+        let Result::TaskList(inboxes) = prepared_tasks
+            .execute(
+                ReadInboxRequest {
+                    run_id: run.0.clone(),
+                    ..Default::default()
+                }
+                .into(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Task list response through shared entry");
+        };
+        let [inbox] = inboxes.contexts.try_into().unwrap();
         assert!(inbox.entries.iter().any(|entry| {
             entry.assignment_id == assigned.assignment_id && entry.summary == "x".repeat(131_000)
         }));
@@ -1202,10 +1230,6 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                     == Some(azami_client::DeliveryDeferralReason::PayloadTooLarge)
             })
         }));
-
-        use azami_client::formation_entry::{
-            Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result,
-        };
 
         let intent = Intent::TeamShow;
         let prepared = client
@@ -1858,9 +1882,10 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .connect()
+                .into_report_reader()
                 .await
-                .is_err_and(ClientError::retry_safe)
+                .err()
+                .is_some_and(ClientError::retry_safe)
         );
         if std::env::var_os("AZAMI_TEST_HOLD_RECONNECT").is_some() {
             tokio::time::sleep(Duration::from_millis(350)).await;
@@ -2779,7 +2804,7 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
             expected_session: &SessionId(SESSION.into()),
             text: &frame,
             deadline: permit
-                .into_deadline(DELIVERY, SESSION, &original.generation)
+                .deadline_for(DELIVERY, SESSION, &original.generation)
                 .unwrap(),
         })
         .await;

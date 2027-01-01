@@ -28,10 +28,12 @@ use secrecy::SecretString;
 use thiserror::Error;
 use tokio::time::timeout_at;
 
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::CaCertificates;
 use crate::{
-    CaCertificates, ClientError, Credential, HIGHEST_WIRE_VERSION, MINIMUM_WIRE_VERSION,
-    OriginTransport, RecoveryAction, connect_failed_before_dispatch, deadline_after,
-    negotiated_version, transport_failure, validate_origin,
+    ClientError, Credential, HIGHEST_WIRE_VERSION, MINIMUM_WIRE_VERSION, OriginTransport,
+    RecoveryAction, connect_failed_before_dispatch, deadline_after, negotiated_version,
+    transport_failure, validate_origin,
 };
 
 /// One negotiated short-code operation failed. Raw RPC text is never retained.
@@ -152,6 +154,7 @@ impl CodeEnrollmentClient {
     }
 
     /// Use the deployment roots resolved for this client's exact HTTPS origin.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn with_private_ca(mut self, ca: CaCertificates) -> Result<Self, CodeEnrollmentError> {
         self.transport = OriginTransport::new(Some(&ca.roots))?;
         Ok(self)

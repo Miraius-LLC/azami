@@ -463,10 +463,10 @@ async fn authenticates_and_negotiates_each_logical_connection() {
     let server = TestServer::start(router).await;
     let client = client(&server.origin);
 
-    assert_eq!(client.connect().await, Ok(1));
+    assert!(client.clone().into_report_reader().await.is_ok());
     assert_eq!(
-        client.connect().await,
-        Err(ClientError::HandshakeMismatch {
+        client.into_report_reader().await.err(),
+        Some(ClientError::HandshakeMismatch {
             local: (1, 1),
             peer: Some((2, 2)),
             missing: None,
@@ -568,8 +568,8 @@ async fn rejects_redirects_without_a_second_request() {
     ))
     .await;
     assert_eq!(
-        client(&server.origin).connect().await,
-        Err(ClientError::EndpointRejected)
+        client(&server.origin).into_report_reader().await.err(),
+        Some(ClientError::EndpointRejected)
     );
     assert_eq!(forwarded.load(Ordering::Relaxed), 0);
 }
@@ -587,7 +587,7 @@ async fn classifies_rejected_members_and_redacts_unknown_server_errors() {
         Credential::Member(SecretString::from("fixture-member")),
     )
     .unwrap();
-    let failure = client.connect().await.unwrap_err();
+    let failure = client.clone().into_report_reader().await.err().unwrap();
     assert_eq!(failure, ClientError::MemberCredentialRejected);
     assert!(!failure.retry_safe());
 
@@ -631,7 +631,7 @@ async fn rejects_a_tls_alert_without_sending_http_authorization() {
         listener
     });
 
-    let error = client(&origin).connect().await.unwrap_err();
+    let error = client(&origin).into_report_reader().await.err().unwrap();
     assert_eq!(error, ClientError::TlsFailed);
     assert!(!error.retry_safe());
     let listener = tokio::time::timeout(std::time::Duration::from_secs(5), server)
@@ -673,6 +673,11 @@ fn reports_tls_verification_failure_without_the_transport_message() {
 
 #[tokio::test]
 async fn retries_transient_handshake_with_the_same_credential() {
+    use azami_protocol::azami::v1::{
+        FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC, ListAssignmentReportsRequest,
+        ListAssignmentReportsResponse,
+    };
+
     let calls = Arc::new(AtomicUsize::default());
     let server = TestServer::start(
         Router::new()
@@ -688,11 +693,20 @@ async fn retries_transient_handshake_with_the_same_credential() {
                     },
                 ),
             )
+            .route(
+                FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure,
+                post(|| async { protobuf(&ListAssignmentReportsResponse::default()) }),
+            )
             .with_state(calls.clone()),
     )
     .await;
 
-    assert_eq!(client(&server.origin).connect().await, Ok(1));
+    assert!(
+        client(&server.origin)
+            .list_task_reports(ListAssignmentReportsRequest::default())
+            .await
+            .is_ok()
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 3);
 }
 
@@ -1668,9 +1682,10 @@ async fn refuses_picker_reads_when_the_server_lacks_the_capability() {
 mod latency;
 
 #[tokio::test]
-async fn retries_an_inbox_read_with_the_same_member_and_cursor() {
+async fn retries_a_report_read_with_the_same_member_and_cursor() {
     use azami_protocol::azami::v1::{
-        FORMATION_SERVICE_READ_INBOX_SPEC, InboxEntry, ReadInboxRequest, ReadInboxResponse,
+        AssignmentReport, FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC,
+        ListAssignmentReportsRequest, ListAssignmentReportsResponse,
     };
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1680,23 +1695,29 @@ async fn retries_an_inbox_read_with_the_same_member_and_cursor() {
             post(|| async { handshake_response(1, 1, 1) }),
         )
         .route(
-            FORMATION_SERVICE_READ_INBOX_SPEC.procedure,
+            FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure,
             post(
                 |State(calls): State<Arc<AtomicUsize>>, headers: HeaderMap, body: Bytes| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-member");
-                    let message = ReadInboxRequest::decode(&mut body.as_ref()).unwrap();
-                    assert_eq!((message.run_id.as_str(), message.member_id.as_str(), message.after_sequence), ("run", "member", 7));
+                    let message = ListAssignmentReportsRequest::decode(&mut body.as_ref()).unwrap();
+                    assert_eq!(
+                        (
+                            message.run_id.as_str(),
+                            message.assignment_id.as_str(),
+                            message.page_token.as_str(),
+                        ),
+                        ("run", "task", "cursor-7")
+                    );
                     if calls.fetch_add(1, Ordering::Relaxed) == 0 {
                         StatusCode::SERVICE_UNAVAILABLE.into_response()
                     } else {
-                        protobuf(&ReadInboxResponse {
-                            entries: vec![InboxEntry {
-                                sequence: 8,
+                        protobuf(&ListAssignmentReportsResponse {
+                            reports: vec![AssignmentReport {
+                                report_id: "report-8".into(),
                                 assignment_id: "task".into(),
-                                command_id: Some("original-command".into()),
-                                ..InboxEntry::default()
+                                ..AssignmentReport::default()
                             }],
-                            ..ReadInboxResponse::default()
+                            ..ListAssignmentReportsResponse::default()
                         })
                     }
                 },
@@ -1711,29 +1732,25 @@ async fn retries_an_inbox_read_with_the_same_member_and_cursor() {
     )
     .unwrap();
     let response = client
-        .read_inbox(ReadInboxRequest {
+        .list_task_reports(ListAssignmentReportsRequest {
             run_id: "run".into(),
-            member_id: "member".into(),
-            after_sequence: 7,
-            ..ReadInboxRequest::default()
+            assignment_id: "task".into(),
+            page_token: "cursor-7".into(),
+            ..ListAssignmentReportsRequest::default()
         })
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 2);
-    assert_eq!(
-        response.entries[0].command_id.as_deref(),
-        Some("original-command")
-    );
+    assert_eq!(response.reports[0].report_id, "report-8");
 }
 
 #[tokio::test]
 async fn classifies_run_preconditions_on_all_formation_reads() {
     use azami_protocol::azami::v1::{
-        FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC, FORMATION_SERVICE_READ_INBOX_SPEC,
-        FORMATION_SERVICE_READ_RUN_STATUS_SPEC,
+        FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC, FORMATION_SERVICE_READ_RUN_STATUS_SPEC,
     };
 
-    use super::{ListAssignmentReportsRequest, ReadInboxRequest, ReadRunStatusRequest};
+    use super::{ListAssignmentReportsRequest, ReadRunStatusRequest};
 
     let mut router = Router::new().route(
         HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
@@ -1753,7 +1770,6 @@ async fn classifies_run_preconditions_on_all_formation_reads() {
     );
     for path in [
         FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure,
-        FORMATION_SERVICE_READ_INBOX_SPEC.procedure,
         FORMATION_SERVICE_LIST_ASSIGNMENT_REPORTS_SPEC.procedure,
     ] {
         router = router.route(
@@ -1772,10 +1788,6 @@ async fn classifies_run_preconditions_on_all_formation_reads() {
     let errors = [
         client
             .read_run_status(ReadRunStatusRequest::default())
-            .await
-            .unwrap_err(),
-        client
-            .read_inbox(ReadInboxRequest::default())
             .await
             .unwrap_err(),
         client
@@ -1819,7 +1831,7 @@ async fn authentication_provenance_distinguishes_local_validation_from_remote_re
             Credential::Client(SecretString::from(credential)),
         )
         .unwrap();
-        let error = client.connect().await.unwrap_err();
+        let error = client.into_report_reader().await.err().unwrap();
         assert_eq!(error, expected);
         assert_eq!(error.code(), "client_authentication_failed");
         assert_eq!(error.exit_code(), 12);
@@ -1999,7 +2011,7 @@ async fn report_reader_negotiates_once_and_preserves_read_rejections() {
 #[tokio::test]
 async fn team_directory_is_capability_gated_without_actor_fallback() {
     use azami_protocol::{
-        ACTIVE_TEAM_DIRECTORY_CAPABILITY, azami::v1::FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC,
+        ENROLLED_TEAM_CREATE_CAPABILITY, azami::v1::FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
     };
     for supported in [false, true] {
         let router = Router::new()
@@ -2008,16 +2020,13 @@ async fn team_directory_is_capability_gated_without_actor_fallback() {
                 post(move |headers: HeaderMap, body: Bytes| async move {
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
                     let request = HandshakeRequest::decode_from_slice(&body).unwrap();
-                    assert_eq!(
-                        request.peer.capabilities,
-                        [ACTIVE_TEAM_DIRECTORY_CAPABILITY]
-                    );
+                    assert_eq!(request.peer.capabilities, [ENROLLED_TEAM_CREATE_CAPABILITY]);
                     protobuf(&HandshakeResponse {
                         peer: PeerCompatibility {
                             version: 1,
                             minimum_supported_version: 1,
                             capabilities: if supported {
-                                vec![ACTIVE_TEAM_DIRECTORY_CAPABILITY.into()]
+                                vec![ENROLLED_TEAM_CREATE_CAPABILITY.into()]
                             } else {
                                 vec![]
                             },
@@ -2030,20 +2039,25 @@ async fn team_directory_is_capability_gated_without_actor_fallback() {
                 }),
             )
             .route(
-                FORMATION_SERVICE_LIST_ACTIVE_TEAMS_SPEC.procedure,
+                FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
                 post(move |headers: HeaderMap, body: Bytes| async move {
                     assert!(supported, "an old server must not receive an inventory RPC");
                     assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-credential");
-                    let request = super::ListActiveTeamsRequest::decode_from_slice(&body).unwrap();
+                    let view = super::ReadPickerViewRequest::decode_from_slice(&body).unwrap();
+                    let request = view.enrolled_team_directory.as_option().unwrap();
                     assert_eq!(request.machine_id.as_deref(), Some("node"));
                     assert_eq!(request.page_size, 10);
                     assert_eq!(request.page_token, "opaque-cursor");
-                    protobuf(&super::ListActiveTeamsResponse {
-                        teams: vec![super::ActiveTeam {
-                            team_id: "team".into(),
-                            coordinator_node_id: Some("node".into()),
+                    protobuf(&super::ReadPickerViewResponse {
+                        enrolled_team_directory: Some(super::ListActiveTeamsResponse {
+                            teams: vec![super::ActiveTeam {
+                                team_id: "team".into(),
+                                coordinator_node_id: Some("node".into()),
+                                ..Default::default()
+                            }],
                             ..Default::default()
-                        }],
+                        })
+                        .into(),
                         ..Default::default()
                     })
                 }),
@@ -2052,23 +2066,36 @@ async fn team_directory_is_capability_gated_without_actor_fallback() {
         let result = Client::new(
             &server.origin,
             5_000,
-            Credential::Member(SecretString::from("fixture-credential")),
+            Credential::Worker(SecretString::from("fixture-credential")),
         )
         .unwrap()
-        .list_active_teams(super::ListActiveTeamsRequest {
-            machine_id: Some("node".into()),
-            page_size: 10,
-            page_token: "opaque-cursor".into(),
+        .read_picker_view(super::ReadPickerViewRequest {
+            enrolled_team_directory: Some(super::ListActiveTeamsRequest {
+                machine_id: Some("node".into()),
+                page_size: 10,
+                page_token: "opaque-cursor".into(),
+                ..Default::default()
+            })
+            .into(),
             ..Default::default()
         })
         .await;
         if supported {
-            assert_eq!(result.unwrap().teams[0].team_id, "team");
+            assert_eq!(
+                result
+                    .unwrap()
+                    .enrolled_team_directory
+                    .as_option()
+                    .unwrap()
+                    .teams[0]
+                    .team_id,
+                "team"
+            );
         } else {
             let error = ClientError::HandshakeMismatch {
                 local: (1, 1),
                 peer: Some((1, 1)),
-                missing: Some(crate::HandshakeCapability::ActiveTeamDirectory),
+                missing: Some(crate::HandshakeCapability::EnrolledTeamCreate),
             };
             assert_eq!(result, Err(error));
             assert_eq!(error.code(), "client_protocol_incompatible");

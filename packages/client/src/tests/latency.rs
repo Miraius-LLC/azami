@@ -171,7 +171,8 @@ async fn connect_latency() {
                     let bytes = if compare_client && arm == 1 {
                         match operation {
                             Operation::Cold => {
-                                client.connect().await.unwrap().to_le_bytes().to_vec()
+                                let _reader = client.clone().into_report_reader().await.unwrap();
+                                1_u32.to_le_bytes().to_vec()
                             }
                             _ => client.start_run(request).await.unwrap().encode_to_vec(),
                         }
