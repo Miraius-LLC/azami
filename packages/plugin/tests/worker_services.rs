@@ -248,3 +248,59 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
         Some(Box::new(window("old")))
     );
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_recorded_window_keeps_its_conversation_until_its_own_agent_ends() {
+    use azami_plugin::{
+        unix_process::{process_stamp, worker_effective_uid},
+        worker::{EndedWindow, WindowFollow, follow_window},
+    };
+
+    let uid = worker_effective_uid().unwrap();
+    let shell_pid = std::process::id();
+    let shell = (shell_pid, process_stamp(shell_pid, uid).unwrap().0);
+    let launch = || {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let process = (child.id(), process_stamp(child.id(), uid).unwrap().0);
+        (child, process)
+    };
+    let window = |id: &str| EndedWindow {
+        destination_alias: None,
+        pane_id: id.into(),
+        session_id: "conversation".into(),
+        window_id: id.into(),
+    };
+    let (mut agent, agent_process) = launch();
+    let (mut other, other_process) = launch();
+    let record = || {
+        std::collections::HashMap::from([(
+            "conversation",
+            WindowFollow::from_recorded_source(window("seat"), shell),
+        )])
+    };
+    let observe = |history: &mut _, process, pane: &str| {
+        follow_window(history, "conversation", process, || window(pane), true, uid)
+    };
+
+    // The seated agent was seen, so its own exit decides even while the shell stays open.
+    let mut seen = record();
+    let first = observe(&mut seen, other_process, "other");
+    let seated = observe(&mut seen, agent_process, "seat");
+    let both_open = observe(&mut seen, other_process, "other");
+    // The seated agent was never seen, so only the recorded shell counts.
+    let mut unseen = record();
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+    let after_exit = observe(&mut seen, other_process, "other");
+    let shell_open = observe(&mut unseen, other_process, "other");
+    other.kill().unwrap();
+    other.wait().unwrap();
+
+    assert_eq!((first, seated, both_open), (None, None, None));
+    assert_eq!(after_exit, Some(Box::new(window("seat"))));
+    assert_eq!(shell_open, None, "the recorded shell was still open");
+}

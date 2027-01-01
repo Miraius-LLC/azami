@@ -55,7 +55,10 @@
   window and the old address is gone. A Member can recover at a new address
   without taking the seat from a live conversation. On macOS and Linux, a
   seat in an ordinary terminal also follows its conversation when you close
-  the window and reopen it while the Worker is stopped. Use a window ID for
+  the window and reopen it while the Worker is stopped.
+  It also follows when the conversation was open in two windows as the Worker
+  restarted and you then close the seated one.
+  Use a window ID for
   a move across Nodes. Pending Tasks whose input has not started can follow
   the coordinator to the new Node. A Task also follows its moved seat when
   the Worker confirms afterward that the earlier window never received it.

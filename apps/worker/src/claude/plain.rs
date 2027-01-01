@@ -468,27 +468,39 @@ impl PlainClaude {
             .send_if_modified(|known| std::mem::replace(known, duplicates) != *known);
     }
 
-    pub(super) fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
-        let mut sources = HashMap::new();
-        for source in ended {
-            if source.session_id.is_empty() {
-                continue;
-            }
-            let key = PlainClaudeSession::parse(&source.session_id).map_or_else(
-                || (SESSION_KEY, source.session_id.clone()),
-                |plain| ("claude", plain.conversation.to_owned()),
-            );
-            sources
-                .entry(key)
-                .and_modify(|slot| *slot = None)
-                .or_insert(Some(source));
-        }
+    /// Remember the one recorded window of each conversation. An ended window comes first,
+    /// and an open one keeps its seat until the given process ends.
+    pub(super) fn seed_terminals(
+        &self,
+        recorded: impl IntoIterator<Item = (EndedWindow, Option<(u32, NonZeroU64)>)>,
+    ) {
+        let (ended, open): (Vec<_>, Vec<_>) = recorded
+            .into_iter()
+            .filter(|(source, _)| !source.session_id.is_empty())
+            .partition(|(_, process)| process.is_none());
         let mut history = self.history.lock().unwrap();
-        for (key, source) in sources {
-            if let Some(source) = source {
-                history
+        let mut known = HashSet::new();
+        for group in [ended, open] {
+            let mut sources = HashMap::new();
+            for (source, process) in group {
+                let key = PlainClaudeSession::parse(&source.session_id).map_or_else(
+                    || (SESSION_KEY, source.session_id.clone()),
+                    |plain| ("claude", plain.conversation.to_owned()),
+                );
+                sources
                     .entry(key)
-                    .or_insert_with(|| WindowFollow::from_ended_source(source));
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some((source, process)));
+            }
+            for (key, source) in sources {
+                if known.insert(key.clone())
+                    && let Some((source, process)) = source
+                {
+                    history.entry(key).or_insert_with(|| match process {
+                        Some(process) => WindowFollow::from_recorded_source(source, process),
+                        None => WindowFollow::from_ended_source(source),
+                    });
+                }
             }
         }
     }
@@ -1097,7 +1109,9 @@ mod tests {
         };
         let old = source("old", "one");
         let ambiguous = source("unrelated-old", "two");
-        host.seed_ended_terminals(vec![old.clone(), ambiguous, source("other", "two")]);
+        host.seed_terminals(
+            [old.clone(), ambiguous, source("other", "two")].map(|source| (source, None)),
+        );
 
         let process = (std::process::id(), NonZeroU64::MIN);
         let new = || source("new", "one");

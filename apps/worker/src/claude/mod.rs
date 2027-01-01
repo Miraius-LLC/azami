@@ -23,8 +23,6 @@ use azami_plugin::{
 
 use crate::continuation::{ClaudeHookCaller, ContinuationHost, ForegroundClaudePrompt};
 
-pub(crate) use terminal::ended_native_terminal;
-
 pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
     observed_claude_transcript,
@@ -468,8 +466,26 @@ impl ClaudeHost {
 }
 
 impl WorkerHost for ClaudeHost {
-    fn seed_ended_terminals(&self, ended: Vec<azami_plugin::worker::EndedWindow>) {
-        self.plain.seed_ended_terminals(ended);
+    fn seed_ended_terminals(&self, recorded: Vec<azami_plugin::worker::EndedWindow>) {
+        use azami_plugin::{claude_process::worker_effective_uid, unix_process::LaunchState};
+
+        let Some(uid) = worker_effective_uid() else {
+            return;
+        };
+        let terminals = recorded.into_iter().filter_map(|window| {
+            let (leader, state) = terminal::recorded_leader(&window.window_id, uid)?;
+            let process = match state {
+                LaunchState::Ended => None,
+                // Claude names its own process. Others leave only the shell that hosts them.
+                LaunchState::Alive => Some(
+                    azami_formation::PlainClaudeSession::parse(&window.session_id)
+                        .map_or(leader, |session| (session.pid.get(), session.start)),
+                ),
+                LaunchState::Unknown => return None,
+            };
+            Some((window, process))
+        });
+        self.plain.seed_terminals(terminals);
     }
 
     fn supports_owned_observations(&self) -> bool {

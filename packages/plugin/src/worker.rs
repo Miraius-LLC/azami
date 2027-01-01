@@ -279,7 +279,9 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
-    /// Accept OS-verified terminal terminations from this authenticated connection.
+    /// Accept the windows that the Server recorded before this Worker started.
+    ///
+    /// The host verifies which ones ended and follows an open one until it ends.
     fn seed_ended_terminals(&self, _ended: Vec<EndedWindow>) {}
 
     /// Read the current identity of the window, independent of its conversation.
@@ -891,13 +893,20 @@ pub struct WindowFollow(
     EndedWindow,
     Option<(u32, std::num::NonZeroU64)>,
     Option<Box<EndedWindow>>,
+    /// The process came from a record, which may name only the terminal's shell.
+    bool,
 );
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl WindowFollow {
     /// Seed tracking with a source whose terminal has already been proved ended.
     pub fn from_ended_source(source: EndedWindow) -> Self {
-        Self(source, None, None)
+        Self(source, None, None, false)
+    }
+
+    /// Seed tracking with a window whose process may still be running.
+    pub fn from_recorded_source(source: EndedWindow, process: (u32, std::num::NonZeroU64)) -> Self {
+        Self(source, Some(process), None, true)
     }
 
     /// The old window whose absence must still be checked for this foreground.
@@ -925,24 +934,31 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
     if history.len() >= 512 && !history.contains_key(&key) {
         history.clear();
     }
-    let WindowFollow(previous, previous_process, ended) = match history.entry(key) {
+    let WindowFollow(previous, previous_process, ended, recorded) = match history.entry(key) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            entry.insert(WindowFollow(binding(), Some(process), None));
+            entry.insert(WindowFollow(binding(), Some(process), None, false));
             return None;
         }
     };
     if *previous_process != Some(process) {
+        let next = binding();
+        if *recorded && *previous == next {
+            // The same conversation in the recorded window names its real process.
+            *previous_process = Some(process);
+            *recorded = false;
+            return None;
+        }
         if !can_follow
             || previous_process.is_some_and(|old| launch_state(old, uid) != LaunchState::Ended)
         {
             return None;
         }
-        let next = binding();
         let changed_binding =
             previous.pane_id != next.pane_id || previous.session_id != next.session_id;
         let old = std::mem::replace(previous, next);
         *previous_process = Some(process);
+        *recorded = false;
         *ended = changed_binding.then(|| Box::new(old));
     }
     ended.clone()

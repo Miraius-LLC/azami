@@ -179,6 +179,56 @@ pub(crate) async fn resume_while_worker_stopped(
     delivery.and(team_check)
 }
 
+/// Restart the Worker while the conversation is open twice, then close the seated window.
+pub(crate) async fn resume_before_restart(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    leave_first_window(binary, peer, sender, receiver, true).await
+}
+
+/// Restart the Worker, end the agent but keep its shell, and resume in another window.
+pub(crate) async fn resume_beside_shell(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    let (mut world, [mut lead, mut original, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
+    let session = original
+        .session_id()
+        .ok_or_else(|| io::Error::other("the original conversation has no saved ID"))?
+        .to_owned();
+    world.stop_worker().await?;
+    world.start_worker().await?;
+    let seat = ready_target(&world, &mut original).await?;
+    let shell = original.end_agent().await?;
+    wait_for_departure(&mut lead, world.deadline.at(), &seat).await?;
+    let body = "Message sent while only the first window's shell was open.";
+    let message = send(&mut lead, &team.id, &team.reviewer_id, body).await?;
+    let mut reopened = receiver.resume(&world, "reopened", None, &session).await?;
+    let target = ready_target(&world, &mut reopened).await?;
+    assert_ne!(target, seat);
+    let delivery = verify_reopened_member(
+        &mut lead,
+        &mut reopened,
+        &team.id,
+        &team.reviewer_id,
+        &target,
+        (&message, body),
+    )
+    .await;
+    drop(shell);
+    if let Err(error) = &delivery {
+        eprintln!("Beside the first window's shell: {error}");
+    }
+    let team_check = verify(world, [lead, reopened, verifier], team).await;
+    delivery.and(team_check)
+}
+
 /// Open the seated conversation in a second window before closing the first one.
 pub(crate) async fn resume_before_closing(
     binary: &Path,
@@ -186,7 +236,17 @@ pub(crate) async fn resume_before_closing(
     sender: &Provider,
     receiver: &Provider,
 ) -> Result<()> {
-    let (world, [mut lead, mut original, verifier], team, _) =
+    leave_first_window(binary, peer, sender, receiver, false).await
+}
+
+async fn leave_first_window(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+    restart_worker: bool,
+) -> Result<()> {
+    let (mut world, [mut lead, mut original, verifier], team, _) =
         working_team(binary, peer, sender, receiver, false).await?;
     let session = original
         .session_id()
@@ -207,6 +267,18 @@ pub(crate) async fn resume_before_closing(
         })
         .await?;
     assert_ne!(target, seat);
+    if restart_worker {
+        world.stop_worker().await?;
+        world.start_worker().await?;
+        for window in [&seat, &target] {
+            lead.await_inventory(world.deadline.at(), None, |rows| {
+                rows.iter()
+                    .any(|row| row["target_id"].as_str() == Some(window.as_str()))
+                    .then_some(())
+            })
+            .await?;
+        }
+    }
     // Another Member's delivery gives an incorrect move time to take effect.
     let body = "Message to another Member while the conversation is open twice.";
     send(&mut lead, &team.id, &team.verifier_id, body).await?;

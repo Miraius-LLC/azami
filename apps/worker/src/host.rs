@@ -98,17 +98,13 @@ impl ObservationReports {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn recover_ended_terminals(&self, worker: &ConnectedWorker) {
-        let (Some(host), Some(uid)) = (
-            &self.host,
-            azami_plugin::claude_process::worker_effective_uid(),
-        ) else {
+        let Some(host) = &self.host else {
             return;
         };
         host.seed_ended_terminals(
             worker
                 .terminal_placements()
                 .iter()
-                .filter(|binding| crate::claude::ended_native_terminal(&binding.window_id, uid))
                 .map(|binding| azami_plugin::worker::EndedWindow {
                     destination_alias: None,
                     pane_id: binding.pane_id.clone(),

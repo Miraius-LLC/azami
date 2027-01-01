@@ -2,7 +2,10 @@
 
 use std::num::NonZeroU64;
 
-use azami_plugin::claude_process::process_stamp;
+use azami_plugin::{
+    claude_process::process_stamp,
+    unix_process::{LaunchState, launch_state},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TerminalWindow {
@@ -73,34 +76,26 @@ impl TerminalWindow {
     }
 }
 
-/// Prove from its recorded name alone that a terminal's session leader ended.
-pub(crate) fn ended_native_terminal(window: &str, uid: u32) -> bool {
-    use azami_plugin::unix_process::{LaunchState, launch_state};
-
-    let leader = || {
-        let (boot, terminal) = window.strip_prefix("tty:")?.split_once(':')?;
-        let (device, leader) = terminal.split_once(':')?;
-        let (pid, start) = leader.split_once(':')?;
-        u32::from_str_radix(device, 16).ok()?;
-        let pid = u32::from_str_radix(pid, 16).ok()?;
-        let start = NonZeroU64::new(u64::from_str_radix(start, 16).ok()?)?;
-        Some((boot, (pid, start)))
-    };
-    let Some((boot, leader)) = leader() else {
-        return false;
-    };
+/// Read a recorded terminal's session leader and whether that process ended.
+/// Names that cannot be checked on this machine return nothing.
+pub(super) fn recorded_leader(window: &str, uid: u32) -> Option<((u32, NonZeroU64), LaunchState)> {
+    let (boot, terminal) = window.strip_prefix("tty:")?.split_once(':')?;
+    let (device, leader) = terminal.split_once(':')?;
+    let (pid, start) = leader.split_once(':')?;
+    u32::from_str_radix(device, 16).ok()?;
+    let pid = u32::from_str_radix(pid, 16).ok()?;
+    let start = NonZeroU64::new(u64::from_str_radix(start, 16).ok()?)?;
+    let leader = (pid, start);
     // Linux start times count from boot, so they only compare within one.
     #[cfg(target_os = "linux")]
-    match linux_boot_id() {
-        Some(current) if boot == current => {}
-        Some(_) => return !boot.is_empty(),
-        None => return false,
+    if boot != linux_boot_id()? {
+        return (!boot.is_empty()).then_some((leader, LaunchState::Ended));
     }
     #[cfg(target_os = "macos")]
     if !boot.is_empty() {
-        return false;
+        return None;
     }
-    launch_state(leader, uid) == LaunchState::Ended
+    Some((leader, launch_state(leader, uid)))
 }
 
 #[cfg(target_os = "linux")]
@@ -187,6 +182,10 @@ fn terminal_groups(pid: u32, uid: u32) -> Option<(u32, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ended_native_terminal(window: &str, uid: u32) -> bool {
+        recorded_leader(window, uid).is_some_and(|(_, state)| state == LaunchState::Ended)
+    }
 
     #[test]
     #[ignore = "requires a disposable controlling terminal"]

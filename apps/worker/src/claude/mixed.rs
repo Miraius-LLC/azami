@@ -1487,14 +1487,15 @@ mod tests {
                                     ..Windows::default()
                                 };
                                 if session_id.starts_with(PlainClaudeSession::PREFIX) {
-                                    windows.plain.as_ref().unwrap().seed_ended_terminals(vec![
+                                    windows.plain.as_ref().unwrap().seed_terminals([(
                                         azami_plugin::worker::EndedWindow {
                                             destination_alias: None,
                                             pane_id,
                                             session_id,
                                             window_id,
                                         },
-                                    ]);
+                                        None,
+                                    )]);
                                 }
                             }
                             let evidence = |_: &TargetId| {

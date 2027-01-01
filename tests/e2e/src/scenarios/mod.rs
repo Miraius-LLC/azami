@@ -56,6 +56,14 @@ pub async fn departures(
             "resume before closing the first window",
             member::show::resume_before_closing
         ),
+        "member/resume-before-worker-restart" => run!(
+            "resume before the Worker restarts and the first window closes",
+            member::show::resume_before_restart
+        ),
+        "member/resume-beside-shell" => run!(
+            "resume beside the first window's shell after a Worker restart",
+            member::show::resume_beside_shell
+        ),
         "member/resume-while-worker-stopped" => run!(
             "resume in a new terminal while the Worker is stopped",
             member::show::resume_while_worker_stopped
