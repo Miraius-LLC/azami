@@ -67,3 +67,20 @@ runs during the samples.
 A path that fails its rule stays as it is and is recorded as declined. Writer
 checks of the seat, the credential, and the live observation stay inside the
 writer in every candidate. No cache, setting, or index is added.
+
+### Amendment before the measured runs
+
+Registered on 2027-01-01. One trial run of arm A on SQLite checked that the
+probe works. The machine was busy, with a load average between 46 and 98, so
+its times are not used. No other arm had run.
+
+- **Third arm.** Arm B holds the changes to warm reads. Arm C adds reading
+  ahead of the writer for a cold attach. The cold attach rule compares C with
+  B, and the warm rule compares B with A.
+- **Order.** Each database runs A, B, C, C, B, A, twice. Sample counts per arm
+  stay as registered.
+- **Second writer.** It starts 5 ms after the attach, so that the attach holds
+  the writer first. It records an unavailable delivery.
+- **Machine.** The runs take the turn that this machine's test runner gives to
+  heavy checks. Other windows may still compile at low priority, so the load
+  average is recorded before and after every run.
