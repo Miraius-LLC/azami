@@ -375,6 +375,9 @@ their commands can use the seat of the window around them:
 - A `codex exec` that runs inside a seated Claude Code window.
 - Another agent inside a Codex that you opened without `azami agent create codex`.
 
+After you update Azami, reopen Codex windows that you opened with an earlier
+version to apply the check to them.
+
 To return to an earlier seated Codex conversation on macOS or Linux, see
 [Resume managed Codex](seated-run-commands.md#resume-managed-codex-in-another-window).
 

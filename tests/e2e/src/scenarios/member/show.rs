@@ -512,6 +512,16 @@ pub(crate) async fn reject_nested_agent(
         "a side conversation lost the seat: {side}"
     );
 
+    // An empty variable names no conversation.
+    let env = serde_json::json!({"CLAUDE_CODE_SESSION_ID": ""});
+    let empty = reviewer
+        .invoke_inside(report("With an empty variable.", "codex", env))
+        .await?;
+    assert_eq!(
+        empty["status"], 0,
+        "an empty variable lost the seat: {empty}"
+    );
+
     // An earlier version opened the window from Claude Code without recording so.
     let (_, socket): (u32, std::path::PathBuf) =
         serde_json::from_slice(&std::fs::read(window.join("provider-socket"))?)?;

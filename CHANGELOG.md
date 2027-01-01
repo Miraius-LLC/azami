@@ -79,7 +79,8 @@
   for that report.
 - **Keep a Codex seat to its own conversation.** On macOS and Linux, a Codex or
   Claude Code started inside a seated Codex window no longer acts from that
-  window's seat. Child agents and side conversations keep it.
+  window's seat. Child agents and side conversations keep it. Reopen a Codex
+  window that you opened before this update to apply the check to it.
 - **Reopen an Antigravity conversation in another window.** Once Azami
   verifies that the original window's agent has ended, the seat follows the
   same conversation and waiting Tasks and Messages arrive there.

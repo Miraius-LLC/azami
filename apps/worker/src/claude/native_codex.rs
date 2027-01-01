@@ -368,15 +368,6 @@ pub(super) fn socket_selection(
 
 #[cfg(test)]
 #[test]
-fn a_window_from_an_older_version_does_not_rule_out_an_inherited_claude() {
-    let older =
-        r#"{"guardian":1,"tui":2,"server":3,"tui_start":4,"server_start":5,"selection":null}"#;
-    let launch: Launch = serde_json::from_str(older).unwrap();
-    assert!(!launch.without_claude);
-}
-
-#[cfg(test)]
-#[test]
 fn unselected_inner_guardian_does_not_inherit_the_outer_selection() {
     use super::codex_placement::LaunchSelection;
 
