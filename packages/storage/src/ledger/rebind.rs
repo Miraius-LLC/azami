@@ -82,12 +82,12 @@ impl MemberRebind<'_> {
 
 pub(super) fn current_rebind_source<'a>(
     run: &'a Run,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     member: &MemberId,
     previous: &str,
 ) -> Result<&'a SeatBinding, LedgerError> {
     run.seat_binding(member)
-        .filter(|_| member_entry::placement_event_id(rows, member) == Some(previous))
+        .filter(|_| member_entry::placement_event_id_in(rows, member) == Some(previous))
         .ok_or(LedgerError::SeatBindingChanged)
 }
 
@@ -348,7 +348,13 @@ impl Storage {
                 let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
                 let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
                 if run.is_ended()
-                    || current_rebind_source(&run, &rows, &member, &seat.placement_event_id).ok()
+                    || current_rebind_source(
+                        &run,
+                        HistoryEvents::from_slice(&rows),
+                        &member,
+                        &seat.placement_event_id,
+                    )
+                    .ok()
                         != Some(&old)
                 {
                     continue;
@@ -370,7 +376,7 @@ impl Storage {
                     command_id: &command,
                     occurred_at: now,
                 };
-                let entry = worker_rebind_event(&request, &run, &rows);
+                let entry = worker_rebind_event(&request, &run, HistoryEvents::from_slice(&rows));
                 let has_work = !run.open_tasks_for(&member).is_empty()
                     || messages::direct::has_waiting_message(&mut tx, &team, &member, now).await?;
                 append_rebind(
@@ -381,7 +387,7 @@ impl Storage {
                         node_id: destination.node_id.clone(),
                     },
                     &mut run,
-                    &rows,
+                    HistoryEvents::from_slice(&rows),
                     (delivery, true, window),
                 )
                 .await?;
@@ -663,9 +669,13 @@ impl Storage {
                 return Ok((Ok((outcome, true)), None));
             }
 
-            let old =
-                current_rebind_source(&run, &rows, request.member, request.previous_placement)?
-                    .clone();
+            let old = current_rebind_source(
+                &run,
+                HistoryEvents::from_slice(&rows),
+                request.member,
+                request.previous_placement,
+            )?
+            .clone();
             if (authority.requires_same_pane() && old.pane_id != request.destination.pane_id)
                 || (!authority.relocates_coordinator()
                     && old.node_id != request.destination.node_id)
@@ -696,7 +706,7 @@ impl Storage {
                 (&old, entry),
                 &actor,
                 &mut run,
-                &rows,
+                HistoryEvents::from_slice(&rows),
                 (
                     delivery,
                     matches!(
@@ -786,7 +796,7 @@ pub(super) async fn append_rebind(
     (old, entry): (&SeatBinding, NewLedgerEvent),
     actor: &SeatingActor,
     run: &mut Run,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     (delivery, handoff_notices, observed_window): (RebindDelivery, bool, Option<&str>),
 ) -> Result<Vec<(TaskId, DeliveryId)>, LedgerError> {
     let allow_before_admission = (delivery == RebindDelivery::Native
@@ -956,12 +966,12 @@ pub(super) async fn append_rebind(
 pub(super) fn worker_rebind_event(
     request: &MemberRebind<'_>,
     run: &Run,
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
 ) -> NewLedgerEvent {
     request.event(
         request.transition(
             run.occupant(&run.start_facts().definition.coordinator)
-                .and_then(|member| member_entry::placement_event_id(rows, member))
+                .and_then(|member| member_entry::placement_event_id_in(rows, member))
                 .unwrap_or_default()
                 .into(),
             false,
@@ -1045,13 +1055,13 @@ pub(super) fn rebind_outcome(
     })
 }
 
-fn has_exact_non_submission(rows: &[LedgerEvent], head: &DeliveryId, node: &str) -> bool {
+fn has_exact_non_submission(rows: HistoryEvents<'_>, head: &DeliveryId, node: &str) -> bool {
     rows.iter().any(|row| matches!(
         &row.entry.event.transition,
         RunTransition::ConfirmDeliveryNoInput { delivery, generation, admission_event_id: Some(id), .. }
             if delivery == head
                 && exact_delivery_admission(
-                    HistoryEvents::from_slice(rows),
+                    rows,
                     head,
                     node,
                     generation,

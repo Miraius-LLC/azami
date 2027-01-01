@@ -14,7 +14,8 @@ use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
     enrolled_seats::{
-        CurrentSeat, current_message_member_seat, current_message_seats_at, current_team_seats,
+        CurrentSeat, current_message_member_seat, current_message_seats_at,
+        current_team_seats_with_placement,
     },
     read_run_events_through, record_command_range, recorded_range, require_active,
     transaction_time_ms, write_secrets,
@@ -520,7 +521,7 @@ async fn projected_destination(
         }
         target_coordinator
     };
-    for mut seat in current_team_seats(tx, target_team).await? {
+    for mut seat in current_team_seats_with_placement(tx, target_team).await? {
         let placement = member_placement(tx, &mut seat).await?;
         if placement.role == target_coordinator {
             return seat_destination(tx, &seat, placement).await;
@@ -538,7 +539,7 @@ async fn member_selector(
         return Ok(seat);
     }
     let mut seats = Vec::new();
-    for mut seat in super::enrolled_seats::current_team_seats_with_placement(tx, team).await? {
+    for mut seat in current_team_seats_with_placement(tx, team).await? {
         seats.push((seat.role(tx).await?, seat));
     }
     let index = azami_formation::select_member(

@@ -119,7 +119,13 @@ impl Storage {
             let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            let old = rebind::current_rebind_source(&run, &rows, member, previous)?.clone();
+            let old = rebind::current_rebind_source(
+                &run,
+                HistoryEvents::from_slice(&rows),
+                member,
+                previous,
+            )?
+            .clone();
             if run.is_ended()
                 || old.node_id != request.destination.node_id
                 || old.pane_id != request.destination.pane_id
@@ -136,7 +142,8 @@ impl Storage {
                 command_id: request.command,
                 occurred_at: request.occurred_at,
             };
-            let mut entry = rebind::worker_rebind_event(&rebind, &run, &rows);
+            let mut entry =
+                rebind::worker_rebind_event(&rebind, &run, HistoryEvents::from_slice(&rows));
             entry.event_id = event_id(request.command);
             append_rebind(
                 &mut tx,
@@ -146,7 +153,7 @@ impl Storage {
                     node_id: request.destination.node_id.clone(),
                 },
                 &mut run,
-                &rows,
+                HistoryEvents::from_slice(&rows),
                 (rebind::RebindDelivery::Native, true, None),
             )
             .await?;
