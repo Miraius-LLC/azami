@@ -44,7 +44,7 @@ trial_kind = "latency"
 title = "Delay of an unrelated write beside full history reads"
 status = "On hold"
 reason = "SQLite did not show the delay. PostgreSQL 19 showed it at 85,000 Events in rounds that are inconclusive under the registered A/A limit."
-revisit_when = "Repeat it with the PostgreSQL 19 warm entries, with a background loop that does not meet the SQLite busy wait."
+revisit_when = "Repeat it with the PostgreSQL 19 warm entries, and start the background claim at the same interval in both arms."
 anchor = "light-write"
 +++
 
@@ -166,12 +166,38 @@ refused move then loses what it read. None of the arms above measures it.
   if the warm everyday median of the whole call rises by more than 5% and 1 ms.
   The stop rule applies to the two D halves.
 
+### Fourth amendment, for the SQLite light write
+
+Registered on 2027-01-02, after all runs above and before any run below. Arm B
+gave the SQLite light write a 95th percentile of 96 ms at the large point and
+120 ms at the everyday point, against 0.3 ms in arm A. The suspected cause is
+the probe: its background loop claims again at once, so a faster claim writes
+far more often.
+
+- **Arms.** Arm A is `56ea5bb92`. Arm F is the current `develop`, commit
+  `b90686b34`. SQLite only, at both points.
+- **Conditions.** Each run takes 100 light writes, 50 ms apart, under four
+  background loads. *Alone* has none. *Back to back* is the loop used above.
+  *Spaced* starts the same claim every 410 ms at the large point and every
+  135 ms at the everyday point in both arms, about one claim of arm A.
+  *Other writes* repeats only the two statements that reset the claim. Neither
+  arm changes those statements.
+- **Order.** A, F, F, A. Record the number of background loops, the median, the
+  95th percentile, and the maximum. Other builds may run.
+- **Decision.** The probe is the cause if the 95th percentile of *spaced* in
+  arm F is at most twice that of arm A or within 1 ms of it, and *other writes*
+  raises the 95th percentile of arm A to at least 10 ms. If *spaced* stays slow
+  in arm F, the product is the cause and needs a fix first.
+
 ## Conditions
 
 - **Revisions.** Arm A is `56ea5bb92`. Arm B is `188ec4447`, and arm C is arm B
   with an uncommitted prototype in `attach_window_session`. Arm D is
   `d0f4b6961` and arm E is `bd3829b91`. Every arm adds only the probe. The
   [probe patch](fixtures/large-team-history-reads/probe.patch) applies to arm D.
+  Arm F is `b90686b34`, and the
+  [light write patch](fixtures/large-team-history-reads/light-write.patch)
+  applies to it.
 - **Targets.** `packages/storage/src/ledger.rs:217` opens a Team history read,
   `packages/storage/src/ledger/writer_history.rs:591` reads ahead of the
   writer, `packages/storage/src/ledger/rebind.rs:229` moves a seat, and
@@ -271,10 +297,27 @@ same time.
 | A, everyday | 0.26 (1.52) | 0.16 (0.33) | 10.8 (23.7) | 6.90 (22.3) |
 | B, everyday | 0.34 (2.06) | 1.56 (119.7) | 11.0 (25.6) | 2.53 (4.99) |
 
-The slow SQLite tail in arm B is probably an effect of the probe. Its
-background loop claims again at once, and a claim now takes less than 1 ms, so
-the light write can lose the lock repeatedly and sleep in the SQLite busy wait.
-This explanation was not tested.
+The slow SQLite tail in arm B comes from the probe, not from the change. The
+fourth amendment tested this. Each value below has 200 samples, and the loads
+were between 4.7 and 10.2.
+
+| Background load | Point | A | F | Loops per run, A | Loops per run, F |
+| --- | --- | --- | --- | --- | --- |
+| Alone | Large | 0.17 (0.57) | 0.24 (2.41) | 0 | 0 |
+| Back to back | Large | 0.16 (0.50) | 1.63 (132.5) | 13 to 15 | 9,961 to 10,820 |
+| Spaced | Large | 0.16 (0.23) | 0.19 (0.41) | 13 | 13 |
+| Other writes | Large | 4.49 (359.6) | 3.62 (373.4) | 58,761 to 62,043 | 40,097 to 45,528 |
+| Alone | Everyday | 0.32 (1.69) | 0.18 (0.31) | 0 | 0 |
+| Back to back | Everyday | 0.14 (0.83) | 1.63 (126.8) | 41 to 42 | 9,379 to 12,750 |
+| Spaced | Everyday | 0.14 (0.21) | 0.20 (0.35) | 38 | 39 |
+| Other writes | Everyday | 4.60 (577.3) | 1.79 (169.2) | 56,837 to 90,884 | 36,835 to 48,077 |
+
+With the same number of claims, the 95th percentile of arm F stays within
+0.2 ms of arm A. Writes that the change does not touch cause the same tail in
+arm A when they repeat without a pause. The longest light write then took
+1.9 seconds in arm A and 1.5 seconds in arm F. A SQLite writer that waits for
+the lock can therefore lose it many times to another writer that never pauses.
+That was already true before the change.
 
 ### What the everyday Server log can support
 
@@ -309,6 +352,9 @@ the runs of one round in file name order. Ask the maintainers for access.
 | PostgreSQL 2, repeated | `7717457889fa264c3d8dbc81337a431ddba1febcc4690aaf8a8075e4d73258a8` |
 | D and E, SQLite | `36122b069b9bcb30ef067b5093c44148418442577323b3a18e49f393126a374b` |
 | D and E, PostgreSQL | `629bb526430617ed06fc75fc1b7dd70b13abd1eb25cab2141906e0b76306c911` |
+| Light write check | `ae2d1569e9589b15b92c814171318ac82bbfc6c0fd16584195b2d5a1c5130ea0` |
+| Light write binary, arm A | `8255866df7744eecd73d1417c28ccf260f9602a2be2170b22561e282f16f9948` |
+| Light write binary, arm F | `3e7e0536905f61518032b10487cb21677552cc164d63a4d07cd3b1a0f2577a72` |
 | Probe binary, arm A | `8063c2997f1bef1a521825ca7f500b56c67ae431bbb07329d906786a845ca67f` |
 | Probe binary, arm B | `055e34dd81bf87b72ad8600cbbdd1acb710152084059bf16b6a702c7b89fd9ea` |
 | Probe binary, arm C | `aff118b5ea0827845745f346de6907bcbab1393ad19b87c76de98d16577c4445` |
@@ -333,6 +379,8 @@ rows read does not.
 - **Cold attach: on hold.** Arm C is not in the product.
 - **Light write: on hold.** The registered claim fails on SQLite. On PostgreSQL
   it holds only at the large point, in inconclusive rounds.
+- **SQLite light write in arm B: caused by the probe.** Both parts of the rule
+  in the fourth amendment are met, so the product needs no fix for it.
 
 ## Revisit conditions
 
