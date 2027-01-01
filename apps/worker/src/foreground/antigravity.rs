@@ -319,6 +319,18 @@ struct StoredStatus {
     fresh_window: Option<bool>,
 }
 
+impl StoredStatus {
+    fn activity(&self, now: SystemTime) -> Activity {
+        if !self.idle {
+            Activity::Working
+        } else if self.quota_resets_at.is_some_and(|reset| now < reset) {
+            Activity::QuotaExhausted
+        } else {
+            Activity::Idle
+        }
+    }
+}
+
 fn observation_time() -> Option<Duration> {
     use rustix::time::{ClockId, clock_gettime};
 
@@ -569,15 +581,10 @@ fn observed(
         connection,
         fresh_window: status.fresh_window == Some(true),
     };
-    let activity = if !current.idle || notice::blocks_observation(directory, &shared, uid) {
+    let activity = if current.idle && notice::blocks_observation(directory, &shared, uid) {
         Activity::Working
-    } else if current
-        .quota_resets_at
-        .is_some_and(|reset| SystemTime::now() < reset)
-    {
-        Activity::QuotaExhausted
     } else {
-        Activity::Idle
+        current.activity(SystemTime::now())
     };
     Some((shared, activity))
 }
@@ -923,6 +930,37 @@ mod tests {
             let args: Vec<_> = arguments.iter().map(std::ffi::OsString::from).collect();
             assert_eq!(role_arguments(&args), expected, "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn a_lost_idle_callback_keeps_the_quota_reset_time() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("statuses");
+        DirBuilder::new().mode(0o700).create(&directory).unwrap();
+        let uid = worker_effective_uid().unwrap();
+        let receiver = shared::Process::read(std::process::id(), uid).unwrap();
+        let reset = SystemTime::now() + Duration::from_secs(600);
+        let busy = StoredStatus {
+            callback_started: receiver.generation,
+            observed_at: Some(Duration::from_secs(1)),
+            conversation_id: Some("current".into()),
+            idle: false,
+            approval_shown: false,
+            quota_resets_at: Some(reset),
+            fresh_window: Some(false),
+        };
+        store_status(&directory, receiver, uid, &busy).unwrap();
+        let stale = read_status(&directory, receiver, uid).unwrap();
+        let before = reset - Duration::from_secs(1);
+        assert!(stale.activity(before) == Activity::Working);
+
+        let checked_at = Some(Duration::from_secs(61));
+        publish_idle(&directory, receiver, uid, stale, checked_at).unwrap();
+
+        let recovered = read_status(&directory, receiver, uid).unwrap();
+        assert_eq!(recovered.observed_at, checked_at);
+        assert!(recovered.activity(before) == Activity::QuotaExhausted);
+        assert!(recovered.activity(reset) == Activity::Idle);
     }
 
     #[test]
