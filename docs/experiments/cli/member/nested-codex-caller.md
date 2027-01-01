@@ -63,9 +63,20 @@ the machine, and Linux was not measured.
 On 2027-01-02, a later check found that the candidate had compared a Herdr
 seat in Herdr's own form, so every Codex command in Herdr asked the question.
 The shipped comparison uses the native conversation ID in both places. It also
-requires the seated conversation to be open in the same App Server. These
-changes were not timed again, because they only remove questions from
-ordinary commands or add a name to an existing one.
+requires the seated conversation to be open in the same App Server. 
+The same day, one run of each comparison timed those changes in a Herdr pane,
+with baseline `733ae3051` and candidate `8e0aef0dd`. Both were release builds,
+with 20 rounds after a warm-up. The one-minute load was 8 to 13.
+
+| Comparison | Form | Pairs | First median / p95 | Second median / p95 | Paired |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A/A | own | 20 | 27.606 / 31.483 | 27.166 / 35.668 | -0.186 |
+| A/A | side | 20 | 27.272 / 35.808 | 27.696 / 47.476 | +0.114 |
+| A/B | own | 20 | 31.272 / 38.755 | 32.228 / 41.818 | +1.648 |
+| A/B | side | 20 | 30.472 / 39.250 | 33.968 / 43.684 | +3.210 |
+
+Both forms stay below the 10 ms limit. In the samples file, `before` and
+`after` name the first and second binary, which are the same build in A/A.
 
 ## Revisit conditions
 
