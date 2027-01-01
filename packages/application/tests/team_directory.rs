@@ -37,7 +37,7 @@ async fn seed(lifecycle: &RunLifecycle, id: &str, owner: &str, node: &str) -> Ru
             ],
         }, |_| true,
     ).await.unwrap();
-    RunPrincipal::Member {
+    RunPrincipal {
         placement_event: None,
         run,
         member: MemberId("leader".into()),
@@ -69,13 +69,7 @@ async fn check_directory_scope(url: &str) {
     let lead = seed(&lifecycle, "a", "alice", "node-a").await;
     let foreign = seed(&lifecycle, "b", "bob", "node-a").await;
     let remote = seed(&lifecycle, "c", "alice", "node-b").await;
-    let alice = RunPrincipal::Operator {
-        operator_id: "alice".into(),
-    };
-    let bob = RunPrincipal::Operator {
-        operator_id: "bob".into(),
-    };
-    for principal in [&alice, &lead, &remote] {
+    for principal in [&lead, &remote] {
         let rows = lifecycle
             .read_team_directory(principal, None)
             .await
@@ -114,16 +108,14 @@ async fn check_directory_scope(url: &str) {
                 .is_empty()
         );
     }
-    for principal in [&bob, &foreign] {
-        let rows = lifecycle
-            .read_team_directory(principal, None)
-            .await
-            .unwrap()
-            .entries;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].team_id, "b");
-    }
-    let ordinary = RunPrincipal::Member {
+    let rows = lifecycle
+        .read_team_directory(&foreign, None)
+        .await
+        .unwrap()
+        .entries;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].team_id, "b");
+    let ordinary = RunPrincipal {
         placement_event: None,
         run: RunId("a".into()),
         member: MemberId("helper".into()),
@@ -136,25 +128,8 @@ async fn check_directory_scope(url: &str) {
             .await
             .is_err()
     );
-    assert!(
-        lifecycle
-            .read_team_directory(&RunPrincipal::Worker, None)
-            .await
-            .is_err()
-    );
-    assert!(
-        lifecycle
-            .read_team_directory(
-                &RunPrincipal::Operator {
-                    operator_id: "".into()
-                },
-                None
-            )
-            .await
-            .is_err()
-    );
     let before = storage.read_run_events(&RunId("a".into())).await.unwrap();
-    lifecycle.read_team_directory(&alice, None).await.unwrap();
+    lifecycle.read_team_directory(&lead, None).await.unwrap();
     assert_eq!(
         before,
         storage.read_run_events(&RunId("a".into())).await.unwrap()
@@ -214,16 +189,23 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
             .iter()
             .all(|entry| entry.coordinator_node_id.as_deref() == Some("node-a"))
     );
+    let replacement = RunPrincipal {
+        placement_event: None,
+        run: run.clone(),
+        member: MemberId("replacement".into()),
+        role: RoleId("lead".into()),
+        binding: binding("node-a", "a"),
+    };
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: "end-c",
                 occurred_at: 3,
             },
-            &RunPrincipal::Operator {
-                operator_id: "alice".into(),
-            },
+            &replacement,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -232,15 +214,15 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
     assert_ne!(after.context, ended.context);
     let source = RunId("a".into());
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &source,
                 command_id: "end-a",
                 occurred_at: 4,
             },
-            &RunPrincipal::Operator {
-                operator_id: "alice".into(),
-            },
+            &lead,
+            None,
+            None,
         )
         .await
         .unwrap();

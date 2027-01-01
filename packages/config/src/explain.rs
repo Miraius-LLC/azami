@@ -40,9 +40,7 @@ pub enum SourceKind {
     Environment,
     File,
     Global,
-    Server,
     Repository,
-    Formation,
     Lock,
 }
 
@@ -55,9 +53,7 @@ impl SourceKind {
             Self::Environment => "environment",
             Self::File => "file",
             Self::Global => "global",
-            Self::Server => "server",
             Self::Repository => "repository",
-            Self::Formation => "formation",
             Self::Lock => "lock",
         }
     }
@@ -215,9 +211,8 @@ impl<'a> ExplainedSource<'a> {
                     (FileLayer::User, Scope::Workflow) => (SourceKind::Global, "user"),
                     (FileLayer::System, Scope::Setting) => (SourceKind::File, "system"),
                     (FileLayer::User, Scope::Setting) => (SourceKind::File, "user"),
-                    (FileLayer::Deployment, _) => (SourceKind::Server, "deployment"),
+                    (FileLayer::Deployment, _) => (SourceKind::File, "deployment"),
                     (FileLayer::Repository, _) => (SourceKind::Repository, "repository"),
-                    (FileLayer::Formation, _) => (SourceKind::Formation, "formation"),
                 };
                 Self {
                     kind,

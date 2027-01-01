@@ -106,6 +106,7 @@ use tokio::{
 pub mod code_enrollment;
 mod tls;
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use tls::CaCertificates;
 
 const MINIMUM_WIRE_VERSION: u32 = 1;
@@ -190,7 +191,6 @@ pub enum ClientError {
 /// Capabilities required by individual handshake callers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HandshakeCapability {
-    ActiveTeamDirectory,
     EnrolledTeamCreate,
     ExactMessageRecipient,
     MemberCredential,
@@ -205,7 +205,6 @@ pub enum HandshakeCapability {
 impl HandshakeCapability {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::ActiveTeamDirectory => azami_protocol::ACTIVE_TEAM_DIRECTORY_CAPABILITY,
             Self::EnrolledTeamCreate => azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY,
             Self::ExactMessageRecipient => azami_protocol::EXACT_MESSAGE_RECIPIENT_CAPABILITY,
             Self::MemberCredential => MEMBER_CREDENTIAL_CAPABILITY,
@@ -447,6 +446,7 @@ impl RunRejection {
     ];
 
     /// Stable Run rejection codes that client surfaces may display.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn codes() -> impl Iterator<Item = &'static str> {
         Self::DIRECT_CODES
             .iter()
@@ -748,6 +748,7 @@ pub struct Client {
     unary_budget: Duration,
     replayable_unary_budget: Duration,
     credential: Credential,
+    #[cfg(any(test, feature = "test-fixtures"))]
     private_roots: Option<rustls::RootCertStore>,
     delivery_offers: bool,
     direct_delivery: bool,
@@ -807,19 +808,6 @@ impl DeliveryInputPermit {
         self.suspend_deadline
     }
 
-    /// Consume the permit for its original session and generation.
-    ///
-    /// The caller checks the returned deadline before starting any input. An
-    /// expired acknowledged permit can still identify definitive non-submission.
-    pub fn into_deadline(
-        self,
-        delivery_id: &str,
-        expected_session_id: &str,
-        connection_generation: &str,
-    ) -> Option<std::time::Instant> {
-        self.deadline_for(delivery_id, expected_session_id, connection_generation)
-    }
-
     /// Verify the permit scope and calculate the current local deadline.
     pub fn deadline_for(
         &self,
@@ -837,12 +825,6 @@ impl DeliveryInputPermit {
             now,
             suspend_aware_now(),
         )
-    }
-
-    /// Check the lease again immediately before issuing native input.
-    pub fn is_expired(&self) -> bool {
-        Instant::now() >= self.deadline
-            || suspend_aware_now().is_none_or(|now| now >= self.suspend_deadline)
     }
 
     fn deadline_at(
@@ -1966,6 +1948,7 @@ impl Client {
             unary_budget: Duration::from_millis(unary_deadline_ms),
             replayable_unary_budget: Duration::from_millis(unary_deadline_ms),
             credential,
+            #[cfg(any(test, feature = "test-fixtures"))]
             private_roots: None,
             delivery_offers: false,
             direct_delivery: false,
@@ -1979,6 +1962,7 @@ impl Client {
     /// Use provisioned roots for this verified HTTPS origin.
     ///
     /// The caller resolves the roots for the exact origin before supplying them.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn with_private_ca(mut self, ca: CaCertificates) -> Result<Self, ClientError> {
         if self.origin.scheme_str() != Some("https") {
             return Err(ClientError::EndpointRejected);
@@ -1992,18 +1976,6 @@ impl Client {
     pub fn with_replayable_unary_deadline(mut self, deadline_ms: std::num::NonZeroU64) -> Self {
         self.replayable_unary_budget = Duration::from_millis(deadline_ms.get());
         self
-    }
-
-    /// Authenticate and negotiate one logical connection using the resolved inputs.
-    ///
-    /// Each invocation, including after a reconnect, negotiates from scratch.
-    pub async fn connect(&self) -> Result<u32, ClientError> {
-        self.retry_unary(ReplayPolicy::ReadOnly, async |deadline| {
-            let (transport, config, bearer) = self.prepare()?;
-            let client = HandshakeServiceClient::new(transport, config);
-            self.handshake(&client, &bearer, deadline, None).await
-        })
-        .await
     }
 
     /// Inspect the old enrollment without connecting a Worker generation.
@@ -2483,32 +2455,7 @@ impl Client {
         &self,
         request: ReadRunStatusRequest,
     ) -> Result<ReadRunStatusResponse, ClientError> {
-        self.read_status(request, true).await
-    }
-
-    /// Resolve an Operator's Team name without consuming the member overview.
-    pub async fn resolve_team_id(&self, name: &str) -> Result<String, ClientError> {
-        let status = self
-            .read_status(
-                ReadRunStatusRequest {
-                    team_name: Some(name.to_owned()),
-                    ..Default::default()
-                },
-                false,
-            )
-            .await?;
-        if status.team_name.as_deref() != Some(name) || !status.run_id.starts_with("run:") {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(status.run_id)
-    }
-
-    async fn read_status(
-        &self,
-        request: ReadRunStatusRequest,
-        require_overview: bool,
-    ) -> Result<ReadRunStatusResponse, ClientError> {
-        let require_overview = require_overview && !request.message_recipients_only;
+        let require_overview = !request.message_recipients_only;
         let capability = azami_protocol::RUN_MEMBER_STATUS_CAPABILITY;
         let required = require_overview.then_some(HandshakeCapability::RunMemberStatus);
         let optional = if require_overview {
@@ -2553,25 +2500,6 @@ impl Client {
         .await
     }
 
-    /// Read a bounded page of committed notices for the authenticated Member.
-    pub async fn read_inbox(
-        &self,
-        request: ReadInboxRequest,
-    ) -> Result<ReadInboxResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::ReadOnly,
-            None,
-            |error| self.classify_run_rpc_error(error),
-            async |client, options| {
-                client
-                    .read_inbox_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
     /// Negotiate once for repeated read-only report observation.
     /// The caller bounds the lifetime, renews expired credentials through the
     /// same verified binding, and discards this channel on transport failures.
@@ -2599,33 +2527,6 @@ impl Client {
             async |client, options| {
                 client
                     .list_assignment_reports_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// Read one page of the same-owner directory; unsupported peers fail explicitly.
-    pub async fn list_active_teams(
-        &self,
-        request: ListActiveTeamsRequest,
-    ) -> Result<ListActiveTeamsResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::ReadOnly,
-            Some(HandshakeCapability::ActiveTeamDirectory),
-            |error| {
-                RunRejection::exact(
-                    &error,
-                    ErrorCode::InvalidArgument,
-                    RunRejection::TEAM_DIRECTORY_CURSOR,
-                    2,
-                )
-                .unwrap_or_else(|| self.classify_run_rpc_error(error))
-            },
-            async |client, options| {
-                client
-                    .list_active_teams_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },
@@ -2792,8 +2693,11 @@ impl Client {
         // Cleartext loopback does not need to query the OS trust store.
         let cleartext_roots = (self.origin.scheme() == Some(&http::uri::Scheme::HTTP))
             .then(rustls::RootCertStore::empty);
-        let transport =
-            OriginTransport::new(cleartext_roots.as_ref().or(self.private_roots.as_ref()))?;
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let roots = cleartext_roots.as_ref().or(self.private_roots.as_ref());
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        let roots = cleartext_roots.as_ref();
+        let transport = OriginTransport::new(roots)?;
         Ok((transport, ClientConfig::new(self.origin.clone()), bearer))
     }
 
@@ -3483,17 +3387,17 @@ async fn an_input_permit_stays_bound_to_its_original_generation_and_session() {
 
     assert!(
         permit()
-            .into_deadline("delivery", "session", "reconnected")
+            .deadline_for("delivery", "session", "reconnected")
             .is_none()
     );
     assert!(
         permit()
-            .into_deadline("delivery", "changed", "original")
+            .deadline_for("delivery", "changed", "original")
             .is_none()
     );
     assert!(
         permit()
-            .into_deadline("delivery", "session", "original")
+            .deadline_for("delivery", "session", "original")
             .is_some()
     );
 }
@@ -3512,7 +3416,7 @@ async fn an_expired_acknowledged_permit_still_identifies_the_admission() {
     };
     assert_eq!(permit.admission_event_id(), "admission");
     assert_eq!(
-        permit.into_deadline("delivery", "session", "generation"),
+        permit.deadline_for("delivery", "session", "generation"),
         Some(deadline.into_std())
     );
 }
@@ -3779,14 +3683,8 @@ async fn status_requires_the_fields_consumed_by_each_route() {
                     calls.fetch_add(1, Ordering::Relaxed);
                     async move {
                         let request = ReadRunStatusRequest::decode_from_slice(&bytes).unwrap();
-                        let name = request.team_name.as_deref();
                         let mut response = ReadRunStatusResponse {
-                            run_id: if name == Some("bad-id") {
-                                "bad-id"
-                            } else {
-                                "run:fixture"
-                            }
-                            .into(),
+                            run_id: "run:fixture".into(),
                             open_assignments: 3,
                             member_overview: included
                                 .then(|| RunMemberOverview {
@@ -3804,11 +3702,6 @@ async fn status_requires_the_fields_consumed_by_each_route() {
                                 .as_option_mut()
                                 .unwrap()
                                 .member_ids = vec!["member-fixture".into()];
-                        }
-                        if let Some(name) = name {
-                            response.member_overview = None.into();
-                            response.team_name =
-                                Some(if name == "bad-name" { "other" } else { name }.into());
                         }
                         (
                             [(http::header::CONTENT_TYPE, "application/proto")],
@@ -3865,18 +3758,6 @@ async fn status_requires_the_fields_consumed_by_each_route() {
             .unwrap();
         assert_eq!(recipients.message_recipients.member_ids, ["member-fixture"]);
         assert!(recipients.member_overview.is_unset());
-        if matches!(client.credential, Credential::Client(_)) {
-            assert_eq!(
-                client.resolve_team_id("fixture").await.unwrap(),
-                "run:fixture"
-            );
-            for name in ["bad-name", "bad-id"] {
-                assert_eq!(
-                    client.resolve_team_id(name).await.unwrap_err(),
-                    ClientError::ProtocolIncompatible
-                );
-            }
-        }
         let recipients = client
             .read_run_status(ReadRunStatusRequest {
                 run_id: "legacy".into(),

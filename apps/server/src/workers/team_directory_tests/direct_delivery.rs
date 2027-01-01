@@ -87,18 +87,20 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     let command = format!("close-{suffix}");
     let generation = format!("generation-{suffix}");
     fixture.seed(&team, "operator").await;
+    let coordinator = fixture.coordinator_for(&team).await;
     let transport = &fixture.transport;
     transport
         .lifecycle
-        .rename_team(
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
+        .rename_team_with_entry(
+            &coordinator,
+            &azami_application::RunCommand {
+                run: &run,
+                command_id: &format!("name-{suffix}"),
+                occurred_at: 2,
             },
-            &run,
-            &format!("name-{suffix}"),
-            2,
             &azami_formation::TeamName::parse(&format!("close-{suffix}")).unwrap(),
             || Ok(()),
+            None,
         )
         .await
         .unwrap();
@@ -210,9 +212,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     let close = async {
         let result = crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &coordinator,
             EndRunRequest {
                 command_id: command.clone(),
                 run_id: team,
@@ -2304,10 +2304,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         );
         assert!(replacement.next().now_or_never().is_none());
 
-        let (_, wake) = fixture
+        let mut wake = Vec::new();
+        fixture
             .transport
             .storage
-            .sweep_messages_with_notices()
+            .sweep_messages_dispatching(|batch| wake.extend(batch))
             .await
             .unwrap();
         assert!(wake.iter().any(|endpoint| endpoint.team.0 == "a"));
@@ -2320,10 +2321,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             format!("non-delivery:{}", expired.delivery_id)
         );
         assert!(notice.message.body.contains("expired before the recipient"));
-        let (_, wake) = fixture
+        let mut wake = Vec::new();
+        fixture
             .transport
             .storage
-            .sweep_messages_with_notices()
+            .sweep_messages_dispatching(|batch| wake.extend(batch))
             .await
             .unwrap();
         assert!(
@@ -2396,13 +2398,20 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .unwrap();
         assert!(waiting.iter().all(|message| message.delivery_id != offer.delivery_id));
         let notice = format!("non-delivery:{}", offer.delivery_id);
-        let (_, wake) = storage.sweep_messages_with_notices().await.unwrap();
+        let mut wake = Vec::new();
+        storage
+            .sweep_messages_dispatching(|batch| wake.extend(batch))
+            .await
+            .unwrap();
         assert!(wake.iter().any(|sender| sender.team.0 == "a"));
         for sender in wake {
             fixture.transport.push_direct_to(&sender).await;
         }
         assert_eq!(next_for(&mut replacement, &notice).await.delivery_id, notice);
-        assert!(storage.sweep_messages_with_notices().await.unwrap().1.is_empty());
+        storage
+            .sweep_messages_dispatching(|batch| assert!(batch.is_empty()))
+            .await
+            .unwrap();
         // Advance the registry to the original deadline without waiting for it
         // in real time. The storage query has already excluded this Message.
         fixture.transport.connections.forget_completed_direct(
@@ -2601,7 +2610,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             }
             if queued {
                 assert_expired_pickup(&id, &offer.delivery_id).await;
-                storage.sweep_messages_with_notices().await.unwrap();
+                storage.sweep_messages_dispatching(|_| {}).await.unwrap();
                 let notices = storage.waiting_direct_messages("node", Some("a")).await.unwrap();
                 let notice = notices
                     .iter()
@@ -3770,7 +3779,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .is_err()
     );
-    fixture.transport.storage.sweep_messages().await.unwrap();
+    fixture.transport.storage.sweep_messages_dispatching(|_| {}).await.unwrap();
 
     // Exercise actual issuance and the Outcome RPC in one connection. Keeping
     // the Ledger's seat at the original window also verifies that the stale
@@ -3781,6 +3790,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .transport
         .connections
         .send_direct("node", "unrelated", String::new(), reoffered, None);
+    let withdrawn = next(&mut unrelated).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(withdrawn.delivery_id, adopted.delivery_id);
+    assert_eq!(withdrawn.window_id.as_deref(), Some("legacy-window"));
     let reassigned = next(&mut unrelated).await;
     assert_eq!(reassigned.delivery_id, adopted.delivery_id);
     assert_eq!(reassigned.window_id.as_deref(), Some("reassigned-window"));
@@ -3822,6 +3838,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         adopted.clone(),
         None,
     );
+    let withdrawn = next(&mut unrelated).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(withdrawn.window_id, reassigned.window_id);
     assert_eq!(
         next(&mut unrelated).await.window_id.as_deref(),
         Some("legacy-window")
@@ -4575,15 +4597,26 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         command_id: "close-team-with-a-direct-offer",
         occurred_at: 3,
     };
+    let closed_projection = fixture
+        .transport
+        .lifecycle
+        .load_run(&closed)
+        .await
+        .unwrap()
+        .unwrap();
+    let closed_role = closed_projection.start_facts().definition.coordinator.clone();
+    let closed_lead = closed_projection.occupant(&closed_role).unwrap().clone();
+    let closed_coordinator = RunPrincipal {
+        run: closed.clone(),
+        member: closed_lead.clone(),
+        role: closed_role,
+        binding: closed_projection.seat_binding(&closed_lead).unwrap().clone(),
+        placement_event: None,
+    };
     fixture
         .transport
         .lifecycle
-        .end(
-            &command,
-            &RunPrincipal::Operator {
-                operator_id: "owner".into(),
-            },
-        )
+        .end_with_entry(&command, &closed_coordinator, None, None)
         .await
         .unwrap();
 
@@ -5019,9 +5052,26 @@ async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
     exercise_direct_reports(url, DirectReportCase::Handover).await;
 }
 
+#[tokio::test]
+async fn a_report_waits_for_a_busy_receiver_without_a_failure_notice() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::BusyReceiver).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_a_report_waits_for_a_busy_receiver_without_a_failure_notice() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::BusyReceiver).await;
+}
+
 #[derive(Clone, Copy)]
 enum DirectReportCase<'a> {
     Handover,
+    BusyReceiver,
     ChangedWindow(&'a str),
     CodexPickup,
     ClaudeSocketStart,
@@ -5241,7 +5291,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 command_id: "report-task",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 run: team.clone(),
                 member: MemberId("lead".into()),
                 role: RoleId("lead".into()),
@@ -5384,6 +5434,46 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             format!("delivery:report:{command}")
         };
         window_notice::check(fixture, snapshot, subscription, &delivery, body, case).await;
+        return;
+    }
+    if matches!(case, DirectReportCase::BusyReceiver) {
+        use futures_util::FutureExt as _;
+
+        submit(command, body).await.unwrap().error_for_status().unwrap();
+        let id = format!("delivery:report:{command}");
+        let mut references = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let offer = next_for(&mut subscription, &id).await;
+            assert!(references.insert(offer.direct_offer_reference.clone()));
+            fixture.rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: "reports".into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                    reason: azami_formation::message::DIRECT_RECEIVER_BUSY.into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+        }
+        assert_eq!(
+            azami_storage::test_fixtures::fixture_direct_message_notice_count(&transport.storage, &id)
+                .await
+                .unwrap(),
+            0,
+            "waiting for a busy recipient is not a failure"
+        );
+
+        // The second refusal parks the Report until a heartbeat releases it.
+        transport.push_direct_node("node", None).await;
+        assert!(subscription.next().now_or_never().is_none());
+        transport.maintain_direct_offers("node", "reports").await;
+        let resumed = next_for(&mut subscription, &id).await;
+        assert!(references.insert(resumed.direct_offer_reference.clone()));
+        assert!(resumed.message.body.ends_with(body));
+        assert!(!resumed.retransmission);
         return;
     }
     if matches!(case, DirectReportCase::NoticeAfterHistory) {
@@ -6413,6 +6503,15 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         .and_then(|item| item.notice.as_ref())
         .expect("the sender must be told that the Report outcome is unknown");
     assert!(lost_notice.report && lost_notice.input_unknown && !lost_notice.delivered);
+    let withdrawn = next_for(&mut subscription, &offer.delivery_id).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(
+        withdrawn.direct_offer_reference,
+        offer.direct_offer_reference
+    );
     let replacement = next_for(&mut subscription, &offer.delivery_id).await;
     assert_eq!(replacement.window_id, offer.window_id);
     assert_eq!(replacement.expected_session_id, next_session);
@@ -6544,7 +6643,6 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         Arc::clone(&transport.storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     replacement.connections.connect(
         "node",
@@ -6674,7 +6772,7 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         |_| true,
     ).await.unwrap();
     let task = TaskId("task:expiry-task".into());
-    let principal = |seat: &SeatBinding| RunPrincipal::Member {
+    let principal = |seat: &SeatBinding| RunPrincipal {
         run: team.clone(),
         member: MemberId(seat.pane_id.clone()),
         role: RoleId(seat.pane_id.clone()),
@@ -6749,19 +6847,11 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         .as_of_ms;
     let report = transport
         .lifecycle
-        .report_with_body(
-            &RunCommand {
+        .report_with_notification(&RunCommand {
                 run: &team,
                 command_id: "expiry-report",
                 occurred_at: now - 31 * 24 * 60 * 60 * 1_000,
-            },
-            &principal(&author),
-            &task,
-            ReportId("report:expiry-report".into()),
-            ReportKind::Progress,
-            "Report body to erase",
-        )
-        .await
+            }, &principal(&author), &task, ReportId("report:expiry-report".into()), ReportKind::Progress, "Report body to erase").await.map(|(result, _)| result)
         .unwrap();
     let scope = MessageScope {
         team: &team,
@@ -7059,7 +7149,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         let task = TaskId("task:waiting-task".into());
         if check_task {
             storage
-                .append_task_fenced_delivery(
+                .append_task_fenced_delivery_ordered(
                     &azami_storage::NewLedgerEvent {
                         event_id: "waiting-task".into(),
                         occurred_at: super::now_ms().unwrap(),
@@ -7088,6 +7178,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                         },
                     },
                     &recipient_binding,
+                    azami_storage::TaskOfferChecks::default(),
                     |_, _| Ok((generation.into(), true)),
                 )
                 .await
@@ -7322,6 +7413,10 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
             offered.action.as_known(),
             Some(DeliveryAction::DirectHandOff)
         );
+        // The window is back, so the sender no longer reads that it is missing.
+        let sending = storage.sent_messages(scope, true).await.unwrap();
+        assert_eq!(sending.messages[0].stage, "unknown");
+        assert_eq!(sending.messages[0].reason, None);
         assert!(!offered.retransmission);
         assert_eq!(offered.message.body.as_bytes(), body);
         assert!(deliveries.next().now_or_never().is_none());
@@ -8027,9 +8122,19 @@ async fn verify_committed_seating_cleanup(url: &str) {
         let closed = storage.submit_direct_message(other_scope, &pending.command_id, body, || Ok(())).await.unwrap();
         let closed_delivery = format!("delivery:{}", closed.receipt.id);
         let held = gate.lock().await;
+        let cleanup_projection = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+        let cleanup_role = cleanup_projection.start_facts().definition.coordinator.clone();
+        let cleanup_lead = cleanup_projection.occupant(&cleanup_role).unwrap().clone();
+        let cleanup_coordinator = RunPrincipal {
+            run: team.clone(),
+            member: cleanup_lead.clone(),
+            role: cleanup_role,
+            binding: cleanup_projection.seat_binding(&cleanup_lead).unwrap().clone(),
+            placement_event: None,
+        };
         crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
-            &RunPrincipal::Operator { operator_id: "operator".into() },
+            &cleanup_coordinator,
             EndRunRequest {
                 run_id: team.0.clone(),
                 command_id: "cleanup-end".into(),
@@ -8194,13 +8299,18 @@ async fn postgres_a_new_task_does_not_overtake_the_second_agent_refusal() {
 }
 
 async fn assert_task_waits_behind_message(postgres: bool) {
-    assert_eq!(
-        recover_message_backlog_on(BacklogRetry::SecondRefusalThenTask, postgres)
-            .await
-            .0,
-        Vec::<String>::new(),
-        "a Task must wait behind the Message that holds its window",
-    );
+    for reason in [
+        azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+        azami_formation::message::DIRECT_RECEIVER_BUSY,
+    ] {
+        assert_eq!(
+            recover_message_backlog_on(BacklogRetry::SecondRefusalThenTask(reason), postgres)
+                .await
+                .0,
+            Vec::<String>::new(),
+            "a Task must wait behind the Message that holds its window: {reason}",
+        );
+    }
 }
 
 #[tokio::test]
@@ -8219,7 +8329,7 @@ enum BacklogRetry {
     Heartbeat,
     Initial,
     SecondRefusal,
-    SecondRefusalThenTask,
+    SecondRefusalThenTask(&'static str),
     Deadline,
 }
 
@@ -8251,7 +8361,7 @@ async fn recover_message_backlog_on(
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
             azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
         ];
-        if mode == BacklogRetry::SecondRefusalThenTask {
+        if matches!(mode, BacklogRetry::SecondRefusalThenTask(_)) {
             capabilities.extend([
                 azami_protocol::WORKER_DELIVERY_INPUT_CAPABILITY.into(),
                 azami_protocol::WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
@@ -8306,6 +8416,10 @@ async fn recover_message_backlog_on(
             }
             format!("delivery:{}", recorded.receipt.id)
         };
+        let reason = match mode {
+            BacklogRetry::SecondRefusalThenTask(reason) => reason,
+            _ => azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+        };
         let refuse = async |offer: &Delivery| {
             fixture
                 .rpc(
@@ -8319,7 +8433,7 @@ async fn recover_message_backlog_on(
                         window_id: offer.window_id.clone(),
                         direct_offer_reference: offer.direct_offer_reference.clone(),
                         outcome: DirectDeliveryOutcome::NotHandedOff.into(),
-                        reason: azami_formation::message::DIRECT_AGENT_UNAVAILABLE.into(),
+                        reason: reason.into(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -8418,13 +8532,13 @@ async fn recover_message_backlog_on(
             refuse(&older_first).await;
             if matches!(
                 mode,
-                BacklogRetry::SecondRefusal | BacklogRetry::SecondRefusalThenTask
+                BacklogRetry::SecondRefusal | BacklogRetry::SecondRefusalThenTask(_)
             ) {
                 freeze_retry_clock(&older, 250).await;
                 transport.push_direct_node("node", None).await;
                 refuse(&next_for(&mut stream, &older).await).await;
             }
-            if mode == BacklogRetry::SecondRefusalThenTask {
+            if matches!(mode, BacklogRetry::SecondRefusalThenTask(_)) {
                 use azami_protocol::azami::v1::CreateAssignmentRequest;
 
                 // Hold for the test independently of HTTP or database scheduling.
@@ -8620,7 +8734,7 @@ async fn heartbeat_without_delivery_polling_keeps_unstarted_work_waiting() {
         let created = crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
             &transport.connections,
-            RunPrincipal::Member {
+            RunPrincipal {
                 run: receiver.clone(),
                 role: RoleId("lead".into()),
                 binding: run.seat_binding(&coordinator).unwrap().clone(),
@@ -9447,7 +9561,7 @@ async fn blocked_message_dispatch_preserves_other_team_writes(fixture: &mut Fixt
                 command_id: "independent-existing",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 run: team.clone(),
                 member: MemberId("leader".into()),
                 role: RoleId("lead".into()),
@@ -10110,8 +10224,18 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    let operator = RunPrincipal::Operator {
-        operator_id: "operator".into(),
+    let coordinator_for = async |run: &RunId| {
+        let projection = lifecycle.load_run(run).await.unwrap().unwrap();
+        let role = projection.start_facts().definition.coordinator.clone();
+        let member = projection.occupant(&role).unwrap().clone();
+        let binding = projection.seat_binding(&member).unwrap().clone();
+        RunPrincipal {
+            run: run.clone(),
+            member,
+            role,
+            binding,
+            placement_event: None,
+        }
     };
     let seed_pending_notice = async |suffix: &str, task_id: &str| {
         let run = RunId(format!("run:notice-{suffix}"));
@@ -10129,7 +10253,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
             window_id: Some(format!("{lost_pane}-window")),
             session_id: format!("{lost_pane}-session"),
         };
-        let principal = RunPrincipal::Member {
+        let principal = RunPrincipal {
             run: run.clone(),
             member: MemberId("lead".into()),
             role: RoleId("lead".into()),
@@ -10252,7 +10376,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
                 .is_empty()
         );
         let pending = lifecycle
-            .read_status(&operator, &run)
+            .read_status_with_entry(&coordinator_for(&run).await, &run, None)
             .await
             .unwrap()
             .window_notices;
@@ -10402,7 +10526,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     assert_eq!(bodies, expected);
     assert_ne!(
         lifecycle
-            .read_status(&operator, &second_run)
+            .read_status_with_entry(&coordinator_for(&second_run).await, &second_run, None)
             .await
             .unwrap()
             .window_notices[0]
@@ -10417,4 +10541,225 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     })
     .await
     .expect("the subscription retry runner must stop once all window notices are addressed");
+}
+
+#[tokio::test]
+async fn missed_shared_receiver_idle_recovers_once_on_heartbeat() {
+    Fixture::sqlite(async |fixture| {
+        use azami_formation::message::MessageRoute;
+        use azami_protocol::azami::v1::DirectDeliveryRoute;
+        use azami_storage::messages::MessageScope;
+        use futures_util::FutureExt as _;
+        use sha2::{Digest as _, Sha256};
+
+        let sender = RunId("sender-team".into());
+        let receiver = RunId("receiver-team".into());
+        fixture.seed(&sender.0, "owner").await;
+        fixture.seed(&receiver.0, "owner").await;
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let generation = "agy-missed-idle-heartbeat";
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
+                azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            ],
+        );
+        let mut stream = transport.connections.subscribe("node", generation).unwrap();
+        let window = format!("{}:window", receiver.0);
+        transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: receiver.0.clone(),
+                                window_id: Some(window.clone()),
+                                session: ObservedSession {
+                                    session_id: receiver.0.clone(),
+                                    agent_runtime_id: Some("agy".into()),
+                                    activity: Some("idle".into()),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let retry = transport
+            .connections
+            .direct_retry("node", generation)
+            .unwrap();
+        retry.lock().unwrap().running = true;
+
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &sender,
+            member: &MemberId("leader".into()),
+            binding: &SeatBinding {
+                node_id: "node".into(),
+                pane_id: sender.0.clone(),
+                session_id: sender.0.clone(),
+                window_id: None,
+            },
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let body = "Recover once on heartbeat when idle observation diff was missed.";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(receiver.clone()),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let recorded = storage
+            .submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(()))
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", recorded.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+
+        let next_for = async |stream: &mut ServiceStream<Delivery>| {
+            loop {
+                let offer = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                    .await
+                    .expect("expected direct offer")
+                    .unwrap()
+                    .unwrap();
+                if offer.delivery_id == delivery {
+                    return offer;
+                }
+            }
+        };
+        let refuse_busy = async |offer: &Delivery| {
+            fixture
+                .rpc(
+                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "directory-worker",
+                )
+                .body(
+                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        connection_generation: generation.into(),
+                        delivery_id: offer.delivery_id.clone(),
+                        window_id: offer.window_id.clone(),
+                        direct_offer_reference: offer.direct_offer_reference.clone(),
+                        route: DirectDeliveryRoute::SessionSocket.into(),
+                        outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                        reason: azami_formation::message::DIRECT_RECEIVER_BUSY.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+
+        let pass_short_hold = async || {
+            let rows = storage
+                .waiting_direct_messages_for_window("node", None, None)
+                .await
+                .unwrap();
+            let refused_ms = rows
+                .ready
+                .iter()
+                .find(|row| row.delivery_id == delivery)
+                .and_then(|row| row.agent_unavailable_ms)
+                .expect("a busy refusal holds the Message for a short retry");
+            *transport
+                .direct_dispatch
+                .agent_retry_as_of_ms
+                .lock()
+                .unwrap() = Some(refused_ms + 250);
+        };
+
+        // Two busy refusals park the offer in AwaitingAvailableAgent
+        // without notifying the sender of failure.
+        let first_attempt = next_for(&mut stream).await;
+        refuse_busy(&first_attempt).await;
+        pass_short_hold().await;
+        transport.push_direct_node("node", None).await;
+        let second_attempt = next_for(&mut stream).await;
+        refuse_busy(&second_attempt).await;
+        pass_short_hold().await;
+
+        let row = storage
+            .sent_messages(scope, false)
+            .await
+            .unwrap()
+            .messages
+            .into_iter()
+            .find(|row| row.message_id == recorded.receipt.id)
+            .unwrap();
+        assert_eq!(
+            (row.stage.as_str(), row.reason),
+            ("waiting", None),
+            "waiting for a busy recipient is not a delivery problem"
+        );
+        assert_eq!(
+            azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, &delivery)
+                .await
+                .unwrap(),
+            0
+        );
+
+        // Without any ReportObservations("idle") diff, a normal push stays parked,
+        // and WorkerHeartbeat (maintain_direct_offers) releases it once.
+        transport.push_direct_node("node", None).await;
+        assert!(stream.next().now_or_never().is_none());
+
+        transport.maintain_direct_offers("node", generation).await;
+        transport.push_direct_node("node", None).await;
+        let recovered = next_for(&mut stream).await;
+        assert!(!recovered.retransmission);
+
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    connection_generation: generation.into(),
+                    delivery_id: recovered.delivery_id,
+                    window_id: recovered.window_id,
+                    direct_offer_reference: recovered.direct_offer_reference,
+                    route: DirectDeliveryRoute::SessionSocket.into(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        transport.maintain_direct_offers("node", generation).await;
+        transport.push_direct_node("node", None).await;
+        assert!(stream.next().now_or_never().is_none());
+        retry.lock().unwrap().running = false;
+    })
+    .await;
 }

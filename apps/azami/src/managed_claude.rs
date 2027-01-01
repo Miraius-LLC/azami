@@ -29,15 +29,15 @@ use tokio::{
     process::{Child, Command},
     sync::Mutex,
     task::JoinSet,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, timeout},
 };
 use uuid::Uuid;
 
+use crate::claude_start::{FRAME_BUDGET, HOOK, launch_session};
+
 const CHILD: &str = "--azami-managed-claude-child";
-const HOOK: &str = "--azami-managed-claude-start";
 const SOCKET_ENV: &str = "AZAMI_MANAGED_CLAUDE_START_SOCKET";
 const STARTUP_BUDGET: Duration = Duration::from_secs(15);
-const FRAME_BUDGET: Duration = Duration::from_millis(500);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
@@ -92,12 +92,6 @@ fn child_entry(
         .exec();
     let _ = writeln!(io::stderr().lock(), "Could not start Claude Code: {error}");
     std::process::ExitCode::FAILURE
-}
-
-fn launch_session(bytes: &[u8]) -> Option<String> {
-    let session = azami_cli::read_claude_launch_start(bytes)?;
-    Uuid::parse_str(&session).ok()?;
-    Some(session)
 }
 
 fn report_start() -> io::Result<()> {
@@ -266,21 +260,20 @@ impl Launch {
     }
 }
 
+/// Wait for the launched conversation to report its start.
+///
+/// Claude holds back every hook until the user trusts a new folder, so the caller
+/// ends this wait when the child exits. The Server expires a claimed restart itself.
 async fn startup_verified(reports: &UnixListener, process: Option<Process>, uuid: Uuid) -> bool {
     let Some(process) = process else {
         return false;
     };
-    let deadline = Instant::now() + STARTUP_BUDGET;
-    timeout_at(deadline, async {
-        while let Ok((stream, _)) = reports.accept().await {
-            if verify_report(stream, process, uuid).await {
-                return true;
-            }
+    while let Ok((stream, _)) = reports.accept().await {
+        if verify_report(stream, process, uuid).await {
+            return true;
         }
-        false
-    })
-    .await
-    .unwrap_or(false)
+    }
+    false
 }
 
 async fn verify_report(stream: UnixStream, child: Process, uuid: Uuid) -> bool {
@@ -737,8 +730,12 @@ impl ManagedTerminal {
         }
     }
 
-    async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) {
-        self.report(claim.successor, phase, Some(claim), 0).await;
+    /// Report that the claimed launch has no seat. Returns whether the Server
+    /// answered, because the Worker also answers while it is disconnected.
+    async fn unseated(&self, claim: &Claim, phase: ManagedClaudePhase) -> bool {
+        self.report(claim.successor, phase, Some(claim), 0)
+            .await
+            .is_some_and(|response| response.phase != "unobserved")
     }
 }
 
@@ -767,6 +764,81 @@ fn explain_relay_loss(claim: Option<&Claim>) -> io::Result<()> {
     }
 }
 
+struct SupervisedLaunch {
+    exited_cleanly: bool,
+    verified: bool,
+    registered: Option<Uuid>,
+    reported_loss: bool,
+}
+
+async fn supervise_launched_claude(
+    (mut child, group): (Child, Pid),
+    managed: &mut Option<ManagedTerminal>,
+    claim: Option<&Claim>,
+    uuid: Uuid,
+    target: Option<&TargetId>,
+    verify_startup: impl std::future::Future<Output = bool>,
+    restore_terminal: impl FnOnce() -> Result<(), LaunchError>,
+) -> Result<SupervisedLaunch, LaunchError> {
+    let establish = async {
+        let verified = verify_startup.await;
+        if verified
+            && managed.is_none()
+            && let Some(target) = target
+        {
+            *managed = ManagedTerminal::connect(target.clone()).await;
+        }
+        let mut registered = None;
+        let mut unseated_reported = false;
+        if let Some(managed) = managed.as_ref() {
+            if verified {
+                registered = managed.register_running(uuid, claim, group).await;
+            }
+            if registered.is_none()
+                && let Some(claim) = claim
+            {
+                unseated_reported = managed.unseated(claim, ManagedClaudePhase::Unseated).await;
+            }
+        }
+        (verified, registered, unseated_reported)
+    };
+    let (exit, verified, registered, reported_loss, unseated_reported) = tokio::select! {
+        biased;
+        status = child.wait() => (status, false, None, false, false),
+        (verified, registered, unseated_reported) = establish => {
+            let reported_loss = if let Some((managed, claim)) = managed.as_ref().zip(claim)
+                && managed.stream.lock().await.is_none()
+            {
+                explain_relay_loss(Some(claim))?;
+                true
+            } else {
+                false
+            };
+            (
+                child.wait().await,
+                verified,
+                registered,
+                reported_loss,
+                unseated_reported,
+            )
+        },
+    };
+    restore_terminal()?;
+    let exited_cleanly = exit?.success();
+    if !unseated_reported
+        && registered.is_none()
+        && let Some((managed, claim)) = managed.as_ref().zip(claim)
+    {
+        managed.unseated(claim, ManagedClaudePhase::Unseated).await;
+    }
+    Ok(SupervisedLaunch {
+        exited_cleanly,
+        verified,
+        registered,
+        reported_loss,
+    })
+}
+
 pub async fn run(target: Option<TargetId>) -> Result<(), LaunchError> {
     let terminal = Terminal::foreground()?;
     let target = target.or_else(|| {
@@ -786,57 +858,33 @@ pub async fn run(target: Option<TargetId>) -> Result<(), LaunchError> {
             managed.unseated(claim, ManagedClaudePhase::NoStart).await;
         }
         let Launch {
-            mut child,
+            child,
             group,
             reports,
             process,
             private,
         } = launched?;
-        let establish = async {
+        let verify = async move {
             let verified = startup_verified(&reports, process, uuid).await;
             drop(reports);
             drop(private);
-            if verified
-                && managed.is_none()
-                && let Some(target) = target.as_ref()
-            {
-                managed = ManagedTerminal::connect(target.clone()).await;
-            }
-            let mut registered = None;
-            if let Some(managed) = managed.as_ref() {
-                if verified {
-                    registered = managed.register_running(uuid, claim.as_ref(), group).await;
-                }
-                if registered.is_none()
-                    && let Some(claim) = claim.as_ref()
-                {
-                    managed.unseated(claim, ManagedClaudePhase::Unseated).await;
-                }
-            }
-            (verified, registered)
+            verified
         };
-        let (exit, verified, registered, reported_loss) = tokio::select! {
-            biased;
-            status = child.wait() => (status, false, None, false),
-            (verified, registered) = establish => {
-                let reported_loss = if let Some((managed, claim)) = managed.as_ref().zip(claim.as_ref())
-                    && managed.stream.lock().await.is_none()
-                {
-                    explain_relay_loss(Some(claim))?;
-                    true
-                } else {
-                    false
-                };
-                (child.wait().await, verified, registered, reported_loss)
-            },
-        };
-        terminal.restore()?;
-        let exited_cleanly = exit?.success();
-        if registered.is_none()
-            && let Some((managed, claim)) = managed.as_ref().zip(claim.as_ref())
-        {
-            managed.unseated(claim, ManagedClaudePhase::Unseated).await;
-        }
+        let SupervisedLaunch {
+            exited_cleanly,
+            verified,
+            registered,
+            reported_loss,
+        } = supervise_launched_claude(
+            (child, group),
+            &mut managed,
+            claim.as_ref(),
+            uuid,
+            target.as_ref(),
+            verify,
+            || terminal.restore(),
+        )
+        .await?;
         if verified {
             writeln!(io::stderr().lock(), "Claude Code startup verified.")?;
         }
@@ -979,32 +1027,6 @@ pub(super) async fn request_restart(
 mod tests {
     use super::*;
 
-    #[test]
-    fn launch_session_start_and_resume_require_a_concrete_conversation() {
-        let session = Uuid::new_v4().to_string();
-        let hook = |event: &str, source: &str, id: &str| {
-            serde_json::json!({"hook_event_name": event, "source": source, "session_id": id})
-                .to_string()
-        };
-        for source in ["startup", "resume"] {
-            let payload = hook("SessionStart", source, &session);
-            assert_eq!(
-                launch_session(payload.as_bytes()),
-                Some(session.clone()),
-                "{source}"
-            );
-        }
-        for (event, source, id) in [
-            ("SessionStart", "clear", session.as_str()),
-            ("SessionStart", "fork", session.as_str()),
-            ("UserPromptSubmit", "startup", session.as_str()),
-            ("SessionStart", "resume", ""),
-            ("SessionStart", "startup", "unknown"),
-        ] {
-            assert!(launch_session(hook(event, source, id).as_bytes()).is_none());
-        }
-    }
-
     #[tokio::test]
     async fn a_start_report_requires_the_current_launch_and_conversation() {
         let stem = tempfile::tempdir_in("/tmp").unwrap();
@@ -1085,6 +1107,141 @@ mod tests {
         read_frame(peer).await.unwrap()
     }
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum LateReport {
+        Current,
+        OtherConversation,
+        None,
+    }
+
+    /// Supervise a launch whose first report arrives after the startup budget.
+    /// Returns what was registered and whether the start socket is gone.
+    async fn supervise_late_report(
+        late: LateReport,
+        claim: Option<Claim>,
+    ) -> (SupervisedLaunch, Uuid, bool) {
+        let private = tempfile::tempdir_in("/tmp").unwrap();
+        let path = private.path().join("start.sock");
+        let reports = UnixListener::bind(&path).unwrap();
+        let (socket, mut worker) = UnixStream::pair().unwrap();
+        let answers = socket.as_fd().try_clone_to_owned().unwrap();
+        let mut managed = Some(ManagedTerminal {
+            stream: Mutex::new(Some(socket)),
+            pane: azami_plugin::TargetId("fixture".into()),
+            parent_id: Uuid::new_v4().to_string(),
+        });
+        let mut child = Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let group = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap();
+        let session = claim
+            .as_ref()
+            .map_or_else(Uuid::new_v4, |claim| claim.successor);
+        let command = claim.as_ref().map(|claim| claim.command.clone());
+        // The test process sends the report, so it stands in for the hook.
+        let process = process_at(i32::try_from(std::process::id()).unwrap()).ok();
+        let verify = async move {
+            let verified = startup_verified(&reports, process, session).await;
+            drop(reports);
+            drop(private);
+            verified
+        };
+        let conversation = async {
+            tokio::time::pause();
+            tokio::time::advance(STARTUP_BUDGET * 4).await;
+            tokio::time::resume();
+            // Let an expired launcher drop its socket before the report arrives.
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            let report = match late {
+                LateReport::Current => Some(session),
+                LateReport::OtherConversation => Some(Uuid::new_v4()),
+                LateReport::None => None,
+            };
+            if let Some(report) = report
+                && let Ok(mut hook) = UnixStream::connect(&path).await
+            {
+                hook.write_all(report.to_string().as_bytes()).await.unwrap();
+                hook.shutdown().await.unwrap();
+                // The launcher closes the stream after it has read the report.
+                let _ = hook.read(&mut [0]).await;
+                let accepted = command
+                    .is_some()
+                    .then_some((ManagedClaudePhase::Started, "seated"))
+                    .into_iter()
+                    .chain([(ManagedClaudePhase::Running, "running")])
+                    .filter(|_| late == LateReport::Current);
+                for (expected, answer) in accepted {
+                    let report = receive_report(&mut worker).await;
+                    assert_eq!(report.phase.as_known(), Some(expected));
+                    assert_eq!(report.session_id, session.to_string());
+                    let response = ManagedRestartStatus {
+                        phase: answer.into(),
+                        ..Default::default()
+                    };
+                    write_frame(&mut worker, &response).await.unwrap();
+                }
+                // An exit seen before the last answer would hide the registration.
+                while rustix::io::ioctl_fionread(&answers).unwrap() > 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            drop(stdin);
+        };
+        let launch = supervise_launched_claude(
+            (child, group),
+            &mut managed,
+            claim.as_ref(),
+            session,
+            None,
+            verify,
+            || Ok(()),
+        );
+        // Allow ten seconds beyond the clock advance above.
+        let (launched, ()) = timeout(STARTUP_BUDGET * 4 + Duration::from_secs(10), async {
+            tokio::join!(launch, conversation)
+        })
+        .await
+        .expect("the launcher kept waiting after Claude exited");
+        (launched.unwrap(), session, !path.exists())
+    }
+
+    async fn assert_late_report_registers(claim: Option<Claim>) {
+        let (launched, session, socket_removed) =
+            supervise_late_report(LateReport::Current, claim).await;
+        assert!(launched.verified);
+        assert_eq!(launched.registered, Some(session));
+        assert!(socket_removed);
+    }
+
+    #[tokio::test]
+    async fn a_start_report_after_folder_trust_still_registers_the_launch() {
+        assert_late_report_registers(None).await;
+    }
+
+    #[tokio::test]
+    async fn a_late_start_report_still_seats_a_claimed_restart() {
+        assert_late_report_registers(Some(Claim {
+            successor: Uuid::new_v4(),
+            command: Uuid::new_v4().to_string(),
+        }))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_start_report_ends_with_the_child() {
+        for late in [LateReport::OtherConversation, LateReport::None] {
+            let (launched, _, socket_removed) = supervise_late_report(late, None).await;
+            assert!(!launched.verified);
+            assert_eq!(launched.registered, None);
+            assert!(socket_removed);
+        }
+    }
+
     #[tokio::test]
     async fn cancelled_launch_exchange_closes_the_socket_before_an_unseated_report() {
         for child_exits in [false, true] {
@@ -1163,5 +1320,359 @@ mod tests {
             .expect("the launcher stopped waiting for the replaced Worker");
         assert!(claim.is_none());
         assert!(launcher.stream.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn claimed_launch_reports_unseated_until_the_server_answers() {
+        for (establish_finishes_first, answers) in [
+            (true, ["unseated"].as_slice()),
+            (false, ["unseated"].as_slice()),
+            // The Worker answers alone while its Server connection is down.
+            (true, ["unobserved", "unseated"].as_slice()),
+        ] {
+            let (socket, mut worker) = UnixStream::pair().unwrap();
+            let mut managed = Some(ManagedTerminal {
+                stream: Mutex::new(Some(socket)),
+                pane: azami_plugin::TargetId("fixture".into()),
+                parent_id: Uuid::new_v4().to_string(),
+            });
+            let claim = Claim {
+                successor: Uuid::new_v4(),
+                command: Uuid::new_v4().to_string(),
+            };
+            let mut child = Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let pid = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap();
+            let mut stdin = child.stdin.take();
+            let (unseated_tx, unseated_rx) = tokio::sync::oneshot::channel();
+            let expected = (claim.command.clone(), claim.successor.to_string());
+            let worker_side = async move {
+                let mut unseated = 0usize;
+                let mut notify = Some(unseated_tx);
+                while let Ok(child_pid) = worker.read_u32().await {
+                    let report: ReportManagedClaudeRequest = read_frame(&mut worker).await.unwrap();
+                    assert_eq!(child_pid, 0);
+                    assert_eq!(report.phase.as_known(), Some(ManagedClaudePhase::Unseated));
+                    assert_eq!(report.command_id, expected.0);
+                    assert_eq!(report.session_id, expected.1);
+                    unseated += 1;
+                    write_frame(
+                        &mut worker,
+                        &ManagedRestartStatus {
+                            phase: answers[unseated - 1].into(),
+                            command_id: report.command_id,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    if let Some(notify) = notify.take() {
+                        let _ = notify.send(());
+                    }
+                }
+                unseated
+            };
+            let supervise_side = async {
+                let release_child = async {
+                    if establish_finishes_first {
+                        unseated_rx.await.unwrap();
+                    }
+                    drop(stdin.take());
+                };
+                let supervise = async {
+                    let verify = async {
+                        if establish_finishes_first {
+                            false
+                        } else {
+                            std::future::pending::<bool>().await
+                        }
+                    };
+                    let outcome = supervise_launched_claude(
+                        (child, pid),
+                        &mut managed,
+                        Some(&claim),
+                        claim.successor,
+                        None,
+                        verify,
+                        || Ok(()),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(outcome.exited_cleanly);
+                    assert!(!outcome.verified);
+                    assert!(outcome.registered.is_none());
+                    assert!(!outcome.reported_loss);
+                    drop(managed);
+                };
+                tokio::join!(release_child, supervise);
+            };
+            let (unseated, ()) = timeout(Duration::from_secs(3), async {
+                tokio::join!(worker_side, supervise_side)
+            })
+            .await
+            .expect("claimed unseated supervision completed within budget");
+            assert_eq!(
+                unseated,
+                answers.len(),
+                "Unseated reports sent when establish_finishes_first={establish_finishes_first}"
+            );
+        }
+    }
+
+    /// A claimed restart whose Worker side settles reports in a real Ledger.
+    struct ClaimedRestart {
+        storage: Arc<azami_storage::Storage>,
+        worker_digest: [u8; 32],
+        team: azami_formation::RunId,
+        leader_binding: azami_formation::SeatBinding,
+        member_binding: azami_formation::SeatBinding,
+    }
+
+    const RESTART_ORIGIN: &str = "http://127.0.0.1:8000";
+
+    impl ClaimedRestart {
+        async fn new(database_url: &str) -> Self {
+            use azami_application::{InitialSeating, SeatingCommand};
+            use azami_formation::{
+                FormationDefinition, MemberId, RoleId, RunId, RunStart, SeatBinding, SeatingActor,
+                SeatingChange,
+            };
+            use azami_storage::{MigrationMode, Storage, test_fixtures::seed_enrolled_worker};
+
+            let storage = Arc::new(Storage::connect(database_url).await.unwrap());
+            storage.migrate(MigrationMode::Explicit).await.unwrap();
+            let _reader = storage.register_ledger_reader().await.unwrap();
+            let suffix = Uuid::new_v4();
+            let mut worker_digest = [0; 32];
+            worker_digest[..16].copy_from_slice(suffix.as_bytes());
+            let node = format!("node-{suffix}");
+            seed_enrolled_worker(&storage, &node, RESTART_ORIGIN, &worker_digest)
+                .await
+                .unwrap();
+            let team = RunId(format!("run:managed-unseated-{suffix}"));
+            let binding = |pane: &str| SeatBinding {
+                window_id: None,
+                node_id: node.clone(),
+                pane_id: pane.into(),
+                session_id: format!("{pane}-session"),
+            };
+            let leader_binding = binding("lead");
+            let member_binding = binding("member");
+            azami_application::RunLifecycle::new(Arc::clone(&storage))
+                .start_with_seating(
+                    &SeatingCommand {
+                        run: &team,
+                        command_id: &format!("start-{suffix}"),
+                        occurred_at: 1,
+                        actor: &SeatingActor::Operator {
+                            operator_id: "operator".into(),
+                        },
+                    },
+                    InitialSeating {
+                        start: RunStart {
+                            definition: FormationDefinition::from_toml(
+                                "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'work'\n",
+                            )
+                            .unwrap(),
+                            definition_digest: "fixture".into(),
+                            azami_version: "0.0.3".into(),
+                            policy_version: "1".into(),
+                            enrolled_create: None,
+                        },
+                        operator_id: "operator".into(),
+                        communication_tag: None,
+                        source_run: None,
+                        seats: vec![
+                            SeatingChange::Add {
+                                role: RoleId("lead".into()),
+                                member: MemberId("leader".into()),
+                                binding: leader_binding.clone(),
+                            },
+                            SeatingChange::Add {
+                                role: RoleId("work".into()),
+                                member: MemberId("worker".into()),
+                                binding: member_binding.clone(),
+                            },
+                        ],
+                    },
+                    |_| true,
+                )
+                .await
+                .unwrap();
+            Self {
+                storage,
+                worker_digest,
+                team,
+                leader_binding,
+                member_binding,
+            }
+        }
+
+        /// Abandon one replacement, returning its reports, writers and elapsed time.
+        async fn abandon(&self, establish_finishes_first: bool) -> (usize, usize, Duration) {
+            use azami_formation::MemberId;
+            use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
+
+            let (socket, mut worker) = UnixStream::pair().unwrap();
+            let parent_id = Uuid::new_v4().to_string();
+            let mut managed = Some(ManagedTerminal {
+                stream: Mutex::new(Some(socket)),
+                pane: TargetId(self.member_binding.pane_id.clone()),
+                parent_id: parent_id.clone(),
+            });
+            let claim = Claim {
+                successor: Uuid::new_v4(),
+                command: Uuid::new_v4().to_string(),
+            };
+            let launch = ExitedLaunch {
+                parent: parent_id,
+                session: self.member_binding.session_id.clone(),
+            };
+            let successor = claim.successor.to_string();
+            let credential = (RESTART_ORIGIN, &self.worker_digest);
+            let node = &self.member_binding.node_id;
+            self.storage
+                .managed_restart_request(
+                    (&claim.command, &MemberId("worker".into())),
+                    (
+                        &self.team,
+                        &MemberId("leader".into()),
+                        &self.leader_binding,
+                        credential,
+                    ),
+                    Some(RestartIntent {
+                        origin: RESTART_ORIGIN,
+                        successor_session: &successor,
+                        successor_member: &format!("member-{}", claim.command),
+                    }),
+                    None,
+                    |_| Ok(launch.clone()),
+                    |_| Ok(()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let claimed = self
+                .storage
+                .claim_managed_restart(
+                    (node, &self.member_binding.pane_id),
+                    credential,
+                    &launch,
+                    |_, _| async { Some(()) },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(claimed.phase, "claimed");
+
+            let mut child = Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let pid = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap();
+            let stdin = child.stdin.take();
+            let (settled_tx, settled_rx) = tokio::sync::oneshot::channel();
+            let worker_side = async {
+                let mut reports = 0;
+                let mut settled_tx = Some(settled_tx);
+                while worker.read_u32().await.is_ok() {
+                    let report: ReportManagedClaudeRequest = read_frame(&mut worker).await.unwrap();
+                    assert_eq!(report.phase.as_known(), Some(ManagedClaudePhase::Unseated));
+                    reports += 1;
+                    let saved = self
+                        .storage
+                        .finish_managed_restart_unseated(
+                            node,
+                            credential,
+                            (&report.command_id, &launch, &report.session_id),
+                            false,
+                            || true,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(saved.phase, "unseated");
+                    write_frame(
+                        &mut worker,
+                        &ManagedRestartStatus {
+                            phase: saved.phase,
+                            command_id: saved.command_id,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    if let Some(settled) = settled_tx.take() {
+                        let _ = settled.send(());
+                    }
+                }
+                reports
+            };
+            let supervise = async {
+                let release = async {
+                    if establish_finishes_first {
+                        settled_rx.await.unwrap();
+                    }
+                    drop(stdin);
+                };
+                let verify = async {
+                    if !establish_finishes_first {
+                        std::future::pending::<()>().await;
+                    }
+                    false
+                };
+                let supervised = supervise_launched_claude(
+                    (child, pid),
+                    &mut managed,
+                    Some(&claim),
+                    claim.successor,
+                    None,
+                    verify,
+                    || Ok(()),
+                );
+                let ((), outcome) = tokio::join!(release, supervised);
+                let outcome = outcome.unwrap();
+                assert!(outcome.exited_cleanly);
+                assert!(outcome.registered.is_none());
+                drop(managed);
+            };
+            let started = Instant::now();
+            let ((reports, ()), writers) =
+                azami_storage::test_fixtures::count_writer_acquisitions(async {
+                    tokio::join!(worker_side, supervise)
+                })
+                .await;
+            (reports, writers, started.elapsed())
+        }
+    }
+
+    async fn assert_abandoned_restart_settles_once(database_url: &str) {
+        let restart = ClaimedRestart::new(database_url).await;
+        for establish_finishes_first in [true, false] {
+            let (reports, writers, _) = restart.abandon(establish_finishes_first).await;
+            assert_eq!(
+                (reports, writers),
+                (1, 1),
+                "Unseated (reports, Ledger writers) when establish_finishes_first={establish_finishes_first}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn abandoned_restart_settles_once_in_the_ledger() {
+        let sqlite = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        assert_abandoned_restart_settles_once(sqlite.url()).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL cluster"]
+    async fn postgres_abandoned_restart_settles_once_in_the_ledger() {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        assert_abandoned_restart_settles_once(database.url()).await;
     }
 }

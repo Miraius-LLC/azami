@@ -76,6 +76,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, Paths, Plan) {
         working_directory: home.clone(),
         provider_socket: Some(home.join("herdr.sock")),
         provider_source: "default".into(),
+        interactive: false,
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
             (
@@ -616,7 +617,7 @@ async fn serve_provider_snapshot(
 fn register_fixture_adapter(paths: &Paths, plan: &Plan) {
     let xdg = plan.environment.get("XDG_CONFIG_HOME").map(Path::new);
     let path = azami_config::user_config_path(xdg, Some(&paths.home)).unwrap();
-    azami_config::save_worker_adapter(&path, "herdr", true, None).unwrap();
+    azami_config::prepare_worker_adapter(&path, "herdr", true, None).unwrap()().unwrap();
     herdr_registration::register(path.parent().unwrap().parent().unwrap());
 }
 
@@ -891,6 +892,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         working_directory: home.clone(),
         provider_socket: Some(home.join("late-herdr.sock")),
         provider_source: "default".into(),
+        interactive: false,
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
             ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),

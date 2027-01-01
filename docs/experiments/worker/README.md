@@ -20,6 +20,8 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | Latency | Settle an abandoned Claude restart once | Adopted | An abandoned replacement sends one Unseated report instead of two. On PostgreSQL 19 the paired median saving was 2.512 ms. SQLite stayed within its A/A variation. | [Record](../worker/abandoned-claude-restart.md) |
+| 2027-01-01 | Latency | Run the macOS Worker service without launchd throttling | Adopted | Under 40 busy processes, throttled lookups were refused 548 of 570 times and unthrottled lookups 0 of 1,538 times. | [Record](../worker/service-process-type.md#preregistration) |
 | 2026-12-31 | I/O | Cost of Antigravity status discovery without active windows | Adopted | Missing directories skip the blocking scan, and one sweep removes every ended callback in the fixture. | [Record](../worker/antigravity-status-discovery.md) |
 | 2026-12-31 | Latency | Advance Codex observation when a loaded thread closes | Adopted | In one quiet run per build, the close-triggered probe observed the restored conversation 1 ms after it became the sole eligible thread, with one exact delivery. | [Record](../worker/codex-thread-close-observation.md) |
 | 2026-12-31 | Latency | Separate old Message rechecks from fresh input after reconnection | Adopted | Both simulated routes started fresh input with zero virtual wait while preserving FIFO and checking every old offer. | [Record](../worker/message-reconnect-input-order.md#preregistration) |
@@ -47,6 +49,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | Diagnosis | Count full process listings behind seated commands on macOS | Declined | Seated Claude Code commands caused no full process list. Antigravity commands make three, but the later two belong to replacement checks. | [Record](../worker/seated-command-process-enumeration.md) |
 | 2026-12-30 | Latency | Reuse the macOS process table for foreground verification | Declined | At about 1,400 PIDs, retaining the table raised warm enumeration p95 from 16.07 to 17.65 ms and concurrent p95 from 20.22 to 38.52 ms. | [Record](../worker/macos-pid-enumeration.md) |
 | 2026-12-21 | Memory | Compare managed and single-process Workers | Declined | Single-process PSS fell by 17.02 MiB, but a stopped Worker lost all six Receipts offered during replacement. | [Record](../worker/single-process-worker.md) |
 | 2026-12-21 | Memory | Measure the managed single-process Worker | Declined | Reverted in 57301d8f to restore the managed parent and delivery child. | [Record](../worker/single-worker-stage1.md) |
@@ -101,6 +104,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Count full process listings behind seated commands on macOS** — Reopen when a safe API can list PIDs alone or by terminal, or when unmanaged Codex or Antigravity windows become common on macOS. Count lists per command first. ([Record](../worker/seated-command-process-enumeration.md))
 - **Compare Claude and Codex delivery after resuming** — Capture the Codex close notification on the isolated two-to-one transition and reproduce the Claude wait with the observation and SessionStart order controlled. ([Record](../worker/agent-resume-timing-comparison.md))
 - **Measure Message arrival after Claude resumes in another terminal** — Observe the resumed conversation before releasing SessionStart, then compare time from releasing the hook to the first exact Message body in repeated and alternating pairs. ([Record](../worker/claude-resume-message-latency.md))
 - **Compare active-turn Message delivery across Codex launch modes** — Repeat the paired resume fixture after an embedded server exposes an authenticated active-turn endpoint, and require the same turn and one input across reply loss. ([Record](../worker/codex-active-turn-launch-modes.md))

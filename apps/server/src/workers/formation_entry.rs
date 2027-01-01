@@ -60,7 +60,7 @@ impl RequestedEntry {
     ) -> bool {
         use azami_application::RunIntent;
         use azami_formation::TaskId;
-        let principal = RunPrincipal::Member {
+        let principal = RunPrincipal {
             placement_event: None,
             run: run.id().clone(),
             member: member.clone(),
@@ -648,7 +648,7 @@ fn operation_authorized(
     use azami_formation::TaskId;
 
     let seat = &placement.seat;
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: seat.run.clone(),
         member: seat.member.clone(),
@@ -899,7 +899,7 @@ use azami_protocol::azami::v1::{
 use azami_storage::MemberReadScope;
 
 fn prepared_principal(pending: &PreparedEntry, placement: &MemberPlacement) -> RunPrincipal {
-    RunPrincipal::Member {
+    RunPrincipal {
         placement_event: None,
         run: placement.seat.run.clone(),
         member: placement.seat.member.clone(),
@@ -1126,14 +1126,20 @@ fn validate_recorded_intent(
             destination,
             outcome,
             ..
-        } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
+        } if scope.route == Route::MemberRebind
+            && scope.targets.first().is_none_or(|selector| {
+                outcome.projection.select_seated_member(selector) == Some(&member)
+            }) =>
+        {
+            // A lookup repeats the selector that the caller typed.
+            let selector = scope.targets.first().unwrap_or(&member.0);
             let target = destination.pane_id;
             let intent = Intent::MemberRebind {
-                member: &member.0,
+                member: selector,
                 target: &target,
             };
             let lookup = Intent::MemberRebind {
-                member: &member.0,
+                member: selector,
                 target: "",
             };
             if scope.payload_digest == intent.payload_digest()
@@ -1281,7 +1287,7 @@ mod tests {
                 });
             }
             lifecycle
-                .start_named_with_seating(
+                .start_named_with_admission(
                     &SeatingCommand {
                         run: &RunId(id.clone()),
                         command_id: &id,
@@ -1303,7 +1309,7 @@ mod tests {
                     },
                     name.clone(),
                     None,
-                    |_| true,
+                    azami_storage::SeatingAdmission::new(|_| true),
                 )
                 .await
                 .unwrap();
@@ -1384,7 +1390,7 @@ mod tests {
             .start_facts()
             .clone();
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &RunId("run:owned-tools-ambiguous".into()),
                     command_id: "start-owned-tools-ambiguous",
@@ -1411,7 +1417,7 @@ mod tests {
                 },
                 TeamName::parse("owned-tools-ambiguous").unwrap(),
                 None,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();
@@ -1453,7 +1459,7 @@ mod tests {
                         command_id: suffix,
                         occurred_at: 2,
                     },
-                    &RunPrincipal::Member {
+                    &RunPrincipal {
                         placement_event: None,
                         run: run.clone(),
                         member: MemberId(coordinator.into()),
@@ -1475,7 +1481,6 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         );
         let connect = |generation| {
             transport.connections.connect(
@@ -2117,7 +2122,7 @@ mod tests {
                         command_id: suffix,
                         occurred_at: 2,
                     },
-                    &RunPrincipal::Member {
+                    &RunPrincipal {
                         placement_event: None,
                         run: run.clone(),
                         member: coordinator,
@@ -2266,10 +2271,6 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         ));
         transport.connections.connect(
             &binding.node_id,
@@ -2400,7 +2401,7 @@ mod tests {
             .start_facts()
             .clone();
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &second,
                     command_id: &second.0,
@@ -2422,7 +2423,7 @@ mod tests {
                 },
                 name.clone(),
                 None,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();
@@ -2492,7 +2493,7 @@ mod tests {
                     command_id: "single-use-cancel",
                     occurred_at: 3,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: lead.clone(),
                     member: MemberId("actor".into()),
@@ -2673,10 +2674,6 @@ mod tests {
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         );
         let authority = [119; 32];
         storage
@@ -2754,10 +2751,6 @@ mod tests {
             Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         );
         let slots = &transport.connections.report_wait_slots;
         let _all = slots

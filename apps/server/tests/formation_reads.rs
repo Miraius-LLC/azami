@@ -42,7 +42,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         operator_id: "operator".into(),
     };
     lifecycle
-        .start_named_with_seating(
+        .start_named_with_admission(
             &SeatingCommand {
                 run: &run,
                 command_id: "start",
@@ -71,18 +71,18 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             },
             azami_formation::TeamName::parse("formation-read-fixture").unwrap(),
             None,
-            |_| true,
+            azami_storage::SeatingAdmission::new(|_| true),
         )
         .await
         .unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
         role: role.clone(),
         binding: binding.clone(),
     };
-    let stale_member = RunPrincipal::Member {
+    let stale_member = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -114,7 +114,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     let legacy = lifecycle
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 command_id: "legacy",
                 occurred_at: 2,
@@ -127,9 +127,10 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             "Fixture report",
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     lifecycle
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 command_id: "report",
                 occurred_at: i64::try_from(
@@ -148,6 +149,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             "Retained fixture body",
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
 
     let router = axum::Router::new()
@@ -158,15 +160,6 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .nest(
             "/stale-member",
             formation_reads::router(Arc::clone(&lifecycle)).layer(Extension(stale_member)),
-        )
-        .nest(
-            "/operator",
-            formation_reads::router(Arc::clone(&lifecycle))
-                .layer(Extension(RunPrincipal::deployment_operator())),
-        )
-        .nest(
-            "/worker",
-            formation_reads::router(Arc::clone(&lifecycle)).layer(Extension(RunPrincipal::Worker)),
         )
         .nest(
             "/untrusted",
@@ -190,25 +183,23 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     };
     let directory_request =
         ProtoCodec::encode(&azami_protocol::azami::v1::ListActiveTeamsRequest::default()).unwrap();
-    for caller in ["operator", "member"] {
-        let response = read(caller, "ListActiveTeams", directory_request.to_vec())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let page: azami_protocol::azami::v1::ListActiveTeamsResponse =
-            ProtoCodec::decode(&response.bytes().await.unwrap()).unwrap();
-        assert_eq!(page.teams.len(), 1);
-        assert_eq!(page.teams[0].team_id, "run");
-        assert_eq!(page.teams[0].coordinator_node_id.as_deref(), Some("node"));
-        assert_eq!(
-            page.teams[0].team_name.as_deref(),
-            Some("formation-read-fixture")
-        );
-        assert!(page.teams[0].formation_display_name.is_none());
-        assert!(page.teams[0].coordinator_node_name.is_none());
-    }
+    let response = read("member", "ListActiveTeams", directory_request.to_vec())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let page: azami_protocol::azami::v1::ListActiveTeamsResponse =
+        ProtoCodec::decode(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(page.teams.len(), 1);
+    assert_eq!(page.teams[0].team_id, "run");
+    assert_eq!(page.teams[0].coordinator_node_id.as_deref(), Some("node"));
+    assert_eq!(
+        page.teams[0].team_name.as_deref(),
+        Some("formation-read-fixture")
+    );
+    assert!(page.teams[0].formation_display_name.is_none());
+    assert!(page.teams[0].coordinator_node_name.is_none());
     for (caller, status) in [
-        ("worker", StatusCode::FORBIDDEN),
+        ("stale-member", StatusCode::FORBIDDEN),
         ("untrusted", StatusCode::UNAUTHORIZED),
     ] {
         assert_eq!(
@@ -225,7 +216,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     })
     .unwrap()
     .to_vec();
-    let status = read("operator", "ReadRunStatus", status_request.clone())
+    let status = read("member", "ReadRunStatus", status_request.clone())
         .await
         .unwrap();
     assert_eq!(status.status(), StatusCode::OK);
@@ -237,6 +228,46 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     assert_eq!(status.formation_id, "team");
     assert_eq!(status.open_assignments, 1);
     assert!(status.delivery_receipts.is_empty());
+
+    for (request, expected_status, expected_code, expected_message) in [
+        (
+            ReadRunStatusRequest {
+                team_name: Some("formation-read-fixture".into()),
+                ..ReadRunStatusRequest::default()
+            },
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "Formation read is not authorized",
+        ),
+        (
+            ReadRunStatusRequest {
+                run_id: "run".into(),
+                team_name: Some("formation-read-fixture".into()),
+                ..ReadRunStatusRequest::default()
+            },
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "invalid_arguments",
+        ),
+        (
+            ReadRunStatusRequest {
+                team_name: Some("INVALID NAME".into()),
+                ..ReadRunStatusRequest::default()
+            },
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "invalid_arguments",
+        ),
+    ] {
+        let payload = ProtoCodec::encode(&request).unwrap().to_vec();
+        let response = read("member", "ReadRunStatus", payload).await.unwrap();
+        assert_eq!(response.status(), expected_status);
+        let error: serde_json::Value =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(error["code"], expected_code);
+        assert_eq!(error["message"], expected_message);
+    }
+
     let recipient_request = |team: &str| {
         ProtoCodec::encode(&ReadRunStatusRequest {
             run_id: team.into(),
@@ -270,8 +301,6 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         }
     );
     for (caller, team, code) in [
-        ("operator", "run", StatusCode::FORBIDDEN),
-        ("worker", "run", StatusCode::FORBIDDEN),
         ("member", "elsewhere", StatusCode::FORBIDDEN),
         ("stale-member", "run", StatusCode::FORBIDDEN),
         ("untrusted", "run", StatusCode::UNAUTHORIZED),
@@ -338,7 +367,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
     }
     let read_receipts = async || {
-        let status = read("operator", "ReadRunStatus", status_request.clone())
+        let status = read("member", "ReadRunStatus", status_request.clone())
             .await
             .unwrap()
             .error_for_status()
@@ -393,7 +422,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     storage
-        .append_delivery_input_admission(
+        .append_delivery_input_with_credential(
             &delivery,
             &binding.node_id,
             azami_formation::DeliveryInputBinding {
@@ -402,17 +431,24 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 bind_event_id: &bind,
             },
             (500, 500),
-            || Ok(()),
+            None,
+            {
+                let confirm = || Ok(());
+                move |_| confirm()
+            },
         )
         .await
+        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
     let event_id = lifecycle
-        .record_delivery_receipt(
-            &binding.node_id,
+        .record_delivery_receipt_with_credential(
+            (&binding.node_id, None),
             &receipt_command("worker-received", 1_234),
             Some(1_005),
             DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -436,14 +472,16 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     );
 
     lifecycle
-        .record_delivery_receipt(
-            &binding.node_id,
+        .record_delivery_receipt_with_credential(
+            (&binding.node_id, None),
             &receipt_command("hook-started", 1_400),
             None,
             DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
                 session_id: "native-session".into(),
                 ..hook
             }),
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -476,7 +514,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .to_vec()
     };
     let first = read(
-        "operator",
+        "member",
         "ListAssignmentReports",
         report_request(String::new()),
     )
@@ -505,7 +543,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     assert!(second.next_page_token.is_empty());
     for (caller, rpc, payload, code) in [
         (
-            "worker",
+            "stale-member",
             "ReadRunStatus",
             status_request.clone(),
             StatusCode::FORBIDDEN,
@@ -552,7 +590,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
         let result_id = format!("result-{}", id.0);
         lifecycle
-            .report_with_body(
+            .report_with_notification(
                 &RunCommand {
                     command_id: &result_id,
                     ..command
@@ -564,6 +602,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 "Fixture report",
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
         storage
             .append_run_command(&[NewLedgerEvent {
@@ -629,6 +668,42 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         cursor = page.next_cursor;
     }
 
+    let late_delivery = DeliveryId("delivery-late".into());
+    for (event_id, transition) in [
+        (
+            late_delivery.0.as_str(),
+            RunTransition::RegisterDelivery {
+                delivery: late_delivery.clone(),
+                task: assignment_id.clone(),
+                destination: binding.clone(),
+            },
+        ),
+        (
+            "offer-late-delivery",
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery: late_delivery.clone(),
+                generation: "generation".into(),
+                previous_generation: None,
+            },
+        ),
+    ] {
+        storage
+            .append_run_command(&[NewLedgerEvent {
+                event_id: event_id.into(),
+                occurred_at: 1_490,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(binding.node_id.clone()),
+                command_id: Some(event_id.into()),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition,
+                },
+            }])
+            .await
+            .unwrap();
+    }
     storage
         .append_run_command(&[NewLedgerEvent {
             event_id: "close-task".into(),
@@ -652,18 +727,20 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 command_id: "end",
                 occurred_at: 1_600,
                 ..create_task
             },
-            &RunPrincipal::deployment_operator(),
+            &principal,
+            None,
+            None,
         )
         .await
         .unwrap();
     for (rpc, payload) in [
-        ("ReadRunStatus", status_request),
+        ("ReadRunStatus", status_request.clone()),
         ("ReadRunStatus", recipient_request("run")),
         ("ReadInbox", inbox_request("run", "member", None)),
         ("ListAssignmentReports", report_request(String::new())),
@@ -671,29 +748,31 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         let response = read("member", rpc, payload).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{rpc}");
     }
-    let ended = read(
-        "operator",
-        "ReadRunStatus",
-        ProtoCodec::encode(&ReadRunStatusRequest {
-            run_id: "run".into(),
-            ..ReadRunStatusRequest::default()
-        })
-        .unwrap()
-        .to_vec(),
-    )
-    .await
-    .unwrap();
+
+    lifecycle
+        .record_delivery_receipt_with_credential(
+            (&binding.node_id, None),
+            &DeliveryCommand {
+                command_id: "late-worker-received",
+                delivery: &late_delivery,
+                occurred_at: 1_700,
+            },
+            None,
+            DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let ended = read("member", "ReadRunStatus", status_request)
+        .await
+        .unwrap();
     assert_eq!(ended.status(), StatusCode::OK);
     let ended: ReadRunStatusResponse = ProtoCodec::decode(&ended.bytes().await.unwrap()).unwrap();
     assert!(ended.ended);
-    assert_eq!(ended.member_overview.scope, "run");
-    assert_eq!(
-        ended.member_overview.members[0]
-            .observation
-            .reason
-            .as_deref(),
-        Some("run_ended")
-    );
+    assert_eq!(ended.member_overview.scope, "none");
+    assert_eq!(ended.delivery_receipts.len(), 1);
+    assert!(ended.delivery_receipts[0].after_run_end);
     task.abort();
 }
 
@@ -736,14 +815,12 @@ async fn check_team_directory_node_names(database_url: &str) {
             .await
             .unwrap();
         lifecycle
-            .start_named_with_seating(
-                &SeatingCommand {
+            .start_named_with_admission(&SeatingCommand {
                     run: &RunId(team.into()),
                     command_id: team,
                     occurred_at: 0,
                     actor: &actor,
-                },
-                InitialSeating {
+                }, InitialSeating {
                     start: RunStart {
                         definition: FormationDefinition::from_toml(
                             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
@@ -767,16 +844,22 @@ async fn check_team_directory_node_names(database_url: &str) {
                             window_id: None,
                         },
                     }],
-                },
-                azami_formation::TeamName::parse(team).unwrap(),
-                None,
-                |_| true,
-            )
+                }, azami_formation::TeamName::parse(team).unwrap(), None, azami_storage::SeatingAdmission::new(|_| true))
             .await
             .unwrap();
     }
-    let router =
-        formation_reads::router(lifecycle).layer(Extension(RunPrincipal::deployment_operator()));
+    let router = formation_reads::router(lifecycle).layer(Extension(RunPrincipal {
+        run: RunId("first-team".into()),
+        member: MemberId("lead".into()),
+        role: RoleId("lead".into()),
+        binding: SeatBinding {
+            node_id: "first-node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+            window_id: None,
+        },
+        placement_event: None,
+    }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

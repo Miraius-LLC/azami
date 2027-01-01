@@ -114,47 +114,39 @@ pub fn authorize_team_directory(
 ) -> Result<TeamDirectory, RunAuthorizationError> {
     let mut owners = BTreeSet::new();
     let mut context = Vec::new();
-    match principal {
-        RunPrincipal::Operator { operator_id } if !operator_id.trim().is_empty() => {
-            context.extend(["operator".into(), operator_id.clone()]);
-            owners.insert(operator_id.as_str());
-        }
-        RunPrincipal::Member { run, binding, .. } => {
-            // A token for a retired seat cannot bootstrap another seat's authority.
-            let anchor = teams
-                .iter()
-                .find(|team| team.id() == run)
-                .ok_or(RunAuthorizationError::Denied)?;
-            principal.authorize(anchor, RunIntent::Status)?;
-            if anchor.is_ended() {
-                return Err(RunAuthorizationError::Denied);
-            }
-            context.extend([
-                "member".into(),
-                binding.node_id.clone(),
-                binding.pane_id.clone(),
-                binding.session_id.clone(),
-            ]);
-            for team in teams.iter().filter(|team| !team.is_ended()) {
-                for role in team.effective_roles() {
-                    if let Some(member) = team.occupant(&role.id)
-                        && team.seat_binding(member) == Some(binding)
-                    {
-                        let (owner, coordinator) = member_team_directory_owner(team, &role.id)?;
-                        context.extend([
-                            team.id().0.clone(),
-                            member.0.clone(),
-                            role.id.0.clone(),
-                            owner.into(),
-                        ]);
-                        if coordinator {
-                            owners.insert(owner);
-                        }
-                    }
+    let RunPrincipal { run, binding, .. } = principal;
+    // A token for a retired seat cannot bootstrap another seat's authority.
+    let anchor = teams
+        .iter()
+        .find(|team| team.id() == run)
+        .ok_or(RunAuthorizationError::Denied)?;
+    principal.authorize(anchor, RunIntent::Status)?;
+    if anchor.is_ended() {
+        return Err(RunAuthorizationError::Denied);
+    }
+    context.extend([
+        "member".into(),
+        binding.node_id.clone(),
+        binding.pane_id.clone(),
+        binding.session_id.clone(),
+    ]);
+    for team in teams.iter().filter(|team| !team.is_ended()) {
+        for role in team.effective_roles() {
+            if let Some(member) = team.occupant(&role.id)
+                && team.seat_binding(member) == Some(binding)
+            {
+                let (owner, coordinator) = member_team_directory_owner(team, &role.id)?;
+                context.extend([
+                    team.id().0.clone(),
+                    member.0.clone(),
+                    role.id.0.clone(),
+                    owner.into(),
+                ]);
+                if coordinator {
+                    owners.insert(owner);
                 }
             }
         }
-        _ => return Err(RunAuthorizationError::Denied),
     }
     if owners.is_empty() {
         return Err(RunAuthorizationError::Denied);

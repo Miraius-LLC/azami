@@ -20,6 +20,8 @@ const SCENARIOS: &[&str] = &[
     "member/show",
     "member/resume-elsewhere",
     "member/reject-nested-agent",
+    "member/resume-before-closing",
+    "member/resume-while-worker-stopped",
     "member/reject-other-conversation",
     "pane/list",
     "message/list",
@@ -29,6 +31,7 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-notifies-sender",
     "message/write-agy-hook-absent-review",
     "message/write-agy-hook",
+    "message/write-agy-busy-notice",
     "message/write-agy-daemon-replaced",
     "message/write-agy-hook-restart",
     "message/write-agy-hook-no-trace",
@@ -36,6 +39,21 @@ const SCENARIOS: &[&str] = &[
     "message/write-agy-hook-replaced-transcript",
     "message/write-agy-hook-resumed-elsewhere",
     "task/create-agy-hook",
+    "task/create-agy-busy",
+    "task/create-agy-busy-hook-loss",
+    "task/create-agy-quota",
+    "task/create-agy-server-restart",
+    "task/create-agy-reconnect",
+    "task/create-agy-worker-stopped",
+    "task/create-agy-worker-replaced",
+    "task/create-agy-hook-absent",
+    "task/create-agy-slow-sender",
+    "task/create-agy-missed-idle",
+    "task/create-agy-active-turn",
+    "task/create-agy-approval-shown",
+    "task/create-agy-new-turn",
+    "task/create-agy-window-resumed",
+    "task/create-agy-seat-moved",
     "task/create-agy-hook-restart",
     "task/create-agy-hook-reconnect",
     "task/create-agy-reference-restart",
@@ -79,6 +97,9 @@ fn main() -> ExitCode {
                     | "worker/restart"
                     | "server/restart"
                     | "member/reject-nested-agent"
+                    | "member/resume-elsewhere"
+                    | "member/resume-before-closing"
+                    | "member/resume-while-worker-stopped"
                     | "member/reject-other-conversation"
             ) {
                 print!("\t@fixture");
@@ -93,6 +114,7 @@ fn main() -> ExitCode {
                     | "message/write-agy-notifies-sender"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "message/write-agy-busy-notice"
                     | "message/write-agy-daemon-replaced"
                     | "message/write-agy-hook-restart"
                     | "message/write-agy-hook-no-trace"
@@ -100,6 +122,21 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-replaced-transcript"
                     | "message/write-agy-hook-resumed-elsewhere"
                     | "task/create-agy-hook"
+                    | "task/create-agy-busy"
+                    | "task/create-agy-busy-hook-loss"
+                    | "task/create-agy-quota"
+                    | "task/create-agy-server-restart"
+                    | "task/create-agy-reconnect"
+                    | "task/create-agy-worker-stopped"
+                    | "task/create-agy-worker-replaced"
+                    | "task/create-agy-hook-absent"
+                    | "task/create-agy-slow-sender"
+                    | "task/create-agy-missed-idle"
+                    | "task/create-agy-active-turn"
+                    | "task/create-agy-approval-shown"
+                    | "task/create-agy-new-turn"
+                    | "task/create-agy-window-resumed"
+                    | "task/create-agy-seat-moved"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
@@ -114,6 +151,21 @@ fn main() -> ExitCode {
                     *scenario,
                     "task/create-conversation-changed"
                         | "task/create-agy-hook"
+                        | "task/create-agy-busy"
+                        | "task/create-agy-busy-hook-loss"
+                        | "task/create-agy-quota"
+                        | "task/create-agy-server-restart"
+                        | "task/create-agy-reconnect"
+                        | "task/create-agy-worker-stopped"
+                        | "task/create-agy-worker-replaced"
+                        | "task/create-agy-hook-absent"
+                        | "task/create-agy-slow-sender"
+                        | "task/create-agy-missed-idle"
+                        | "task/create-agy-active-turn"
+                        | "task/create-agy-approval-shown"
+                        | "task/create-agy-new-turn"
+                        | "task/create-agy-window-resumed"
+                        | "task/create-agy-seat-moved"
                         | "task/write-agy-hook"
                         | "task/write-agy-reference"
                         | "task/write-agy-reference-restart"
@@ -127,6 +179,8 @@ fn main() -> ExitCode {
                     | "member/show"
                     | "member/resume-elsewhere"
                     | "member/reject-nested-agent"
+                    | "member/resume-before-closing"
+                    | "member/resume-while-worker-stopped"
                     | "member/reject-other-conversation"
                     | "worker/start"
                     | "worker/restart-late-start-receipt"
@@ -149,6 +203,7 @@ fn main() -> ExitCode {
                     | "message/write-agy-notifies-sender"
                     | "message/write-agy-hook-absent-review"
                     | "message/write-agy-hook"
+                    | "message/write-agy-busy-notice"
                     | "message/write-agy-daemon-replaced"
                     | "message/write-agy-hook-restart"
                     | "message/write-agy-hook-no-trace"
@@ -156,6 +211,21 @@ fn main() -> ExitCode {
                     | "message/write-agy-hook-replaced-transcript"
                     | "message/write-agy-hook-resumed-elsewhere"
                     | "task/create-agy-hook"
+                    | "task/create-agy-busy"
+                    | "task/create-agy-busy-hook-loss"
+                    | "task/create-agy-quota"
+                    | "task/create-agy-server-restart"
+                    | "task/create-agy-reconnect"
+                    | "task/create-agy-worker-stopped"
+                    | "task/create-agy-worker-replaced"
+                    | "task/create-agy-hook-absent"
+                    | "task/create-agy-slow-sender"
+                    | "task/create-agy-missed-idle"
+                    | "task/create-agy-active-turn"
+                    | "task/create-agy-approval-shown"
+                    | "task/create-agy-new-turn"
+                    | "task/create-agy-window-resumed"
+                    | "task/create-agy-seat-moved"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
                     | "task/create-agy-reference-restart"
@@ -216,6 +286,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     agy::preserve_seats_across_daemon_hook(binary, &peer, agy::coordinator(&available)?).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
+                if selection == "message/write-agy-busy-notice" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_busy_notice::run(binary, &peer, coordinator).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 if selection == "message/write-agy-daemon-replaced" {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
                     message::agy_notice_daemon_replaced(binary, &peer, coordinator).await?;
@@ -247,6 +322,55 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 if selection == "message/write-agy-hook-restart" {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
                     message::agy_restart::run(binary, &peer, coordinator).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(case) = match selection {
+                    "task/create-agy-missed-idle" => Some(message::agy_missed_idle::Case::Lost),
+                    "task/create-agy-active-turn" => Some(message::agy_missed_idle::Case::ActiveTurn),
+                    "task/create-agy-approval-shown" => Some(message::agy_missed_idle::Case::Approval),
+                    "task/create-agy-new-turn" => Some(message::agy_missed_idle::Case::NewTurn),
+                    _ => None,
+                } {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_missed_idle::run(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(case) = match selection {
+                    "task/create-agy-hook-absent" => Some(message::agy_task_unclaimed::Case::HookAbsent),
+                    "task/create-agy-slow-sender" => Some(message::agy_task_unclaimed::Case::SlowSender),
+                    "task/create-agy-window-resumed" => Some(message::agy_task_unclaimed::Case::WindowResumed),
+                    "task/create-agy-seat-moved" => Some(message::agy_task_unclaimed::Case::SeatMoved),
+                    _ => None,
+                } {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_unclaimed::run(binary, &peer, coordinator, case).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(interruption) = match selection {
+                    "task/create-agy-server-restart" => Some(message::agy_task_interrupted::Interruption::Server),
+                    "task/create-agy-reconnect" => Some(message::agy_task_interrupted::Interruption::Subscription),
+                    "task/create-agy-worker-stopped" => Some(message::agy_task_interrupted::Interruption::WorkerStop),
+                    "task/create-agy-worker-replaced" => Some(message::agy_task_interrupted::Interruption::Worker),
+                    _ => None,
+                } {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_interrupted::run(binary, &peer, coordinator, interruption).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if matches!(selection, "task/create-agy-busy" | "task/create-agy-busy-hook-loss") {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_busy::run(
+                        binary,
+                        &peer,
+                        coordinator,
+                        selection == "task/create-agy-busy-hook-loss",
+                    )
+                    .await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection == "task/create-agy-quota" {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_task_quota::run(binary, &peer, coordinator).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if matches!(selection, "task/create-agy-hook-restart" | "task/create-agy-reference-restart" | "task/create-agy-hook-reconnect") {

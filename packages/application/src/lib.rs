@@ -51,31 +51,6 @@ pub struct RunLifecycle {
 
 pub use azami_storage::SeatingCommand;
 
-/// A current Worker observation and its opaque binding revision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionObservation {
-    pub binding: SeatBinding,
-    pub revision: String,
-}
-
-/// Reads a usable session binding for one authorized Node and pane.
-///
-/// The adapter supplies only observations that are current in its Worker
-/// projection. The result can be compared to a confirmed observation when
-/// the seating command rechecks the binding.
-pub fn observe_session(
-    node_id: &str,
-    pane_id: &str,
-    current_observation: impl FnOnce(&str, &str) -> Option<SessionObservation>,
-) -> Option<SessionObservation> {
-    current_observation(node_id, pane_id).filter(|observation| {
-        observation.binding.node_id == node_id
-            && observation.binding.pane_id == pane_id
-            && !observation.binding.session_id.is_empty()
-            && !observation.revision.is_empty()
-    })
-}
-
 /// Start facts and the initial seats to commit with the new Run.
 #[derive(Clone)]
 pub struct InitialSeating {
@@ -212,6 +187,7 @@ impl RunLifecycle {
     /// # Errors
     ///
     /// Returns the ledger error if the command cannot be committed.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn start_with_seating(
         &self,
         command: &SeatingCommand<'_>,
@@ -223,28 +199,6 @@ impl RunLifecycle {
             initial,
             None,
             None,
-            SeatingAdmission::new(binding_is_current),
-        )
-        .await
-    }
-
-    /// Creates a named Team and its initial seats in one ledger command.
-    ///
-    /// # Errors
-    /// Returns an error when the command, seats, or name reservation cannot commit.
-    pub async fn start_named_with_seating(
-        &self,
-        command: &SeatingCommand<'_>,
-        initial: InitialSeating,
-        name: azami_formation::TeamName,
-        placement_event: Option<&str>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_named_with_admission(
-            command,
-            initial,
-            name,
-            placement_event,
             SeatingAdmission::new(binding_is_current),
         )
         .await
@@ -296,60 +250,6 @@ impl RunLifecycle {
         .await
     }
 
-    /// Load the active Team addressed by the owning Operator.
-    ///
-    /// # Errors
-    /// Rejects access to names outside the authenticated Operator's scope.
-    pub async fn load_operator_named_team(
-        &self,
-        principal: &RunPrincipal,
-        name: &azami_formation::TeamName,
-    ) -> Result<Option<(Run, Vec<azami_storage::LedgerEvent>)>, LoadRunError> {
-        let RunPrincipal::Operator { operator_id } = principal else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
-        let events = self
-            .storage
-            .read_operator_team_by_name(operator_id, name)
-            .await?;
-        if events.is_empty() {
-            return Ok(None);
-        }
-        let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&history)?;
-        Ok((!run.is_ended()
-            && run.operator_id() == Some(operator_id.as_str())
-            && run.name() == Some(name))
-        .then_some((run, events)))
-    }
-
-    /// Rename using the original authenticated Team and placement.
-    ///
-    /// # Errors
-    /// Rejects authority changes, invalid intent, and occupied names.
-    pub async fn rename_team(
-        &self,
-        principal: &RunPrincipal,
-        run: &RunId,
-        command_id: &str,
-        occurred_at: i64,
-        name: &azami_formation::TeamName,
-        confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
-    ) -> Result<azami_formation::TeamName, LedgerError> {
-        self.rename_team_with_entry(
-            principal,
-            &RunCommand {
-                run,
-                command_id,
-                occurred_at,
-            },
-            name,
-            confirm_live,
-            None,
-        )
-        .await
-    }
-
     /// Rename with an optional prepared placement and its writer admission.
     ///
     /// # Errors
@@ -370,42 +270,22 @@ impl RunLifecycle {
         principal
             .check_run_scope(run)
             .map_err(|_| LedgerError::RunActorRequired)?;
-        let (actor, binding) = match principal {
-            RunPrincipal::Operator { operator_id } => (
-                SeatingActor::Operator {
-                    operator_id: operator_id.clone(),
-                },
-                None,
-            ),
-            RunPrincipal::Member {
-                member,
-                role,
-                binding,
-                ..
-            } => (
-                SeatingActor::Member {
-                    member: member.clone(),
-                    role: role.clone(),
-                    session_id: binding.session_id.clone(),
-                },
-                Some(binding),
-            ),
-            RunPrincipal::Worker => return Err(LedgerError::RunActorRequired),
+        let actor = SeatingActor::Member {
+            member: principal.member.clone(),
+            role: principal.role.clone(),
+            session_id: principal.binding.session_id.clone(),
         };
+        let binding = &principal.binding;
         let (prepared_event, admission) = prepared.unzip();
         let event_id = if let Some(prepared_event) = prepared_event {
-            Some(prepared_event.to_owned())
+            prepared_event.to_owned()
         } else if let Some(placement) = principal.placement_event() {
-            Some(placement.to_owned())
-        } else if let Some(binding) = binding {
-            confirm_live()?;
-            Some(
-                self.storage
-                    .team_rename_placement(run, &actor, binding)
-                    .await?,
-            )
+            placement.to_owned()
         } else {
-            None
+            confirm_live()?;
+            self.storage
+                .team_rename_placement(run, &actor, binding)
+                .await?
         };
         self.storage
             .rename_team_with_admission(
@@ -415,7 +295,7 @@ impl RunLifecycle {
                     occurred_at,
                     name,
                     actor: &actor,
-                    member: binding.zip(event_id.as_deref()),
+                    member: Some((binding, &event_id)),
                 },
                 confirm_live,
                 admission,
@@ -429,6 +309,7 @@ impl RunLifecycle {
     ///
     /// Returns the ledger error if the command cannot be committed, including
     /// a stale revision or an ineligible observed binding.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn apply_seating_plan(
         &self,
         command: &SeatingCommand<'_>,

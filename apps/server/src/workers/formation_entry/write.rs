@@ -77,7 +77,7 @@ impl WorkerTransport {
             return Err(EntryError::InvalidScope.rpc_error());
         };
         let seat = &placement.seat;
-        let principal = RunPrincipal::Member {
+        let principal = RunPrincipal {
             placement_event: (pending.request.route == Route::MemberSeating)
                 .then(|| placement.event_id.clone()),
             run: seat.run.clone(),

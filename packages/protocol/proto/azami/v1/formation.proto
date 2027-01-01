@@ -1005,6 +1005,8 @@ enum DeliveryNonSubmissionReason {
   DELIVERY_NON_SUBMISSION_REASON_SESSION_MISMATCH = 2;
   DELIVERY_NON_SUBMISSION_REASON_REJECTED_BEFORE_INPUT = 3;
   DELIVERY_NON_SUBMISSION_REASON_UNAVAILABLE = 4;
+  // The notice was sent, and its deadline passed before the agent took the body.
+  DELIVERY_NON_SUBMISSION_REASON_NOTICE_EXPIRED = 5;
 }
 
 message DeliveryNonSubmission {
@@ -1026,6 +1028,10 @@ message ReportDeliveryDeferralRequest {
   DeliveryWaitingDetail waiting_detail = 7;
   // Request another attempt after a temporary failure before binding or admission.
   uint32 notice_retry_attempt = 8;
+  // The connection generation that admitted the input, when the Worker process
+  // that still holds the body reports on a later connection. Only for an
+  // admitted SESSION_SOCKET notice. New Workers report it as NOTICE_EXPIRED.
+  string admission_generation = 9;
 }
 
 message ReportDeliveryDeferralResponse {

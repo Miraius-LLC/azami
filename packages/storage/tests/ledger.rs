@@ -1,11 +1,229 @@
 use azami_formation::{
-    DeliveryId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent,
-    RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
+    DeliveryDeferralReason, DeliveryId, DeliveryInputBinding, DeliveryNonSubmissionReport,
+    FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent, RunId,
+    RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{
-    DeliveryReofferReservation, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+    DeliveryReofferReservation, LedgerActor, LedgerCommandResult, LedgerError, MemberRebind,
+    MigrationMode, NewLedgerEvent, RebindAuthority, RebindDelivery, RebindOutcome,
+    SeatingAdmission, Storage, TaskOfferChecks,
 };
 use sqlx::{Connection, PgConnection, SqliteConnection};
+
+trait AsStorage {
+    fn as_storage(&self) -> &Storage;
+}
+
+impl AsStorage for Storage {
+    fn as_storage(&self) -> &Storage {
+        self
+    }
+}
+
+trait TestStorageExt: AsStorage {
+    async fn append_worker_delivery_evidence(
+        &self,
+        entry: &NewLedgerEvent,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_for_offer(entry, None, confirm_connection)
+            .await
+    }
+
+    async fn append_worker_delivery_evidence_for_offer(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_worker_delivery_evidence_with_reference(
+                entry,
+                generation,
+                None,
+                false,
+                (false, None, None),
+                confirm_connection,
+            )
+            .await
+    }
+
+    async fn append_task_delivery(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_task_fenced_delivery(entry, expected, |destination, previous| {
+            if previous.is_some() {
+                return Err(DeliveryDeferralReason::WorkerUnavailable);
+            }
+            reserve(destination).map(|generation| (generation, false))
+        })
+        .await
+    }
+
+    async fn append_task_fenced_delivery(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_fenced_delivery_ordered(
+                entry,
+                expected,
+                TaskOfferChecks::default(),
+                reserve,
+            )
+            .await
+    }
+
+    async fn append_bound_member_report(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        body: &str,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_member_report_with_notification(entry, expected, body, None)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn append_task_close(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_close_with_admission(entry, expected, confirm_lease, None)
+            .await
+    }
+
+    async fn append_run_end(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_run_end_with_admission(entry, actor, expected, None, None)
+            .await
+    }
+
+    async fn append_task_cancellation(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_cancellation_with_admission(entry, actor, expected, None)
+            .await
+    }
+
+    async fn append_seating_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_seating_command_with_intent(
+            entries,
+            actor,
+            expected_revision,
+            None,
+            binding_is_current,
+        )
+        .await
+    }
+
+    async fn append_seating_command_with_intent(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_seating_with_notice(
+                entries,
+                actor,
+                expected_revision,
+                intent_digest,
+                SeatingAdmission::new(binding_is_current),
+                None,
+            )
+            .await
+    }
+
+    async fn append_worker_delivery_deferral(
+        &self,
+        delivery: &DeliveryId,
+        worker: (&str, &str),
+        reason: DeliveryDeferralReason,
+        occurred_at: i64,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        self.as_storage()
+            .append_worker_deferral_with_credential(
+                delivery,
+                worker,
+                reason,
+                occurred_at,
+                (non_submission, None, None, None),
+                confirm_connection,
+            )
+            .await
+            .map(|recorded| recorded.map(|(event, _)| event))
+    }
+
+    async fn append_delivery_input_admission(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        timing: (i64, i64),
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        self.as_storage()
+            .append_delivery_input_with_credential(delivery, node, binding, timing, None, |_| {
+                confirm_connection()
+            })
+            .await
+            .map(|admission| admission.map(|admission| admission.event_id))
+    }
+
+    async fn rebind_member<G: Send + 'static>(
+        &self,
+        request: MemberRebind<'_>,
+        authority: RebindAuthority<'_>,
+        confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
+    ) -> Result<RebindOutcome, LedgerError> {
+        self.as_storage()
+            .rebind_member_with_delivery(
+                request,
+                authority,
+                RebindDelivery::Native,
+                async |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                },
+            )
+            .await
+    }
+}
+
+impl TestStorageExt for Storage {}
 
 const LEGACY_READER_EVENTS: &[(&str, i64)] = &[
     ("run_started_with_name", 1),
@@ -686,7 +904,6 @@ async fn task_deferral_notice(fixture: Fixture) {
             .await
             .unwrap()
     };
-    #[cfg(feature = "test-fixtures")]
     fixture.storage.lose_next_prepared_commit_acknowledgement();
     let (_, retry, body, _) = claim("coordinator-window", &fixture.lead_binding)
         .await
@@ -2521,6 +2738,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
                 4,
                 Some(DeliveryNonSubmissionReport {
                     admission_event_id: Some(permit),
+                    admission_generation: None,
                     details: DeliveryNonSubmission {
                         route: DeliveryNativeRoute::SessionQueue,
                         reason: DeliveryNonSubmissionReason::DeadlineExpired,
@@ -3388,6 +3606,52 @@ async fn assert_cancellation_reader_rollback(f: &Fixture) {
 }
 
 #[tokio::test]
+async fn an_expired_notice_keeps_its_base_reason_for_an_older_reader() {
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmission,
+        DeliveryNonSubmissionReason as Reason, DeliveryNonSubmissionReport,
+    };
+
+    let f = Fixture::with_reader_support(Some(&[
+        ("delivery_capacity_deferred", 1),
+        ("delivery_input_not_sent", 1),
+    ]))
+    .await;
+    f.storage
+        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
+            Ok(("generation".into(), false))
+        })
+        .await
+        .unwrap();
+    f.storage
+        .append_worker_delivery_deferral(
+            &DeliveryId("delivery:assign".into()),
+            (f.worker_binding.node_id.as_str(), "generation"),
+            DeliveryDeferralReason::NoEligibleNativeRoute,
+            4,
+            Some(DeliveryNonSubmissionReport {
+                admission_event_id: None,
+                admission_generation: None,
+                details: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionSocket,
+                    reason: Reason::NoticeExpired,
+                },
+            }),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.schema_version, 1);
+    assert!(matches!(
+        &last.entry.event.transition,
+        RunTransition::ConfirmDeliveryNoInput { details, .. }
+            if details.reason == Reason::DeadlineExpired
+    ));
+}
+
+#[tokio::test]
 async fn a_route_deadline_is_recorded_before_admission() {
     use azami_formation::{
         DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmission,
@@ -3421,6 +3685,7 @@ async fn a_route_deadline_is_recorded_before_admission() {
                 4,
                 Some(DeliveryNonSubmissionReport {
                     admission_event_id: None,
+                    admission_generation: None,
                     details,
                 }),
                 || Ok(()),
@@ -3471,6 +3736,315 @@ async fn a_route_deadline_is_recorded_before_admission() {
         );
         assert!(projection.delivery_recovery_target(&delivery).is_some());
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LateReport {
+    Moved,
+    MovedTwice,
+    Returned,
+    Started,
+    SessionMismatch,
+    ManualSeat,
+}
+
+const LATE_REPORTS: [LateReport; 6] = [
+    LateReport::Moved,
+    LateReport::MovedTwice,
+    LateReport::Returned,
+    LateReport::Started,
+    LateReport::SessionMismatch,
+    LateReport::ManualSeat,
+];
+
+#[tokio::test]
+async fn sqlite_an_unsent_report_after_a_seat_move_continues_the_task() {
+    for case in LATE_REPORTS {
+        late_unsent_report(Fixture::new().await, case).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_an_unsent_report_after_a_seat_move_continues_the_task() {
+    for case in LATE_REPORTS {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let storage = Storage::connect(database.url()).await.unwrap();
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        late_unsent_report(
+            Fixture::with_storage(tempfile::tempdir().unwrap(), storage).await,
+            case,
+        )
+        .await;
+    }
+}
+
+async fn move_lead(f: &Fixture, command: &str, session: &str) -> Vec<DeliveryId> {
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = f
+        .storage
+        .read_rebind_placement(&f.run, &authority, &f.lead)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: session.into(),
+        ..f.lead_binding.clone()
+    };
+    f.storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &f.run,
+                member: &f.lead,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: command,
+                command_id: command,
+                occurred_at: 5,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap()
+        .continued
+        .into_iter()
+        .map(|(_, delivery)| delivery)
+        .collect()
+}
+
+/// An admitted input whose seat moves before the Worker reports it unsent.
+async fn late_unsent_report(f: Fixture, case: LateReport) {
+    use azami_formation::{
+        DeliveryDeferralReason, DeliveryInputBinding, DeliveryNativeRoute, DeliveryNonSubmission,
+        DeliveryNonSubmissionReason, DeliveryNonSubmissionReport, DeliveryReceiptRecord,
+        DeliveryReceiptSource, DeliveryReceiptStage,
+    };
+
+    let origin = "http://127.0.0.1:7413";
+    azami_storage::test_fixtures::seed_enrolled_worker(&f.storage, "node", origin, &[32; 32])
+        .await
+        .unwrap();
+    // The owner can move only the coordinator's seat, so it holds the Task.
+    let mut assign = f.create_task();
+    let RunTransition::IssueTask { task, .. } = &mut assign.event.transition else {
+        unreachable!("the fixture issues a Task");
+    };
+    task.member = f.lead.clone();
+    f.storage
+        .append_task_fenced_delivery(&assign, &f.lead_binding, |_, _| {
+            Ok(("generation".into(), true))
+        })
+        .await
+        .unwrap();
+    let original = DeliveryId("delivery:assign".into());
+    let mut bind = f.event(
+        "bind",
+        "bind",
+        LedgerActor::default(),
+        RunTransition::BindDeliverySession {
+            delivery: original.clone(),
+            evidence: azami_formation::DeliveryBindEvidence::NativeHook {
+                session_id: f.lead_binding.session_id.clone(),
+                token_digest: [7; 32],
+                native_session_id: Some("native-session".into()),
+            },
+        },
+    );
+    bind.node_id = Some("node".into());
+    f.storage
+        .append_worker_delivery_evidence_for_offer(&bind, Some("generation"), || Ok(()))
+        .await
+        .unwrap();
+    let admission = f
+        .storage
+        .append_delivery_input_admission(
+            &original,
+            "node",
+            DeliveryInputBinding {
+                generation: "generation",
+                expected_session_id: &f.lead_binding.session_id,
+                bind_event_id: "bind",
+            },
+            (60_000, 0),
+            || Ok(()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(move_lead(&f, "move-1", "second").await.is_empty());
+    let current = match case {
+        LateReport::MovedTwice => "third",
+        LateReport::Returned => f.lead_binding.session_id.as_str(),
+        _ => "second",
+    };
+    if current != "second" {
+        assert!(move_lead(&f, "move-2", current).await.is_empty());
+    }
+    // An open Task cannot be withdrawn while its input is unresolved.
+    if case == LateReport::Moved {
+        let cancel = f.event(
+            "cancel",
+            "cancel",
+            LedgerActor::default(),
+            RunTransition::CancelTask {
+                task: TaskId("assignment".into()),
+                reason: "Work is no longer needed".into(),
+            },
+        );
+        assert!(matches!(
+            f.storage
+                .append_task_cancellation(&cancel, &f.operator, None)
+                .await,
+            Err(LedgerError::DeliveryTransition(
+                azami_formation::TransitionError::DeliveryInputUnresolved { .. }
+            ))
+        ));
+    }
+    if case == LateReport::Started {
+        let mut started = f.event(
+            "started",
+            "started",
+            LedgerActor::default(),
+            RunTransition::RecordDeliveryReceipt {
+                delivery: original.clone(),
+                receipt: DeliveryReceiptRecord {
+                    event_id: "started".into(),
+                    occurred_at: 1,
+                    source_at: None,
+                    stage: DeliveryReceiptStage::TurnStarted,
+                    source: DeliveryReceiptSource::AgentHook,
+                    after_run_end: false,
+                },
+                owned_evidence: None,
+                hook_evidence: Some(azami_formation::DeliveryHookEvidence {
+                    session_id: "native-session".into(),
+                    token_digest: [7; 32],
+                }),
+            },
+        );
+        started.node_id = Some("node".into());
+        f.storage
+            .append_worker_delivery_evidence(&started, || Ok(()))
+            .await
+            .unwrap();
+    }
+
+    let manual = |seat: &SeatBinding, relocated: bool| {
+        assert_eq!((seat.session_id.as_str(), relocated), (current, false));
+        azami_storage::RebindDelivery::OwnedManual
+    };
+    let report = || {
+        f.storage.append_worker_deferral_with_credential(
+            &original,
+            ("node", "generation"),
+            DeliveryDeferralReason::NoEligibleNativeRoute,
+            9,
+            (
+                Some(DeliveryNonSubmissionReport {
+                    admission_event_id: Some(&admission),
+                    admission_generation: None,
+                    details: DeliveryNonSubmission {
+                        route: DeliveryNativeRoute::SessionQueue,
+                        reason: if case == LateReport::SessionMismatch {
+                            DeliveryNonSubmissionReason::SessionMismatch
+                        } else {
+                            DeliveryNonSubmissionReason::DeadlineExpired
+                        },
+                    },
+                }),
+                None,
+                None,
+                (case == LateReport::ManualSeat).then_some(&manual),
+            ),
+            || Ok(()),
+        )
+    };
+    let first = report().await;
+    assert_eq!(first.is_ok(), case != LateReport::Started, "{case:?}");
+    // A repeated report never adds another attempt.
+    assert_eq!(report().await, first, "{case:?}");
+
+    let rebounds = async || {
+        f.storage
+            .read_run_events(&f.run)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|row| match row.entry.event.transition {
+                RunTransition::RegisterReboundDelivery {
+                    delivery,
+                    predecessor,
+                    destination,
+                    before_admission,
+                } => Some((
+                    delivery,
+                    predecessor,
+                    destination.session_id,
+                    before_admission,
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let recorded = rebounds().await;
+    if matches!(
+        case,
+        LateReport::Started | LateReport::SessionMismatch | LateReport::ManualSeat
+    ) {
+        assert_eq!(recorded, [], "{case:?}");
+        return;
+    }
+    let [(rebound, predecessor, session, before_admission)] = recorded.as_slice() else {
+        panic!("{case:?}: the Task needs one attempt at its current seat, found {recorded:?}");
+    };
+    assert_eq!(
+        (predecessor, session.as_str(), *before_admission),
+        (&original, current, false),
+        "{case:?}"
+    );
+    // The Server wakes the current seat through the original Delivery's report.
+    let (_, destination) = f
+        .storage
+        .delivery_recovery_wake_target(&original)
+        .await
+        .unwrap()
+        .expect("the current seat can be checked at once");
+    assert_eq!(destination.session_id, current, "{case:?}");
+
+    // One more move extends the same chain.
+    let next = move_lead(&f, "move-last", "last").await;
+    let recorded = rebounds().await;
+    assert_eq!(recorded.len(), 2, "{case:?}");
+    assert_eq!(next, [recorded[1].0.clone()], "{case:?}");
+    assert_eq!(&recorded[1].1, rebound, "{case:?}");
+    let (_, candidates) = f
+        .storage
+        .deferred_delivery_candidates(
+            "node",
+            "next-generation",
+            None,
+            0,
+            &mut std::collections::HashSet::new(),
+        )
+        .await
+        .unwrap();
+    let [candidate] = candidates.as_slice() else {
+        panic!("{case:?}: expected one attempt, found {}", candidates.len());
+    };
+    let (offered, _) = f
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            "next-generation",
+            (origin, &[32; 32]),
+            None,
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(offered.as_ref(), Some(&next[0]), "{case:?}");
 }
 
 #[tokio::test]
@@ -4346,8 +4920,9 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     ));
     let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     let (committed, resume) = f.storage.pause_owned_commit_completion();
+    let selector = MemberId(format!("id={}", f.worker.0));
     let reservation = f.storage.managed_restart_request(
-        ("restart", &f.worker),
+        ("restart", &selector),
         actor,
         Some(intent()),
         Some(&gate),
@@ -4406,10 +4981,11 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
             .await,
         Err(LedgerError::RunActorRequired)
     ));
+    assert_eq!(first.member_id, f.worker.0);
     let replay = f
         .storage
         .managed_restart_request(
-            ("restart", &f.worker),
+            ("restart", &selector),
             actor,
             Some(intent()),
             None,
@@ -4607,6 +5183,26 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
         .await
         .unwrap();
     assert_eq!(late_disposition.phase, "seated");
+    // The command still names the Member that it replaced.
+    for (target, found) in [
+        (&f.worker, true),
+        (&selector, true),
+        (&MemberId("replacement".into()), false),
+    ] {
+        let inspected = f
+            .storage
+            .managed_restart_request(
+                ("renewed", target),
+                actor,
+                None,
+                None,
+                |_| Err(LedgerError::ManagedParentUnavailable),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inspected.is_some(), found, "{target:?}");
+    }
     let history = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         history

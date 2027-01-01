@@ -299,10 +299,10 @@ impl WriterHistories {
         if rows.is_empty() {
             return Ok(None);
         }
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let row_count = rows.len();
         let history = self.replay_read_snapshot(None, rows, transaction).await?;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         crate::test_fixtures::record_cold_snapshot_replay(row_count);
         Ok(Some(history))
     }
@@ -862,7 +862,7 @@ mod tests {
             operator_id: "operator".into(),
         };
         let name = azami_formation::TeamName::parse("replay-pool-renamed").unwrap();
-        let mut write = Box::pin(storage.rename_team(
+        let mut write = Box::pin(storage.rename_team_with_admission(
             team_names::TeamRename {
                 run: &target,
                 command_id: "replay-pool-rename",
@@ -872,6 +872,7 @@ mod tests {
                 member: None,
             },
             || Ok(()),
+            None,
         ));
         assert_waiting(write.as_mut()).await;
 

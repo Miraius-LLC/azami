@@ -436,26 +436,27 @@ pub(in crate::ledger) async fn register_task_failure(
     delivery: &DeliveryId,
     blocked_window: bool,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
-    let eligible = if blocked_window {
-        run.window_rebind_input_unconfirmed(delivery).is_some()
-    } else {
-        run.task_delivery_failure(delivery).is_some()
-    };
-    if !eligible {
-        return Ok(None);
+    if blocked_window {
+        if run.window_rebind_input_unconfirmed(delivery).is_none() {
+            return Ok(None);
+        }
+        return register_task_failure_notice(tx, run, delivery, None, &delivery.0).await;
     }
-    let evidence = if blocked_window {
-        delivery.0.as_str()
-    } else {
-        ""
+    let Some(failure) = run.task_delivery_failure(delivery) else {
+        return Ok(None);
     };
-    register_task_failure_notice(tx, run, delivery, evidence).await
+    // Each window can stop on its own, so an earlier notice must not hide this one.
+    let stopped = (failure == azami_formation::TaskDeliveryFailure::NoticesExpired)
+        .then_some(delivery.0.as_str());
+    register_task_failure_notice(tx, run, delivery, stopped, "").await
 }
 
+/// Keep one notice per Task, or one per stopped delivery when `stopped` names it.
 async fn register_task_failure_notice(
     tx: &mut LedgerWriteTx,
     run: &Run,
     delivery: &DeliveryId,
+    stopped: Option<&str>,
     evidence: &str,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
     let Some((task, _)) = run.delivery_binding(delivery) else {
@@ -474,7 +475,10 @@ async fn register_task_failure_notice(
                AND NOT EXISTS (SELECT 1 FROM azami_delivery_references WHERE delivery_id = $1)
              ON CONFLICT (delivery_id) DO NOTHING RETURNING delivery_id",
         )
-        .bind(format!("{TASK_FAILURE_PREFIX}{}", task.0))
+        .bind(format!(
+            "{TASK_FAILURE_PREFIX}{}",
+            stopped.unwrap_or(&task.0)
+        ))
         .bind(&run.id().0)
         .bind(&task.0)
         .bind(&coordinator.0)
@@ -538,41 +542,45 @@ fn first_task_input_unconfirmed(run: &Run, delivery: &DeliveryId) -> bool {
 fn task_failure_body(
     team: &RunId,
     task: &azami_formation::Task,
-    outcome: azami_formation::DeliveryRecoveryOutcome,
+    failure: azami_formation::TaskDeliveryFailure,
 ) -> String {
-    use azami_formation::DeliveryRecoveryOutcome as Outcome;
+    use azami_formation::TaskDeliveryFailure as Failure;
     let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
     let team = quote(&team.0);
-    let next = match outcome {
-        Outcome::BindingChanged | Outcome::InvalidIdentity => format!(
+    let next = match failure {
+        Failure::BindingChanged | Failure::InvalidIdentity => format!(
             "azami member move --team={team} --member {} --help",
             quote(&task.member.0)
         ),
-        Outcome::UnsupportedRuntime => format!("azami member list {team}"),
-        Outcome::PayloadTooLarge => {
+        Failure::UnsupportedRuntime | Failure::NoticesExpired => {
+            format!("azami member list {team}")
+        }
+        Failure::PayloadTooLarge => {
             format!("azami task read --team={team} -- {}", quote(&task.id.0))
         }
-        _ => unreachable!("Task failure requires a blocked outcome"),
     };
     let task = &task.id.0;
-    let (english, japanese) = match outcome {
-        Outcome::BindingChanged => (
+    let (english, japanese) = match failure {
+        Failure::BindingChanged => (
             "The assignee's seated conversation changed.",
             "担当者の席の会話が変わりました。",
         ),
-        Outcome::InvalidIdentity => (
+        Failure::InvalidIdentity => (
             "The assignee's conversation identity could not be verified.",
             "担当者の会話の識別情報を確認できませんでした。",
         ),
-        Outcome::UnsupportedRuntime => (
+        Failure::UnsupportedRuntime => (
             "The assignee's Worker or agent does not support this delivery.",
             "担当者の Worker またはエージェントがこの配送に対応していません。",
         ),
-        Outcome::PayloadTooLarge => (
+        Failure::PayloadTooLarge => (
             "The Task message is too large for the assignee's delivery route.",
             "Task の本文が担当者の配送経路で扱える大きさを超えています。",
         ),
-        _ => unreachable!("Task failure requires a blocked outcome"),
+        Failure::NoticesExpired => (
+            "The assignee's agent did not pick up the notice 3 times. Azami stopped sending it. Check the assignee's window, then create the Task again or move the assignee to another window.",
+            "担当者のエージェントが、知らせを 3 回受け取りませんでした。自動の送り直しは止めました。担当者の窓を確認し、Task を作り直すか、担当者を別の窓へ移してください。",
+        ),
     };
     format!(
         "Task {task} has not reached the assignee. {english}\nTask {task} は担当者にまだ届いていません。{japanese}\n{next}"
@@ -1139,7 +1147,7 @@ impl Storage {
         }
         .await;
         let result = finish(tx, result, true).await;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let result = if matches!(result, Ok(true))
             && self
                 .lose_prepared_commit_ack
@@ -1228,7 +1236,17 @@ impl Storage {
             if run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
                 return Ok(None);
             }
-            let task = azami_formation::TaskId(key.into());
+            let stopped = DeliveryId(key.into());
+            let (task, failure) = if let Some((task, _)) = run.delivery_binding(&stopped) {
+                (task.clone(), run.task_delivery_failure(&stopped))
+            } else {
+                let task = azami_formation::TaskId(key.into());
+                // A stopped delivery has its own notice.
+                let failure = run.task_delivery_failure_reason(&task).filter(|failure| {
+                    *failure != azami_formation::TaskDeliveryFailure::NoticesExpired
+                });
+                (task, failure)
+            };
             let body = if let Some(original) = socket_task {
                 run.delivery_has_open_assignment(&DeliveryId(original.into()))
                     .then(String::new)
@@ -1248,11 +1266,10 @@ impl Storage {
                             task = task.0,
                         )
                     } else {
-                        task_failure_body(&team, state.task(), azami_formation::DeliveryRecoveryOutcome::BindingChanged)
+                        task_failure_body(&team, state.task(), azami_formation::TaskDeliveryFailure::BindingChanged)
                     });
                 }
-                run.task_delivery_failure_reason(&task)
-                    .map(|reason| task_failure_body(&team, state.task(), reason))
+                failure.map(|failure| task_failure_body(&team, state.task(), failure))
                 })
             };
             Some((team, sequence, body))
@@ -1352,7 +1369,8 @@ impl Storage {
                 sqlx::query_scalar::<_, String>(
                     "UPDATE azami_direct_deliveries
                      SET offer_route = 'direct', outcome_ms = CASE WHEN delivery_id LIKE 'start-unconfirmed:%' THEN outcome_ms END,
-                         reason = CASE WHEN input_unknown = 2 AND reason IS DISTINCT FROM $11
+                         reason = CASE WHEN (input_unknown = 2 AND reason IS DISTINCT FROM $11)
+                                  OR (offer_route IS NULL AND reason = $19)
                                   THEN NULL ELSE reason END,
                          input_unknown = CASE
                              WHEN offer_route = 'direct' AND (outcome_ms IS NULL
@@ -1424,6 +1442,7 @@ impl Storage {
                 .bind(reason::INPUT_UNCONFIRMED)
                 .bind(first_input_notice)
                 .bind(reconciliation_only)
+                .bind(reason::WINDOW_MISSING)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -1472,7 +1491,7 @@ impl Storage {
             Err(error) => return finish(tx, Err(error), true).await,
         };
         let committed = finish(tx, Ok(()), true).await;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let committed = if committed.is_ok()
             && inserted_task_notice
             && self
@@ -1753,6 +1772,7 @@ impl Storage {
                 .bind(reason::CODEX_THREAD_MISSING)
                 .bind(reason::INPUT_UNCONFIRMED)
                 .bind(reason::AGENT_UNAVAILABLE)
+                .bind(reason::RECEIVER_BUSY)
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -1846,7 +1866,7 @@ impl Storage {
         &self,
         team: &RunId,
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if self
             .fail_next_moved_sender_read
             .swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -2014,7 +2034,8 @@ impl Storage {
                                THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
-                         reason = CASE WHEN d.delivery_id LIKE 'start-unconfirmed:%' OR (($7 OR $19) AND d.reason = $20) THEN d.reason
+                         reason = CASE WHEN EXISTS (SELECT 1 FROM retired) THEN $23
+                                  WHEN d.delivery_id LIKE 'start-unconfirmed:%' OR (($7 OR $19) AND d.reason = $20) THEN d.reason
                                   WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
@@ -2085,6 +2106,7 @@ impl Storage {
                 .bind(CODEX_QUEUED)
                 .bind(matches!(outcome, DirectMessageOutcome::BeforeInput(_)))
                 .bind(reason::WINDOW_MISSING)
+                .bind(reason::SEAT_MOVED)
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice, accepted_queue, retired)) = row else {
@@ -2095,9 +2117,11 @@ impl Storage {
                 DirectMessageOutcome::BeforeInput(None) | DirectMessageOutcome::BeforeClaudeRebind
             )) && !accepted_queue
                 && let Some(reason) = failure
-                && (retired || reason != reason::AGENT_UNAVAILABLE)
+                && (retired || !reason::holds(reason))
                 && matches!(kind.as_str(), "message" | "report")
             {
+                // The sender needs the new seat, not the old window's refusal.
+                let reason = if retired { reason::SEAT_MOVED } else { reason };
                 return Ok((
                     true,
                     register_non_delivery(&mut tx, delivery, reason).await?,
@@ -2114,7 +2138,7 @@ impl Storage {
         }
         .await;
         let outcome = finish(tx, result, true).await?;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if outcome.0
             && (self
                 .lose_prepared_commit_ack
@@ -2218,7 +2242,7 @@ async fn register_direct_reference(
     Err(MessageError::Storage)
 }
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 fn lose_confirmed_outcome_acknowledgement(delivery: &str) -> bool {
     let Some(marker) = std::env::var_os("AZAMI_TEST_LOSE_DIRECT_OUTCOME_ACK") else {
         return false;
@@ -2342,7 +2366,7 @@ impl Storage {
                         continue;
                     }
                     register_task_failure_notice(
-                        &mut tx, &run, &original, &format!("{FIRST_INPUT_NOTICE}{}", original.0),
+                        &mut tx, &run, &original, None, &format!("{FIRST_INPUT_NOTICE}{}", original.0),
                     ).await?
                 } else {
                     register_non_delivery(&mut tx, &delivery, &reason).await?
@@ -2782,7 +2806,7 @@ fn waiting_statement(postgres: bool) -> String {
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
                         COALESCE(d.kind = 'message' AND d.offer_route = 'direct' AND d.input_unknown <> 2, FALSE)
                              AS message_needs_reconciliation,
-                        CASE WHEN d.kind IN ('message', 'report') AND d.input_unknown = 2 AND d.reason = $9
+                        CASE WHEN d.kind IN ('message', 'report') AND d.input_unknown = 2 AND d.reason IN ($9, $10)
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms
                              WHEN d.kind = 'non_delivery' AND d.delivery_id LIKE 'start-unconfirmed:%'

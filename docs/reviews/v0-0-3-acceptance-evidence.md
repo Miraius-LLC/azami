@@ -138,7 +138,7 @@ Track exact-build acceptance in one checklist per outcome.
 
 | Outcome | Checklist |
 | --- | --- |
-| Installed delivery and seats | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [cancellation](../../openspec/changes/deliver-task-cancellation/tasks.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md) |
+| Installed delivery and seats | [Direct delivery](../../openspec/changes/deliver-directly/tasks.md), [seat recovery](../../openspec/changes/rebind-member-session/tasks.md), [host boundary](../../openspec/changes/isolate-terminal-host-boundary/tasks.md), [Antigravity](../../openspec/changes/deliver-antigravity-notices/tasks.md#3-deliver-and-recover) |
 | Installed login, authority, repair, and removal | [Unix services](../../openspec/changes/autostart-services/tasks.md), [installation convergence](../../openspec/changes/converge-local-installations/tasks.md), [Windows Worker](../../openspec/changes/support-native-windows-worker/tasks.md), [Windows coordinator](../../openspec/changes/use-enrolled-nodes-for-daily-operations/tasks.md) |
 | Replacement, restore, and publication | [Stage 1 matrix](#same-build-server-replacement), [Server deployment](../../openspec/changes/define-central-server-deployment/tasks.md), [release criteria](../roadmap/v0-0-3.md#completion-criteria), [publication](../release.md#publication-checks) |
 
@@ -146,10 +146,17 @@ Track exact-build acceptance in one checklist per outcome.
 
 This qualification remains open. On the release candidate, use disposable
 PostgreSQL 19 with SCRAM. Complete at least five same-build Server swaps
-over local HTTP and five over remote verified HTTPS with active Workers and
-Teams. Exercise create, write, read, wait, list and show, including multi-seat
-and Operator calls, and hook intake. Require zero failed commands, missing
+over loopback HTTPS and five over remote HTTPS with active Workers and Teams.
+Verify the certificate and name in both. Worker enrollment requires HTTPS
+even on loopback, so a plain HTTP cohort cannot have an active Worker.
+Exercise create, write, read, wait, list and show, including callers with
+several seats, the local Server administration commands that replaced
+Operator mode, and hook intake. Require zero failed commands, missing
 or duplicate effects, or manual recovery in the routine cohorts.
+
+These swaps keep one build in place. The
+[operational cycles](../experiments/server/operational-replacement-acceptance.md#passing-a-cycle)
+replace one build with the next and are counted separately.
 
 Cover lost read replies and continued pages, lost write replies after
 COMMIT, pending Results, and interruption between preparation and execution.

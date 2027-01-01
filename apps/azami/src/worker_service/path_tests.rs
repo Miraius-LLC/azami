@@ -30,6 +30,7 @@ fn fixture() -> (tempfile::TempDir, Paths, Plan) {
         working_directory: home.clone(),
         provider_socket: Some(home.join("herdr.sock")),
         provider_source: "default".into(),
+        interactive: false,
         environment: BTreeMap::from([
             ("HOME".into(), string(&home).unwrap()),
             ("PATH".into(), MINIMAL_PATH.into()),
@@ -465,7 +466,8 @@ async fn install_recovers_missing_definition_with_saved_adapter() {
         set_adapter(&mut previous, endpoint, "plugin").unwrap();
         if had_socket && cfg!(feature = "bundled-herdr") {
             let registration = azami_config::user_config_path(None, Some(&paths.home)).unwrap();
-            azami_config::save_worker_adapter(&registration, "herdr", true, None).unwrap();
+            azami_config::prepare_worker_adapter(&registration, "herdr", true, None).unwrap()()
+                .unwrap();
             #[cfg(feature = "bundled-herdr")]
             herdr_registration::register(&paths.home.join(".config"));
         }

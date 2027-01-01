@@ -14,7 +14,8 @@ use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
     enrolled_seats::{
-        CurrentSeat, current_message_member_seat, current_message_seats_at, current_team_seats,
+        CurrentSeat, current_message_member_seat, current_message_seats_at,
+        current_team_seats_with_placement,
     },
     read_run_events_through, record_command_range, recorded_range, require_active,
     transaction_time_ms, write_secrets,
@@ -520,7 +521,7 @@ async fn projected_destination(
         }
         target_coordinator
     };
-    for mut seat in current_team_seats(tx, target_team).await? {
+    for mut seat in current_team_seats_with_placement(tx, target_team).await? {
         let placement = member_placement(tx, &mut seat).await?;
         if placement.role == target_coordinator {
             return seat_destination(tx, &seat, placement).await;
@@ -538,7 +539,7 @@ async fn member_selector(
         return Ok(seat);
     }
     let mut seats = Vec::new();
-    for mut seat in super::enrolled_seats::current_team_seats_with_placement(tx, team).await? {
+    for mut seat in current_team_seats_with_placement(tx, team).await? {
         seats.push((seat.role(tx).await?, seat));
     }
     let index = azami_formation::select_member(
@@ -1112,7 +1113,7 @@ impl Storage {
         actor: &MessagePlacement,
     ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, MessageError> {
         let guard = if let Some(gate) = scope.commit_gate {
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             self.wait_before_owned_gate().await;
             Some(std::sync::Arc::clone(gate).lock_owned().await)
         } else {
@@ -1148,7 +1149,7 @@ impl Storage {
         } else {
             finish(tx, Ok(()), true).await
         };
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let completion = if completion.is_ok()
             && self
                 .lose_prepared_commit_ack
@@ -1691,17 +1692,6 @@ impl Storage {
         Ok(page)
     }
 
-    /// Seal one bounded batch of expired preparations and purge expired bodies.
-    ///
-    /// # Errors
-    /// Returns a storage error. Expiry commits before live notice reconciliation,
-    /// so a failed reconciliation never undoes a completed expiry batch.
-    pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
-        self.sweep_messages_with_notices()
-            .await
-            .map(|(counts, _)| counts)
-    }
-
     /// Sweep expired Messages and return the direct delivery recipients to wake.
     ///
     /// # Errors
@@ -1781,20 +1771,6 @@ impl Storage {
         dispatch(senders);
         message_notices::sweep(self, &mut dispatch).await?;
         Ok(expired)
-    }
-
-    /// Sweep expired Messages and collect their notification recipients.
-    ///
-    /// # Errors
-    /// Returns a storage error if the sweep fails.
-    pub async fn sweep_messages_with_notices(
-        &self,
-    ) -> Result<((u64, u64), Vec<MessageEndpoint>), MessageError> {
-        let mut senders = Vec::new();
-        let counts = self
-            .sweep_messages_dispatching(|batch| senders.extend(batch))
-            .await?;
-        Ok((counts, senders))
     }
 }
 

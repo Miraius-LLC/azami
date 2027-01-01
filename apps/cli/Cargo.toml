@@ -24,6 +24,7 @@ unicode-width = "0.2.3"
 time = { version = "0.3", features = ["formatting"] }
 
 [dev-dependencies]
+azami-client = { path = "../../packages/client", features = ["test-fixtures"] }
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 
 [build-dependencies]

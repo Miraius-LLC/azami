@@ -30,9 +30,9 @@ Node credentials in Windows Credential Manager.
 
 For each registered setting, the resolver SHALL order permitted layers from
 lowest to highest: built-in defaults, system TOML (`/etc/azami/config.toml`),
-user TOML (XDG discovery), repository policy, an explicit typed Formation
-policy input, registered environment variables, and command options. Each
-setting SHALL declare its permitted layers. Presentation language follows
+user TOML (XDG discovery), repository policy, registered environment
+variables, and command options. Each setting SHALL declare its permitted
+layers. Presentation language follows
 [`localized-messages`](../localized-messages/spec.md); server deployment
 follows its scoped requirements.
 
@@ -127,36 +127,17 @@ Check selection is replaced as a whole.
 - **WHEN** a repository-aware configuration explanation reads a supported repository setting that overrides a global default
 - **THEN** the repository value and its source are reported
 
-### Requirement: Validate a supplied Formation workflow table
-
-The configuration validator SHALL parse a version 1 Formation TOML
-source supplied by its caller. If `[workflow]` is absent, it SHALL
-supply no Formation policy layer. A supplied table SHALL validate
-registered types and scopes and report errors at the source location.
-
-#### Scenario: Reject a disallowed key in supplied workflow settings
-
-- **WHEN** the caller supplies a Formation TOML source whose workflow settings contain a lock or a nested Formation reference
-- **THEN** the configuration validator returns a located error and no typed layer
-
-### Requirement: Select one verification mode
+### Requirement: Accept one check selection mode
 
 Repository check settings SHALL come from `[shipping.checks]`, which
 MAY use `selector` or `rules`, but not both. The resolver SHALL ignore
-`.azami/verify.toml`. The effective full suite is the resolved
-`shipping.checks.full_suite` or, if unset, the repository's registered
-full check entry point. If the full suite is required and
-no entry point exists, verification selection SHALL return a blocker.
+`.azami/verify.toml`. It SHALL report a declared `full_suite` with its
+source. Azami does not select or run checks.
 
 #### Scenario: Reject a selector and rules together
 
-- **WHEN** the same verification section defines a selector and path rules
-- **THEN** validation reports the conflicting keys and schedules neither mode
-
-#### Scenario: Run the declared full suite
-
-- **WHEN** verification rules do not classify one changed path and the policy declares a full suite
-- **THEN** verification selection returns the declared full-suite entry point
+- **WHEN** the same check section defines a selector and path rules
+- **THEN** validation reports the conflicting keys and accepts neither mode
 
 ### Requirement: Require a guaranteed Message Delivery route
 
@@ -276,17 +257,8 @@ file.
 
 ### Requirement: Resolve settings for each deployment process
 
-For server-side workflow policy, the explicit deployment file SHALL
-provide the server defaults for `shipping.automatic` and
-`shipping.checks`, above system defaults and below repository policy.
-The server SHALL NOT use a remote user's local settings as these
-defaults. Deployment-only keys SHALL be read only by their designated
-server or Worker and carry deployment provenance.
-
-#### Scenario: Explain a server deployment default
-
-- **WHEN** the server deployment file supplies `shipping.checks.full_suite` and the repository does not replace its check selection
-- **THEN** the shared resolver selects that full suite and its provenance identifies the deployment input
+Deployment-only keys SHALL be read only by their designated server or
+Worker and carry deployment provenance.
 
 #### Scenario: Reject an invalid Worker reconnect range
 
@@ -366,8 +338,9 @@ directory.
 its source kind and available identifier. Identifiers SHALL name the
 registered input or the file and key. JSON SHALL expose stable keys
 and source kinds `option`, `environment`, `file`, `repository`,
-`formation`, `default`, `global`, `server`, and `lock`.
+`default`, `global`, and `lock`.
 Explain SHALL include policy in a repository context.
+
 #### Scenario: Explain an environment override
 
 - **WHEN** `AZAMI_LANG=ja` overrides `lang = "en"` and the user runs `azami config show --json`
@@ -384,11 +357,10 @@ Explain SHALL include policy in a repository context.
 - **WHEN** a caller uses the language default
 - **THEN** explain identifies the OS preference or English fallback where applicable
 
-### Requirement: Report global, server, and lock provenance
+### Requirement: Report global and lock provenance
 
 Explain SHALL identify global workflow defaults by system or user file,
-supplied deployment policy by its deployment source, and lock declarations
-by their deployment or local user source. Lock metadata SHALL preserve the
+and lock declarations by their local user source. Lock metadata SHALL preserve the
 winning value's origin. Explain MAY report the selected Worker credential
 source kind. It SHALL omit credential values, storage locations, and
 credential identifiers.

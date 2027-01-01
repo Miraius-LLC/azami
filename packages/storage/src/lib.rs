@@ -29,7 +29,7 @@ pub use ledger::member_entry::{
 };
 pub use ledger::rebind::{
     MemberRebind, ObservedRebindSource, ObservedWindowRebind, RebindAuthority, RebindDelivery,
-    RebindOutcome,
+    RebindOutcome, ReboundSeatSupport,
 };
 pub use ledger::seating::{ObservedSeatingWindow, SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
@@ -46,9 +46,11 @@ pub use ledger::{ClosingNotice, ClosingNoticeDetails, FormationNotice, messages}
 pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};
 pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]
+pub use postgres::postgres_ledger_selector;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
 pub use postgres::{
-    PostgresDatabase, PostgresDatabaseError, PostgresTestTargetError, postgres_ledger_selector,
-    test_postgres_url,
+    PostgresDatabase, PostgresDatabaseError, PostgresTestTargetError, test_postgres_url,
 };
 pub use workers::WorkerRegistryError;
 
@@ -96,7 +98,7 @@ impl Backend {
     }
 }
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 type OwnedCommitPause = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
@@ -109,15 +111,15 @@ pub struct Storage {
     writer_histories: ledger::writer_history::WriterHistories,
     writer_diagnostics: writer_diagnostics::WriterDiagnostics,
     postgres_writer_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     ledger_reads: std::sync::atomic::AtomicU64,
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     lose_prepared_commit_ack: std::sync::atomic::AtomicBool,
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     fail_next_moved_sender_read: std::sync::atomic::AtomicBool,
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pause_owned_commit: std::sync::Mutex<Option<OwnedCommitPause>>,
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pause_owned_before_gate: std::sync::Mutex<Option<OwnedCommitPause>>,
 }
 
@@ -194,15 +196,15 @@ impl Storage {
             writer_histories: ledger::writer_history::WriterHistories::default(),
             writer_diagnostics,
             postgres_writer_gate: std::sync::Arc::default(),
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             ledger_reads: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             lose_prepared_commit_ack: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             fail_next_moved_sender_read: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             pause_owned_commit: std::sync::Mutex::default(),
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             pause_owned_before_gate: std::sync::Mutex::default(),
         }
     }
@@ -236,14 +238,14 @@ impl Storage {
     }
 
     /// Commit the next successful prepared mutation and discard its acknowledgement.
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[doc(hidden)]
     pub fn lose_next_prepared_commit_acknowledgement(&self) {
         self.lose_prepared_commit_ack
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[doc(hidden)]
     pub fn lose_prepared_commit_ack_for_fixture(&self) -> bool {
         self.lose_prepared_commit_ack
@@ -251,7 +253,7 @@ impl Storage {
     }
 
     /// Pause the next owned Result after the database completes its commit.
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[doc(hidden)]
     pub fn pause_owned_commit_completion(
         &self,
@@ -263,7 +265,7 @@ impl Storage {
     }
 
     /// Pause an owned Result with its rows staged, before taking the Node gate.
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[doc(hidden)]
     pub fn pause_owned_result_before_gate(
         &self,
@@ -274,7 +276,7 @@ impl Storage {
         Self::pause_owned_write(&self.pause_owned_before_gate)
     }
 
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     fn pause_owned_write(
         slot: &std::sync::Mutex<Option<OwnedCommitPause>>,
     ) -> (

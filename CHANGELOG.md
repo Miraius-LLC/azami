@@ -13,6 +13,7 @@
   [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Update scripts and Formation files.** Use the Team, Member, Task, and
   Message commands and rename the Formation table to `[task_defaults]`.
+  Remove `AZAMI_TOKEN` from scripts and shells. v0.0.3 ignores it.
   See the [command and JSON migration](docs/operations/upgrade-v0-0-3.md#4-install-matching-v003-builds).
 
 ### Teams and windows
@@ -23,7 +24,10 @@
   shared server, title callback, and delivery hooks in `azami setup --agent agy`.
   Setup names the next command when the title callback or delivery hook is
   missing. A window without a verified shared-server connection shows why
-  it cannot take a seat. Testing with the real Antigravity CLI on Linux is pending.
+  it cannot take a seat. Tasks and Messages wait while the window is working.
+  If the window leaves three notices of a Task unanswered, Azami stops
+  offering the Task there and tells the coordinator. Testing with the real
+  Antigravity CLI on Linux is pending.
   See [Antigravity setup](docs/getting-started.md#open-antigravity-cli-for-seating).
 - **Find and seat Members in named Teams.** Use the CLI or the Herdr Picker
   to select an unambiguous window label or a window ID. When only one
@@ -34,29 +38,54 @@
 - **Read Team status quickly and clearly.** Status shows seats, open Tasks,
   and unresolved delivery, and stays fast in Teams with long histories.
   From a registered Node, `team show` accepts an eight-digit Team reference
-  before you take a seat. Member status and the Picker distinguish a window
-  that cannot be checked from a confirmed conversation change. Status JSON
+  before you take a seat, and answers while the Server is reading other
+  Teams' histories. Member status and the Picker distinguish a window
+  that cannot be checked from a confirmed conversation change. An idle
+  Antigravity window whose current model has no quota left shows
+  `quota_exhausted` until the reset time and still receives work. Status JSON
   includes Task start Receipts after a seat move or Team closure.
+- **Keep long-running Teams fast.** Once the Server has read a Team's
+  history, it no longer rereads all of it to move a seat after a conversation
+  or window change, or to create a Team from that Team. Closed Tasks no longer
+  slow down the choice of the first Task or Message for a window.
+  See the [seat recovery measurements](docs/experiments/storage/repeated-history-work-in-writer.md#results).
 - **Recover verified seats.** Claude Code seats can survive temporary-file
   cleanup and follow a verified `/clear`, resume, or Herdr restart. A
   coordinator's seat returns when the same live conversation moves to a new
   window and the old address is gone. A Member can recover at a new address
-  without taking the seat from a live conversation. Use a window ID for a
+  without taking the seat from a live conversation. A seat that moves while
+  a Message is being offered withdraws the old offer first. Use a window ID for a
   move across Nodes. Pending Tasks whose input has not started can follow
-  the coordinator to the new Node. Use the original Command ID to look up
+  the coordinator to the new Node. A Task also follows its moved
+  seat when the Worker confirms afterward that the earlier window never
+  received it. Use the original Command ID to look up
   an uncertain move, including one that deferred a Task offer. See
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
+  When a closed window returns, the sender no longer reads that it is missing
+  while the waiting Message is being delivered.
   A window update during an observation no longer leaves a Claude Code
-  seat unavailable until the Worker restarts.
+  seat unavailable until the Worker restarts. Claude Code can take its seat
+  however long you take to answer its folder trust question.
+  On Linux as on macOS, a seat in an ordinary terminal follows its conversation
+  when you close the window and reopen it while the Worker is stopped.
 - **Change a seat by the name you see.** `azami member delete` and
-  `azami member move` accept a Role or an eight-digit Member reference. Use
-  `id=` to select an exact Member ID.
+  `azami member move` accept a Role or an eight-digit Member reference. This
+  also works when you move a Member to the current window, use `--fresh`, or
+  look up a move by its Command ID. Use `id=` to select an exact Member ID.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
+  A command that runs before its window reports the conversation now waits
+  for that report.
 - **Keep a Codex seat to its own conversation.** On macOS and Linux, a Codex or
   Claude Code started inside a seated Codex window no longer acts from that
   window's seat. Child agents and side conversations keep it.
+- **Reopen an Antigravity conversation in another window.** Once Azami
+  verifies that the original window's agent has ended, the seat follows the
+  same conversation and waiting Tasks and Messages arrive there.
+- **Receive work after Antigravity misses an idle update.** If a window still
+  looks busy a minute after its last update, Azami asks the Antigravity
+  server. Waiting Tasks and Messages arrive once the server has no active turns.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
@@ -67,6 +96,11 @@
   Explicit configuration overrides reach both the App Server and TUI.
   Open Codex directly to use a named profile. See
   [seating](docs/getting-started.md#open-codex-for-seating).
+- **Report from sandboxed Codex.** The Azami skills and
+  [setup guide](docs/getting-started.md#let-sandboxed-codex-run-azami) show the
+  Codex rules and the report format that run outside the sandbox without
+  repeated prompts. Checked with Codex 0.180.0 on macOS.
+  On macOS, a command that fails inside the Codex sandbox now says so.
 
 ### Tasks and Messages
 
@@ -92,8 +126,8 @@
   includes Nodes with long delivery histories. An unanswered check in one
   window leaves work in other windows free to proceed. A Worker
   replacement that is called off no longer leaves a waiting Task idle for
-  up to a minute. A Herdr window
-  receives its first input only after its eligibility is verified.
+  up to a minute. A Herdr window receives its first input only after its
+  eligibility is verified.
 - **Keep new input moving during recovery.** Read-only checks of earlier
   Messages no longer hold up new Messages to the same window. A Worker can
   recheck a managed Codex conversation as soon as `/resume` closes the
@@ -106,7 +140,9 @@
   there is proof that the original attempt submitted no input. Codex
   delivery supports helper agents and `/side`. Input accepted into a running
   Codex turn can stay pending until the turn ends, then reports an
-  unconfirmed result if it cannot be verified by the deadline. Unsent Messages and
+  unconfirmed result if it cannot be verified by the deadline. An internal
+  Codex error after submission no longer causes a second copy. Many Codex
+  notifications before its answer no longer leave the result unknown. Unsent Messages and
   Reports are preserved when a Worker registers again. Use the original
   Command ID to look up uncertain writes.
 - **Know whether to wait.** Task creation says when a waiting Task will arrive
@@ -126,7 +162,7 @@
   skips deliveries that already have an outcome. Checks for Teams with
   very long histories keep their progress after a timeout. See the
   [startup comparison](docs/experiments/storage/input-expiry-startup.md#result).
-- **Work from owned Codex conversations on Windows.** Page through Task
+- **Work from Codex conversations on Windows.** Page through Task
   lists with very long summaries, retry a Message after input was
   definitively refused, and retry a saved Result with its original Command
   ID. If the seat cannot be verified temporarily, commands that need it
@@ -166,15 +202,18 @@
   and enrollment socket path without opening the Ledger. If a second Server
   tries to use the same enrollment directory, startup points you to
   `azami server show`.
+- **Run commands from your window while the machine is busy.** The managed
+  Worker no longer runs at the reduced priority that macOS and Windows give
+  background services by default. On a busy Mac, this kept it from verifying
+  windows in time, and their commands were refused. Run `azami worker restart`
+  once to apply the change to an installed Worker.
 - **Keep the Server responsive under load.** PostgreSQL reads stay
   responsive while many Ledger writes wait. Health probes keep answering
   while the Server prepares its Ledger after migrations, and readiness
   waits for startup to finish.
 - **Check many Codex windows quickly.** Machines with dozens of Codex
   windows finish their first window check in about one second, even when
-  the windows do not respond. See the
-  [CLI timings](docs/experiments/cli/startup/release-cli-latency-comparison.md#results)
-  and [HTTPS round trips](docs/experiments/cli/startup/remote-read-round-trips.md#results).
+  the windows do not respond.
 - **Keep the Herdr Picker across Homebrew upgrades.** Run
   `azami plugin install herdr` to move an older registration off a
   versioned keg.

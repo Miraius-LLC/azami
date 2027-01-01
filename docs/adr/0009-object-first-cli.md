@@ -17,7 +17,7 @@ object-local actions provide the model; its separate preparation guidance keeps 
   Keep operational help object-first; setup guidance is not an authority boundary.
 - Use five identity/authority options consistently: --team for the Team,
   --member for the target person (including self/coordinator), --task for the
-  Task, --machine for a registered machine by immutable ID in Stage 1 (names are Stage 2), and --operator for explicit Operator authority. The actor comes from
+  Task, --machine for a registered machine by immutable ID in Stage 1 (names are Stage 2), and --operator for explicit Operator authority (later removed with the Operator credential). The actor comes from
   the verified seat, never from a caller-supplied actor selector. Omission means own context, and Task omission requires exactly one
   eligible owned Task. Writes require one verified seat; reads can list multiple own seats with scope.
   Destructive actions require explicit targets even when only one candidate exists.

@@ -34,7 +34,6 @@ async fn formation_rejection_releases_the_preparation_registry() {
         storage,
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let ctx = fixture_context(NAMED_WORKER_TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
@@ -157,7 +156,6 @@ async fn native_placement_read_does_not_reserve_proofs() {
         storage,
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
@@ -509,7 +507,6 @@ async fn native_hook_admission_contract(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     connect(&transport, &binding.node_id, "original-generation");
     let full = (
@@ -1113,7 +1110,6 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         Arc::clone(storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(TOKEN);
     connect(&transport, &binding.node_id, GENERATION);
@@ -1430,7 +1426,7 @@ async fn seed_native_deliveries(
         DeliveryNonSubmissionReport,
     };
 
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: team.clone(),
         member: MemberId("another".into()),
@@ -1443,7 +1439,7 @@ async fn seed_native_deliveries(
     };
     for &(command_id, reference, admit, register_reference) in cases {
         lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: team,
                     command_id,
@@ -1457,6 +1453,7 @@ async fn seed_native_deliveries(
                     touching: vec![],
                     acceptance: vec!["Check one receipt".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Ok(("original-generation".into(), true)),
             )
             .await
@@ -1486,7 +1483,7 @@ async fn seed_native_deliveries(
             .unwrap();
         if admit {
             let admission = storage
-                .append_delivery_input_admission(
+                .append_delivery_input_with_credential(
                     &delivery,
                     &binding.node_id,
                     DeliveryInputBinding {
@@ -1495,15 +1492,20 @@ async fn seed_native_deliveries(
                         bind_event_id: &bind,
                     },
                     (500, 500),
-                    || Ok(()),
+                    None,
+                    {
+                        let confirm = || Ok(());
+                        move |_| confirm()
+                    },
                 )
                 .await
+                .map(|admission| admission.map(|admission| admission.event_id))
                 .unwrap()
                 .unwrap();
             if command_id == "retired-non-submission" {
                 lifecycle
-                    .defer_delivery(
-                        &binding.node_id,
+                    .defer_delivery_with_credential(
+                        (&binding.node_id, None),
                         &DeliveryCommand {
                             delivery: &delivery,
                             command_id,
@@ -1511,15 +1513,22 @@ async fn seed_native_deliveries(
                         },
                         "original-generation",
                         DeliveryDeferralReason::NoEligibleNativeRoute,
-                        Some(DeliveryNonSubmissionReport {
-                            admission_event_id: Some(&admission),
-                            details: DeliveryNonSubmission {
-                                route: DeliveryNativeRoute::SessionQueue,
-                                reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
-                            },
-                        }),
+                        (
+                            Some(DeliveryNonSubmissionReport {
+                                admission_event_id: Some(&admission),
+                                admission_generation: None,
+                                details: DeliveryNonSubmission {
+                                    route: DeliveryNativeRoute::SessionQueue,
+                                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                                },
+                            }),
+                            None,
+                            None,
+                        ),
+                        || Ok(()),
                     )
                     .await
+                    .map(|(event, _)| event)
                     .unwrap();
             }
         }
@@ -1845,7 +1854,6 @@ async fn verify_owned_delivery_receipt(
         Arc::clone(storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     )
     .with_formation_entry_capacity(std::num::NonZeroUsize::new(1));
     let mut headers = axum::http::HeaderMap::new();
@@ -1897,13 +1905,13 @@ async fn verify_owned_delivery_receipt(
         );
     }
     let created_task = lifecycle
-        .create_task_with_fenced_delivery(
+        .create_task_with_fenced_delivery_ordered(
             &RunCommand {
                 run: &team,
                 command_id: created,
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 member: MemberId("another".into()),
@@ -1921,6 +1929,7 @@ async fn verify_owned_delivery_receipt(
                 touching: vec![],
                 acceptance: vec!["Record the correlated turn start".into()],
             },
+            azami_storage::TaskOfferChecks::default(),
             |destination, previous| {
                 let reservation = transport
                     .connections
@@ -2447,7 +2456,7 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
                 command_id: &format!("{scenario}-assigned"),
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 member: MemberId("another".into()),
@@ -2473,7 +2482,6 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
         Arc::clone(storage),
         Duration::from_secs(60),
         azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(&token);
 

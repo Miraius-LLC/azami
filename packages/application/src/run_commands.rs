@@ -33,8 +33,6 @@ pub enum RunCommandError {
     Load(#[from] LoadRunError),
     #[error("The Run does not exist")]
     MissingRun,
-    #[error("No active Team has that name")]
-    TeamNameNotFound,
     #[error("The target Member has no usable seat")]
     TargetNotSeated,
     #[error(transparent)]
@@ -85,68 +83,6 @@ impl RunLifecycle {
             .unwrap_or_default()
     }
 
-    /// Persists hook correlation for an existing Delivery before handoff.
-    ///
-    /// # Errors
-    /// Returns an error for a foreign Delivery, mismatched evidence, or a failed write.
-    pub async fn bind_delivery_session(
-        &self,
-        node_id: &str,
-        command: &DeliveryCommand<'_>,
-        evidence: DeliveryHookEvidence,
-        native_session_id: Option<String>,
-    ) -> Result<String, DeliveryReceiptError> {
-        self.bind_delivery_session_checked(node_id, command, evidence, native_session_id, || Ok(()))
-            .await
-    }
-
-    /// Revalidates the original Worker generation before committing the write.
-    ///
-    /// # Errors
-    /// Returns the ledger or connection check failure.
-    pub async fn bind_delivery_session_checked(
-        &self,
-        node_id: &str,
-        command: &DeliveryCommand<'_>,
-        evidence: DeliveryHookEvidence,
-        native_session_id: Option<String>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<String, DeliveryReceiptError> {
-        self.bind_delivery_session_for_offer(
-            node_id,
-            command,
-            evidence,
-            native_session_id,
-            None,
-            confirm_connection,
-        )
-        .await
-    }
-
-    /// Correlates the hook with the reserved generation before allowing input.
-    ///
-    /// # Errors
-    /// Returns the ledger or connection check failure.
-    pub async fn bind_delivery_session_for_offer(
-        &self,
-        node_id: &str,
-        command: &DeliveryCommand<'_>,
-        evidence: DeliveryHookEvidence,
-        native_session_id: Option<String>,
-        generation: Option<&str>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<String, DeliveryReceiptError> {
-        self.bind_delivery_session_with_credential(
-            (node_id, None),
-            command,
-            DeliveryBindEvidence::native(evidence, native_session_id),
-            false,
-            generation,
-            confirm_connection,
-        )
-        .await
-    }
-
     /// Revalidates the supplied Worker credential in the ledger transaction.
     ///
     /// # Errors
@@ -170,44 +106,6 @@ impl RunLifecycle {
                 delivery: command.delivery.clone(),
                 evidence,
             },
-        )
-        .await
-    }
-
-    /// Records a receipt. A matching command retry returns the original Event ID.
-    ///
-    /// # Errors
-    /// Returns an error for a foreign Delivery, mismatched evidence, or a failed write.
-    pub async fn record_delivery_receipt(
-        &self,
-        node_id: &str,
-        command: &DeliveryCommand<'_>,
-        source_at: Option<i64>,
-        evidence: DeliveryReceiptEvidence<'_>,
-    ) -> Result<String, DeliveryReceiptError> {
-        self.record_delivery_receipt_checked(node_id, command, source_at, evidence, || Ok(()))
-            .await
-    }
-
-    /// Revalidates the original Worker generation before committing the write.
-    ///
-    /// # Errors
-    /// Returns the ledger or connection check failure.
-    pub async fn record_delivery_receipt_checked(
-        &self,
-        node_id: &str,
-        command: &DeliveryCommand<'_>,
-        source_at: Option<i64>,
-        evidence: DeliveryReceiptEvidence<'_>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<String, DeliveryReceiptError> {
-        self.record_delivery_receipt_with_credential(
-            (node_id, None),
-            command,
-            source_at,
-            evidence,
-            None,
-            confirm_connection,
         )
         .await
     }
@@ -280,49 +178,6 @@ impl RunLifecycle {
         .await
     }
 
-    /// Retains the outcome of a Delivery for which no input was sent.
-    ///
-    /// # Errors
-    /// Returns an error for a foreign Delivery, a conflicting outcome, or a failed write.
-    pub async fn defer_delivery(
-        &self,
-        node_id: &str,
-        command: &DeliveryCommand<'_>,
-        generation: &str,
-        reason: DeliveryDeferralReason,
-        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
-    ) -> Result<String, DeliveryReceiptError> {
-        self.defer_delivery_checked(node_id, command, generation, reason, non_submission, || {
-            Ok(())
-        })
-        .await
-    }
-
-    /// Revalidates the original Worker generation before committing the write.
-    ///
-    /// # Errors
-    /// Returns the ledger or connection check failure.
-    pub async fn defer_delivery_checked(
-        &self,
-        node_id: &str,
-        command: &DeliveryCommand<'_>,
-        generation: &str,
-        reason: DeliveryDeferralReason,
-        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<String, DeliveryReceiptError> {
-        self.defer_delivery_with_credential(
-            (node_id, None),
-            command,
-            generation,
-            reason,
-            (non_submission, None),
-            confirm_connection,
-        )
-        .await
-        .map(|(event, _)| event)
-    }
-
     /// Revalidates the supplied Worker credential in the ledger transaction.
     ///
     /// # Errors
@@ -333,9 +188,10 @@ impl RunLifecycle {
         command: &DeliveryCommand<'_>,
         generation: &str,
         reason: DeliveryDeferralReason,
-        (non_submission, check_route): (
+        (non_submission, check_route, seat_support): (
             Option<DeliveryNonSubmissionReport<'_>>,
             Option<azami_storage::DeliveryRouteCheck<'_>>,
+            Option<azami_storage::ReboundSeatSupport<'_>>,
         ),
         confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<(String, Option<azami_formation::message::MessageEndpoint>), DeliveryReceiptError>
@@ -349,7 +205,7 @@ impl RunLifecycle {
                 (node_id, generation),
                 reason,
                 command.occurred_at,
-                (non_submission, credential, check_route),
+                (non_submission, credential, check_route, seat_support),
                 confirm_connection,
             )
             .await?
@@ -410,6 +266,7 @@ impl RunLifecycle {
     ///
     /// # Errors
     /// Returns a typed error if authorization, Run loading, or the ledger write fails.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn create_task(
         &self,
         command: &RunCommand<'_>,
@@ -417,62 +274,29 @@ impl RunLifecycle {
         task: Task,
     ) -> Result<LedgerCommandResult, RunCommandError> {
         let assignee = task.member.clone();
-        self.write_member_command(
-            command,
-            principal,
-            RunIntent::CreateTask {
-                assignee: &assignee,
+        let actor = self
+            .authorize_command(
+                command,
+                principal,
+                RunIntent::CreateTask {
+                    assignee: &assignee,
+                },
+            )
+            .await?;
+        let binding = &principal.binding;
+        let mut event = command.event(
+            RunTransition::IssueTask {
+                by: principal.member.clone(),
+                task,
             },
-            None,
-            |by| RunTransition::IssueTask { by, task },
-        )
-        .await
-        .map(|(result, _)| result)
-    }
-
-    /// Issues an Task with a Delivery to its current durable binding.
-    ///
-    /// # Errors
-    /// Returns a typed error if authorization, Run loading, or either write fails.
-    pub async fn create_task_with_delivery(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: Task,
-        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.create_task_with_fenced_delivery(command, principal, task, |destination, previous| {
-            if previous.is_some() {
-                return Err(DeliveryDeferralReason::WorkerUnavailable);
-            }
-            reserve(destination).map(|generation| (generation, false))
-        })
-        .await
-    }
-
-    /// Issues a Delivery with optional fenced recovery for a matching retry.
-    ///
-    /// # Errors
-    /// Returns an authorization or ledger failure.
-    pub async fn create_task_with_fenced_delivery(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: Task,
-        reserve: impl FnMut(
-            &SeatBinding,
-            Option<&str>,
-        ) -> Result<(String, bool), DeliveryDeferralReason>
-        + Send,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.create_task_with_fenced_delivery_ordered(
-            command,
-            principal,
-            task,
-            TaskOfferChecks::default(),
-            reserve,
-        )
-        .await
+            &actor,
+            Some(binding),
+        );
+        event.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
+        Ok(self
+            .storage
+            .append_bound_member_command(&event, binding)
+            .await?)
     }
 
     /// Issue a fenced Task using the Worker's current publication order.
@@ -493,14 +317,10 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::Seat)
             .await?;
-        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
-            (&actor, principal)
-        else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
+        let binding = &principal.binding;
         let mut event = command.event(
             RunTransition::IssueTask {
-                by: member.clone(),
+                by: principal.member.clone(),
                 task,
             },
             &actor,
@@ -519,29 +339,11 @@ impl RunLifecycle {
         }
     }
 
-    /// Records a Member report with text stored under the ledger retention policy.
+    /// Record a Member Report and return this attempt's notification registration.
     ///
     /// # Errors
     /// Returns a typed error if the command is unauthorized, the body is invalid,
     /// or the ledger cannot commit it.
-    pub async fn report_with_body(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: &TaskId,
-        id: ReportId,
-        kind: ReportKind,
-        body: &str,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.report_with_notification(command, principal, task, id, kind, body)
-            .await
-            .map(|(result, _)| result)
-    }
-
-    /// Record a Member Report and return this attempt's notification registration.
-    ///
-    /// # Errors
-    /// Returns the same failures as [Self::report_with_body].
     pub async fn report_with_notification(
         &self,
         command: &RunCommand<'_>,
@@ -551,33 +353,13 @@ impl RunLifecycle {
         kind: ReportKind,
         body: &str,
     ) -> Result<(LedgerCommandResult, Option<bool>), RunCommandError> {
-        self.write_member_command(
-            command,
-            principal,
-            RunIntent::Report { task },
-            Some(body),
-            |by| RunTransition::RecordReport {
+        self.write_member_command(command, principal, RunIntent::Report { task }, body, |by| {
+            RunTransition::RecordReport {
                 task: task.clone(),
                 report: Report { id, kind, by },
-            },
-        )
+            }
+        })
         .await
-    }
-
-    /// Accepts a recorded result as the current coordinator.
-    ///
-    /// # Errors
-    /// Returns a typed error if the coordinator is unauthorized, the Task
-    /// cannot be closed, or the ledger write fails.
-    pub async fn close_task(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: &TaskId,
-        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.close_task_with_entry(command, principal, task, confirm_lease, None)
-            .await
     }
 
     /// Close a Task with optional prepared Member admission.
@@ -594,14 +376,10 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::CloseTask)
             .await?;
-        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
-            (&actor, principal)
-        else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
+        let binding = &principal.binding;
         let mut entry = command.event(
             RunTransition::CloseTask {
-                by: member.clone(),
+                by: principal.member.clone(),
                 task: task.clone(),
             },
             &actor,
@@ -612,22 +390,6 @@ impl RunLifecycle {
             .storage
             .append_task_close_with_admission(&entry, binding, confirm_lease, admission)
             .await?)
-    }
-
-    /// Cancels open work as its Run Operator or current coordinator.
-    ///
-    /// # Errors
-    /// Returns a typed failure for authorization, Task state, or a
-    /// rejected write to the ledger.
-    pub async fn cancel_task(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        task: TaskId,
-        reason: String,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.cancel_task_with_entry(command, principal, task, reason, None)
-            .await
     }
 
     /// Cancel a Task with optional prepared Member admission.
@@ -644,40 +406,13 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::CancelTask)
             .await?;
-        let expected = match principal {
-            RunPrincipal::Member { binding, .. } => Some(binding),
-            _ => None,
-        };
+        let expected = Some(&principal.binding);
         let mut entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
             .append_task_cancellation_with_admission(&entry, &actor, expected, admission)
             .await?)
-    }
-
-    /// Applies a confirmed seating plan under shared Run authorization.
-    ///
-    /// # Errors
-    /// Returns a typed authorization, observation, or ledger error.
-    pub async fn seat(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-        revision: &[usize],
-        changes: &[SeatingChange],
-        intent_digest: Option<[u8; 32]>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.seat_with_admission(
-            command,
-            principal,
-            revision,
-            changes,
-            intent_digest,
-            azami_storage::SeatingAdmission::new(binding_is_current),
-        )
-        .await
     }
 
     /// Applies a plan with an additional final check for owned targets.
@@ -747,10 +482,7 @@ impl RunLifecycle {
             .collect::<Result<Vec<_>, _>>()?;
         let (actor, binding) = if admission.member.is_some() {
             let actor = prepared_seating_actor(command, principal)?;
-            let RunPrincipal::Member { binding, .. } = principal else {
-                return Err(RunAuthorizationError::Denied.into());
-            };
-            (actor, Some(binding))
+            (actor, Some(&principal.binding))
         } else {
             self.role_add_actor(command.run, principal).await?
         };
@@ -818,11 +550,7 @@ impl RunLifecycle {
             .await?
             .ok_or(RunCommandError::MissingRun)?;
         let actor = principal.authorize(&current, RunIntent::Seat)?;
-        let binding = match principal {
-            RunPrincipal::Member { binding, .. } => Some(binding),
-            _ => None,
-        };
-        Ok((actor, binding))
+        Ok((actor, Some(&principal.binding)))
     }
 
     /// Looks up a seating result before resolving the current selection.
@@ -844,18 +572,6 @@ impl RunLifecycle {
             .await?)
     }
 
-    /// Ends a Run under the shared policy and the ledger's closure checks.
-    ///
-    /// # Errors
-    /// Returns a typed error if authorization, Run loading, or the ledger write fails.
-    pub async fn end(
-        &self,
-        command: &RunCommand<'_>,
-        principal: &RunPrincipal,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.end_with_entry(command, principal, None, None).await
-    }
-
     /// Close a Team with optional prepared Member admission.
     ///
     /// # Errors
@@ -870,10 +586,7 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
             .await?;
-        let expected = match principal {
-            RunPrincipal::Member { binding, .. } => Some(binding),
-            _ => None,
-        };
+        let expected = Some(&principal.binding);
         let mut entry = command.event(RunTransition::End, &actor, expected);
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
@@ -895,31 +608,17 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         intent: RunIntent<'_>,
-        body: Option<&str>,
+        body: &str,
         transition: impl FnOnce(MemberId) -> RunTransition,
     ) -> Result<(LedgerCommandResult, Option<bool>), RunCommandError> {
         let actor = self.authorize_command(command, principal, intent).await?;
-        let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
-            (&actor, principal)
-        else {
-            return Err(RunAuthorizationError::Denied.into());
-        };
-
-        let mut event = command.event(transition(member.clone()), &actor, Some(binding));
+        let binding = &principal.binding;
+        let mut event = command.event(transition(principal.member.clone()), &actor, Some(binding));
         event.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
-        let result = match body {
-            Some(body) => {
-                self.storage
-                    .append_member_report_with_notification(&event, binding, body, None)
-                    .await
-            }
-            None => self
-                .storage
-                .append_bound_member_command(&event, binding)
-                .await
-                .map(|result| (result, None)),
-        };
-        Ok(result?)
+        Ok(self
+            .storage
+            .append_member_report_with_notification(&event, binding, body, None)
+            .await?)
     }
 
     async fn authorize_command(
@@ -1103,17 +802,9 @@ fn prepared_seating_actor(
     principal: &RunPrincipal,
 ) -> Result<SeatingActor, RunAuthorizationError> {
     principal.check_run_scope(command.run)?;
-    match principal {
-        RunPrincipal::Member {
-            member,
-            role,
-            binding,
-            ..
-        } => Ok(SeatingActor::Member {
-            member: member.clone(),
-            role: role.clone(),
-            session_id: binding.session_id.clone(),
-        }),
-        _ => Err(RunAuthorizationError::Denied),
-    }
+    Ok(SeatingActor::Member {
+        member: principal.member.clone(),
+        role: principal.role.clone(),
+        session_id: principal.binding.session_id.clone(),
+    })
 }

@@ -642,7 +642,10 @@ impl<'a> From<&'a DeliveryDeferralNotice> for DeliveryNoticeOutput<'a> {
                     None => "unknown",
                 },
                 reason_code: match details.reason.as_known() {
-                    Some(DeliveryNonSubmissionReason::DeadlineExpired) => "deadline_expired",
+                    Some(
+                        DeliveryNonSubmissionReason::DeadlineExpired
+                        | DeliveryNonSubmissionReason::NoticeExpired,
+                    ) => "deadline_expired",
                     Some(DeliveryNonSubmissionReason::SessionMismatch) => "session_mismatch",
                     Some(DeliveryNonSubmissionReason::RejectedBeforeInput) => {
                         "rejected_before_input"
@@ -807,7 +810,11 @@ impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> 
         let waiting_detail = (value.state == "waiting")
             .then(|| waiting_detail_code(&value.reason_code, value.waiting_detail.as_known()))
             .flatten();
-        let guidance = delivery_guidance(waiting_detail.unwrap_or(&value.reason_code));
+        let reason = waiting_detail.unwrap_or(&value.reason_code);
+        let guidance = match (value.state.as_str(), reason) {
+            ("waiting", "checking_native_route") => delivery_guidance("no_eligible_native_route"),
+            (_, reason) => delivery_guidance(reason),
+        };
         Self {
             task_id: &value.task_id,
             root_delivery_id: &value.root_delivery_id,
@@ -1600,11 +1607,8 @@ impl ReportArgs {
     }
     /// Preserve an explicitly replayable report when seat discovery fails before stdin is read.
     pub fn selection_failure(&self, failure: Failure) -> Failure {
-        if let Failure::SelectedActor { mode, error } = failure {
-            return Failure::SelectedActor {
-                mode,
-                error: Box::map(error, |error| self.selection_failure(error)),
-            };
+        if let Failure::SelectedActor(error) = failure {
+            return Failure::SelectedActor(Box::map(error, |error| self.selection_failure(error)));
         }
         let error = match &failure {
             Failure::MemberPreparationTimedOut { .. } => ClientError::MemberBinding(

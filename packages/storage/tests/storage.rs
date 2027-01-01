@@ -454,8 +454,9 @@ async fn rebuilds_run_and_assignment_from_reopened_sqlite_ledger() {
         ..Default::default()
     };
     storage
-        .append_bound_member_report(&report, &binding, "Verified fixture")
+        .append_member_report_with_notification(&report, &binding, "Verified fixture", None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let mut close = event(
         "close",
@@ -556,7 +557,14 @@ async fn seed_start(storage: &Storage, start: &NewLedgerEvent) {
     initial.event.transition = credential_test_seat("lead-member", "lead");
     storage.register_ledger_reader().await.unwrap();
     storage
-        .append_seating_command(&[start.clone(), initial], &operator(), None, |_| true)
+        .append_seating_with_notice(
+            &[start.clone(), initial],
+            &operator(),
+            None,
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap();
 }
@@ -942,7 +950,14 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
     seat.event.transition = credential_test_seat("lead-member", "lead");
     let mut batch = [entry, seat];
     let error = storage
-        .append_seating_command(&batch, &operator(), None, |_| true)
+        .append_seating_with_notice(
+            &batch,
+            &operator(),
+            None,
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap_err();
     assert_eq!(error.code(), "ledger_contains_secret");
@@ -955,7 +970,14 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
     batch[0].node_id = Some(text);
     assert_eq!(
         storage
-            .append_seating_command(&batch, &operator(), None, |_| true)
+            .append_seating_with_notice(
+                &batch,
+                &operator(),
+                None,
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None
+            )
             .await
             .unwrap_err()
             .code(),
@@ -965,7 +987,14 @@ async fn rejects_credentials_in_formation_defaults_and_event_metadata() {
 
     batch[0].node_id = None;
     let result = storage
-        .append_seating_command(&batch, &operator(), None, |_| true)
+        .append_seating_with_notice(
+            &batch,
+            &operator(),
+            None,
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(result.sequences, [3, 4]);

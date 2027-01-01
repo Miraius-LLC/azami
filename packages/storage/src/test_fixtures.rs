@@ -1,7 +1,7 @@
 //! Fault injection for disposable storage fixtures.
 
 /// Count read transactions begun by this isolated Storage instance.
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn ledger_read_count(storage: &Storage) -> u64 {
     storage
         .ledger_reads
@@ -45,6 +45,22 @@ tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;
     static WRITER_ACQUISITIONS: std::cell::Cell<usize>;
     static COLD_SNAPSHOT_REPLAYS: std::cell::Cell<(usize, usize)>;
+    static MEMBER_READ_SNAPSHOTS: std::cell::Cell<usize>;
+}
+
+/// Count verified Member read snapshots opened by this future.
+pub async fn count_member_read_snapshots<T>(operation: impl Future<Output = T>) -> (T, usize) {
+    MEMBER_READ_SNAPSHOTS
+        .scope(std::cell::Cell::new(0), async {
+            let result = operation.await;
+            (result, MEMBER_READ_SNAPSHOTS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+#[cfg(feature = "test-fixtures")]
+pub(crate) fn record_member_read_snapshot() {
+    let _ = MEMBER_READ_SNAPSHOTS.try_with(|count| count.set(count.get() + 1));
 }
 
 /// Count Ledger writer acquisition attempts made by this future.
@@ -57,7 +73,7 @@ pub async fn count_writer_acquisitions<T>(operation: impl Future<Output = T>) ->
         .await
 }
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn record_writer_acquisition() {
     let _ = WRITER_ACQUISITIONS.try_with(|count| count.set(count.get() + 1));
 }
@@ -91,7 +107,7 @@ pub async fn count_cold_snapshot_replays<T>(
         .await
 }
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn record_cold_snapshot_replay(rows: usize) {
     let _ = COLD_SNAPSHOT_REPLAYS.try_with(|count| {
         let (replays, previous_rows) = count.get();
@@ -1433,7 +1449,7 @@ pub async fn age_fixture_direct_outcome(
 }
 
 /// Reject one standalone lookup of the senders owed a move notice.
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn fail_next_moved_sender_read(storage: &crate::Storage) {
     storage
         .fail_next_moved_sender_read

@@ -29,9 +29,6 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
         run: run.clone(),
         transition,
     };
-    let owner = RunPrincipal::deployment_operator()
-        .authorize_start(&FormationId("team".into()), None)
-        .unwrap();
     let mut current = Run::replay(&[
         event(RunTransition::StartWithSeating {
             name: None,
@@ -42,7 +39,7 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
                 policy_version: "1".into(),
                 enrolled_create: None,
             }),
-            operator_id: owner.operator_id,
+            operator_id: "operator".into(),
             communication_tag: None,
             source_run: None,
             seats: 2,
@@ -72,14 +69,14 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
         }))
         .unwrap();
 
-    let lead = RunPrincipal::Member {
+    let lead = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: coordinator,
         role: coordinator_role,
         binding: coordinator_binding,
     };
-    let worker = RunPrincipal::Member {
+    let worker = RunPrincipal {
         placement_event: None,
         run,
         member: assignee,
@@ -92,8 +89,6 @@ fn run_with_assignment(id: &str) -> (Run, RunPrincipal, RunPrincipal, TaskId) {
 #[test]
 fn current_authority_and_assignment_determine_access() {
     let (run, coordinator, assignee, task) = run_with_assignment("team-run");
-    let operator = RunPrincipal::deployment_operator();
-    let worker = RunPrincipal::Worker;
     let recipient = MemberId("assignee".into());
     let create_task = RunIntent::CreateTask {
         assignee: &recipient,
@@ -110,17 +105,9 @@ fn current_authority_and_assignment_determine_access() {
         RunIntent::CancelTask,
     ] {
         assert!(matches!(
-            operator.authorize(&run, intent),
-            Ok(SeatingActor::Operator { .. })
-        ));
-        assert!(matches!(
             coordinator.authorize(&run, intent),
             Ok(SeatingActor::Member { .. })
         ));
-        assert_eq!(
-            worker.authorize(&run, intent),
-            Err(RunAuthorizationError::Denied)
-        );
     }
 
     assert_eq!(
@@ -137,10 +124,6 @@ fn current_authority_and_assignment_determine_access() {
     );
     assert_eq!(
         coordinator.authorize(&run, inbox),
-        Err(RunAuthorizationError::Denied)
-    );
-    assert_eq!(
-        operator.authorize(&run, create_task),
         Err(RunAuthorizationError::Denied)
     );
     assert_eq!(
@@ -227,9 +210,7 @@ fn member_authority_does_not_cross_runs_or_survive_seat_replacement() {
     );
 
     let mut stale = assignee;
-    if let RunPrincipal::Member { binding, .. } = &mut stale {
-        binding.session_id = "stale-session".into();
-    }
+    stale.binding.session_id = "stale-session".into();
     assert_eq!(
         stale.authorize(&run, RunIntent::Status),
         Err(RunAuthorizationError::Denied)
@@ -240,14 +221,8 @@ fn member_authority_does_not_cross_runs_or_survive_seat_replacement() {
 fn follow_on_start_keeps_formation_owner_and_member_actor() {
     let (run, coordinator, assignee, _) = run_with_assignment("source");
     let formation = FormationId("team".into());
-    let operator = RunPrincipal::deployment_operator();
-    let first = operator.authorize_start(&formation, None).unwrap();
-    assert_eq!(
-        operator.authorize_start(&formation, Some(&run)),
-        Err(RunAuthorizationError::Denied),
-    );
     let follow_on = coordinator.authorize_start(&formation, Some(&run)).unwrap();
-    assert_eq!(follow_on.operator_id, first.operator_id);
+    assert_eq!(follow_on.operator_id, "operator");
     assert!(
         matches!(follow_on.actor, SeatingActor::Member { member, .. } if member == MemberId("coordinator".into()))
     );
@@ -257,10 +232,6 @@ fn follow_on_start_keeps_formation_owner_and_member_actor() {
     );
     assert_eq!(
         assignee.authorize_start(&formation, Some(&run)),
-        Err(RunAuthorizationError::Denied)
-    );
-    assert_eq!(
-        RunPrincipal::Worker.authorize_start(&formation, None),
         Err(RunAuthorizationError::Denied)
     );
     assert_eq!(
@@ -274,8 +245,7 @@ fn follow_on_start_keeps_formation_owner_and_member_actor() {
 }
 
 #[test]
-fn an_ended_run_remains_readable_to_its_operator() {
-    let operator = RunPrincipal::deployment_operator();
+fn an_ended_run_retains_only_ended_status_for_its_coordinator() {
     let start = RunStart {
         definition: FormationDefinition::from_toml(DEFINITION).unwrap(),
         definition_digest: "fixture-digest".into(),
@@ -283,9 +253,6 @@ fn an_ended_run_remains_readable_to_its_operator() {
         policy_version: "1".into(),
         enrolled_create: None,
     };
-    let authority = operator
-        .authorize_start(&start.definition.id, None)
-        .unwrap();
     let id = RunId("ended".into());
     let event = |transition| RunEvent {
         run: id.clone(),
@@ -294,33 +261,52 @@ fn an_ended_run_remains_readable_to_its_operator() {
     let member = MemberId("coordinator".into());
     let role = RoleId("coordinator".into());
     let seat = binding("one");
+    let assignee = MemberId("assignee".into());
+    let worker_role = RoleId("worker".into());
+    let worker_seat = binding("two");
     let mut run = Run::replay(&[
         event(RunTransition::StartWithSeating {
             name: None,
             start: Box::new(start),
-            operator_id: authority.operator_id,
+            operator_id: "operator".into(),
             communication_tag: None,
             source_run: None,
-            seats: 1,
+            seats: 2,
         }),
         event(RunTransition::ChangeSeat(SeatingChange::Add {
             role: role.clone(),
             member: member.clone(),
             binding: seat.clone(),
         })),
+        event(RunTransition::ChangeSeat(SeatingChange::Add {
+            role: worker_role.clone(),
+            member: assignee.clone(),
+            binding: worker_seat.clone(),
+        })),
     ])
     .unwrap();
-    let authenticated_member = RunPrincipal::Member {
+    let authenticated_member = RunPrincipal {
         placement_event: None,
         run: id.clone(),
         member: member.clone(),
         role,
         binding: seat,
     };
+    let authenticated_assignee = RunPrincipal {
+        placement_event: None,
+        run: id.clone(),
+        member: assignee,
+        role: worker_role,
+        binding: worker_seat,
+    };
     let inbox = RunIntent::Inbox { recipient: &member };
     for intent in [RunIntent::Status, inbox] {
         assert!(authenticated_member.authorize(&run, intent).is_ok());
     }
+    assert_eq!(
+        authenticated_member.authorize(&run, RunIntent::ReadEndedTeamStatus),
+        Err(RunAuthorizationError::Denied),
+    );
 
     run.apply(&event(RunTransition::End)).unwrap();
 
@@ -330,14 +316,22 @@ fn an_ended_run_remains_readable_to_its_operator() {
             Err(RunAuthorizationError::Denied),
         );
     }
-    assert!(operator.authorize(&run, RunIntent::Status).is_ok());
+    assert!(
+        authenticated_member
+            .authorize(&run, RunIntent::ReadEndedTeamStatus)
+            .is_ok()
+    );
+    assert_eq!(
+        authenticated_assignee.authorize(&run, RunIntent::ReadEndedTeamStatus),
+        Err(RunAuthorizationError::Denied),
+    );
     for intent in [RunIntent::Seat, RunIntent::End] {
         assert_eq!(
-            operator.authorize(&run, intent),
+            authenticated_member.authorize(&run, intent),
             Err(RunAuthorizationError::RunEnded),
         );
         assert_eq!(
-            RunPrincipal::Worker.authorize(&run, intent),
+            authenticated_assignee.authorize(&run, intent),
             Err(RunAuthorizationError::Denied),
         );
     }
@@ -366,10 +360,9 @@ async fn authorized_follow_on_start_preserves_actor_in_the_ledger() {
         policy_version: "1".into(),
         enrolled_create: None,
     };
-    let operator = RunPrincipal::deployment_operator();
-    let authority = operator
-        .authorize_start(&start.definition.id, None)
-        .unwrap();
+    let operator_actor = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
     let lead = MemberId("lead".into());
     let role = RoleId("coordinator".into());
     let seat = binding("one");
@@ -378,11 +371,11 @@ async fn authorized_follow_on_start_preserves_actor_in_the_ledger() {
         run: &source,
         command_id: "first",
         occurred_at: 1,
-        actor: &authority.actor,
+        actor: &operator_actor,
     };
     let initial = InitialSeating {
         start: start.clone(),
-        operator_id: authority.operator_id,
+        operator_id: "operator".into(),
         communication_tag: None,
         source_run: None,
         seats: vec![SeatingChange::Add {
@@ -395,7 +388,7 @@ async fn authorized_follow_on_start_preserves_actor_in_the_ledger() {
         .start_with_seating(&first, initial.clone(), |_| true)
         .await
         .unwrap();
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: source.clone(),
         member: lead,
@@ -405,10 +398,6 @@ async fn authorized_follow_on_start_preserves_actor_in_the_ledger() {
     let follow_on = coordinator
         .authorize_start(&start.definition.id, Some(&recorded.projection))
         .unwrap();
-    assert_eq!(
-        operator.authorize_start(&start.definition.id, Some(&recorded.projection)),
-        Err(RunAuthorizationError::Denied),
-    );
 
     let next = RunId("next".into());
     let continued = SeatingCommand {
@@ -422,7 +411,7 @@ async fn authorized_follow_on_start_preserves_actor_in_the_ledger() {
         ..initial
     };
     let rejected = SeatingCommand {
-        actor: &authority.actor,
+        actor: &operator_actor,
         ..continued
     };
     assert_eq!(

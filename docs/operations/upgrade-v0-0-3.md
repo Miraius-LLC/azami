@@ -281,7 +281,8 @@ Worker configuration, and launch environment for rollback.
    v0.0.3 does not read or remove the old Client credential in macOS Keychain or
    Linux Secret Service. After the rollback window closes, delete the `azami`
    service entry whose account starts with `client:` with your system's
-   credential manager.
+   credential manager. v0.0.3 also ignores `AZAMI_TOKEN`. Remove it from
+   scripts and shell profiles at the same time.
 4. Check `azami node show` on each Node and run `azami --json pane list`
    from a verified agent window to check the observed panes. Check the
    Server log for each expected Node connection.

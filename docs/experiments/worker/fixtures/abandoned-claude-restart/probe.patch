@@ -1,0 +1,36 @@
+--- a/apps/azami/src/managed_claude.rs
++++ b/apps/azami/src/managed_claude.rs
+@@ -1563,5 +1563,33 @@
+     async fn postgres_abandoned_restart_settles_once_in_the_ledger() {
+         let database = azami_storage::PostgresDatabase::create().await.unwrap();
+         assert_abandoned_restart_settles_once(database.url()).await;
++    }
++
++    #[tokio::test]
++    async fn j28_managed_claude_unseated_probe_sample() {
++        use std::io::Write as _;
++
++        let Some(out_path) = std::env::var_os("AZAMI_J28_PROBE_OUT") else {
++            return;
++        };
++        let restart = ClaimedRestart::new(&std::env::var("AZAMI_J28_DB_URL").unwrap()).await;
++        restart.abandon(true).await;
++        let (reports, writers, elapsed) = restart.abandon(true).await;
++        let label = |name: &str| std::env::var(format!("AZAMI_J28_{name}")).unwrap();
++        let mut file = std::fs::OpenOptions::new()
++            .append(true)
++            .open(out_path)
++            .unwrap();
++        writeln!(
++            file,
++            "{}\t{}\t{}\t{}\t{}\t1\t{}\t{reports}\t{writers}",
++            label("BACKEND"),
++            label("COHORT"),
++            label("PAIR"),
++            label("ORDER"),
++            label("ARM"),
++            elapsed.as_nanos(),
++        )
++        .unwrap();
+     }
+ }

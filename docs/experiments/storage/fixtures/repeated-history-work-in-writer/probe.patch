@@ -1,0 +1,376 @@
+diff --git a/apps/server/src/workers/team_directory_tests.rs b/apps/server/src/workers/team_directory_tests.rs
+index d07002f65..f35c501b5 100644
+--- a/apps/server/src/workers/team_directory_tests.rs
++++ b/apps/server/src/workers/team_directory_tests.rs
+@@ -16,6 +16,7 @@ mod direct_delivery;
+ mod enrolled_summary;
+ mod observe_reply;
+ mod seat_moves;
++mod everyday_probe;
+ mod window_seating;
+ 
+ struct Fixture {
+diff --git a/apps/server/src/workers/team_directory_tests/everyday_probe.rs b/apps/server/src/workers/team_directory_tests/everyday_probe.rs
+new file mode 100644
+index 000000000..81e7ed32b
+--- /dev/null
++++ b/apps/server/src/workers/team_directory_tests/everyday_probe.rs
+@@ -0,0 +1,263 @@
++//! Temporary baseline probe. Samples go to standard output.
++use super::*;
++use azami_formation::{
++    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryReceiptRecord,
++    DeliveryReceiptSource, DeliveryReceiptStage, Report, ReportId, ReportKind, RunEvent,
++    RunTransition, Task, TaskId,
++};
++use azami_storage::{LedgerActor, NewLedgerEvent, everyday_probe as probe, test_fixtures::ledger_read_count};
++use std::sync::atomic::{AtomicU64, Ordering};
++
++static SQL: AtomicU64 = AtomicU64::new(0);
++static ROWS: AtomicU64 = AtomicU64::new(0);
++struct Count;
++struct Row(u64);
++impl tracing::field::Visit for Row {
++    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
++    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) { if field.name() == "rows_returned" { self.0 = value; } }
++}
++impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
++    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
++        if event.metadata().target() == "sqlx::query" {
++            let mut row = Row(0);
++            event.record(&mut row);
++            SQL.fetch_add(1, Ordering::Relaxed);
++            ROWS.fetch_add(row.0, Ordering::Relaxed);
++        }
++    }
++}
++
++fn member(index: usize) -> MemberId { MemberId(if index == 0 { "leader".into() } else { format!("member-{index}") }) }
++
++struct Probe<'a> { fixture: &'a Fixture, db: &'static str }
++
++impl Probe<'_> {
++    fn storage(&self) -> &Arc<Storage> { &self.fixture.transport.storage }
++    fn sample(&self, path: &str, point: usize, index: usize, kind: &str, nanos: u128) {
++        println!("SAMPLE\t{path}\t{}\t{point}\t{index}\t{kind}\t{nanos}", self.db);
++    }
++    fn count(&self, path: &str, point: usize, kind: &str, value: impl std::fmt::Debug) {
++        println!("COUNT\t{path}\t{}\t{point}\t{kind}\t{value:?}", self.db);
++    }
++    async fn counted<T>(&self, path: &str, point: usize, kind: &str, work: impl Future<Output = T>) -> T {
++        let reads = ledger_read_count(self.storage());
++        SQL.store(0, Ordering::Relaxed); ROWS.store(0, Ordering::Relaxed);
++        let result = work.await;
++        self.count(path, point, kind, format!("statements={} rows={} read_tx={}", SQL.load(Ordering::Relaxed), ROWS.load(Ordering::Relaxed), ledger_read_count(self.storage()) - reads));
++        result
++    }
++
++    /// Seat `seats` Members. Member 0 coordinates from the given window.
++    async fn team(&self, id: &str, seats: usize, lead: &SeatBinding) -> RunId {
++        let run = RunId(id.into());
++        let role = |index| if index == 0 { "lead".to_owned() } else { format!("role-{index}") };
++        let roles: String = (0..seats).map(|index| format!("[[roles]]\nid = '{}'\n", role(index))).collect();
++        self.fixture.transport.lifecycle.start_with_seating(
++            &SeatingCommand { run: &run, command_id: &format!("start-{id}"), occurred_at: 1, actor: &SeatingActor::Operator { operator_id: "operator".into() } },
++            InitialSeating {
++                start: RunStart { definition: FormationDefinition::from_toml(&format!("version = 1\nid = 'team'\ncoordinator = 'lead'\n{roles}")).unwrap(),
++                    definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create: None },
++                operator_id: "operator".into(), communication_tag: None, source_run: None,
++                seats: (0..seats).map(|index| SeatingChange::Add { role: RoleId(role(index)), member: member(index),
++                    binding: if index == 0 { lead.clone() } else if index == 24 && id == "waiting" { waiting() } else { binding(&format!("{id}-pane-{index}")) } }).collect(),
++            }, |_| true).await.unwrap();
++        run
++    }
++
++    /// Append Task cycles (60%) and Message records (40%), then open offers.
++    async fn history(&self, run: &RunId, seats: usize, lead: &SeatBinding, events: usize, open: usize, deferred: bool) {
++        let cycles = events * 6 / 10 / 9;
++        let messages = events - cycles * 9;
++        let now = now_ms().unwrap();
++        let mut batch = Vec::new();
++        for index in 0..cycles + open {
++            let assignee = member(1 + index % seats.saturating_sub(1).max(1));
++            let assignee = if seats == 1 { member(0) } else { assignee };
++            let destination = if seats == 1 || deferred { lead.clone() } else { binding(&format!("{}-pane-{}", run.0, 1 + index % (seats - 1))) };
++            let assignee = if deferred { member(0) } else { assignee };
++            let key = format!("{}-{index}", run.0);
++            let session = destination.session_id.clone();
++            let task = TaskId(format!("task:{key}"));
++            let delivery = DeliveryId(format!("delivery:{key}"));
++            let mut push = |id: String, transition| batch.push(NewLedgerEvent { event_id: id, occurred_at: now, source_at: None,
++                actor: LedgerActor::default(), node_id: Some("node".into()), command_id: None, causation_id: None, event: RunEvent { run: run.clone(), transition } });
++            push(format!("issue:{key}"), RunTransition::IssueTask { by: member(0), task: Task { id: task.clone(), member: assignee.clone(),
++                summary: "Check the recorded behavior and report what the command returned".into(), touching: vec![], acceptance: vec!["The Report names the command".into()] } });
++            push(delivery.0.clone(), RunTransition::RegisterDelivery { delivery: delivery.clone(), task: task.clone(), destination });
++            let mut head = delivery.clone();
++            if deferred && index == 0 {
++                push(format!("defer:{key}"), RunTransition::DeferDelivery { delivery: delivery.clone(), generation: None, reason: DeliveryDeferralReason::WorkerQueueFull });
++                push(format!("ready:{key}"), RunTransition::RecordDeliveryRecovery { delivery: delivery.clone(), outcome: azami_formation::DeliveryRecoveryOutcome::Ready });
++                head = DeliveryId(format!("{}-next", delivery.0));
++                push(head.0.clone(), RunTransition::RegisterDeliverySuccessor { delivery: head.clone(), predecessor: delivery.clone() });
++            }
++            push(format!("offer:{key}"), RunTransition::ReserveFencedDeliveryOffer { delivery: head.clone(), generation: "generation".into(), previous_generation: None });
++            if index >= cycles { continue; }
++            let token = digest(&key);
++            push(format!("bind:{key}"), RunTransition::BindDeliverySession { delivery: head.clone(), evidence: azami_formation::DeliveryBindEvidence::NativeHook { session_id: session.clone(), native_session_id: Some(session.clone()), token_digest: token } });
++            for (stage, source, name) in [(DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, "received"), (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, "started")] {
++                let id = format!("receipt:{name}:{key}");
++                push(id.clone(), RunTransition::RecordDeliveryReceipt { delivery: head.clone(), receipt: DeliveryReceiptRecord { event_id: id, occurred_at: now, source_at: None, stage, source, after_run_end: false },
++                    hook_evidence: (source == DeliveryReceiptSource::AgentHook).then(|| DeliveryHookEvidence { session_id: session.clone(), token_digest: token }), owned_evidence: None });
++            }
++            for (kind, name) in [(ReportKind::Progress, "progress"), (ReportKind::Result, "result")] {
++                push(format!("{name}:{key}"), RunTransition::RecordReport { task: task.clone(), report: Report { id: ReportId(format!("{name}:{key}")), kind, by: assignee.clone() } });
++            }
++            push(format!("close:{key}"), RunTransition::CloseTask { by: member(0), task });
++        }
++        for chunk in batch.chunks(20_000) { azami_storage::test_fixtures::seed_unkeyed_operator_history(self.storage(), "operator", chunk).await.unwrap(); }
++        azami_storage::test_fixtures::seed_message_history(self.storage(), run, &member(0), i64::try_from(messages).unwrap()).await.unwrap();
++        first_invalid(run, &self.storage().read_run_events(run).await.unwrap());
++    }
++}
++
++fn binding(pane: &str) -> SeatBinding { SeatBinding { node_id: "node".into(), pane_id: pane.into(), session_id: format!("session-{pane}"), window_id: None } }
++fn waiting() -> SeatBinding { SeatBinding { node_id: "node".into(), pane_id: "fresh".into(), session_id: String::new(), window_id: Some("fresh-window".into()) } }
++fn rounds(everyday: bool) -> std::ops::Range<i32> { -3..if everyday { 30 } else { 10 } }
++
++async fn everyday(db: &'static str, fresh: impl AsyncFn() -> String) {
++    use tracing_subscriber::layer::SubscriberExt as _;
++    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Count));
++    let wanted = std::env::var("PROBE_PATHS").unwrap_or_default();
++    let on = |name: &str| wanted.is_empty() || wanted.split(',').any(|path| path == name);
++    for normal in [true, false] {
++        if on("moved") { run(db, &fresh().await, async |p| moved(p, if normal { 3 } else { 30 }, normal).await).await; }
++        if on("order") { for deferred in [false, true] { run(db, &fresh().await, async |p| order(p, if normal { 2 } else { 20 }, normal, deferred).await).await; } }
++        if on("first") { run(db, &fresh().await, async |p| first_input(p, if normal { 30_000 } else { 300_000 }, if normal { 2 } else { 20 }, normal).await).await; }
++    }
++}
++
++async fn run(db: &'static str, url: &str, check: impl AsyncFnOnce(&Probe<'_>)) {
++    let mut fixture = Fixture::with_database(url).await;
++    fixture.transport.connections.connect("node", "generation", WorkerResources::default(), [WORKER_OBSERVATIONS_CAPABILITY, azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY].into_iter().chain(azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES.iter().copied()).map(str::to_owned).collect());
++    let _offers = fixture.transport.connections.subscribe("node", "generation").unwrap();
++    Box::pin(check(&Probe { fixture: &fixture, db })).await;
++    Fixture::stop_http(&mut fixture.server).await;
++    azami_storage::test_fixtures::close_pool(&fixture.transport.storage).await;
++}
++
++async fn order(p: &Probe<'_>, peers: usize, normal: bool, deferred: bool) {
++    let shared = SeatBinding { window_id: Some("shared".into()), ..binding("shared") };
++    let at = SeatBinding { window_id: None, ..shared.clone() };
++    let own = p.team("own", 1, &at).await;
++    let mut teams = vec![own.clone()];
++    for index in 0..peers {
++        let peer = p.team(&format!("peer-{index:02}"), 1, &at).await;
++        p.history(&peer, 1, &at, 30_000, 0, deferred).await;
++        teams.push(peer);
++    }
++    p.storage().remember_direct_window("node", "shared", &shared.session_id, "shared").await.unwrap();
++    for (kind, kept) in if deferred { vec![("with-deferral", true)] } else { vec![("no-deferral-cold", false), ("no-deferral-kept", true)] } {
++        if kept { for team in &teams { p.storage().with_run_history(team, |_, _| ()).await.unwrap(); } }
++        for round in rounds(normal) {
++            let (found, elapsed) = probe::window_order(p.storage(), &own, &shared).await;
++            assert!(!found);
++            if round >= 0 { p.sample("order", peers, round as usize, kind, elapsed.as_nanos()); }
++        }
++        p.counted("order", peers, kind, probe::window_order(p.storage(), &own, &shared)).await;
++    }
++}
++
++async fn first_input(p: &Probe<'_>, events: usize, stale: usize, normal: bool) {
++    let lead = binding("lead");
++    let waiting = waiting();
++    let run = p.team("waiting", 25, &lead).await;
++    p.history(&run, 24, &lead, events, 0, false).await;
++    for (points, label) in [(0usize, "no-stale"), (stale, "stale")] {
++        let base = if points == 0 { 0 } else { 1 };
++        for index in 0..points { add(p, &run, &waiting, &format!("{label}-{index}"), true, base + index).await; }
++        if points == 0 { add(p, &run, &waiting, "valid", false, 9_000).await; }
++        for round in rounds(normal) {
++            let begin = Instant::now();
++            let offer = p.storage().claim_first_input("node", "fresh", "fresh-window").await.unwrap();
++            let elapsed = begin.elapsed().as_nanos();
++            let offer = offer.expect("a valid Task follows the stale ones");
++            assert_eq!(offer.delivery, "delivery:valid");
++            probe::exec(p.storage(), "UPDATE azami_direct_deliveries SET offer_route = NULL, input_unknown = 0 WHERE delivery_id = 'delivery:valid'").await;
++            probe::exec(p.storage(), "DELETE FROM azami_delivery_references").await;
++            if round >= 0 { p.sample("first", events, round as usize, label, elapsed); }
++        }
++        p.counted("first", events, label, p.storage().claim_first_input("node", "fresh", "fresh-window")).await.unwrap();
++        probe::exec(p.storage(), "UPDATE azami_direct_deliveries SET offer_route = NULL, input_unknown = 0 WHERE delivery_id = 'delivery:valid'").await;
++        probe::exec(p.storage(), "DELETE FROM azami_delivery_references").await;
++    }
++}
++
++async fn add(p: &Probe<'_>, run: &RunId, at: &SeatBinding, key: &str, stale: bool, order: usize) {
++    let task = TaskId(format!("task:{key}"));
++    let delivery = DeliveryId(format!("delivery:{key}"));
++    let at = SeatBinding { window_id: at.window_id.clone(), ..at.clone() };
++    let event = |id: String, transition| NewLedgerEvent { event_id: id, occurred_at: i64::try_from(order).unwrap() + 10, source_at: None, actor: LedgerActor::default(), node_id: Some("node".into()),
++        command_id: None, causation_id: None, event: RunEvent { run: run.clone(), transition } };
++    let mut events = vec![
++        event(format!("issue:{key}"), RunTransition::IssueTask { by: member(0), task: Task { id: task.clone(), member: member(24), summary: "First work".into(), touching: vec![], acceptance: vec![] } }),
++        event(delivery.0.clone(), RunTransition::RegisterDelivery { delivery: delivery.clone(), task: task.clone(), destination: at }),
++    ];
++    if stale { events.push(event(format!("cancel:{key}"), RunTransition::CancelTask { task, reason: "Not needed".into() })); }
++    azami_storage::test_fixtures::seed_unkeyed_operator_history(p.storage(), "operator", &events).await.unwrap();
++    probe::exec(p.storage(), &format!("INSERT INTO azami_direct_deliveries (delivery_id, kind, team_id, member_id, event_sequence)
++        SELECT 'delivery:{key}', 'task', run_id, 'member-24', sequence FROM azami_ledger_events WHERE event_id = 'issue:{key}'")).await;
++}
++
++async fn moved(p: &Probe<'_>, teams: usize, normal: bool) {
++    let at = binding("shared");
++    let mut runs = Vec::new();
++    for index in 0..teams {
++        let run = p.team(&format!("team-{index:02}"), 1, &at).await;
++        p.history(&run, 1, &at, if normal { 30_000 } else { 1_000 }, 0, false).await;
++        runs.push(run);
++    }
++    p.storage().remember_direct_window("node", "shared", &at.session_id, "shared-window").await.unwrap();
++    let credential = digest("directory-worker");
++    let mut session = 0;
++    let mut rebind = async || {
++        session += 1;
++        let destination = SeatBinding { session_id: format!("next-{session}"), ..binding("shared") };
++        let begin = Instant::now();
++        let outcome = p.storage().rebind_observed_window(&destination, (Some("shared-window"), &format!("revision-{session}"),
++            azami_storage::ObservedRebindSource::Native { continues: Some(|_, _| true), current_windows: None, checked_snapshot: false }),
++            (&p.fixture.origin, &credential), |_| async { Some(()) }).await.unwrap();
++        (outcome.retired_placements.len(), begin.elapsed().as_nanos())
++    };
++    for run in &runs { p.storage().with_run_history(run, |_, _| ()).await.unwrap(); }
++    for round in rounds(normal) {
++        let (moved, elapsed) = rebind().await;
++        assert_eq!(moved, teams);
++        if round >= 0 { p.sample("moved", teams, round as usize, "whole-rebind", elapsed); }
++    }
++    p.counted("moved", teams, "whole-rebind", rebind()).await;
++    if normal { for round in 0..5 {
++        probe::forget(p.storage());
++        let (_, elapsed) = rebind().await;
++        p.sample("moved", teams, round, "cold-rebind", elapsed);
++    } }
++    let mut recorded = Vec::new();
++    for run in &runs {
++        let rows = p.storage().read_run_events(run).await.unwrap();
++        let moves = rows.iter().filter(|row| matches!(row.entry.event.transition, RunTransition::MemberRebound { .. })).count();
++        recorded.push((rows.len(), moves));
++    }
++    recorded.dedup();
++    p.count("moved", teams, "recorded-events-and-moves", recorded);
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn sqlite_everyday_probe() {
++    let directory = tempfile::tempdir().unwrap();
++    let next = AtomicU64::new(0);
++    everyday("sqlite", async || format!("sqlite://{}?mode=rwc", directory.path().join(format!("ledger-{}.sqlite", next.fetch_add(1, Ordering::Relaxed))).display())).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++#[ignore = "requires a disposable PostgreSQL service"]
++async fn postgres_everyday_probe() {
++    let databases = tokio::sync::Mutex::new(Vec::new());
++    everyday("postgres", async || { let database = azami_storage::PostgresDatabase::create().await.unwrap(); let url = database.url().to_owned(); databases.lock().await.push(database); url }).await;
++}
++
++fn first_invalid(run: &RunId, rows: &[azami_storage::LedgerEvent]) {
++    for end in 50.min(rows.len())..rows.len().min(120) {
++        let events: Vec<_> = rows[..end].iter().map(|row| row.entry.event.clone()).collect();
++        if let Err(error) = azami_formation::Run::replay(&events) { panic!("{} {error:?} at {:?}", run.0, rows[end - 1].entry.event.transition); }
++    }
++}
+diff --git a/packages/storage/src/lib.rs b/packages/storage/src/lib.rs
+index d14813e59..b8f3ba2fb 100644
+--- a/packages/storage/src/lib.rs
++++ b/packages/storage/src/lib.rs
+@@ -8,6 +8,8 @@
+ pub mod code_enrollment;
+ mod compatibility;
+ mod ledger;
++#[cfg(any(test, feature = "test-fixtures"))]
++pub use ledger::everyday_probe;
+ 
+ #[cfg(test)]
+ mod migration_tests;
+diff --git a/packages/storage/src/ledger.rs b/packages/storage/src/ledger.rs
+index e6becac9e..2606d6f98 100644
+--- a/packages/storage/src/ledger.rs
++++ b/packages/storage/src/ledger.rs
+@@ -8609,3 +8611,64 @@ pub fn seating_entries(
+         })
+         .collect()
+ }
++
++/// Temporary probe entry points.
++#[cfg(any(test, feature = "test-fixtures"))]
++pub mod everyday_probe {
++    use super::*;
++    use std::time::{Duration, Instant};
++
++    pub async fn exec(storage: &Storage, sql: &str) -> u64 {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let rows = match tx.connection() {
++            LedgerConnection::Sqlite(c) => sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await.unwrap().rows_affected(),
++            LedgerConnection::Postgres(c) => sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await.unwrap().rows_affected(),
++        };
++        tx.finish(Ok(rows)).await.unwrap()
++    }
++
++    pub async fn window_order(storage: &Storage, run: &RunId, at: &SeatBinding) -> (bool, Duration) {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        let found = recovery::window_has_earlier_delivery(&mut tx.0, run, at, None, false,
++            azami_formation::WindowTaskOrder::Capacity, &mut HashMap::new()).await.unwrap();
++        let elapsed = begin.elapsed();
++        tx.finish(Ok((found, elapsed))).await.unwrap()
++    }
++
++    pub async fn trip(storage: &Storage) -> ((), Duration) {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        match tx.connection() {
++            LedgerConnection::Sqlite(c) => { sqlx::query("SELECT 1").fetch_all(c).await.unwrap(); }
++            LedgerConnection::Postgres(c) => { sqlx::query("SELECT 1").fetch_all(c).await.unwrap(); }
++        }
++        let elapsed = begin.elapsed();
++        tx.finish(Ok(((), elapsed))).await.unwrap()
++    }
++
++    pub fn forget(storage: &Storage) { storage.writer_histories.forget_fixture_prefixes(); }
++
++    pub async fn pending_selects(storage: &Storage, teams: &[RunId]) -> Duration {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        for team in teams {
++            const SQL: &str = "SELECT command_id, member_id, observed_ms, task_count, task_ids FROM azami_pending_window_notices WHERE team_id = $1 AND observed_ms > $2 ORDER BY observed_ms, command_id";
++            match tx.connection() {
++                LedgerConnection::Sqlite(c) => { sqlx::query(SQL).bind(&team.0).bind(0_i64).fetch_all(c).await.unwrap(); }
++                LedgerConnection::Postgres(c) => { sqlx::query(SQL).bind(&team.0).bind(0_i64).fetch_all(c).await.unwrap(); }
++            }
++        }
++        let elapsed = begin.elapsed();
++        tx.finish(Ok(elapsed)).await.unwrap()
++    }
++
++    pub async fn moved_senders(storage: &Storage, teams: &[RunId]) -> (usize, Duration) {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        let mut found = 0;
++        for team in teams { found += messages::direct::moved_message_senders(&mut tx.0, team).await.unwrap().len(); }
++        let elapsed = begin.elapsed();
++        tx.finish(Ok((found, elapsed))).await.unwrap()
++    }
++}
+diff --git a/packages/storage/src/ledger/writer_history.rs b/packages/storage/src/ledger/writer_history.rs
+index 861c1c6bf..20b6fc6ff 100644
+--- a/packages/storage/src/ledger/writer_history.rs
++++ b/packages/storage/src/ledger/writer_history.rs
+@@ -82,7 +82,7 @@ impl WriterHistories {
+         }
+     }
+ 
+-    #[cfg(test)]
++    #[cfg(any(test, feature = "test-fixtures"))]
+     pub(super) fn forget_fixture_prefixes(&self) {
+         self.entries.lock().unwrap().clear();
+     }

@@ -383,9 +383,15 @@ async fn writer_history_transactions(url: &str) {
     };
     let revision = recovered.projection().unwrap().seating_revision(&[change]);
     drop(recovered);
-    peer.append_role_add_command(&entries, &actor, &revision, |_| true, || Ok(()))
-        .await
-        .unwrap();
+    peer.append_role_add_with_notice(
+        &entries,
+        &actor,
+        &revision,
+        crate::SeatingAdmission::new(|_| true),
+        (|| Ok(()), None),
+    )
+    .await
+    .unwrap();
     let expected = Run::replay(
         &storage
             .read_run_events(&team)
@@ -596,6 +602,140 @@ async fn check_role_fanout(url: &str, backend: &str) {
     );
 }
 
+#[tokio::test]
+async fn coordinator_route_resolution_avoids_placement_point_reads() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    check_coordinator_route_fanout(fixture.url(), "sqlite").await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_coordinator_route_resolution_avoids_placement_point_reads() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    check_coordinator_route_fanout(database.url(), "postgres").await;
+}
+
+async fn check_coordinator_route_fanout(url: &str, backend: &str) {
+    let cohort = std::env::var("J28_COORDINATOR_ROUTE_MEASURE").ok();
+    let warmups = if cohort.is_some() { 2 } else { 0 };
+    let samples = if cohort.is_some() { 15 } else { 7 };
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    worker(&storage, "coordinator-route-node", 7).await;
+    let mut extra_point_reads = 0;
+
+    for count in [3, 25] {
+        let team = RunId(format!("run:coordinator-fanout-{count}"));
+        let seats = (0..count)
+            .map(|index| {
+                let is_coordinator = index + 1 == count;
+                let role_name = if is_coordinator {
+                    "lead".to_owned()
+                } else {
+                    format!("role-{index}")
+                };
+                let member = format!("member-{count}-{index}");
+                Seat {
+                    placement: MemberPlacement {
+                        seat: ActiveMemberSeat {
+                            run: team.clone(),
+                            member: MemberId(member.clone()),
+                            role: RoleId(role_name),
+                            team_name: None,
+                        },
+                        event_id: format!("coordinator-fanout-{member}"),
+                        ended: false,
+                        inferred_task: None,
+                    },
+                    binding: SeatBinding {
+                        node_id: "coordinator-route-node".into(),
+                        pane_id: member.clone(),
+                        session_id: member,
+                        window_id: None,
+                    },
+                    digest: [71; 32],
+                }
+            })
+            .collect::<Vec<_>>();
+        seed_team_seats(&storage, &team, "owner", None, &seats).await;
+        let sender = MessagePlacement {
+            endpoint: MessageEndpoint {
+                team: team.clone(),
+                member: seats[0].placement.seat.member.clone(),
+            },
+            role: seats[0].placement.seat.role.clone(),
+            epoch: seats[0].placement.event_id.clone(),
+        };
+        let expected_coordinator = &seats[count - 1];
+        for step in 1..=(warmups + samples) {
+            let mut read = storage.begin_ledger_read().await.unwrap();
+            REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
+            let start = std::time::Instant::now();
+            let (destination, binding) =
+                projected_destination(&mut read.0, &sender, &MessageRoute::OwnCoordinator)
+                    .await
+                    .unwrap();
+            let elapsed = start.elapsed();
+            let measured = REPLAY_SAMPLE.take().unwrap();
+            assert_eq!(
+                destination.endpoint.member,
+                expected_coordinator.placement.seat.member
+            );
+            assert_eq!(destination.role, RoleId("lead".into()));
+            assert_eq!(binding, expected_coordinator.binding);
+            let extra = measured.point_events.saturating_sub(1);
+            if step > warmups {
+                let sample = step - warmups;
+                extra_point_reads += extra;
+                if let Some(label) = &cohort {
+                    println!(
+                        "coordinator_route_sample\t{backend}\t{label}\t{count}\t{sample}\t{}\t{extra}",
+                        elapsed.as_micros()
+                    );
+                }
+            }
+            read.finish(Ok(())).await.unwrap();
+        }
+    }
+
+    if cohort.is_none() {
+        let source_team = RunId("run:coordinator-fanout-3".into());
+        let target_team = RunId("run:coordinator-fanout-25".into());
+        let source_coordinator = MessagePlacement {
+            endpoint: MessageEndpoint {
+                team: source_team,
+                member: MemberId("member-3-2".into()),
+            },
+            role: RoleId("lead".into()),
+            epoch: "coordinator-fanout-member-3-2".into(),
+        };
+        let mut read = storage.begin_ledger_read().await.unwrap();
+        REPLAY_SAMPLE.replace(Some(ReplaySample::default()));
+        let (destination, _) = projected_destination(
+            &mut read.0,
+            &source_coordinator,
+            &MessageRoute::TeamCoordinator(target_team),
+        )
+        .await
+        .unwrap();
+        let measured = REPLAY_SAMPLE.take().unwrap();
+        assert_eq!(destination.endpoint.member, MemberId("member-25-24".into()));
+        extra_point_reads += measured.point_events.saturating_sub(2);
+        read.finish(Ok(())).await.unwrap();
+    }
+
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+    assert_eq!(
+        extra_point_reads, 0,
+        "coordinator route resolution must reuse joined seat placements on {backend}"
+    );
+}
+
 async fn check_role_selector(url: &str) {
     let storage = Storage::connect(url).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
@@ -749,14 +889,24 @@ async fn seed_team_with_roles<const N: usize>(
     name: Option<TeamName>,
     roles: [(&str, &str, u8); N],
 ) -> [Seat; N] {
+    let seats = team_seats(id, name.as_ref(), roles);
+    seed_team_seats(storage, &RunId(id.into()), owner, name, &seats).await;
+    seats
+}
+
+fn team_seats<const N: usize>(
+    id: &str,
+    name: Option<&TeamName>,
+    roles: [(&str, &str, u8); N],
+) -> [Seat; N] {
     let team = RunId(id.into());
-    let seats = roles.map(|(role, node, worker_id)| Seat {
+    roles.map(|(role, node, worker_id)| Seat {
         placement: MemberPlacement {
             seat: ActiveMemberSeat {
                 run: team.clone(),
                 member: MemberId(role.into()),
                 role: RoleId(role.into()),
-                team_name: name.clone(),
+                team_name: name.cloned(),
             },
             event_id: format!("{id}-{role}"),
             ended: false,
@@ -769,9 +919,7 @@ async fn seed_team_with_roles<const N: usize>(
             session_id: format!("session-{id}-{role}"),
         },
         digest: [worker_id + 64; 32],
-    });
-    seed_team_seats(storage, &team, owner, name, &seats).await;
-    seats
+    })
 }
 
 async fn seed_team_seats(
@@ -876,6 +1024,111 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
 }
 
 #[tokio::test]
+async fn sqlite_a_new_conversation_cannot_take_input_offered_to_the_previous_one() {
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
+    a_new_conversation_cannot_take_input_offered_to_the_previous_one(&storage).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_a_new_conversation_cannot_take_input_offered_to_the_previous_one() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let storage = Storage::connect(database.url()).await.unwrap();
+    a_new_conversation_cannot_take_input_offered_to_the_previous_one(&storage).await;
+}
+
+async fn a_new_conversation_cannot_take_input_offered_to_the_previous_one(storage: &Storage) {
+    use direct::DirectMessageOutcome;
+
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "new-conversation-node";
+    worker(storage, node, 3).await;
+    let [lead, recipient] =
+        seed_team_with_name(storage, "run:new-conversation", "owner", node, 3, None).await;
+    let member = &recipient.placement.seat.member;
+    let previous = SeatBinding {
+        window_id: Some("window".into()),
+        ..recipient.binding.clone()
+    };
+    let next = SeatBinding {
+        session_id: "next-conversation".into(),
+        ..previous.clone()
+    };
+    let occupy = async |binding: &SeatBinding| {
+        crate::test_fixtures::place_direct_notice_sender(
+            storage,
+            &recipient.team().0,
+            &member.0,
+            binding,
+        )
+        .await
+        .unwrap();
+    };
+    let claim = async |delivery: &str, binding: &SeatBinding, reference: &str| {
+        storage
+            .claim_direct_offer(
+                delivery,
+                node,
+                "window",
+                &binding.session_id,
+                member,
+                reference,
+            )
+            .await
+            .unwrap()
+    };
+    for (index, outcome, moves) in [
+        // Codex still holds this input in the previous conversation's queue.
+        (1, DirectMessageOutcome::CodexAwaitingPickup, false),
+        (2, DirectMessageOutcome::InputUnknown("No reply"), false),
+        (3, DirectMessageOutcome::NotHandedOff("Refused"), true),
+    ] {
+        occupy(&previous).await;
+        let body = format!("Input {index}");
+        let route = MessageRoute::OwnMember(member.clone());
+        let prepared = existing_prepare(storage, &lead, route, &body).await;
+        let sent = storage
+            .submit_direct_message(lead.scope(), &prepared.command_id, body.as_bytes(), || {
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", sent.receipt.id);
+        let reference = format!("aabbcc0{index}");
+        assert_eq!(
+            claim(&delivery, &previous, &reference).await,
+            Some((reference.clone(), false))
+        );
+        let recorded = storage
+            .record_direct_message_outcome(
+                &delivery,
+                node,
+                ("window", None),
+                (ORIGIN, &recipient.digest),
+                outcome,
+            )
+            .await
+            .unwrap();
+        assert!(recorded.0);
+
+        // The user starts another conversation in the same window.
+        occupy(&next).await;
+        let offered = claim(&delivery, &next, &format!("aabbdd0{index}")).await;
+        assert_eq!(offered.is_some(), moves, "input {index}");
+        // Returning allows the Worker to check the original input, not to send it again.
+        if !moves {
+            occupy(&previous).await;
+            assert_eq!(
+                claim(&delivery, &previous, "aabbee00").await,
+                Some((reference, true))
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_message_with_unknown_window_input_does_not_block_team_close() {
     let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
@@ -970,7 +1223,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
     };
     assert!(
         storage
-            .append_run_end(&end, &owner, None)
+            .append_run_end_with_admission(&end, &owner, None, None, None)
             .await
             .unwrap()
             .projection
@@ -1208,7 +1461,7 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
         .iter()
         .any(|item| &item.delivery_id == delivery);
     // A different recipient has never been connected or offered this notice.
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let after_sweep = storage.waiting_direct_messages(node, None).await.unwrap();
     let waiting_before_first_offer = after_sweep.iter().any(|item| {
         item.recipient.member == review.placement.seat.member
@@ -1347,6 +1600,8 @@ async fn message_move_uses_only_committed_non_submission(url: &str) {
     let ready = send("Refusal committed before move", "abc00001").await;
     let unavailable = send("Agent unavailable before input", "abc00009").await;
     let late = send("Refusal commits after move", "abc00002").await;
+    let late_busy = send("Busy refusal commits after move", "abc0000b").await;
+    let late_unidentified = send("Unidentified refusal commits after move", "abc0000c").await;
     let queued = send("Accepted by the old agent queue", "abc00003").await;
     let notified = send("Sender already notified", "abc00004").await;
     report(&ready, DirectMessageOutcome::BeforeInput(None)).await;
@@ -1411,8 +1666,41 @@ async fn message_move_uses_only_committed_non_submission(url: &str) {
             .await
             .is_none()
     );
-    report(&late, DirectMessageOutcome::BeforeInput(None)).await;
-    assert_eq!(notice_count(&late).await, 1);
+    // Whatever the old window refused with, the sender needs to hear that the
+    // seat moved.
+    let moved = "The recipient's seat changed before delivery was confirmed.";
+    for (delivery, refusal) in [
+        (&late, None),
+        (
+            &late_busy,
+            Some(azami_formation::message::DIRECT_RECEIVER_BUSY),
+        ),
+        (
+            &late_unidentified,
+            Some(azami_formation::message::DIRECT_AGENT_UNAVAILABLE),
+        ),
+    ] {
+        report(delivery, DirectMessageOutcome::BeforeInput(refusal)).await;
+        assert_eq!(notice_count(delivery).await, 1);
+        let sent = storage.sent_messages(sender.scope(), false).await.unwrap();
+        let row = sent
+            .messages
+            .iter()
+            .find(|row| &format!("delivery:{}", row.message_id) == delivery)
+            .unwrap();
+        assert_eq!(
+            (row.stage.as_str(), row.reason.as_deref()),
+            ("not_delivered", Some(moved)),
+            "refusal {refusal:?}"
+        );
+        let waiting = storage.waiting_direct_messages(node, None).await.unwrap();
+        let notice = waiting
+            .iter()
+            .find(|row| row.delivery_id == format!("non-delivery:{delivery}"))
+            .and_then(|row| row.notice.as_ref())
+            .unwrap();
+        assert_eq!(notice.reason, moved, "refusal {refusal:?}");
+    }
     assert_eq!(
         direct_input_evidence(&storage, &late)
             .await
@@ -1528,7 +1816,11 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
             member: sender.placement.seat.member.clone(),
         }]
     );
-    let (_, second) = storage.sweep_messages_with_notices().await.unwrap();
+    let mut second = Vec::new();
+    storage
+        .sweep_messages_dispatching(|batch| second.extend(batch))
+        .await
+        .unwrap();
     assert!(second.is_empty());
     let rows = storage.waiting_direct_messages(node, None).await.unwrap();
     assert_eq!(rows.len(), 2);
@@ -1700,7 +1992,7 @@ async fn short_message_references(storage: &Storage) {
         let team = seat.team();
         let member = &seat.placement.seat.member;
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 crate::MemberRebind {
                     run: &team,
                     member,
@@ -1711,7 +2003,14 @@ async fn short_message_references(storage: &Storage) {
                     occurred_at: 2,
                 },
                 crate::RebindAuthority::Owner("owner"),
-                async |_| Ok(((), Ok(()))),
+                crate::RebindDelivery::Native,
+                {
+                    let confirm = async |_| Ok(((), Ok(())));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                },
             )
             .await
             .unwrap();
@@ -2492,7 +2791,10 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
-    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 3));
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
+        (0, 3)
+    );
     assert_eq!(
         storage
             .submit_message(lead.scope(), &expired.command_id, "Try after expiry")
@@ -2553,7 +2855,7 @@ async fn contract(storage: Storage) {
     let pending = existing_prepare(&storage, &lead, closing_route.clone(), "Before close").await;
     let committed = send(&storage, &lead, closing_route.clone(), "Commit first").await;
     storage
-        .append_run_end(
+        .append_run_end_with_admission(
             &NewLedgerEvent {
                 event_id: "close-message-fixture".into(),
                 occurred_at: 2,
@@ -2570,6 +2872,8 @@ async fn contract(storage: Storage) {
             &SeatingActor::Operator {
                 operator_id: "owner".into(),
             },
+            None,
+            None,
             None,
         )
         .await
@@ -2714,7 +3018,10 @@ async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Se
             actor: &actor,
             member: None,
         };
-        storage.rename_team(rename, || Ok(())).await.unwrap();
+        storage
+            .rename_team_with_admission(rename, || Ok(()), None)
+            .await
+            .unwrap();
         let successor_id = format!("run:successor-{selector}");
         let [successor, _] = seed(&successor_id, name.clone()).await;
         let stale = storage
@@ -3075,7 +3382,7 @@ async fn placement_changes(
     );
 
     let [returned, _] = swap(storage, &moved, &successor, "fixture-return").await;
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let mut suppressed = committed;
     suppressed.notice = MessageNotice::State("suppressed");
     assert_eq!(
@@ -3378,7 +3685,7 @@ async fn notice_scan_restores_each_team_once(storage: &Storage) {
     let (none, restores) = counted(scan()).await;
     assert_eq!(restores, 0);
     assert!(none.unwrap().is_empty());
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let mut tx = storage.begin_ledger_read().await.unwrap();
     for (offer, state) in offers.iter().zip(["expired", "suppressed", "suppressed"]) {
         let actual: String = query!(&mut tx, |conn| {
@@ -3487,7 +3794,14 @@ async fn cross_team_notice_receipt(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some(GENERATION), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some(GENERATION),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let begin = |confirm: fn(Option<&SeatBinding>) -> Result<(), LedgerError>| {
@@ -3577,7 +3891,14 @@ async fn cross_team_notice_receipt(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&receipt, Some(GENERATION), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            Some(GENERATION),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let with_receipt = recipient_history().await;
@@ -3739,7 +4060,7 @@ async fn notice_reservations(
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     assert!(find_offer("round-three").await.is_none());
     let MessageOutcome::Recorded(current) = storage
         .lookup_message(lead.scope(), &prepared.command_id)
@@ -3827,7 +4148,10 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await, Err(MessageError::Storage));
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await,
+        Err(MessageError::Storage)
+    );
 
     let mut tx = storage.begin_ledger_write().await.unwrap();
     let rows = query!(&mut tx, |conn| {
@@ -3849,14 +4173,20 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
     tx.finish(Ok(())).await.unwrap();
 
     assert_eq!(
-        storage.sweep_messages().await.unwrap(),
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
         (0, CLEANUP_BATCH as u64)
     );
     let mut tx = storage.begin_ledger_write().await.unwrap();
     assert_eq!(pending_sweep(&mut tx).await, 2);
     tx.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 2));
-    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 0));
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
+        (0, 2)
+    );
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
+        (0, 0)
+    );
     let mut tx = storage.begin_ledger_write().await.unwrap();
     assert_eq!(pending_sweep(&mut tx).await, 0);
     let outstanding = query!(&mut tx, |conn| {
@@ -4034,7 +4364,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("old-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let mut tx = storage.begin_ledger_write().await.unwrap();
@@ -4200,10 +4537,17 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     };
     assert!(matches!(
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 command("rejected-rebind"),
                 RebindAuthority::Owner("owner"),
-                async |_| Ok(((), Err(LedgerError::TargetSessionIneligible)))
+                crate::RebindDelivery::Native,
+                {
+                    let confirm = async |_| Ok(((), Err(LedgerError::TargetSessionIneligible)));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                }
             )
             .await,
         Err(LedgerError::TargetSessionIneligible)
@@ -4281,12 +4625,13 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     wrong_hook.session_id.clone_from(&destination.session_id);
     assert!(matches!(
         storage
-            .append_worker_delivery_evidence_checked(
+            .append_worker_delivery_evidence_with_reference(
                 &wrong,
                 Some("old-generation"),
                 None,
                 true,
-                || Ok(()),
+                (false, None, None),
+                || Ok(())
             )
             .await,
         Err(LedgerError::DeliveryTransition(
@@ -4295,11 +4640,12 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     ));
     for _ in 0..2 {
         storage
-            .append_worker_delivery_evidence_checked(
+            .append_worker_delivery_evidence_with_reference(
                 &late,
                 Some("old-generation"),
                 None,
                 true,
+                (false, None, None),
                 || Ok(()),
             )
             .await
@@ -4347,7 +4693,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             },
         );
         storage
-            .append_worker_delivery_evidence_for_offer(&bind, Some(generation), || Ok(()))
+            .append_worker_delivery_evidence_with_reference(
+                &bind,
+                Some(generation),
+                None,
+                false,
+                (false, None, None),
+                || Ok(()),
+            )
             .await
             .unwrap();
         bind.event_id
@@ -4363,7 +4716,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         ..destination.clone()
     };
     storage
-        .rebind_member(
+        .rebind_member_with_delivery(
             MemberRebind {
                 previous_placement: &current_event,
                 destination: &final_destination,
@@ -4371,7 +4724,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 ..command("final-rebind")
             },
             RebindAuthority::Owner("owner"),
-            async |_| Ok(((), Ok(()))),
+            crate::RebindDelivery::Native,
+            {
+                let confirm = async |_| Ok(((), Ok(())));
+                async move |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                }
+            },
         )
         .await
         .unwrap();
@@ -4390,7 +4750,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     let final_bind = reserve_and_bind(&final_id, "final-generation", &final_destination).await;
     let admit = async |id: &DeliveryId, generation: &str, session: &str, bind: &str| {
         storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 id,
                 node,
                 DeliveryInputBinding {
@@ -4399,9 +4759,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                     bind_event_id: bind,
                 },
                 (1_000, 0),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                },
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
     };
     assert!(
         admit(
@@ -4445,7 +4810,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&receipt, Some("final-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            Some("final-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let rows = storage.read_run_events(&team).await.unwrap();
@@ -4472,7 +4844,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     assert_eq!(message.receipt.id, pending.id);
     assert_eq!(message.notice, MessageNotice::State("turn_started"));
 
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     assert_eq!(
         storage
             .recorded_owner_rebind(&team, recipient, "owner", "confirmed-rebind")
@@ -4504,14 +4876,21 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     storage.revoke_worker_registration(node).await.unwrap();
     assert!(matches!(
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 MemberRebind {
                     previous_placement: &current_event,
                     destination: &lead.binding,
                     ..command("revoked-node")
                 },
                 RebindAuthority::Owner("owner"),
-                async |_| Ok(((), Ok(())))
+                crate::RebindDelivery::Native,
+                {
+                    let confirm = async |_| Ok(((), Ok(())));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                }
             )
             .await,
         Err(LedgerError::TargetSessionIneligible)
@@ -4579,13 +4958,14 @@ async fn rebind_writer_order(storage: &Storage) {
             storage.revoke_worker_registration(node).await.unwrap();
             assert!(matches!(
                 storage
-                    .rebind_member::<()>(
+                    .rebind_member_with_delivery::<()>(
                         command(label, &member.placement.event_id, &changed),
                         RebindAuthority::Coordinator {
                             placement: &lead.placement,
                             admission: Some(admission())
                         },
-                        async |_| panic!("revoked Node must be refused before confirmation")
+                        crate::RebindDelivery::Native,
+                        async |_, _| panic!("revoked Node must be refused before confirmation"),
                     )
                     .await,
                 Err(LedgerError::TargetSessionIneligible)
@@ -4593,20 +4973,21 @@ async fn rebind_writer_order(storage: &Storage) {
             continue;
         }
 
-        let confirm = async |_| Ok(((), Ok(())));
+        let confirm = async |_, _| Ok(((), Ok(None)));
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 command(label, &member.placement.event_id, &changed),
                 RebindAuthority::Coordinator {
                     placement: &lead.placement,
                     admission: Some(admission()),
                 },
+                crate::RebindDelivery::Native,
                 confirm,
             )
             .await
             .unwrap();
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 command(
                     "rebind-to-original",
                     "member-rebind:rebind-first",
@@ -4616,19 +4997,21 @@ async fn rebind_writer_order(storage: &Storage) {
                     placement: &lead.placement,
                     admission: Some(admission()),
                 },
+                crate::RebindDelivery::Native,
                 confirm,
             )
             .await
             .unwrap();
         assert!(matches!(
             storage
-                .rebind_member::<()>(
+                .rebind_member_with_delivery::<()>(
                     command("stale-rebind", &member.placement.event_id, &changed),
                     RebindAuthority::Coordinator {
                         placement: &lead.placement,
                         admission: Some(admission()),
                     },
-                    async |_| panic!("a prior placement must be refused before confirmation"),
+                    crate::RebindDelivery::Native,
+                    async |_, _| panic!("a prior placement must be refused before confirmation"),
                 )
                 .await,
             Err(LedgerError::SeatBindingChanged)
@@ -4689,7 +5072,7 @@ async fn rebind_writer_order(storage: &Storage) {
                 .await
                 .unwrap();
             let observations = Arc::new(tokio::sync::RwLock::new(()));
-            let mut request = Box::pin(storage.rebind_member(
+            let mut request = Box::pin(storage.rebind_member_with_delivery(
                 command(
                     "delayed-rebind",
                     "member-rebind:rebind-to-original",
@@ -4699,7 +5082,15 @@ async fn rebind_writer_order(storage: &Storage) {
                     placement: &lead.placement,
                     admission: Some(admission()),
                 },
-                async |_| Ok((Arc::clone(&observations).read_owned().await, Ok(()))),
+                crate::RebindDelivery::Native,
+                {
+                    let confirm =
+                        async |_| Ok((Arc::clone(&observations).read_owned().await, Ok(())));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                },
             ));
             tokio::select! {
                 result = &mut request => panic!("COMMIT must still be blocked: {}", result.is_ok()),
@@ -4927,7 +5318,14 @@ async fn continuation_contract(storage: Storage) {
         },
     };
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("old-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let original_window = "window-a";
@@ -5072,7 +5470,7 @@ async fn continuation_contract(storage: Storage) {
             .expect("timed out waiting for the continuation commit to reach its gate");
         let old_command =
             storage.submit_message(lead.scope(), &outgoing.command_id, "Old placement");
-        let old_input = storage.append_delivery_input_admission(
+        let old_input = storage.append_delivery_input_with_credential(
             &delivery,
             "node",
             DeliveryInputBinding {
@@ -5081,7 +5479,8 @@ async fn continuation_contract(storage: Storage) {
                 bind_event_id: &bind.event_id,
             },
             (1000, 0),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         );
         let (old_command, old_input, ()) = tokio::join!(old_command, old_input, async {
             tokio::task::yield_now().await;
@@ -5326,23 +5725,29 @@ async fn continuation_contract(storage: Storage) {
         issue.actor.expected_placement_event = Some(expired.to_owned());
         assert_eq!(
             storage
-                .append_task_delivery(&issue, &a, |_| Err(
-                    DeliveryDeferralReason::WorkerUnavailable
-                ))
+                .append_task_fenced_delivery_ordered(
+                    &issue,
+                    &a,
+                    crate::TaskOfferChecks::default(),
+                    |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+                )
                 .await,
             Err(LedgerError::SeatBindingChanged),
         );
     }
     issue.actor.expected_placement_event = Some(new_placement.to_owned());
     storage
-        .append_task_delivery(&issue, &a, |_| {
-            Err(DeliveryDeferralReason::WorkerUnavailable)
-        })
+        .append_task_fenced_delivery_ordered(
+            &issue,
+            &a,
+            crate::TaskOfferChecks::default(),
+            |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+        )
         .await
         .unwrap();
     assert!(
         storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -5351,10 +5756,528 @@ async fn continuation_contract(storage: Storage) {
                     bind_event_id: &bind.event_id,
                 },
                 (1000, 0),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                }
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sqlite_continuation_claim_reuses_warm_team_histories() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    Box::pin(check_continuation_warm_histories(fixture.url(), "sqlite")).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_continuation_claim_reuses_warm_team_histories() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    Box::pin(check_continuation_warm_histories(
+        database.url(),
+        "postgres",
+    ))
+    .await;
+}
+
+async fn check_continuation_warm_histories(url: &str, backend: &str) {
+    use crate::continuation::ContinuationUse;
+    use crate::ledger::member_discovery_tests::counted_rows;
+    use crate::ledger::member_discovery_tests::directory_trial::counted_streamed_rows;
+
+    let cohort = std::env::var("J28_CONTINUATION_MEASURE").ok();
+    let events_per_team = if cohort.is_some() { 20_000 } else { 2_500 };
+    let warmups = if cohort.is_some() { 2 } else { 0 };
+    let samples = if cohort.is_some() { 15 } else { 1 };
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    let node = "continuation-warm-node";
+    worker(&storage, node, 1).await;
+    let digest = [65; 32];
+    let credential = (ORIGIN, &digest);
+    let binding_for = |step: usize| SeatBinding {
+        window_id: None,
+        node_id: node.into(),
+        pane_id: "pane-lead".into(),
+        session_id: format!("session-{step}"),
+    };
+    let worker_binding = SeatBinding {
+        window_id: None,
+        node_id: node.into(),
+        pane_id: "pane-worker".into(),
+        session_id: "session-worker".into(),
+    };
+    let initial = binding_for(0);
+    let teams = [
+        RunId("run:continuation-warm-0".into()),
+        RunId("run:continuation-warm-1".into()),
+    ];
+    for (index, team) in teams.iter().enumerate() {
+        let seats = [(&initial, "lead"), (&worker_binding, "worker")]
+            .into_iter()
+            .map(|(binding, role)| Seat {
+                placement: MemberPlacement {
+                    seat: ActiveMemberSeat {
+                        run: team.clone(),
+                        member: MemberId(role.into()),
+                        role: RoleId(role.into()),
+                        team_name: None,
+                    },
+                    event_id: format!("{}-{role}", team.0),
+                    ended: false,
+                    inferred_task: None,
+                },
+                binding: binding.clone(),
+                digest,
+            })
+            .collect::<Vec<_>>();
+        seed_team_seats(&storage, team, "owner", None, &seats).await;
+        writer_trial::fill_history(
+            &storage,
+            team,
+            events_per_team,
+            &format!("continuation-warm-{index}-"),
+        )
+        .await;
+    }
+
+    let warm_both = async || {
+        for team in &teams {
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            writer.0.current_writer_history(team).await.unwrap();
+            writer.finish(Ok(())).await.unwrap();
+        }
+    };
+    warm_both().await;
+
+    let now: i64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap();
+
+    let mut warm_failures = Vec::new();
+    for step in 1..=(warmups + samples) {
+        let anchor = binding_for(step - 1);
+        let destination = binding_for(step);
+        let anchor_launch = format!("launch-{}", step - 1);
+        let anchor_transcript = format!("transcript-{}", step - 1);
+        let destination_launch = format!("launch-{step}");
+        let destination_transcript = format!("transcript-{step}");
+        let prompt = format!("claim-{step}");
+        let revision = format!("revision-{step}");
+        let mut use_event = ContinuationUse {
+            anchor: &anchor,
+            destination: &destination,
+            generation: "generation",
+            order: i64::try_from(step).unwrap(),
+            prompt: &prompt,
+            revision: &revision,
+            scope_revision: "",
+            expires_at_ms: now + 60_000,
+            anchor_launch: &anchor_launch,
+            anchor_transcript: &anchor_transcript,
+            destination_launch: &destination_launch,
+            destination_transcript: &destination_transcript,
+        };
+
+        let plan_start = std::time::Instant::now();
+        let ((plan_res, plan_statements, plan_ranged), plan_streamed) = counted_streamed_rows(
+            counted_rows(Box::pin(storage.plan_continuation(credential, &use_event))),
+        )
+        .await;
+        let plan_us = plan_start.elapsed().as_micros();
+        let plan = plan_res.unwrap();
+        let scope = plan.scope_revision(Some("observed-source")).unwrap();
+        use_event.scope_revision = &scope;
+
+        let commit_start = std::time::Instant::now();
+        let ((commit_res, commit_statements, commit_ranged), commit_streamed) =
+            counted_streamed_rows(counted_rows(Box::pin(storage.commit_continuation(
+                credential,
+                &use_event,
+                &plan,
+                now + i64::try_from(step).unwrap(),
+                async || ((), Ok(None)),
+            ))))
+            .await;
+        let commit_us = commit_start.elapsed().as_micros();
+        let outcome = commit_res.unwrap();
+        assert_eq!(outcome.teams.len(), 2);
+        assert!(
+            outcome
+                .teams
+                .iter()
+                .all(|entry| entry.moved && entry.member == "lead")
+        );
+
+        if step > warmups {
+            let sample = step - warmups;
+            if let Some(label) = &cohort {
+                println!(
+                    "continuation_sample\t{backend}\t{label}\t{sample}\t{plan_us}\t{commit_us}\t{}\t{plan_statements}\t{plan_ranged}\t{plan_streamed}\t{commit_statements}\t{commit_ranged}\t{commit_streamed}",
+                    plan_us + commit_us
+                );
+            }
+            // The writer checks each Team for a newer suffix once.
+            if (
+                plan_statements,
+                plan_ranged,
+                plan_streamed,
+                commit_statements,
+                commit_ranged,
+                commit_streamed,
+            ) != (0, 0, 0, 2, 0, 0)
+            {
+                warm_failures.push((
+                    sample,
+                    plan_statements,
+                    plan_ranged,
+                    plan_streamed,
+                    commit_statements,
+                    commit_ranged,
+                    commit_streamed,
+                ));
+            }
+        }
+        if step < warmups + samples {
+            warm_both().await;
+        }
+    }
+
+    let mut suffix_failure = None;
+    if cohort.is_none() {
+        let last = warmups + samples;
+        let anchor = binding_for(last);
+        let destination = binding_for(last + 1);
+        let anchor_launch = format!("launch-{last}");
+        let anchor_transcript = format!("transcript-{last}");
+        let destination_launch = format!("launch-{}", last + 1);
+        let destination_transcript = format!("transcript-{}", last + 1);
+        let prompt = "claim-unwarmed-suffix";
+        let revision = "revision-unwarmed-suffix";
+        let mut use_event = ContinuationUse {
+            anchor: &anchor,
+            destination: &destination,
+            generation: "generation",
+            order: i64::try_from(last + 1).unwrap(),
+            prompt,
+            revision,
+            scope_revision: "",
+            expires_at_ms: now + 60_000,
+            anchor_launch: &anchor_launch,
+            anchor_transcript: &anchor_transcript,
+            destination_launch: &destination_launch,
+            destination_transcript: &destination_transcript,
+        };
+        // A Worker waits two seconds for its plan. Larger reads that hold every
+        // replay slot must not keep the seat on the previous conversation.
+        let histories = &storage.writer_histories;
+        let busy = [
+            histories.acquire_replay_slot().await.unwrap(),
+            histories.acquire_replay_slot().await.unwrap(),
+        ];
+        let ((plan_res, plan_statements, plan_ranged), plan_streamed) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            counted_streamed_rows(counted_rows(Box::pin(
+                storage.plan_continuation(credential, &use_event),
+            ))),
+        )
+        .await
+        .expect("a continuation plan must not wait for a replay slot");
+        drop(busy);
+        let plan = plan_res.unwrap();
+        let scope = plan.scope_revision(Some("observed-source")).unwrap();
+        use_event.scope_revision = &scope;
+        let ((commit_res, commit_statements, commit_ranged), commit_streamed) =
+            counted_streamed_rows(counted_rows(Box::pin(storage.commit_continuation(
+                credential,
+                &use_event,
+                &plan,
+                now + 100,
+                async || ((), Ok(None)),
+            ))))
+            .await;
+        let outcome = commit_res.unwrap();
+        assert_eq!(outcome.teams.len(), 2);
+        // The previous claim added a rebind and a coordinator notice per Team.
+        if (
+            plan_statements,
+            plan_ranged,
+            commit_statements,
+            commit_ranged,
+            commit_streamed,
+        ) != (2, 4, 2, 0, 0)
+        {
+            suffix_failure = Some((
+                plan_statements,
+                plan_ranged,
+                plan_streamed,
+                commit_statements,
+                commit_ranged,
+                commit_streamed,
+            ));
+        }
+    }
+
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+    assert!(
+        warm_failures.is_empty(),
+        "warm continuation claim reread committed Team histories on {backend}: {warm_failures:?}"
+    );
+    assert!(
+        suffix_failure.is_none(),
+        "back-to-back continuation claim did not read only the new suffixes on {backend}: {suffix_failure:?}"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_derived_team_creation_reuses_warm_source_history() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    check_derived_team_warm_source_history(fixture.url(), "sqlite").await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_derived_team_creation_reuses_warm_source_history() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    check_derived_team_warm_source_history(database.url(), "postgres").await;
+}
+
+async fn check_derived_team_warm_source_history(url: &str, backend: &str) {
+    use crate::SeatingAdmission;
+    use crate::ledger::member_discovery_tests::counted_rows;
+
+    let cohort = std::env::var("J28_DERIVED_MEASURE").ok();
+    let source_events = if cohort.is_some() { 20_000 } else { 5_000 };
+    let warmups = if cohort.is_some() { 2 } else { 0 };
+    let samples = if cohort.is_some() { 15 } else { 1 };
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    let node = "derived-warm-node";
+    worker(&storage, node, 1).await;
+    let [lead, worker_seat] = seed_team(&storage, "run:derived-source", "owner", node, 1).await;
+    let source_team = lead.team();
+    writer_trial::fill_history(
+        &storage,
+        &source_team,
+        source_events,
+        "derived-source-fill-",
+    )
+    .await;
+
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&source_team).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+
+    let base_start = || {
+        let RunTransition::Start(mut start) = v1::decode(
+            include_str!("../../../tests/fixtures/ledger-v1.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        start.definition.roles = vec![azami_formation::Role {
+            id: RoleId("lead".into()),
+        }];
+        start.enrolled_create = Some(azami_formation::EnrolledCreate {
+            node_id: node.into(),
+            pane_id: lead.binding.pane_id.clone(),
+            intent_digest: [9; 32],
+        });
+        *start
+    };
+
+    let actor = SeatingActor::Member {
+        member: lead.placement.seat.member.clone(),
+        role: lead.placement.seat.role.clone(),
+        session_id: lead.binding.session_id.clone(),
+    };
+
+    let mut warm_failures = Vec::new();
+    for step in 1..=(warmups + samples) {
+        let derived_id = format!("derived-cmd-{step}");
+        let derived_run = RunId(format!("run:derived-{step}"));
+        let derived_name = TeamName::parse(&format!("derived-{step}")).unwrap();
+        let command = crate::SeatingCommand {
+            run: &derived_run,
+            command_id: &derived_id,
+            occurred_at: 100 + i64::from(step),
+            actor: &actor,
+        };
+        let header = RunTransition::StartWithSeating {
+            name: Some(derived_name),
+            start: Box::new(base_start()),
+            operator_id: "owner".into(),
+            communication_tag: None,
+            source_run: Some(source_team.clone()),
+            seats: 1,
+        };
+        let seat_add = RunTransition::ChangeSeat(SeatingChange::Add {
+            role: RoleId("lead".into()),
+            member: lead.placement.seat.member.clone(),
+            binding: lead.binding.clone(),
+        });
+        let mut entries = crate::seating_entries(&command, header, vec![seat_add]);
+        entries[0].actor.expected_placement_event = Some(lead.placement.event_id.clone());
+        let admission = SeatingAdmission {
+            member: None,
+            derived_team_credential: Some((ORIGIN, &lead.digest)),
+            binding_window: Box::new(|_| Ok(None)),
+            confirm_commit: None,
+        };
+
+        let started = std::time::Instant::now();
+        let (result, statements, rows) = counted_rows(
+            storage.append_seating_with_notice(&entries, &actor, None, None, admission, None),
+        )
+        .await;
+        let elapsed_us = started.elapsed().as_micros();
+        let created = result.unwrap();
+        assert_eq!(created.sequences.len(), 2);
+
+        if step > warmups {
+            let sample = step - warmups;
+            if let Some(label) = &cohort {
+                println!(
+                    "derived_team_sample\t{backend}\t{label}\t{sample}\t{elapsed_us}\t{statements}\t{rows}"
+                );
+            }
+            // Placement, authorization, and the new Team each check for a suffix.
+            if rows != 0 || statements > 3 {
+                warm_failures.push((sample, statements, rows));
+            }
+        }
+    }
+
+    if cohort.is_none() {
+        let try_rejected = async |tag: &str,
+                                  bad_actor: &SeatingActor,
+                                  placement: &str,
+                                  owner: &str,
+                                  mut start: Box<azami_formation::RunStart>,
+                                  source: RunId| {
+            let derived_run = RunId(format!("run:rejected-{tag}"));
+            let command = crate::SeatingCommand {
+                run: &derived_run,
+                command_id: tag,
+                occurred_at: 500,
+                actor: bad_actor,
+            };
+            let header = RunTransition::StartWithSeating {
+                name: Some(TeamName::parse(&format!("rej-{tag}")).unwrap()),
+                start: start.as_mut().clone().into(),
+                operator_id: owner.into(),
+                communication_tag: None,
+                source_run: Some(source),
+                seats: 1,
+            };
+            let seat_add = RunTransition::ChangeSeat(SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: lead.placement.seat.member.clone(),
+                binding: lead.binding.clone(),
+            });
+            let mut entries = crate::seating_entries(&command, header, vec![seat_add]);
+            entries[0].actor.expected_placement_event = Some(placement.into());
+            storage
+                .append_seating_with_notice(
+                    &entries,
+                    bad_actor,
+                    None,
+                    None,
+                    SeatingAdmission {
+                        member: None,
+                        derived_team_credential: Some((ORIGIN, &lead.digest)),
+                        binding_window: Box::new(|_| Ok(None)),
+                        confirm_commit: None,
+                    },
+                    None,
+                )
+                .await
+        };
+
+        let non_coordinator = SeatingActor::Member {
+            member: worker_seat.placement.seat.member.clone(),
+            role: worker_seat.placement.seat.role.clone(),
+            session_id: worker_seat.binding.session_id.clone(),
+        };
+        assert_eq!(
+            try_rejected(
+                "worker",
+                &non_coordinator,
+                &worker_seat.placement.event_id,
+                "owner",
+                Box::new(base_start()),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        assert_eq!(
+            try_rejected(
+                "owner",
+                &actor,
+                &lead.placement.event_id,
+                "other-owner",
+                Box::new(base_start()),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        let mut wrong_def = base_start();
+        wrong_def.definition.id = azami_formation::FormationId("other-formation".into());
+        assert_eq!(
+            try_rejected(
+                "def",
+                &actor,
+                &lead.placement.event_id,
+                "owner",
+                Box::new(wrong_def),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+        let mut wrong_pane = base_start();
+        wrong_pane.enrolled_create.as_mut().unwrap().pane_id = "other-pane".into();
+        assert_eq!(
+            try_rejected(
+                "pane",
+                &actor,
+                &lead.placement.event_id,
+                "owner",
+                Box::new(wrong_pane),
+                source_team.clone(),
+            )
+            .await,
+            Err(LedgerError::RunActorRequired)
+        );
+    }
+
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+    assert!(
+        warm_failures.is_empty(),
+        "derived Team creation reread committed source Team history on {backend}: {warm_failures:?}"
     );
 }
 
@@ -5368,8 +6291,15 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "reconnect-node";
     worker(&storage, node, 55).await;
-    let [lead, member] = seed_team(&storage, "run:reconnect", "owner", node, 55).await;
-    let team = lead.team();
+    let mut seats = team_seats(
+        "run:reconnect",
+        None,
+        [("lead", node, 55), ("worker", node, 55)],
+    );
+    seats[0].placement.seat.member = MemberId(format!("member-{}", "0123abcd".repeat(8)));
+    let team = seats[0].team();
+    seed_team_seats(&storage, &team, "owner", None, &seats).await;
+    let [lead, member] = seats;
     let lead_id = &lead.placement.seat.member;
     let source = lead.binding.session_id.clone();
     let destination = SeatBinding {
@@ -5544,7 +6474,14 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         },
     };
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("old-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     storage
@@ -5564,15 +6501,36 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         .unwrap()
         .unwrap();
 
+    // The window names its seat as the seated commands do.
+    let by_role = MemberId(lead.placement.seat.role.0.clone());
+    let by_reference = MemberId("0123abcd".into());
+    let exact_role = MemberId(format!("id={}", by_role.0));
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                request(&team, &exact_role, "exact", &destination, &both_ended),
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::NoPlacement,
+    );
     let (first, second) = tokio::join!(
         storage.reconnect_member(
             credential,
-            request(&team, lead_id, "reconnect-a", &destination, &both_ended),
+            request(&team, &by_role, "reconnect-a", &destination, &both_ended),
             async || ((), Ok(()))
         ),
         storage.reconnect_member(
             credential,
-            request(&team, lead_id, "reconnect-b", &destination, &both_ended),
+            request(
+                &team,
+                &by_reference,
+                "reconnect-b",
+                &destination,
+                &both_ended
+            ),
             async || ((), Ok(()))
         ),
     );
@@ -5591,13 +6549,17 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     };
     // Simulate losing the reply. Lookup uses no old bindings or observation
     // generation, and the same command is private to the recorded placement.
-    assert_eq!(
-        storage
-            .recorded_reconnect(credential, command, &destination, None, lead_id)
-            .await
-            .unwrap(),
-        Some(moved)
-    );
+    for selector in [lead_id, &by_role, &by_reference] {
+        assert_eq!(
+            storage
+                .recorded_reconnect(credential, command, &destination, None, selector)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&moved),
+            "{selector:?}"
+        );
+    }
     assert_eq!(
         storage
             .recorded_reconnect(credential, command, &other_pane, None, lead_id)
@@ -5730,10 +6692,8 @@ async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
     assert_eq!(sample.rows, 20_000 * expected, "{label}");
     let point_events = match label {
         "message" => 0,
-        "message-named" => {
-            assert!((3..=4).contains(&sample.point_events), "{label}");
-            sample.point_events
-        }
+        // Name lookup and route resolution each read the Team start once.
+        "message-named" => 2,
         _ => 0,
     };
     assert_eq!(sample.point_events, point_events, "{label}");
@@ -5830,12 +6790,14 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
                 .unwrap();
         }
         storage
-            .append_bound_member_report(
+            .append_member_report_with_notification(
                 &entry("seed-result", &member, result("close-target")),
                 &member.binding,
                 "Fixture Result",
+                None,
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
         let mut tx = storage.begin_ledger_write().await.unwrap();
         const FILL: &str = "WITH RECURSIVE ordinal(n) AS (
@@ -6025,7 +6987,7 @@ async fn expired_notice_cleanup_commits_one_batch_per_sweep() {
     tx.finish(Ok(())).await.unwrap();
 
     for expected in [1, 0] {
-        storage.sweep_messages().await.unwrap();
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap();
         let mut read = storage.begin_ledger_read().await.unwrap();
         let pending = query!(&mut read, |conn| {
             sqlx::query_scalar::<_, i64>(
@@ -6084,10 +7046,13 @@ async fn one_message_sweep_reconciles_notices_in_later_teams() {
         .unwrap();
     let (diagnostics, _records, mut acquisitions) = crate::writer_diagnostics::tests::recorder(8);
     storage.writer_diagnostics = diagnostics;
-    tokio::time::timeout(std::time::Duration::from_secs(2), storage.sweep_messages())
-        .await
-        .expect("one pass must fit the production sweep budget")
-        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        storage.sweep_messages_dispatching(|_| {}),
+    )
+    .await
+    .expect("one pass must fit the production sweep budget")
+    .unwrap();
 
     let writers = std::iter::from_fn(|| acquisitions.try_recv().ok()).count();
 
@@ -6170,7 +7135,7 @@ async fn unreadable_notice_history_does_not_block_expiry_or_the_rest_of_its_page
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
 
-    let sweep = storage.sweep_messages().await;
+    let sweep = storage.sweep_messages_dispatching(|_| {}).await;
 
     let mut read = storage.begin_ledger_read().await.unwrap();
     let swept = query!(&mut read, |conn| {
@@ -6287,7 +7252,7 @@ async fn message_sweep_history_blocked(
         .execute(&mut *blocker)
         .await
         .unwrap();
-    let mut sweep = std::pin::pin!(counted_rows(storage.sweep_messages()));
+    let mut sweep = std::pin::pin!(counted_rows(storage.sweep_messages_dispatching(|_| {})));
     let prove_progress = async {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -6350,7 +7315,7 @@ async fn message_sweep_history_blocked(
     assert_eq!(result.unwrap(), (0, 1));
     assert_eq!((replays, rows), (TEAMS, TEAMS * EVENTS));
     println!("notice_sweep cold_replays={replays} cold_rows={rows}");
-    let (result, replays, rows) = counted_rows(storage.sweep_messages()).await;
+    let (result, replays, rows) = counted_rows(storage.sweep_messages_dispatching(|_| {})).await;
     assert_eq!(result.unwrap(), (0, 0));
     assert_eq!((replays, rows), (0, 0));
     println!("notice_sweep warm_replays={replays} warm_rows={rows}");
@@ -6389,9 +7354,12 @@ async fn verify_notice_sweep_resumes_after_timeout(
     let mut blocker = connection.begin().await.unwrap();
     sqlx::query(lock_page).execute(&mut *blocker).await.unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), storage.sweep_messages())
-            .await
-            .is_err()
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            storage.sweep_messages_dispatching(|_| {})
+        )
+        .await
+        .is_err()
     );
     // Let PostgreSQL finish the blocked statement and roll back the dropped transaction.
     blocker.rollback().await.unwrap();
@@ -6427,10 +7395,13 @@ async fn verify_notice_sweep_resumes_after_timeout(
     // Block the same page again. The next sweep must reach the later Team.
     let mut blocker = connection.begin().await.unwrap();
     sqlx::query(lock_page).execute(&mut *blocker).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), storage.sweep_messages())
-        .await
-        .expect("the next sweep must skip the blocked page")
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        storage.sweep_messages_dispatching(|_| {}),
+    )
+    .await
+    .expect("the next sweep must skip the blocked page")
+    .unwrap();
     let mut read = storage.begin_ledger_read().await.unwrap();
     let pending = query!(&mut read, |conn| {
         sqlx::query_scalar::<_, String>(
@@ -6447,7 +7418,7 @@ async fn verify_notice_sweep_resumes_after_timeout(
     assert_eq!(pending, expected, "the later Team's notice was reconciled");
 
     blocker.rollback().await.unwrap();
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let mut read = storage.begin_ledger_read().await.unwrap();
     let pending = query!(&mut read, |conn| {
         sqlx::query_scalar::<_, i64>(
@@ -6546,7 +7517,10 @@ async fn idle_message_notice_replays(url: &str) {
     let cleanup = Storage::connect(url).await.unwrap();
     let (_, replays, rows) = counted_rows(async {
         for _ in 0..2 {
-            assert_eq!(cleanup.sweep_messages().await.unwrap(), (0, 0));
+            assert_eq!(
+                cleanup.sweep_messages_dispatching(|_| {}).await.unwrap(),
+                (0, 0)
+            );
         }
     })
     .await;
@@ -7109,7 +8083,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         let projected = Run::replay(&history).unwrap();
         let revision = projected.seating_revision(std::slice::from_ref(change));
         let result = storage
-            .append_seating_command(&entries, &owner, Some(&revision), |_| true)
+            .append_seating_with_notice(
+                &entries,
+                &owner,
+                Some(&revision),
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None,
+            )
             .await;
         assert!(result.is_ok(), "{}: {result:?}", entries[0].event_id);
         let (_, _, binding) = change.placement().unwrap();
@@ -7245,15 +8226,11 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     };
     let admitted_binding = move_worker("move-loss-worker", member, "second-loss-worker").await;
     let admitted_window = admitted_binding.window_id.as_deref().unwrap();
-    #[cfg(feature = "test-fixtures")]
     storage.lose_next_prepared_commit_acknowledgement();
     let publication = storage
         .record_window_task_notices(node, admitted_window, std::future::ready(Some(())), render)
         .await;
-    #[cfg(feature = "test-fixtures")]
     assert_eq!(publication.unwrap_err(), MessageError::CommitUnknown);
-    #[cfg(not(feature = "test-fixtures"))]
-    assert_eq!(publication.unwrap().recipients.len(), 1);
 
     let committed = status().await;
     let admitted = committed
@@ -7606,7 +8583,10 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await.unwrap().1, 1);
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap().1,
+        1
+    );
     assert!(status().await.iter().any(|notice| {
         notice.notice_id == addressed[0].notice_id && notice.state == "input_outcome_unknown"
     }));
@@ -7727,12 +8707,19 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("legacy-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("legacy-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     assert!(
         storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &legacy_delivery,
                 node,
                 azami_formation::DeliveryInputBinding {
@@ -7741,9 +8728,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                     bind_event_id: &bind.event_id,
                 },
                 (1_000, 0),
-                || Ok(())
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                }
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
             .unwrap()
             .is_some()
     );
@@ -7773,7 +8765,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&receipt, Some("legacy-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            Some("legacy-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let legacy_received = async || {
@@ -7793,7 +8792,10 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     })
     .unwrap();
     write.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await.unwrap().1, 1);
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap().1,
+        1
+    );
     legacy_received().await;
 
     let expired = "window-task-notice:expired-pending";
@@ -7839,7 +8841,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     let (resume_read, wait_commit) = tokio::sync::oneshot::channel();
     let concurrent_read = crate::ledger::member_entry::STATUS_NOTICE_READ.scope(
         std::cell::RefCell::new(Some((read_ready, wait_commit))),
-        read_status(&storage, StatusHistoryTarget::OperatorName("owner", &name)),
+        read_status(&storage, StatusHistoryTarget::Team(&run, None)),
     );
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let cancellation = async {
@@ -7849,7 +8851,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .unwrap();
         let result = tokio::time::timeout_at(
             deadline,
-            storage.append_task_cancellation(
+            storage.append_task_cancellation_with_admission(
                 &event(
                     "cancel-work-after-window-loss",
                     RunTransition::CancelTask {
@@ -7858,6 +8860,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                     },
                 ),
                 &owner,
+                None,
                 None,
             ),
         )
@@ -7969,7 +8972,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .any(|offer| offer.body == "after-cancel-worker task:work-after-reseat")
     );
     storage
-        .append_task_cancellation(
+        .append_task_cancellation_with_admission(
             &event(
                 "cancel-work-after-reseat",
                 RunTransition::CancelTask {
@@ -7979,14 +8982,17 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             ),
             &owner,
             None,
+            None,
         )
         .await
         .unwrap();
 
     let ended = storage
-        .append_run_end(
+        .append_run_end_with_admission(
             &event("end-after-window-loss", RunTransition::End),
             &owner,
+            None,
+            None,
             None,
         )
         .await

@@ -219,8 +219,9 @@ async fn herdr_task_list_waits_for_a_verified_claude_seat_and_rejects_a_replacem
     );
     let config = fixture.directory.path().join("config");
     herdr_registration::register(&config);
-    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-        .unwrap();
+    azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap()()
+    .unwrap();
     register_worker(&fixture).await;
     let mut worker = worker(&fixture, binary, true);
     let (lead, reviewer) = timeout(Duration::from_secs(15), async {
@@ -431,8 +432,9 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
     );
     let config = fixture.directory.path().join("config");
     herdr_registration::register(&config);
-    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-        .unwrap();
+    azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap()()
+    .unwrap();
     let enrollment = register_worker(&fixture).await;
 
     // Resolve only the window. Seed the prior Ledger with the established
@@ -537,7 +539,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
     let message_delivery = format!("delivery:{}", sent.receipt.id);
 
     storage
-        .append_task_fenced_delivery(
+        .append_task_fenced_delivery_ordered(
             &NewLedgerEvent {
                 event_id: TASK_COMMAND.into(),
                 occurred_at: now,
@@ -566,6 +568,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
                 },
             },
             &binding,
+            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok(("previous-worker".into(), true)),
         )
         .await
@@ -661,8 +664,9 @@ async fn native_coordinator_receives_a_message_after_runtime_pin_cleanup() {
     );
     let config = fixture.directory.path().join("config");
     herdr_registration::register(&config);
-    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-        .unwrap();
+    azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap()()
+    .unwrap();
     let enrollment = register_worker(&fixture).await;
     let client = fixture_worker_client(&fixture);
     let launch = azami_cli::enrolled_create_source((PANE, SESSION), &"native-coordinator").unwrap();
@@ -829,8 +833,9 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
     );
     let config = fixture.directory.path().join("config");
     herdr_registration::register(&config);
-    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-        .unwrap();
+    azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap()()
+    .unwrap();
     register_worker(&fixture).await;
     let client = fixture_worker_client(&fixture);
     let mut first = worker(&fixture, binary, true);
@@ -1010,8 +1015,9 @@ async fn tty_seat_receives_its_first_task_after_herdr_recovers() {
     );
     let config = fixture.directory.path().join("config");
     herdr_registration::register(&config);
-    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-        .unwrap();
+    azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap()()
+    .unwrap();
     register_worker(&fixture).await;
     let client = fixture_worker_client(&fixture);
     let mut first = worker(&fixture, binary, true);

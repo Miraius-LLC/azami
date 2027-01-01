@@ -1,0 +1,743 @@
+diff --git a/apps/server/src/workers.rs b/apps/server/src/workers.rs
+index 13823a50a..2457c5375 100644
+--- a/apps/server/src/workers.rs
++++ b/apps/server/src/workers.rs
+@@ -1500,6 +1500,7 @@ impl WorkerService for WorkerTransport {
+             } else {
+                 None
+             };
++            let probe_begin = std::time::Instant::now();
+             let mut lost_windows = HashSet::new();
+             let mut changed_panes = HashSet::new();
+             let mut rebinds = ObservedWindowRebind::default();
+@@ -1607,6 +1608,7 @@ impl WorkerService for WorkerTransport {
+                     changed_panes.insert(pane.clone());
+                 }
+             }
++            PROBE_WINDOW_NANOS.store(u64::try_from(probe_begin.elapsed().as_nanos()).unwrap(), std::sync::atomic::Ordering::Relaxed);
+             // After restart no old subscriptions remain to withdraw. Each Node
+             // recovers its durable waiting Messages and notices on its first snapshot.
+             self.queue_observed_direct_dispatch(
+@@ -2497,3 +2499,5 @@ mod tests;
+ 
+ #[cfg(test)]
+ mod team_directory_tests;
++
++static PROBE_WINDOW_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+diff --git a/apps/server/src/workers/team_directory_tests.rs b/apps/server/src/workers/team_directory_tests.rs
+index d07002f65..f35c501b5 100644
+--- a/apps/server/src/workers/team_directory_tests.rs
++++ b/apps/server/src/workers/team_directory_tests.rs
+@@ -16,6 +16,7 @@ mod direct_delivery;
+ mod enrolled_summary;
+ mod observe_reply;
+ mod seat_moves;
++mod everyday_probe;
+ mod window_seating;
+ 
+ struct Fixture {
+diff --git a/apps/server/src/workers/team_directory_tests/everyday_probe.rs b/apps/server/src/workers/team_directory_tests/everyday_probe.rs
+new file mode 100644
+index 000000000..f76b4d542
+--- /dev/null
++++ b/apps/server/src/workers/team_directory_tests/everyday_probe.rs
+@@ -0,0 +1,410 @@
++//! Temporary baseline probe. Samples go to standard output.
++use super::*;
++use azami_application::{PROJECT_STATUS_NANOS, RunPrincipal};
++use azami_formation::{
++    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId, DeliveryReceiptRecord,
++    DeliveryReceiptSource, DeliveryReceiptStage, Report, ReportId, ReportKind, RunEvent,
++    RunTransition, Task, TaskId,
++};
++use azami_storage::{LedgerActor, NewLedgerEvent, everyday_probe as probe, test_fixtures::ledger_read_count};
++use std::sync::atomic::{AtomicU64, Ordering};
++
++static SQL: AtomicU64 = AtomicU64::new(0);
++static ROWS: AtomicU64 = AtomicU64::new(0);
++struct Count;
++struct Row(u64);
++impl tracing::field::Visit for Row {
++    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
++    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) { if field.name() == "rows_returned" { self.0 = value; } }
++}
++impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
++    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
++        if event.metadata().target() == "sqlx::query" {
++            let mut row = Row(0);
++            event.record(&mut row);
++            SQL.fetch_add(1, Ordering::Relaxed);
++            ROWS.fetch_add(row.0, Ordering::Relaxed);
++        }
++    }
++}
++
++fn member(index: usize) -> MemberId { MemberId(if index == 0 { "leader".into() } else { format!("member-{index}") }) }
++
++struct Probe<'a> { fixture: &'a Fixture, db: &'static str }
++
++impl Probe<'_> {
++    fn storage(&self) -> &Arc<Storage> { &self.fixture.transport.storage }
++    fn sample(&self, path: &str, point: usize, index: usize, kind: &str, nanos: u128) {
++        println!("SAMPLE\t{path}\t{}\t{point}\t{index}\t{kind}\t{nanos}", self.db);
++    }
++    fn count(&self, path: &str, point: usize, kind: &str, value: impl std::fmt::Debug) {
++        println!("COUNT\t{path}\t{}\t{point}\t{kind}\t{value:?}", self.db);
++    }
++    async fn counted<T>(&self, path: &str, point: usize, kind: &str, work: impl Future<Output = T>) -> T {
++        let reads = ledger_read_count(self.storage());
++        SQL.store(0, Ordering::Relaxed); ROWS.store(0, Ordering::Relaxed);
++        let result = work.await;
++        self.count(path, point, kind, format!("statements={} rows={} read_tx={}", SQL.load(Ordering::Relaxed), ROWS.load(Ordering::Relaxed), ledger_read_count(self.storage()) - reads));
++        result
++    }
++
++    /// Seat `seats` Members. Member 0 coordinates from the given window.
++    async fn team(&self, id: &str, seats: usize, lead: &SeatBinding) -> RunId {
++        let run = RunId(id.into());
++        let role = |index| if index == 0 { "lead".to_owned() } else { format!("role-{index}") };
++        let roles: String = (0..seats).map(|index| format!("[[roles]]\nid = '{}'\n", role(index))).collect();
++        self.fixture.transport.lifecycle.start_with_seating(
++            &SeatingCommand { run: &run, command_id: &format!("start-{id}"), occurred_at: 1, actor: &SeatingActor::Operator { operator_id: "operator".into() } },
++            InitialSeating {
++                start: RunStart { definition: FormationDefinition::from_toml(&format!("version = 1\nid = 'team'\ncoordinator = 'lead'\n{roles}")).unwrap(),
++                    definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create: None },
++                operator_id: "operator".into(), communication_tag: None, source_run: None,
++                seats: (0..seats).map(|index| SeatingChange::Add { role: RoleId(role(index)), member: member(index),
++                    binding: if index == 0 { lead.clone() } else if index == 24 && id == "waiting" { waiting() } else { binding(&format!("{id}-pane-{index}")) } }).collect(),
++            }, |_| true).await.unwrap();
++        run
++    }
++
++    /// Append Task cycles (60%) and Message records (40%), then open offers.
++    async fn history(&self, run: &RunId, seats: usize, lead: &SeatBinding, events: usize, open: usize, deferred: bool) {
++        let cycles = events * 6 / 10 / 9;
++        let messages = events - cycles * 9;
++        let now = now_ms().unwrap();
++        let mut batch = Vec::new();
++        for index in 0..cycles + open {
++            let assignee = member(1 + index % seats.saturating_sub(1).max(1));
++            let assignee = if seats == 1 { member(0) } else { assignee };
++            let destination = if seats == 1 || deferred { lead.clone() } else { binding(&format!("{}-pane-{}", run.0, 1 + index % (seats - 1))) };
++            let assignee = if deferred { member(0) } else { assignee };
++            let key = format!("{}-{index}", run.0);
++            let session = destination.session_id.clone();
++            let task = TaskId(format!("task:{key}"));
++            let delivery = DeliveryId(format!("delivery:{key}"));
++            let mut push = |id: String, transition| batch.push(NewLedgerEvent { event_id: id, occurred_at: now, source_at: None,
++                actor: LedgerActor::default(), node_id: Some("node".into()), command_id: None, causation_id: None, event: RunEvent { run: run.clone(), transition } });
++            push(format!("issue:{key}"), RunTransition::IssueTask { by: member(0), task: Task { id: task.clone(), member: assignee.clone(),
++                summary: "Check the recorded behavior and report what the command returned".into(), touching: vec![], acceptance: vec!["The Report names the command".into()] } });
++            push(delivery.0.clone(), RunTransition::RegisterDelivery { delivery: delivery.clone(), task: task.clone(), destination });
++            let mut head = delivery.clone();
++            if deferred && index == 0 {
++                push(format!("defer:{key}"), RunTransition::DeferDelivery { delivery: delivery.clone(), generation: None, reason: DeliveryDeferralReason::WorkerQueueFull });
++                push(format!("ready:{key}"), RunTransition::RecordDeliveryRecovery { delivery: delivery.clone(), outcome: azami_formation::DeliveryRecoveryOutcome::Ready });
++                head = DeliveryId(format!("{}-next", delivery.0));
++                push(head.0.clone(), RunTransition::RegisterDeliverySuccessor { delivery: head.clone(), predecessor: delivery.clone() });
++            }
++            push(format!("offer:{key}"), RunTransition::ReserveFencedDeliveryOffer { delivery: head.clone(), generation: "generation".into(), previous_generation: None });
++            if index >= cycles { continue; }
++            let token = digest(&key);
++            push(format!("bind:{key}"), RunTransition::BindDeliverySession { delivery: head.clone(), evidence: azami_formation::DeliveryBindEvidence::NativeHook { session_id: session.clone(), native_session_id: Some(session.clone()), token_digest: token } });
++            for (stage, source, name) in [(DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, "received"), (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, "started")] {
++                let id = format!("receipt:{name}:{key}");
++                push(id.clone(), RunTransition::RecordDeliveryReceipt { delivery: head.clone(), receipt: DeliveryReceiptRecord { event_id: id, occurred_at: now, source_at: None, stage, source, after_run_end: false },
++                    hook_evidence: (source == DeliveryReceiptSource::AgentHook).then(|| DeliveryHookEvidence { session_id: session.clone(), token_digest: token }), owned_evidence: None });
++            }
++            for (kind, name) in [(ReportKind::Progress, "progress"), (ReportKind::Result, "result")] {
++                push(format!("{name}:{key}"), RunTransition::RecordReport { task: task.clone(), report: Report { id: ReportId(format!("{name}:{key}")), kind, by: assignee.clone() } });
++            }
++            push(format!("close:{key}"), RunTransition::CloseTask { by: member(0), task });
++        }
++        for chunk in batch.chunks(20_000) { azami_storage::test_fixtures::seed_unkeyed_operator_history(self.storage(), "operator", chunk).await.unwrap(); }
++        azami_storage::test_fixtures::seed_message_history(self.storage(), run, &member(0), i64::try_from(messages).unwrap()).await.unwrap();
++        first_invalid(run, &self.storage().read_run_events(run).await.unwrap());
++    }
++}
++
++fn binding(pane: &str) -> SeatBinding { SeatBinding { node_id: "node".into(), pane_id: pane.into(), session_id: format!("session-{pane}"), window_id: None } }
++fn waiting() -> SeatBinding { SeatBinding { node_id: "node".into(), pane_id: "fresh".into(), session_id: String::new(), window_id: Some("fresh-window".into()) } }
++fn rounds(everyday: bool) -> std::ops::Range<i32> { -3..if everyday { 30 } else { 10 } }
++
++async fn everyday(db: &'static str, fresh: impl AsyncFn() -> String) {
++    use tracing_subscriber::layer::SubscriberExt as _;
++    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry().with(Count));
++    let wanted = std::env::var("PROBE_PATHS").unwrap_or_default();
++    let on = |name: &str| wanted.is_empty() || wanted.split(',').any(|path| path == name);
++    for (events, open) in [(30_000usize, 50usize), (300_000, 500)] {
++        let normal = events == 30_000;
++        if on("status") { run(db, &fresh().await, async |p| status(p, events, open, normal).await).await; }
++        if on("first") { run(db, &fresh().await, async |p| first_input(p, events, if normal { 2 } else { 20 }, normal).await).await; }
++    }
++    for normal in [true, false] {
++        if on("order") { run(db, &fresh().await, async |p| order(p, if normal { 2 } else { 20 }, normal).await).await; }
++        if on("trip") { run(db, &fresh().await, async |p| for round in rounds(normal) { let begin = Instant::now(); probe::exec(p.storage(), "SELECT 1").await; let whole = begin.elapsed(); let (_, one) = probe::trip(p.storage()).await; if round >= 0 { p.sample("trip", 0, round as usize, "writer-with-one-statement", whole.as_nanos()); p.sample("trip", 0, round as usize, "one-statement", one.as_nanos()); } }).await; }
++        if on("sent") { run(db, &fresh().await, async |p| sent(p, if normal { (5, 20) } else { (5, 200) }, normal).await).await; }
++        if on("windows") { run(db, &fresh().await, async |p| windows(p, normal).await).await; }
++        if on("changed") { run(db, &fresh().await, async |p| changed(p, normal).await).await; }
++        if on("moved") { run(db, &fresh().await, async |p| moved(p, if normal { 3 } else { 30 }, normal).await).await; }
++    }
++}
++
++async fn run(db: &'static str, url: &str, check: impl AsyncFnOnce(&Probe<'_>)) {
++    let mut fixture = Fixture::with_database(url).await;
++    fixture.transport.connections.connect("node", "generation", WorkerResources::default(), [WORKER_OBSERVATIONS_CAPABILITY, azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY].into_iter().chain(azami_protocol::WORKER_NATIVE_INPUT_CAPABILITIES.iter().copied()).map(str::to_owned).collect());
++    let _offers = fixture.transport.connections.subscribe("node", "generation").unwrap();
++    Box::pin(check(&Probe { fixture: &fixture, db })).await;
++    Fixture::stop_http(&mut fixture.server).await;
++    azami_storage::test_fixtures::close_pool(&fixture.transport.storage).await;
++}
++
++async fn status(p: &Probe<'_>, events: usize, open: usize, normal: bool) {
++    let lead = binding("lead");
++    let run = p.team("team", 25, &lead).await;
++    p.history(&run, 25, &lead, events, open, false).await;
++    let principal = RunPrincipal::deployment_operator();
++    for round in rounds(normal) {
++        let begin = Instant::now();
++        let status = p.fixture.transport.lifecycle.read_status(&principal, &run).await.unwrap();
++        let whole = begin.elapsed().as_nanos();
++        if round == -3 { p.count("status", events, "shape", (status.ledger_sequence, status.open_tasks, status.delivery_receipts.len(), status.delivery_recovery.len())); }
++        if round >= 0 {
++            p.sample("status", events, round as usize, "whole", whole);
++            p.sample("status", events, round as usize, "projection", u128::from(PROJECT_STATUS_NANOS.load(Ordering::Relaxed)));
++        }
++    }
++    p.counted("status", events, "warm-read", p.fixture.transport.lifecycle.read_status(&principal, &run)).await.unwrap();
++    let rows = p.storage().read_run_events(&run).await.unwrap();
++    let entries: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
++    let projection = azami_formation::Run::replay(&entries).unwrap();
++    for round in rounds(normal) {
++        let begin = Instant::now();
++        let found = projection.delivery_recovery_summaries().len();
++        let elapsed = begin.elapsed().as_nanos();
++        if round >= 0 { p.sample("recoveries", events, round as usize, "summaries", elapsed); } else { assert_eq!(found, open); }
++        let begin = Instant::now();
++        let copy = std::hint::black_box(projection.clone());
++        if round >= 0 { p.sample("run-copy", events, round as usize, "clone", begin.elapsed().as_nanos()); }
++        drop(copy);
++    }
++}
++
++async fn order(p: &Probe<'_>, peers: usize, normal: bool) {
++    let shared = SeatBinding { window_id: Some("shared".into()), ..binding("shared") };
++    let at = SeatBinding { window_id: None, ..shared.clone() };
++    let own = p.team("own", 1, &at).await;
++    let mut teams = vec![own.clone()];
++    for index in 0..peers {
++        let peer = p.team(&format!("peer-{index:02}"), 1, &at).await;
++        p.history(&peer, 1, &at, 30_000, 0, true).await;
++        teams.push(peer);
++    }
++    p.storage().remember_direct_window("node", "shared", &shared.session_id, "shared").await.unwrap();
++    for deferred in [true, false] {
++        let kind = if deferred { "with-deferral" } else { "without-deferral" };
++        if !deferred { assert!(probe::exec(p.storage(), "UPDATE azami_ledger_events SET event_type = 'probe_hidden' WHERE event_type IN ('delivery_capacity_deferred', 'delivery_deferred', 'delivery_fenced_offer_reserved')").await > 0); }
++        if deferred {
++            let (_, elapsed) = p.counted("order", peers, "cold-with-deferral", probe::window_order(p.storage(), &own, &shared)).await;
++            p.sample("order", peers, 0, "cold-with-deferral", elapsed.as_nanos());
++            for team in &teams { p.storage().with_run_history(team, |_, _| ()).await.unwrap(); }
++        }
++        for round in rounds(normal) {
++            let elapsed = p.storage().with_run_history(&teams[1], |run, _| { let begin = Instant::now(); let roots = run.pending_window_task_roots(&shared, azami_formation::WindowTaskOrder::Capacity).count(); assert_eq!(roots, 0); begin.elapsed() }).await.unwrap().unwrap();
++            if round >= 0 && deferred { p.sample("order", peers, round as usize, "one-peer-scan", elapsed.as_nanos()); }
++        }
++        for round in rounds(normal) {
++            let (found, elapsed) = probe::window_order(p.storage(), &own, &shared).await;
++            assert!(!found);
++            if round >= 0 { p.sample("order", peers, round as usize, kind, elapsed.as_nanos()); }
++        }
++        p.counted("order", peers, kind, probe::window_order(p.storage(), &own, &shared)).await;
++    }
++    for (kind, sql) in [("indexed-run-type", "CREATE INDEX probe_type ON azami_ledger_events (run_id, event_type)"), ("indexed-split-lookup", "ANALYZE azami_ledger_events")] {
++        probe::exec(p.storage(), sql).await;
++        probe::split(kind == "indexed-split-lookup");
++        for round in rounds(normal) {
++            let (_, elapsed) = probe::window_order(p.storage(), &own, &shared).await;
++            if round >= 0 { p.sample("order", peers, round as usize, kind, elapsed.as_nanos()); }
++        }
++    }
++    probe::split(false);
++}
++
++async fn first_input(p: &Probe<'_>, events: usize, stale: usize, normal: bool) {
++    let lead = binding("lead");
++    let waiting = waiting();
++    let run = p.team("waiting", 25, &lead).await;
++    p.history(&run, 24, &lead, events, 0, false).await;
++    for (points, label) in [(0usize, "no-stale"), (stale, "stale")] {
++        let base = if points == 0 { 0 } else { 1 };
++        for index in 0..points { add(p, &run, &waiting, &format!("{label}-{index}"), true, base + index).await; }
++        if points == 0 { add(p, &run, &waiting, "valid", false, 9_000).await; }
++        for round in rounds(normal) {
++            let begin = Instant::now();
++            let offer = p.storage().claim_first_input("node", "fresh", "fresh-window").await.unwrap();
++            let elapsed = begin.elapsed().as_nanos();
++            let offer = offer.expect("a valid Task follows the stale ones");
++            assert_eq!(offer.delivery, "delivery:valid");
++            probe::exec(p.storage(), "UPDATE azami_direct_deliveries SET offer_route = NULL, input_unknown = 0 WHERE delivery_id = 'delivery:valid'").await;
++            probe::exec(p.storage(), "DELETE FROM azami_delivery_references").await;
++            if round >= 0 { p.sample("first", events, round as usize, label, elapsed); }
++        }
++        p.counted("first", events, label, p.storage().claim_first_input("node", "fresh", "fresh-window")).await.unwrap();
++        probe::exec(p.storage(), "UPDATE azami_direct_deliveries SET offer_route = NULL, input_unknown = 0 WHERE delivery_id = 'delivery:valid'").await;
++        probe::exec(p.storage(), "DELETE FROM azami_delivery_references").await;
++    }
++}
++
++async fn add(p: &Probe<'_>, run: &RunId, at: &SeatBinding, key: &str, stale: bool, order: usize) {
++    let task = TaskId(format!("task:{key}"));
++    let delivery = DeliveryId(format!("delivery:{key}"));
++    let at = SeatBinding { window_id: at.window_id.clone(), ..at.clone() };
++    let event = |id: String, transition| NewLedgerEvent { event_id: id, occurred_at: i64::try_from(order).unwrap() + 10, source_at: None, actor: LedgerActor::default(), node_id: Some("node".into()),
++        command_id: None, causation_id: None, event: RunEvent { run: run.clone(), transition } };
++    let mut events = vec![
++        event(format!("issue:{key}"), RunTransition::IssueTask { by: member(0), task: Task { id: task.clone(), member: member(24), summary: "First work".into(), touching: vec![], acceptance: vec![] } }),
++        event(delivery.0.clone(), RunTransition::RegisterDelivery { delivery: delivery.clone(), task: task.clone(), destination: at }),
++    ];
++    if stale { events.push(event(format!("cancel:{key}"), RunTransition::CancelTask { task, reason: "Not needed".into() })); }
++    azami_storage::test_fixtures::seed_unkeyed_operator_history(p.storage(), "operator", &events).await.unwrap();
++    probe::exec(p.storage(), &format!("INSERT INTO azami_direct_deliveries (delivery_id, kind, team_id, member_id, event_sequence)
++        SELECT 'delivery:{key}', 'task', run_id, 'member-24', sequence FROM azami_ledger_events WHERE event_id = 'issue:{key}'")).await;
++}
++
++async fn sent(p: &Probe<'_>, (teams, each): (usize, usize), normal: bool) {
++    let credential = digest("directory-worker");
++    for index in 0..=teams { p.team(&format!("team-{index}"), 1, &binding(&format!("pane-{index}"))).await; }
++    let target = RunId(format!("team-{teams}"));
++    let leader = member(0);
++    for index in 0..teams {
++        let (team, at) = (RunId(format!("team-{index}")), binding(&format!("pane-{index}")));
++        let scope = azami_storage::messages::MessageScope { team: &team, member: &leader, binding: &at, credential: (&p.fixture.origin, &credential), confirm_live: &|_| Ok(()), commit_gate: None };
++        for number in 0..each {
++            // Keep the product's rate limits. Age accepted Messages in this disposable Ledger only.
++            if number % 20 == 0 && number > 0 { probe::exec(p.storage(), "UPDATE azami_messages SET accepted_ms = accepted_ms - 3600000").await; }
++            let body = format!("Waiting Message {index}-{number} with an ordinary short body for the list");
++            let prepared = p.storage().prepare_message(scope, azami_formation::message::MessageRoute::TeamCoordinator(target.clone()), digest(&body)).await.unwrap();
++            p.storage().submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(())).await.unwrap();
++        }
++    }
++    let total = teams * each;
++    let (team, at) = (RunId("team-0".into()), binding("pane-0"));
++    let scope = azami_storage::messages::MessageScope { team: &team, member: &leader, binding: &at, credential: (&p.fixture.origin, &credential), confirm_live: &|_| Ok(()), commit_gate: None };
++    for round in rounds(normal) {
++        let begin = Instant::now();
++        let page = p.storage().sent_messages(scope, true).await.unwrap();
++        let elapsed = begin.elapsed().as_nanos();
++        if round == -3 { p.count("sent", total, "shape", (page.messages.len(), page.remaining)); }
++        if round >= 0 { p.sample("sent", total, round as usize, "undelivered", elapsed); }
++    }
++    p.counted("sent", total, "undelivered", p.storage().sent_messages(scope, true)).await.unwrap();
++}
++
++async fn report(p: &Probe<'_>, sequence: u64, panes: usize, flip: impl Fn(usize) -> bool) -> std::time::Duration {
++    let body = encode_proto(&ReportObservationsRequest { connection_generation: "generation".into(), sequence,
++        report: Some(report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot { panes: (0..panes).map(|index| {
++            let pane = if index == 0 { "lead".to_owned() } else { format!("team-pane-{index}") };
++            ObservedPane { window_id: Some(format!("window-{pane}")), session: if flip(index) { Default::default() } else { ObservedSession { session_id: format!("session-{pane}"), agent_runtime_id: Some("claude-code".into()), ..Default::default() }.into() }, pane_id: pane, ..Default::default() }
++        }).collect(), ..Default::default() }))), ..Default::default() }).unwrap();
++    let request = p.fixture.rpc("WorkerService/ReportObservations", "directory-worker").body(body);
++    let begin = Instant::now();
++    request.send().await.unwrap().error_for_status().unwrap();
++    begin.elapsed()
++}
++
++async fn windows(p: &Probe<'_>, normal: bool) {
++    let count = if normal { 30 } else { 300 };
++    report(p, 1, count, |_| false).await;
++    let connections = &p.fixture.transport.connections;
++    for round in rounds(normal) {
++        let begin = Instant::now();
++        let observed = connections.direct_windows("node").unwrap();
++        let table = begin.elapsed().as_nanos();
++        for row in 0..20 { std::hint::black_box(super::super::direct_delivery::index_windows(&observed).get(format!("window-team-pane-{}", 1 + row).as_str())); }
++        if round >= 0 { p.sample("windows", count, round as usize, "table", table); p.sample("windows", count, round as usize, "table-and-20-indexes", begin.elapsed().as_nanos()); }
++    }
++}
++
++async fn changed(p: &Probe<'_>, normal: bool) {
++    let lead = binding("lead");
++    let run = p.team("team", 25, &lead).await;
++    p.history(&run, 25, &lead, 30_000, 0, false).await;
++    report(p, 1, 30, |_| false).await;
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    let sequence = std::cell::Cell::new(1);
++    let mut points = vec![0, if normal { 1 } else { 10 }];
++    if !normal { points.push(30); }
++    for changed in points {
++        for round in rounds(normal) {
++            sequence.set(sequence.get() + 1);
++            report(p, sequence.get(), 30, |index| index >= 1 && index <= changed).await;
++            tokio::time::sleep(Duration::from_millis(30)).await;
++            sequence.set(sequence.get() + 1);
++            let elapsed = report(p, sequence.get(), 30, |_| false).await;
++            tokio::time::sleep(Duration::from_millis(30)).await;
++            if round >= 0 { p.sample("changed", changed, round as usize, if normal { "returned-a" } else { "returned-b" }, elapsed.as_nanos()); }
++            if round >= 0 { p.sample("changed", changed, round as usize, if normal { "seat-checks-a" } else { "seat-checks-b" }, u128::from(super::super::PROBE_WINDOW_NANOS.load(Ordering::Relaxed))); }
++        }
++        sequence.set(sequence.get() + 1);
++        report(p, sequence.get(), 30, |index| index >= 1 && index <= changed).await;
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        sequence.set(sequence.get() + 1);
++        p.counted("changed", changed, "request", report(p, sequence.get(), 30, |_| false)).await;
++        p.counted("changed", changed, "dispatch-after-reply", tokio::time::sleep(Duration::from_millis(300))).await;
++    }
++}
++
++async fn moved(p: &Probe<'_>, teams: usize, normal: bool) {
++    let at = binding("shared");
++    let mut runs = Vec::new();
++    for index in 0..teams {
++        let run = p.team(&format!("team-{index:02}"), 1, &at).await;
++        p.history(&run, 1, &at, if normal { 30_000 } else { 1_000 }, 0, false).await;
++        runs.push(run);
++    }
++    p.storage().remember_direct_window("node", "shared", &at.session_id, "shared-window").await.unwrap();
++    for round in rounds(normal) {
++        let (_, elapsed) = probe::moved_senders(p.storage(), &runs).await;
++        if round >= 0 { p.sample("moved", teams, round as usize, "sender-queries", elapsed.as_nanos()); }
++    }
++    p.counted("moved", teams, "sender-queries", probe::moved_senders(p.storage(), &runs)).await;
++    let credential = digest("directory-worker");
++    let mut session = 0;
++    let mut rebind = async || {
++        session += 1;
++        let destination = SeatBinding { session_id: format!("next-{session}"), ..binding("shared") };
++        let begin = Instant::now();
++        let outcome = p.storage().rebind_observed_window(&destination, (Some("shared-window"), &format!("revision-{session}"),
++            azami_storage::ObservedRebindSource::Native { continues: Some(|_, _| true), current_windows: None, checked_snapshot: false }),
++            (&p.fixture.origin, &credential), |_| async { Some(()) }).await.unwrap();
++        (outcome.retired_placements.len(), begin.elapsed().as_nanos())
++    };
++    for round in -1..if normal { 10 } else { 5 } {
++        let (moved, elapsed) = rebind().await;
++        assert_eq!(moved, teams);
++        if round >= 0 { p.sample("moved", teams, round as usize, "whole-rebind", elapsed); }
++    }
++    p.counted("moved", teams, "whole-rebind", rebind()).await;
++    for round in rounds(normal) {
++        for run in &runs { probe::exec(p.storage(), &format!("INSERT INTO azami_pending_window_notices (command_id, team_id, member_id, observed_ms, task_count, task_ids, reason) VALUES ('lost-{}-{round}', '{}', 'leader', {}, 1, '[\"task:{}-0\"]', 'waiting_for_placement')", run.0, run.0, now_ms().unwrap(), run.0)).await; }
++        let begin = Instant::now();
++        for run in &runs { p.storage().with_run_history(run, |_, _| ()).await.unwrap(); }
++        if round >= 0 { p.sample("notices", teams, round as usize, "history-reads", begin.elapsed().as_nanos()); }
++        let selects = probe::pending_selects(p.storage(), &runs).await;
++        if round >= 0 { p.sample("notices", teams, round as usize, "writer-selects", selects.as_nanos()); }
++        let begin = Instant::now();
++        let work = p.storage().address_pending_window_notices("node", Some("shared"), |_, _, _, _, _| Some("A window closed.".into()));
++        let found = if round == -3 { p.counted("notices", teams, "address", work).await } else { work.await }.unwrap().len();
++        if round == -3 { p.count("notices", teams, "recipients", found); }
++        if round >= 0 { p.sample("notices", teams, round as usize, "address", begin.elapsed().as_nanos()); }
++        probe::exec(p.storage(), "DELETE FROM azami_pending_window_notices").await;
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn sqlite_everyday_probe() {
++    let directory = tempfile::tempdir().unwrap();
++    let next = AtomicU64::new(0);
++    everyday("sqlite", async || format!("sqlite://{}?mode=rwc", directory.path().join(format!("ledger-{}.sqlite", next.fetch_add(1, Ordering::Relaxed))).display())).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++#[ignore = "requires a disposable PostgreSQL service"]
++async fn postgres_everyday_probe() {
++    let databases = tokio::sync::Mutex::new(Vec::new());
++    everyday("postgres", async || { let database = azami_storage::PostgresDatabase::create().await.unwrap(); let url = database.url().to_owned(); databases.lock().await.push(database); url }).await;
++}
++
++fn first_invalid(run: &RunId, rows: &[azami_storage::LedgerEvent]) {
++    for end in 50.min(rows.len())..rows.len().min(120) {
++        let events: Vec<_> = rows[..end].iter().map(|row| row.entry.event.clone()).collect();
++        if let Err(error) = azami_formation::Run::replay(&events) { panic!("{} {error:?} at {:?}", run.0, rows[end - 1].entry.event.transition); }
++    }
++}
+diff --git a/apps/worker/src/claude/qualified/mod.rs b/apps/worker/src/claude/qualified/mod.rs
+index 23d1bf47d..64554e96e 100644
+--- a/apps/worker/src/claude/qualified/mod.rs
++++ b/apps/worker/src/claude/qualified/mod.rs
+@@ -2123,3 +2123,32 @@ mod tests {
+         assert_eq!(wrong_session, Some(false));
+     }
+ }
++
++#[cfg(test)]
++mod everyday_probe {
++    #[test]
++    fn everyday_probe_transcript() {
++        let session = "01234567-89ab-cdef-0123-456789abcdef";
++        for (count, samples) in [(500usize, 30), (5000, 10)] {
++            let root = tempfile::tempdir().unwrap();
++            let projects = root.path().join("projects");
++            for index in 0..count {
++                let directory = projects.join(format!("-Users-person-Develop-project-{index:05}"));
++                std::fs::create_dir_all(&directory).unwrap();
++                for file in 0..5 { std::fs::write(directory.join(format!("{file:08}-0000-0000-0000-000000000000.jsonl")), b"{}\n").unwrap(); }
++            }
++            let order: Vec<_> = std::fs::read_dir(&projects).unwrap().map(|entry| entry.unwrap().path()).collect();
++            for (place, at) in [("first", 0), ("last", count - 1)] {
++                let file = order[at].join(format!("{session}.jsonl"));
++                std::fs::write(&file, b"{}\n").unwrap();
++                for round in 0..samples + 3 {
++                    let begin = std::time::Instant::now();
++                    let found = super::claude_transcript(root.path(), session).is_some();
++                    let elapsed = begin.elapsed().as_nanos();
++                    if round >= 3 { println!("SAMPLE\ttranscript\tnone\t{count}\t{}\t{place}-found-{found}\t{elapsed}", round - 3); }
++                }
++                std::fs::remove_file(file).unwrap();
++            }
++        }
++    }
++}
+diff --git a/apps/worker/src/claude/window_pins.rs b/apps/worker/src/claude/window_pins.rs
+index 961a1656f..bbd4564cd 100644
+--- a/apps/worker/src/claude/window_pins.rs
++++ b/apps/worker/src/claude/window_pins.rs
+@@ -174,6 +174,46 @@ mod tests {
+         )
+     }
+ 
++    #[test]
++    fn everyday_probe_sync_parts() {
++        let root = tempfile::tempdir().unwrap();
++        for round in 0..30usize {
++            let mut pending = tempfile::NamedTempFile::new_in(root.path()).unwrap();
++            std::io::Write::write_all(&mut pending, &[b'x'; 300]).unwrap();
++            let begin = std::time::Instant::now();
++            pending.as_file().sync_all().unwrap();
++            println!("SAMPLE\tpins\tnone\t1\t{round}\tfile-sync\t{}", begin.elapsed().as_nanos());
++            pending.persist(root.path().join("pin")).unwrap();
++            let begin = std::time::Instant::now();
++            File::open(root.path()).unwrap().sync_all().unwrap();
++            println!("SAMPLE\tpins\tnone\t1\t{round}\tdirectory-sync\t{}", begin.elapsed().as_nanos());
++        }
++    }
++
++    #[test]
++    fn everyday_probe_pins() {
++        for (count, warm, samples) in [(1usize, 3, 30), (10, 3, 10), (30, 0, 5)] {
++            let root = tempfile::tempdir().unwrap();
++            let pins = WindowPins(root.path().join("pins"));
++            pins.prepare().unwrap();
++            let leader = live_leader();
++            for round in 0..(warm + samples) {
++                let alias = |index: usize, round: usize| Alias { target: format!("pane-{index}"), window: format!("window-{index}"), binding: format!("session-{round}"), process: (leader.0, leader.1), verified_conversation: Some(format!("conversation-{round}")) };
++                let begin = std::time::Instant::now();
++                for index in 0..count {
++                    pins.save(&format!("tty:{index}"), leader, (leader.0, leader.1), Some(&alias(index, round))).unwrap();
++                }
++                let changed = begin.elapsed().as_nanos();
++                let begin = std::time::Instant::now();
++                for index in 0..count {
++                    pins.save(&format!("tty:{index}"), leader, (leader.0, leader.1), Some(&alias(index, round))).unwrap();
++                }
++                let same = begin.elapsed().as_nanos();
++                if round >= warm { println!("SAMPLE\tpins\tnone\t{count}\t{}\tchanged\t{changed}", round - warm); println!("SAMPLE\tpins\tnone\t{count}\t{}\tunchanged\t{same}", round - warm); }
++            }
++        }
++    }
++
+     #[test]
+     fn reads_a_pin_copied_unchanged_to_the_data_directory() {
+         use std::os::unix::fs::PermissionsExt as _;
+diff --git a/apps/worker/src/foreground/antigravity.rs b/apps/worker/src/foreground/antigravity.rs
+index 7d39c8158..692ab2952 100644
+--- a/apps/worker/src/foreground/antigravity.rs
++++ b/apps/worker/src/foreground/antigravity.rs
+@@ -784,3 +784,49 @@ mod tests {
+         assert_eq!(reopened.id, "previous-conversation");
+     }
+ }
++
++#[cfg(all(test, target_os = "macos"))]
++mod everyday_probe {
++    use super::*;
++
++    // Synthetic processes only. No real status directory or agent is read.
++    #[tokio::test]
++    async fn everyday_probe_receivers() {
++        use std::os::unix::fs::PermissionsExt as _;
++        let uid = worker_effective_uid().unwrap();
++        let root = tempfile::tempdir().unwrap();
++        let program = root.path().join("agy");
++        std::os::unix::fs::symlink("/bin/bash", &program).unwrap();
++        for (count, samples) in [(3usize, 30), (30, 10)] {
++            let directory = root.path().join(format!("status-{count}"));
++            std::fs::create_dir(&directory).unwrap();
++            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
++            let spawn = |args: &[&str]| std::process::Command::new(&program).args(["-c", "read x; exit"]).args(args)
++                .stdin(std::process::Stdio::piped()).spawn().unwrap();
++            let mut children: Vec<_> = (0..count).map(|_| spawn(&[])).collect();
++            children.push(spawn(&["server", "run"]));
++            std::thread::sleep(std::time::Duration::from_millis(300));
++            for child in &children[..count] {
++                let process = shared::Process::read(child.id(), uid).unwrap();
++                let path = directory.join(status_name(process));
++                std::fs::write(&path, b"{}").unwrap();
++                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
++            }
++            let processes = process_ids().len();
++            println!("COUNT\treceivers\t{count}\tprocesses={processes}\tdaemons={}\troles={:?}", daemons(uid).len(), role(children[0].id()));
++            for round in 0..samples + 3 {
++                let begin = Instant::now();
++                let _ = scan_receivers(directory.clone()).await;
++                let scan = begin.elapsed().as_nanos();
++                let begin = Instant::now();
++                let _ = daemons(uid);
++                let listing = begin.elapsed().as_nanos();
++                if round >= 3 {
++                    println!("SAMPLE\treceivers\tnone\t{count}\t{}\tscan\t{scan}", round - 3);
++                    println!("SAMPLE\treceivers\tnone\t{count}\t{}\tdaemon-list\t{listing}", round - 3);
++                }
++            }
++            for mut child in children { let _ = child.kill(); let _ = child.wait(); }
++        }
++    }
++}
+diff --git a/packages/application/src/lib.rs b/packages/application/src/lib.rs
+index 8e6dbdcec..852aca2bc 100644
+--- a/packages/application/src/lib.rs
++++ b/packages/application/src/lib.rs
+@@ -16,7 +16,7 @@ pub use authorization::{RunAuthorizationError, RunIntent, RunPrincipal, StartAut
+ pub use run_commands::{
+     DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, RunCommand, RunCommandError,
+ };
+-pub use run_reads::{
++pub use run_reads::{PROJECT_STATUS_NANOS,
+     DeliveryAbandonmentNotice, DeliveryAbandonmentSource, DeliveryDeferralNotice,
+     DeliveryPendingNotice, DeliveryReadReceipt, InboxEntry, InboxKind, InboxPage, ReadRunError,
+     RunStatus, TaskCancellation, TaskReportEntry, TaskReportPage, WaitReportItemError,
+diff --git a/packages/application/src/run_reads.rs b/packages/application/src/run_reads.rs
+index 4552d9474..ad5301ca7 100644
+--- a/packages/application/src/run_reads.rs
++++ b/packages/application/src/run_reads.rs
+@@ -422,6 +422,7 @@ impl RunLifecycle {
+         run: &Run,
+         events: HistoryEvents<'_>,
+     ) -> Result<RunStatus, ReadRunError> {
++        let _probe = ProbeTimer(std::time::Instant::now());
+         let ledger_sequence = events.iter().next_back().map_or(0, |event| event.sequence);
+         let definition = &run.start_facts().definition;
+         let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
+@@ -1952,3 +1953,12 @@ mod tests {
+         assert_task_read_single_snapshot_and_guards(storage).await;
+     }
+ }
++
++/// Temporary probe timer.
++pub static PROJECT_STATUS_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++struct ProbeTimer(std::time::Instant);
++impl Drop for ProbeTimer {
++    fn drop(&mut self) {
++        PROJECT_STATUS_NANOS.store(u64::try_from(self.0.elapsed().as_nanos()).unwrap(), std::sync::atomic::Ordering::Relaxed);
++    }
++}
+diff --git a/packages/storage/src/ledger.rs b/packages/storage/src/ledger.rs
+index e6becac9e..9c3794cbc 100644
+--- a/packages/storage/src/ledger.rs
++++ b/packages/storage/src/ledger.rs
+@@ -8609,3 +8609,64 @@ pub fn seating_entries(
+         })
+         .collect()
+ }
++
++/// Temporary probe entry points.
++#[cfg(any(test, feature = "test-fixtures"))]
++pub mod everyday_probe {
++    use super::*;
++    use std::time::{Duration, Instant};
++
++    pub async fn exec(storage: &Storage, sql: &str) -> u64 {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let rows = match tx.connection() {
++            LedgerConnection::Sqlite(c) => sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await.unwrap().rows_affected(),
++            LedgerConnection::Postgres(c) => sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await.unwrap().rows_affected(),
++        };
++        tx.finish(Ok(rows)).await.unwrap()
++    }
++
++    pub async fn window_order(storage: &Storage, run: &RunId, at: &SeatBinding) -> (bool, Duration) {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        let found = recovery::window_has_earlier_delivery(&mut tx.0, run, at, None, false,
++            azami_formation::WindowTaskOrder::Capacity, &mut HashMap::new()).await.unwrap();
++        let elapsed = begin.elapsed();
++        tx.finish(Ok((found, elapsed))).await.unwrap()
++    }
++
++    pub async fn trip(storage: &Storage) -> ((), Duration) {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        match tx.connection() {
++            LedgerConnection::Sqlite(c) => { sqlx::query("SELECT 1").fetch_all(c).await.unwrap(); }
++            LedgerConnection::Postgres(c) => { sqlx::query("SELECT 1").fetch_all(c).await.unwrap(); }
++        }
++        let elapsed = begin.elapsed();
++        tx.finish(Ok(((), elapsed))).await.unwrap()
++    }
++
++    pub fn split(on: bool) { recovery::PROBE_SPLIT.store(on, std::sync::atomic::Ordering::Relaxed); }
++
++    pub async fn pending_selects(storage: &Storage, teams: &[RunId]) -> Duration {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        for team in teams {
++            const SQL: &str = "SELECT command_id, member_id, observed_ms, task_count, task_ids FROM azami_pending_window_notices WHERE team_id = $1 AND observed_ms > $2 ORDER BY observed_ms, command_id";
++            match tx.connection() {
++                LedgerConnection::Sqlite(c) => { sqlx::query(SQL).bind(&team.0).bind(0_i64).fetch_all(c).await.unwrap(); }
++                LedgerConnection::Postgres(c) => { sqlx::query(SQL).bind(&team.0).bind(0_i64).fetch_all(c).await.unwrap(); }
++            }
++        }
++        let elapsed = begin.elapsed();
++        tx.finish(Ok(elapsed)).await.unwrap()
++    }
++
++    pub async fn moved_senders(storage: &Storage, teams: &[RunId]) -> (usize, Duration) {
++        let mut tx = ledger_write!(storage).await.unwrap();
++        let begin = Instant::now();
++        let mut found = 0;
++        for team in teams { found += messages::direct::moved_message_senders(&mut tx.0, team).await.unwrap().len(); }
++        let elapsed = begin.elapsed();
++        tx.finish(Ok((found, elapsed))).await.unwrap()
++    }
++}
+diff --git a/packages/storage/src/ledger/recovery.rs b/packages/storage/src/ledger/recovery.rs
+index 5ab7af72a..dabd22f17 100644
+--- a/packages/storage/src/ledger/recovery.rs
++++ b/packages/storage/src/ledger/recovery.rs
+@@ -173,6 +173,8 @@ async fn delivery_registration_sequence(
+     .map_err(|_| LedgerError::Read)
+ }
+ 
++pub(super) static PROBE_SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
+ // Check the Message hold and only read histories of other Teams seated in this window.
+ pub(super) async fn window_has_earlier_delivery(
+     transaction: &mut LedgerTransaction,
+@@ -219,6 +221,13 @@ pub(super) async fn window_has_earlier_delivery(
+                 OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5)
+             )
+         ) AS peers ON TRUE");
++    // Temporary trial of one equality lookup for each Event type.
++    let sql = if PROBE_SPLIT.load(std::sync::atomic::Ordering::Relaxed) {
++        let begin = sql.find("AND EXISTS (\n                SELECT 1 FROM azami_ledger_events AS event").expect("trial start");
++        let end = begin + sql[begin..].find("AND (\n                (window_id IS NOT NULL").expect("trial end");
++        let one = |kind: &str| format!("EXISTS (SELECT 1 FROM azami_ledger_events AS event WHERE event.run_id = seat.team_id AND event.event_type = {kind})");
++        format!("{}AND ({} OR {} OR ($9 AND {})) {}", &sql[..begin], one("'delivery_capacity_deferred'"), one("'delivery_deferred'"), one("$10"), &sql[end..])
++    } else { sql };
+     let rows: Vec<(bool, bool, Option<String>)> = match transaction.connection() {
+         LedgerConnection::Sqlite(c) => {
+             sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+diff --git a/packages/storage/src/lib.rs b/packages/storage/src/lib.rs
+index d14813e59..b8f3ba2fb 100644
+--- a/packages/storage/src/lib.rs
++++ b/packages/storage/src/lib.rs
+@@ -8,6 +8,8 @@
+ pub mod code_enrollment;
+ mod compatibility;
+ mod ledger;
++#[cfg(any(test, feature = "test-fixtures"))]
++pub use ledger::everyday_probe;
+ 
+ #[cfg(test)]
+ mod migration_tests;

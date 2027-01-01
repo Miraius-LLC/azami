@@ -238,7 +238,13 @@ async fn trial(url: &str) {
     let revision = current.seating_revision(&[change]);
     measure(
         "member-add",
-        Box::pin(storage.append_role_add_command(&entries, &actor, &revision, |_| true, || Ok(()))),
+        Box::pin(storage.append_role_add_with_notice(
+            &entries,
+            &actor,
+            &revision,
+            crate::SeatingAdmission::new(|_| true),
+            (|| Ok(()), None),
+        )),
     )
     .await
     .unwrap();
@@ -279,7 +285,14 @@ async fn trial(url: &str) {
     bind.node_id = Some(lead.binding.node_id.clone());
     bind.causation_id = Some(delivery.0.clone());
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("writer-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("writer-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let input = measure(

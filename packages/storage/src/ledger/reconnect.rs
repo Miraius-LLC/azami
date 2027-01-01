@@ -58,33 +58,29 @@ impl Storage {
                 if run.is_ended() {
                     return Ok(());
                 }
-                for role in run.effective_roles() {
-                    let Some(member) = run.occupant(&role.id) else {
-                        continue;
-                    };
-                    if request.member != member {
-                        continue;
-                    }
-                    let Some(source) = run.seat_binding(member) else {
-                        continue;
-                    };
-                    if source.node_id != request.destination.node_id
-                        || source.pane_id != request.destination.pane_id
-                        || source.session_id == request.destination.session_id
-                    {
-                        continue;
-                    }
-                    match request.sources.get(&source.session_id) {
-                        Some(SourceState::Ended) => eligible.push((
-                            run.id().clone(),
-                            member.clone(),
-                            member_entry::placement_event_id(rows, member)
-                                .ok_or(LedgerError::InvalidEvent)?
-                                .to_owned(),
-                        )),
-                        Some(state) => blocked = blocked.max(Some(*state)),
-                        None => missing = true,
-                    }
+                // The window holds no seat yet, so only the Ledger can name the Member.
+                let Some(member) = run.select_seated_member(&request.member.0) else {
+                    return Ok(());
+                };
+                let Some(source) = run.seat_binding(member) else {
+                    return Ok(());
+                };
+                if source.node_id != request.destination.node_id
+                    || source.pane_id != request.destination.pane_id
+                    || source.session_id == request.destination.session_id
+                {
+                    return Ok(());
+                }
+                match request.sources.get(&source.session_id) {
+                    Some(SourceState::Ended) => eligible.push((
+                        run.id().clone(),
+                        member.clone(),
+                        member_entry::placement_event_id(rows, member)
+                            .ok_or(LedgerError::InvalidEvent)?
+                            .to_owned(),
+                    )),
+                    Some(state) => blocked = blocked.max(Some(*state)),
+                    None => missing = true,
                 }
                 Ok(())
             };
@@ -119,7 +115,13 @@ impl Storage {
             let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            let old = rebind::current_rebind_source(&run, &rows, member, previous)?.clone();
+            let old = rebind::current_rebind_source(
+                &run,
+                HistoryEvents::from_slice(&rows),
+                member,
+                previous,
+            )?
+            .clone();
             if run.is_ended()
                 || old.node_id != request.destination.node_id
                 || old.pane_id != request.destination.pane_id
@@ -136,7 +138,8 @@ impl Storage {
                 command_id: request.command,
                 occurred_at: request.occurred_at,
             };
-            let mut entry = rebind::worker_rebind_event(&rebind, &run, &rows);
+            let mut entry =
+                rebind::worker_rebind_event(&rebind, &run, HistoryEvents::from_slice(&rows));
             entry.event_id = event_id(request.command);
             append_rebind(
                 &mut tx,
@@ -146,7 +149,7 @@ impl Storage {
                     node_id: request.destination.node_id.clone(),
                 },
                 &mut run,
-                &rows,
+                HistoryEvents::from_slice(&rows),
                 (rebind::RebindDelivery::Native, true, None),
             )
             .await?;
@@ -218,8 +221,7 @@ impl Storage {
             else {
                 return Ok(None);
             };
-            if member != recorded_member
-                || saved != destination
+            if saved != destination
                 || member_entry::placement_event_id(&rows, recorded_member)
                     != Some(expected.as_str())
             {
@@ -227,14 +229,13 @@ impl Storage {
             }
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            Ok(
-                (!run.is_ended() && run.seat_binding(recorded_member) == Some(destination)).then(
-                    || ReconnectOutcome::Moved {
-                        team,
-                        member: recorded_member.clone(),
-                    },
-                ),
-            )
+            Ok((!run.is_ended()
+                && run.select_seated_member(&member.0) == Some(recorded_member)
+                && run.seat_binding(recorded_member) == Some(destination))
+            .then(|| ReconnectOutcome::Moved {
+                team,
+                member: recorded_member.clone(),
+            }))
         }
         .await;
         tx.finish(result).await

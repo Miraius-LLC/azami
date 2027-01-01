@@ -1,5 +1,6 @@
 //! Repository tasks: `cargo xtask check` runs the same checks as CI.
 
+mod cargo_environment;
 mod command_surface;
 mod decisions;
 mod e2e;
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 fn run(args: &[&str]) -> bool {
-    Command::new("cargo")
+    cargo_environment::cargo()
         .args(args)
         .status()
         .is_ok_and(|status| status.success())
@@ -134,6 +135,17 @@ fn main() -> ExitCode {
                     "clippy",
                     "--workspace",
                     "--all-targets",
+                    "--locked",
+                    "--",
+                    "-D",
+                    "warnings",
+                ])
+                // Development dependencies hide code that only tests can compile.
+                // Lint the shipped package without them.
+                && run(&[
+                    "clippy",
+                    "-p",
+                    "azami",
                     "--locked",
                     "--",
                     "-D",
@@ -307,7 +319,7 @@ fn run_workspace_tests(postgres: bool) -> bool {
         "ci",
     ];
     #[cfg(windows)]
-    let passed = windows_test_temp::run(Command::new("cargo").args(args))
+    let passed = windows_test_temp::run(cargo_environment::cargo().args(args))
         .inspect_err(|error| {
             eprintln!("Could not run or clean up the Windows workspace tests: {error}")
         })
@@ -648,7 +660,7 @@ fn postgres_selection_errors(inventory: &str, selection: &str) -> serde_json::Re
 }
 
 fn nextest_listing(filter: &[&str]) -> io::Result<String> {
-    let output = Command::new("cargo")
+    let output = cargo_environment::cargo()
         .args(["nextest", "list", "--message-format", "json"])
         .args(POSTGRES_TEST_ARGS)
         .args(filter)
@@ -882,6 +894,10 @@ fn dependency_rule(crate_name: &str) -> Option<&'static DependencyRule> {
 fn dependency_violations(edges: &BTreeSet<(&str, &str)>) -> Vec<String> {
     let mut violations = Vec::new();
     for &(consumer, dependency) in edges {
+        // Cargo permits a self edge only in dev-dependencies, where it enables test features.
+        if consumer == dependency {
+            continue;
+        }
         let (Some(rule), Some(target)) = (dependency_rule(consumer), dependency_rule(dependency))
         else {
             // Unlisted workspace crates are reported when checking the package list.
@@ -977,7 +993,7 @@ impl WorkspaceMetadata {
 
 fn workspace_metadata(root: &Path) -> Option<WorkspaceMetadata> {
     // Read declared edges, including dev, build, optional, and target-specific dependencies.
-    let output = Command::new("cargo")
+    let output = cargo_environment::cargo()
         .current_dir(root)
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
         .stderr(std::process::Stdio::inherit())
@@ -1123,6 +1139,19 @@ mod tests {
                 "Workspace rule packages/plugin forbids azami-plugin -> azami-formation.",
                 "Workspace rule plugins/ forbids azami-plugin-herdr -> azami-core.",
             ]
+        );
+    }
+
+    #[test]
+    fn a_self_edge_does_not_hide_other_violations() {
+        let edges = BTreeSet::from([
+            ("azami-storage", "azami-storage"),
+            ("azami-storage", "azami-server"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            ["Workspace rule packages/storage forbids azami-storage -> azami-server."]
         );
     }
 

@@ -88,7 +88,8 @@ for migration and readiness checks.
   previous generation can no longer obtain input admission for the
   replaced offer. [Recovery](../../openspec/changes/archive/2026-12-27-add-message-delivery/specs/message-delivery/spec.md#scenario-recover-an-offer-after-replacing-the-server)
   bounds the wait between offers. Uncertain input stays unconfirmed until
-  evidence or explicit Operator reconciliation resolves it. A live managed
+  evidence or explicit Operator reconciliation resolves it. Operator access was
+  later removed, so only evidence resolves it now. A live managed
   Worker host can recover its delivery child once after the OS confirms and
   reaps the old process. The next child uses a verified executable and the
   same Node, then opens a fresh connection generation. The child's exit
@@ -97,7 +98,15 @@ for migration and readiness checks.
   server can register a linked successor for the same Task and original Message
   only after durable non-submission evidence and a fresh native readiness check.
   Ordinary deferral proves non-submission only before admission; admitted input
-  requires the separately validated definitive non-submission report. Missing
+  requires the separately validated definitive non-submission report. A Worker
+  process that still holds an untaken notice body can make that report on a
+  later connection by naming the original admission and its generation, and
+  withdraws and reports such bodies before an orderly stop. Every notice can
+  cost the receiver a turn, so the third such report for one seat stops further
+  offers there and notifies the coordinator. The Task stays recorded as not
+  submitted, which lets a moved seat receive it. When a non-submission report
+  arrives after the seat moved, the same transaction registers the successor at
+  the current seat under the rules of the move itself. Missing
   Receipts, disconnects, timeouts and abandonment never qualify. Successor
   registration and admission are serialized against the intent head and current
   Task/seat. Recovery checks record only changed classifications; counters and
@@ -218,6 +227,7 @@ selected origin; they never substitute another credential.
 An ordinary Member sees only their own detailed row and authorized report
 metadata. The coordinator and owning Operator see their Run's seated Members.
 Existing aggregate and ended-Run late-receipt visibility remain unchanged.
+Operator access to these reads was later removed.
 This does not widen the deployment pane inventory's observation scope.
 
 Receipt timing is volatile server evidence, not a ledger Event, provider sample

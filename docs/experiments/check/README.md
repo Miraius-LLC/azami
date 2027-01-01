@@ -24,6 +24,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-02 | Wall | Keep xtask's package variables out of its Cargo commands | Adopted | Switching between xtask and plain Cargo no longer rebuilds 21 crates. | [Record](../check/xtask-cargo-environment.md) |
 | 2026-12-28 | CI time | Catch Windows Rust regressions during Unix workspace checks | Adopted | Caught the Windows-only type error from macOS and passed the MSVC check from Linux. | [Record](../check/windows-cross-clippy.md) |
 | 2026-12-24 | Wall | Replace shell startup in the Windows provider shutdown fixture | Adopted | Approval arrived sooner in all three paired Windows trials and the same disconnect and job reaping checks passed. | [Record](../check/windows-provider-fixture.md) |
 | 2026-12-22 | Wall | Compare SQLite Ledger fixture runtime under default parallelism | Adopted | A private-cache WAL fixture preserves the production read and write overlap. Library test timings are descriptive. | [Record](../check/sqlite-runtime-fixtures.md) |
@@ -51,6 +52,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | CI time | Run the PostgreSQL recovery soak beside the other full-check stages | On hold | The overlapped run was 315 seconds shorter but failed one PostgreSQL test on a timing race. | [Record](../check/postgres-soak-overlap.md) |
 | 2026-12-28 | Wall | Compare full checks on two Apple Silicon hosts | On hold | The full check took 267 seconds on the 18-core host and 499 seconds on the 10-core host. Parallelism and Windows target coverage differed, so the gap has no single cause. | [Record](../check/apple-silicon-host-comparison.md) |
 | 2026-12-25 | Wall | Compare warm E2E job counts on Linux | On hold | The two one-job runs had different failed scenes. The observed wall-time reduction includes scenes which ended early. | [Record](../check/e2e-scene-parallelism.md#linux-warm-sweep) |
 | 2026-12-25 | Wall | Compare warm E2E job counts on macOS | On hold | The repeated one-job sample gained one failed scene. Two and four jobs shortened wall time while changing which scenes failed. | [Record](../check/e2e-scene-parallelism.md#macos-warm-sweep) |
@@ -82,6 +84,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 ## Revisit conditions
 
+- **Run the PostgreSQL recovery soak beside the other full-check stages** — Fix the event race in the Team reference test, then repeat the overlapped run against the registered criteria. ([Record](../check/postgres-soak-overlap.md))
 - **Run disposable PTY tests in the macOS workspace check** — Run the same ten-test workload and compare against zero failures in 20 runs and at most 15 seconds of added workspace test time. ([Record](../check/macos-disposable-pty-tests.md))
 - **Compare full checks on two Apple Silicon hosts** — Run the same revision on both hosts with equal Cargo and Nextest parallelism, the same targets installed, and three samples per host. ([Record](../check/apple-silicon-host-comparison.md))
 - **Compare warm E2E job counts on Linux** — Use the same product and harness with a stable one-job failure set. ([Record](../check/e2e-scene-parallelism.md#linux-warm-sweep))

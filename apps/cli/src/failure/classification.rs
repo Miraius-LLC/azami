@@ -119,7 +119,7 @@ impl Failure {
             Self::TaskWaitContext { .. }
             | Self::CoordinatorRecoveryNeedsMove(_)
             | Self::PendingPaneList(_)
-            | Self::SelectedActor { .. }
+            | Self::SelectedActor(_)
             | Self::SelectedMember { .. } => unreachable!(),
             Self::OpenTaskWaitCoordinator => {
                 ("team_actor_required", false, "azami task wait --help", 6)

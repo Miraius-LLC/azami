@@ -18,11 +18,26 @@ use rustix::{
     pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
     termios::{Winsize, tcsetwinsize},
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::oneshot, task::JoinHandle};
 
 const EXECUTABLE: &str = "AZAMI_INTERNAL_STARTUP_NOTICE_EXECUTABLE";
 pub(crate) const SENDER: &str = "AZAMI_INTERNAL_STARTUP_NOTICE_SENDER";
+
 const SENDER_LIFETIME: Duration = Duration::from_secs(15);
+
+/// The process that carries one notice to the provider.
+pub(crate) struct NoticeSender {
+    stop: oneshot::Sender<()>,
+    ended: JoinHandle<()>,
+}
+
+impl NoticeSender {
+    /// Stop the sender and wait until it can no longer submit its notice.
+    pub(crate) async fn close(self) {
+        let _ = self.stop.send(());
+        let _ = self.ended.await;
+    }
+}
 
 pub(super) struct NoticeText {
     pub notice: String,
@@ -108,7 +123,30 @@ pub(super) async fn verify_server(
     directory: &Path,
     expected: (u32, SocketAddrV4),
 ) -> bool {
-    let Ok(output) = Command::new(executable)
+    query_server(executable, directory)
+        .await
+        .is_some_and(|server| server.endpoint == expected)
+}
+
+/// Whether the expected shared daemon reports that it runs no turn at all.
+pub(crate) async fn server_has_no_turns(
+    executable: &Path,
+    directory: &Path,
+    expected: (u32, SocketAddrV4),
+) -> bool {
+    query_server(executable, directory)
+        .await
+        .is_some_and(|server| server.endpoint == expected && server.active_turns == Some(0))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ServerStatus {
+    endpoint: (u32, SocketAddrV4),
+    active_turns: Option<u32>,
+}
+
+async fn query_server(executable: &Path, directory: &Path) -> Option<ServerStatus> {
+    let output = Command::new(executable)
         .args(["server", "status"])
         .current_dir(directory)
         .stdin(Stdio::null())
@@ -116,17 +154,12 @@ pub(super) async fn verify_server(
         .kill_on_drop(true)
         .output()
         .await
-    else {
-        return false;
-    };
-    output.status.success()
-        && std::str::from_utf8(&output.stdout)
-            .ok()
-            .and_then(server_status)
-            == Some(expected)
+        .ok()?;
+    output.status.success().then_some(())?;
+    server_status(std::str::from_utf8(&output.stdout).ok()?)
 }
 
-fn server_status(stdout: &str) -> Option<(u32, SocketAddrV4)> {
+fn server_status(stdout: &str) -> Option<ServerStatus> {
     let field = |name| {
         let mut values = stdout.lines().filter_map(|line| line.strip_prefix(name));
         let value = values.next()?;
@@ -135,7 +168,10 @@ fn server_status(stdout: &str) -> Option<(u32, SocketAddrV4)> {
     (field("Status:")? == "running").then_some(())?;
     let pid = field("PID:")?.parse().ok()?;
     let address = field("Address:")?.strip_prefix("http://")?.parse().ok()?;
-    Some((pid, address))
+    Some(ServerStatus {
+        endpoint: (pid, address),
+        active_turns: field("Active turns:").and_then(|turns| turns.parse().ok()),
+    })
 }
 
 pub(super) fn launch(
@@ -143,7 +179,7 @@ pub(super) fn launch(
     directory: &Path,
     session: &str,
     notice: &str,
-) -> io::Result<()> {
+) -> io::Result<NoticeSender> {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
     fcntl_setfd(&master, FdFlags::CLOEXEC)?;
     rustix::fs::fcntl_setfl(&master, OFlags::NONBLOCK)?;
@@ -195,20 +231,22 @@ pub(super) fn launch(
             }
         }
     });
-    tokio::spawn(async move {
+    let (stop, stopped) = oneshot::channel();
+    let ended = tokio::spawn(async move {
         tokio::select! {
             _ = child.wait() => return,
             _ = drain => {},
             () = tokio::time::sleep(SENDER_LIFETIME) => {},
+            Ok(()) = stopped => {},
         }
         let _ = child.kill().await;
     });
-    Ok(())
+    Ok(NoticeSender { stop, ended })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{notice_text, server_status};
+    use super::{ServerStatus, notice_text, server_status};
     use azami_client::{Delivery, DeliveryPurpose};
 
     #[test]
@@ -269,10 +307,17 @@ mod tests {
     #[test]
     fn shared_status_requires_one_running_daemon_with_a_pid_and_address() {
         let running = "Status: running\nPID: 42\nAddress: http://127.0.0.1:1234\nMode: local\n";
-        assert_eq!(
-            server_status(running),
-            Some((42, "127.0.0.1:1234".parse().unwrap()))
-        );
+        let status = |active_turns| {
+            Some(ServerStatus {
+                endpoint: (42, "127.0.0.1:1234".parse().unwrap()),
+                active_turns,
+            })
+        };
+        assert_eq!(server_status(running), status(None));
+        for (turns, known) in [("0", Some(0)), ("2", Some(2)), ("none", None)] {
+            let listed = format!("{running}Active turns: {turns}\n  a turn title\n");
+            assert_eq!(server_status(&listed), status(known));
+        }
         assert!(server_status(&running.replace("running", "unreachable")).is_none());
         assert!(server_status(&running.replace("PID: 42\n", "")).is_none());
         assert!(server_status(&format!("{running}PID: 43\n")).is_none());

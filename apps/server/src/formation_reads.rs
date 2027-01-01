@@ -115,7 +115,6 @@ pub(crate) fn ledger_read_diagnostic(error: &LoadRunError) -> Option<ConnectErro
 pub(super) fn read_error(error: ReadRunError) -> ConnectError {
     match error {
         ReadRunError::NotFound => ConnectError::not_found("Team not found"),
-        ReadRunError::TeamNameNotFound => ConnectError::failed_precondition("team_name_not_found"),
         ReadRunError::InvalidCursor => ConnectError::invalid_argument("Invalid ledger cursor"),
         ReadRunError::Load(LoadRunError::Authorization(RunAuthorizationError::Denied)) => {
             ConnectError::permission_denied("Formation read is not authorized")
@@ -204,11 +203,11 @@ pub(super) async fn read_status_with_entry(
         if !request.run_id.is_empty() || entry.is_some() {
             return Err(ConnectError::invalid_argument("invalid_arguments"));
         }
-        let name = azami_formation::TeamName::parse(&name)
+        azami_formation::TeamName::parse(&name)
             .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-        lifecycle
-            .read_operator_team_status_by_name(principal, &name)
-            .await
+        Err(ReadRunError::Load(LoadRunError::Authorization(
+            RunAuthorizationError::Denied,
+        )))
     } else {
         let id = run_id(request.run_id)?;
         lifecycle
@@ -443,6 +442,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
             Reason::SessionMismatch => DeliveryNonSubmissionReason::SessionMismatch,
             Reason::RejectedBeforeInput => DeliveryNonSubmissionReason::RejectedBeforeInput,
             Reason::Unavailable => DeliveryNonSubmissionReason::Unavailable,
+            Reason::NoticeExpired => DeliveryNonSubmissionReason::NoticeExpired,
         };
         DeliveryNonSubmission {
             route: route.into(),

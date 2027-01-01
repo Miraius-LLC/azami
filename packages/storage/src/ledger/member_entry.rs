@@ -553,7 +553,7 @@ async fn named_snapshot_candidates(
     .map_err(|_| LedgerError::Read)
 }
 
-async fn directory_snapshots(
+pub(super) async fn directory_snapshots(
     connection: LedgerConnection<'_>,
     binding: Option<&SeatBinding>,
 ) -> Result<Vec<(String, i64)>, LedgerError> {
@@ -721,7 +721,7 @@ async fn checked_member_read_history(
     let rows = read_run_events_through(transaction.connection(), run, i64::MAX)
         .await
         .map_err(|_| LedgerError::SeatBindingChanged)?;
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     crate::test_fixtures::record_run_event_read(rows.len());
     let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     let projection = Run::replay(&events).map_err(|_| LedgerError::SeatBindingChanged)?;
@@ -764,6 +764,8 @@ async fn member_read_snapshot(
     id: &RunId,
     scope: MemberReadScope<'_>,
 ) -> Result<std::sync::Arc<super::writer_history::TeamHistory>, LedgerError> {
+    #[cfg(feature = "test-fixtures")]
+    crate::test_fixtures::record_member_read_snapshot();
     check_member_read_credential(transaction, id, scope).await?;
     let cache = transaction.committed_histories.clone();
     let history = cache
@@ -977,12 +979,59 @@ impl Storage {
         .await;
         transaction.finish(result).await
     }
+
+    /// Select authorized Report metadata and read retained bodies in one Ledger view.
+    ///
+    /// # Errors
+    /// Returns a Ledger or placement error, or the caller's selection error.
+    pub async fn with_report_bodies_history<T: Send, E: Send>(
+        &self,
+        id: &RunId,
+        scope: Option<MemberReadScope<'_>>,
+        select: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<(T, Vec<i64>), E> + Send,
+    ) -> Result<Option<Result<(T, std::collections::BTreeMap<i64, String>), E>>, LedgerError> {
+        let mut tx = self.begin_ledger_history_read().await?;
+        let result = async {
+            let history = if let Some(scope) = scope {
+                member_read_snapshot(&mut tx.0, id, scope).await?
+            } else {
+                let Some(history) = self.writer_histories.snapshot(&mut tx.0, id, None).await?
+                else {
+                    return Ok(None);
+                };
+                history
+            };
+            let selected = select(history.projection()?, history.events());
+            let outcome = match selected {
+                Ok((page, sequences)) => {
+                    let bodies = if sequences.is_empty() {
+                        std::collections::BTreeMap::new()
+                    } else {
+                        let cutoff = report_content::retention_cutoff().ok_or(LedgerError::Read)?;
+                        report_content::read_bodies(tx.connection(), id, &sequences, cutoff).await?
+                    };
+                    if let Some(scope) = scope {
+                        (scope.confirm_live)()?;
+                    }
+                    Ok((page, bodies))
+                }
+                Err(error) => {
+                    if let Some(scope) = scope {
+                        (scope.confirm_live)()?;
+                    }
+                    Err(error)
+                }
+            };
+            Ok(Some(outcome))
+        }
+        .await;
+        tx.finish(result).await
+    }
 }
 
-/// Resolve Team status by ID or by name in an Operator namespace.
+/// Resolve Team status by ID.
 pub enum StatusHistoryTarget<'a> {
     Team(&'a RunId, Option<MemberReadScope<'a>>),
-    OperatorName(&'a str, &'a azami_formation::TeamName),
 }
 
 #[cfg(test)]
@@ -1003,10 +1052,7 @@ impl Storage {
         target: StatusHistoryTarget<'_>,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<(T, bool), E> + Send,
     ) -> Result<Option<Result<(T, Vec<messages::WindowNoticeStatus>), E>>, LedgerError> {
-        let scope = match target {
-            StatusHistoryTarget::Team(_, scope) => scope,
-            StatusHistoryTarget::OperatorName(..) => None,
-        };
+        let StatusHistoryTarget::Team(id, scope) = target;
         let mut tx = if scope
             .and_then(|scope| scope.proof_access)
             .is_some_and(MemberEntryAccess::uses_writer)
@@ -1016,43 +1062,19 @@ impl Storage {
             self.begin_ledger_history_read().await?.0
         };
         let result = async {
-            let (run_id, ended, inspected) = match target {
-                StatusHistoryTarget::Team(id, scope) => {
-                    let history = if let Some(scope) = scope {
-                        let history = member_read_snapshot(&mut tx, id, scope).await?;
-                        (scope.confirm_live)()?;
-                        history
-                    } else {
-                        let Some(history) =
-                            self.writer_histories.snapshot(&mut tx, id, None).await?
-                        else {
-                            return Ok(None);
-                        };
-                        history
-                    };
-                    let run = history.projection()?;
-                    (id.clone(), run.is_ended(), inspect(run, history.events()))
-                }
-                StatusHistoryTarget::OperatorName(operator, name) => {
-                    let Some((_, rows)) =
-                        team_names::active_team_by_name(tx.connection(), operator, name).await?
-                    else {
-                        return Ok(None);
-                    };
-                    let run = team_names::projection(&rows)?;
-                    if run.is_ended()
-                        || run.operator_id() != Some(operator)
-                        || run.name() != Some(name)
-                    {
-                        return Ok(None);
-                    }
-                    (
-                        run.id().clone(),
-                        false,
-                        inspect(&run, HistoryEvents::from_slice(&rows)),
-                    )
-                }
+            let history = if let Some(scope) = scope {
+                let history = member_read_snapshot(&mut tx, id, scope).await?;
+                (scope.confirm_live)()?;
+                history
+            } else {
+                let Some(history) = self.writer_histories.snapshot(&mut tx, id, None).await? else {
+                    return Ok(None);
+                };
+                history
             };
+            let run = history.projection()?;
+            let (run_id, ended, inspected) =
+                (id.clone(), run.is_ended(), inspect(run, history.events()));
             let (output, show_notices) = match inspected {
                 Ok(value) => value,
                 Err(error) => return Ok(Some(Err(error))),

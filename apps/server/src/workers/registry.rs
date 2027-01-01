@@ -259,6 +259,11 @@ struct Connection {
     queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
     observation_task_waits: HashMap<SeatBinding, BTreeSet<i64>>,
+    /// Tasks whose window already reads as ready. Only a turn that starts and
+    /// ends, or the scheduled retry, gives them another attempt.
+    turn_start_waits: HashMap<SeatBinding, BTreeSet<i64>>,
+    turn_end_waits: HashMap<SeatBinding, BTreeSet<i64>>,
+    finished_turn_positions: BTreeSet<i64>,
     observation_scan_positions: BTreeSet<i64>,
     observation_order_waits: HashMap<SeatBinding, BTreeSet<i64>>,
     observation_order_revision: u64,
@@ -288,6 +293,31 @@ impl Connection {
         if ready.len() != before {
             self.observations_changed.send_replace(());
         }
+    }
+
+    fn advance_turn_waits(&mut self, projection: &ObservationProjection) {
+        let mut ends = std::mem::take(&mut self.turn_end_waits);
+        ends.retain(|destination, positions| {
+            if self.matching_task_observation(projection, destination) {
+                self.finished_turn_positions.extend(positions.iter());
+                self.observation_scan_positions.append(positions);
+                false
+            } else {
+                true
+            }
+        });
+        let mut starts = std::mem::take(&mut self.turn_start_waits);
+        starts.retain(|destination, positions| {
+            let ready = self.matching_task_observation(projection, destination);
+            if !ready {
+                ends.entry(destination.clone())
+                    .or_default()
+                    .append(positions);
+            }
+            ready
+        });
+        self.turn_start_waits = starts;
+        self.turn_end_waits = ends;
     }
 
     fn finish_capacity_check(&mut self, observation_unavailable: bool) {
@@ -645,6 +675,9 @@ impl WorkerConnections {
             queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
             observation_task_waits: HashMap::new(),
+            turn_start_waits: HashMap::new(),
+            turn_end_waits: HashMap::new(),
+            finished_turn_positions: BTreeSet::new(),
             observation_scan_positions: BTreeSet::new(),
             observation_order_waits: HashMap::new(),
             observation_order_revision: 0,
@@ -937,6 +970,31 @@ impl WorkerConnections {
                 connection.observations_changed.send_replace(());
             }
         }
+    }
+
+    /// Wait for the destination's next turn to end after a ready window gave
+    /// the Task no new reason to retry.
+    fn remember_task_turn_wait(&self, destination: &SeatBinding, sequence: i64, generation: &str) {
+        let mut nodes = self.nodes();
+        let Some(node) = nodes.get_mut(&destination.node_id) else {
+            return;
+        };
+        let Some(connection) = node
+            .connection
+            .as_mut()
+            .filter(|connection| connection.generation == generation)
+        else {
+            return;
+        };
+        let waits = if connection.matching_task_observation(&node.projection, destination) {
+            &mut connection.turn_start_waits
+        } else {
+            &mut connection.turn_end_waits
+        };
+        waits
+            .entry(destination.clone())
+            .or_default()
+            .insert(sequence.saturating_sub(1));
     }
 
     #[cfg(test)]
@@ -1684,7 +1742,7 @@ impl WorkerConnections {
                 },
                 generation,
                 reason,
-                (None, None),
+                (None, None, None),
                 || self.confirm_delivery_generation(node, generation),
             )
             .await
@@ -2204,6 +2262,26 @@ impl WorkerConnections {
             observe(&node.projection, binding);
         }
         Ok(())
+    }
+
+    /// How a seat can continue a Delivery, now or after a late unsent report.
+    pub(super) fn rebind_delivery(
+        &self,
+        destination: &SeatBinding,
+        relocated: bool,
+    ) -> Option<azami_storage::RebindDelivery> {
+        use azami_storage::RebindDelivery;
+
+        match ExternalSession::classify(&destination.session_id) {
+            ExternalSession::Native => Some(RebindDelivery::Native),
+            ExternalSession::Owned { .. }
+                if !relocated && self.owned_rebind_delivery_ready(destination) =>
+            {
+                Some(RebindDelivery::OwnedTask)
+            }
+            ExternalSession::Owned { .. } => Some(RebindDelivery::OwnedManual),
+            ExternalSession::InvalidOwned => None,
+        }
     }
 
     pub(super) fn owned_rebind_delivery_ready(&self, destination: &SeatBinding) -> bool {
@@ -2749,6 +2827,7 @@ impl WorkerConnections {
                 });
                 connection.observation_task_waits = waits;
             }
+            connection.advance_turn_waits(&node.projection);
             connection.observations_changed.send_replace(());
         }
         Ok(ReportObservationsResponse {
@@ -3776,6 +3855,11 @@ mod tests {
             Some(revision)
         );
         report(3, Some("idle"));
+        connections
+            .confirm_input_binding(&binding, "generation")
+            .unwrap();
+        report(4, Some("working"));
+        report(5, Some("quota_exhausted"));
         connections
             .confirm_input_binding(&binding, "generation")
             .unwrap();

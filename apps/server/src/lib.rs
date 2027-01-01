@@ -45,16 +45,12 @@ use azami_storage::{
 use secrecy::{ExposeSecret as _, SecretString};
 #[cfg(test)]
 use sha2::{Digest as _, Sha256};
-#[cfg(test)]
-use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
 use tokio::time::{Instant, timeout};
 use tracing::Instrument as _;
 
-#[cfg(test)]
-use config::TokenHash;
-use config::{DEFAULT_DATABASE_URL, TokenHashes};
+use config::DEFAULT_DATABASE_URL;
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
@@ -95,26 +91,19 @@ fn unix_epoch_milliseconds(time: SystemTime) -> Option<i64> {
     i64::try_from(elapsed.as_millis()).ok()
 }
 
-async fn authorize(
-    State(hashes): State<TokenHashes>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, Response> {
+async fn authorize(mut request: Request, next: Next) -> Result<Response, Response> {
     let headers = request.headers();
     let extensions = request.extensions();
     let principal = if request.uri().path()
         == azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC.procedure
     {
-        match bearer_principal(hashes, headers) {
-            Ok(principal) => principal,
-            Err(_) => workers_for_member(extensions)
-                .map_err(member_authorization_response)?
-                .context_principal(headers, true)
-                .await
-                .map_err(member_authorization_response)?,
-        }
+        workers_for_member(extensions)
+            .map_err(member_authorization_response)?
+            .context_principal(headers, true)
+            .await
+            .map_err(member_authorization_response)?
     } else {
-        match authenticated_principal(hashes, headers, extensions).await {
+        match authenticated_principal(headers, extensions).await {
             Ok(principal) => principal,
             Err(workers::MemberAuthFailure::RunEnded)
                 if request.uri().path()
@@ -155,18 +144,12 @@ fn member_authorization_response(error: workers::MemberAuthFailure) -> Response 
 }
 
 async fn authenticated_principal(
-    hashes: TokenHashes,
     headers: &axum::http::HeaderMap,
     extensions: &axum::http::Extensions,
 ) -> Result<RunPrincipal, workers::MemberAuthFailure> {
-    match bearer_principal(hashes, headers) {
-        Ok(principal) => Ok(principal),
-        Err(_) => {
-            workers_for_member(extensions)?
-                .context_principal(headers, false)
-                .await
-        }
-    }
+    workers_for_member(extensions)?
+        .context_principal(headers, false)
+        .await
 }
 
 fn workers_for_member(
@@ -178,31 +161,6 @@ fn workers_for_member(
         .ok_or(workers::MemberAuthFailure::Rejected)
 }
 
-#[cfg(test)]
-fn bearer_principal(
-    hashes: TokenHashes,
-    headers: &axum::http::HeaderMap,
-) -> Result<RunPrincipal, StatusCode> {
-    let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let digest: TokenHash = Sha256::digest(token.as_bytes()).into();
-    let client = hashes
-        .client
-        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    let worker = hashes
-        .worker
-        .is_some_and(|hash| bool::from(hash.ct_eq(&digest)));
-    match (client, worker) {
-        (true, false) => Ok(RunPrincipal::deployment_operator()),
-        (false, true) => Ok(RunPrincipal::Worker),
-        _ => Err(StatusCode::UNAUTHORIZED),
-    }
-}
-
-#[cfg(not(test))]
-fn bearer_principal(_: TokenHashes, _: &axum::http::HeaderMap) -> Result<RunPrincipal, StatusCode> {
-    Err(StatusCode::UNAUTHORIZED)
-}
-
 fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     let value = headers
         .get(header::AUTHORIZATION)
@@ -211,7 +169,7 @@ fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-fn api(hashes: TokenHashes) -> Router {
+fn api() -> Router {
     authenticated_api(
         Router::new()
             .route(
@@ -219,7 +177,6 @@ fn api(hashes: TokenHashes) -> Router {
                 post(retired_formation_rpc),
             )
             .fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
-        hashes,
     )
 }
 
@@ -230,8 +187,8 @@ async fn retired_formation_rpc() -> Response {
     )
 }
 
-fn authenticated_api(router: Router, hashes: TokenHashes) -> Router {
-    router.layer(middleware::from_fn_with_state(hashes, authorize))
+fn authenticated_api(router: Router) -> Router {
+    router.layer(middleware::from_fn(authorize))
 }
 
 #[derive(Clone)]
@@ -260,7 +217,6 @@ fn hold_delivery_slot(
 
 fn api_router(
     workers: Arc<workers::WorkerTransport>,
-    hashes: TokenHashes,
     tls: bool,
     admission: ApiAdmission,
 ) -> Router {
@@ -268,20 +224,16 @@ fn api_router(
         return Router::new();
     }
     let lifecycle = Arc::clone(&workers.lifecycle);
-    let reads = authenticated_api(
-        formation_reads::router_with_connections(
-            Arc::clone(&lifecycle),
-            Arc::clone(&workers.connections),
-        ),
-        hashes,
-    );
-    workers::with_request_origin(api(hashes).merge(reads), tls)
+    let reads = authenticated_api(formation_reads::router_with_connections(
+        Arc::clone(&lifecycle),
+        Arc::clone(&workers.connections),
+    ));
+    workers::with_request_origin(api().merge(reads), tls)
         .merge(Arc::clone(&workers).router(tls))
         .merge(workers::with_request_origin(
             run_commands::router(
                 Arc::clone(&lifecycle),
                 Arc::clone(&workers.connections),
-                hashes,
                 workers.formation_notice_renderer,
             ),
             tls,
@@ -648,39 +600,60 @@ impl ReadinessReason {
     }
 }
 
+/// Transport failures while probing the local readiness listener.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadinessTransportError {
+    #[error("the readiness probe exceeded its {0:?} deadline")]
+    TimedOut(Duration),
+    #[error(transparent)]
+    Connect(#[from] io::Error),
+    #[error(transparent)]
+    Http(#[from] hyper::Error),
+}
+
 /// Failures while probing the server's local readiness endpoint.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadinessError {
-    #[error("Could not prepare the health client")]
-    ClientSetup(#[source] reqwest::Error),
     #[error("The readiness listener is unavailable")]
-    Transport(#[source] reqwest::Error),
+    Transport(#[from] ReadinessTransportError),
     #[error("The server is not ready")]
     UnexpectedStatus(StatusCode),
     #[error("The server is not ready ({})", .0.code())]
     Reported(ReadinessReason),
 }
 
+const READINESS_PROBE_BUDGET: Duration = Duration::from_secs(2);
+
 /// Check readiness through the same effective loopback endpoint as the service.
 pub async fn check_ready(config: &Config) -> Result<ReadinessStatus, ReadinessError> {
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(2));
-    probe_readiness(config.health_address(), builder).await
+    probe_readiness(config.health_address(), READINESS_PROBE_BUDGET).await
 }
 
 async fn probe_readiness(
     address: SocketAddr,
-    builder: reqwest::ClientBuilder,
+    budget: Duration,
 ) -> Result<ReadinessStatus, ReadinessError> {
-    let response = builder
-        .build()
-        .map_err(ReadinessError::ClientSetup)?
-        .get(format!("http://{address}/readyz"))
-        .send()
-        .await
-        .map_err(ReadinessError::Transport)?;
+    let response = timeout(budget, async {
+        let stream = tokio::net::TcpStream::connect(address).await?;
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await?;
+        let driver = tokio::spawn(connection);
+        let mut request = axum::http::Request::new(axum::body::Body::empty());
+        *request.uri_mut() = axum::http::Uri::from_static("/readyz");
+        if let Ok(host) = axum::http::HeaderValue::from_str(&address.to_string()) {
+            request.headers_mut().insert(header::HOST, host);
+        }
+        request.headers_mut().insert(
+            header::CONNECTION,
+            axum::http::HeaderValue::from_static("close"),
+        );
+        let response = sender.send_request(request).await;
+        drop(sender);
+        driver.abort();
+        Ok::<_, ReadinessTransportError>(response?)
+    })
+    .await
+    .map_err(|_| ReadinessTransportError::TimedOut(budget))??;
     match response.status() {
         StatusCode::OK => Ok(ReadinessStatus::Ready),
         StatusCode::SERVICE_UNAVAILABLE
@@ -962,7 +935,6 @@ async fn serve_inner(
             Arc::clone(&storage),
             config.worker_lease_timeout(),
             config.credential_lifetimes(),
-            config.token_hashes,
         )
         .with_code_enrollment(enrollment_code_key, config.enrollment_recovery_required)
         .with_local_enrollment_authority(config.enrollment_admin.as_ref())
@@ -979,13 +951,8 @@ async fn serve_inner(
         phase: phase.subscribe(),
         active: Arc::clone(&active_api),
     };
-    let api_service = api_router(
-        Arc::clone(&workers),
-        config.token_hashes,
-        tls.is_some(),
-        admission.clone(),
-    )
-    .into_make_service_with_connect_info::<SocketAddr>();
+    let api_service = api_router(Arc::clone(&workers), tls.is_some(), admission.clone())
+        .into_make_service_with_connect_info::<SocketAddr>();
     let api_server = async move {
         match tls {
             Some(tls) => {
@@ -1343,31 +1310,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readiness_retains_the_client_setup_cause() {
-        let builder = reqwest::Client::builder().user_agent("\n");
-        let Err(error) = probe_readiness("127.0.0.1:0".parse().unwrap(), builder).await else {
-            panic!("invalid client settings must fail the readiness probe");
-        };
-        assert!(matches!(error, ReadinessError::ClientSetup(_)));
-        assert_eq!(error.to_string(), "Could not prepare the health client");
-        assert!(
-            std::error::Error::source(&error).is_some_and(|cause| cause.is::<reqwest::Error>())
-        );
-    }
-
-    #[tokio::test]
     async fn readiness_retains_the_transport_cause() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let builder = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_millis(100));
-        let Err(error) = probe_readiness(listener.local_addr().unwrap(), builder).await else {
+        let Err(error) =
+            probe_readiness(listener.local_addr().unwrap(), Duration::from_millis(100)).await
+        else {
             panic!("an unanswered readiness request must fail the probe");
         };
-        assert!(matches!(error, ReadinessError::Transport(_)));
+        assert!(matches!(
+            error,
+            ReadinessError::Transport(ReadinessTransportError::TimedOut(_))
+        ));
         assert_eq!(error.to_string(), "The readiness listener is unavailable");
         assert!(
-            std::error::Error::source(&error).is_some_and(|cause| cause.is::<reqwest::Error>())
+            std::error::Error::source(&error)
+                .is_some_and(|cause| cause.is::<ReadinessTransportError>())
         );
     }
 
@@ -1378,10 +1335,7 @@ mod tests {
         let router =
             Router::new().route("/readyz", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
-        let builder = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2));
-        let result = probe_readiness(address, builder).await;
+        let result = probe_readiness(address, READINESS_PROBE_BUDGET).await;
         server.abort();
 
         let Err(error) = result else {
@@ -1392,6 +1346,131 @@ mod tests {
             ReadinessError::UnexpectedStatus(StatusCode::SERVICE_UNAVAILABLE)
         ));
         assert_eq!(error.to_string(), "The server is not ready");
+    }
+
+    #[tokio::test]
+    async fn check_ready_classifies_ready_starting_reasons_and_redirects() {
+        let state = Arc::new(std::sync::Mutex::new(StatusCode::OK.into_response()));
+        let responder = Arc::clone(&state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().route(
+            "/readyz",
+            get(move || {
+                let responder = Arc::clone(&responder);
+                async move {
+                    std::mem::replace(
+                        &mut *responder.lock().unwrap(),
+                        StatusCode::OK.into_response(),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let config = Config::resolve(
+            azami_config::ServerFileConfig {
+                health_port: Some(address.port()),
+                ..Default::default()
+            },
+            None,
+            None,
+            |_| Ok(None),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            check_ready(&config).await,
+            Ok(ReadinessStatus::Ready)
+        ));
+
+        *state.lock().unwrap() = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(READINESS_PHASE_HEADER, STARTING_PHASE)],
+        )
+            .into_response();
+        assert!(matches!(
+            check_ready(&config).await,
+            Ok(ReadinessStatus::Starting)
+        ));
+
+        for reason in [
+            ReadinessReason::LeaseExpired,
+            ReadinessReason::ProbeTimeout,
+            ReadinessReason::ProbeFailed,
+            ReadinessReason::Draining,
+        ] {
+            *state.lock().unwrap() = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(READINESS_REASON_HEADER, reason.code())],
+            )
+                .into_response();
+            let error = check_ready(&config).await.err().unwrap();
+            assert!(matches!(error, ReadinessError::Reported(actual) if actual == reason));
+            assert_eq!(
+                error.to_string(),
+                format!("The server is not ready ({})", reason.code())
+            );
+        }
+
+        *state.lock().unwrap() = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(READINESS_REASON_HEADER, "unlisted_reason")],
+        )
+            .into_response();
+        let error = check_ready(&config).await.err().unwrap();
+        assert!(matches!(
+            error,
+            ReadinessError::UnexpectedStatus(StatusCode::SERVICE_UNAVAILABLE)
+        ));
+        assert_eq!(error.to_string(), "The server is not ready");
+
+        *state.lock().unwrap() =
+            (StatusCode::FOUND, [(header::LOCATION, "/readyz")]).into_response();
+        let error = check_ready(&config).await.err().unwrap();
+        assert!(matches!(
+            error,
+            ReadinessError::UnexpectedStatus(StatusCode::FOUND)
+        ));
+        assert_eq!(error.to_string(), "The server is not ready");
+
+        for unexpected in [StatusCode::NO_CONTENT, StatusCode::INTERNAL_SERVER_ERROR] {
+            *state.lock().unwrap() = unexpected.into_response();
+            let error = check_ready(&config).await.err().unwrap();
+            assert!(matches!(
+                error,
+                ReadinessError::UnexpectedStatus(actual) if actual == unexpected
+            ));
+        }
+
+        server.abort();
+        let _ = server.await;
+        let closed = check_ready(&config).await.err().unwrap();
+        assert!(matches!(
+            closed,
+            ReadinessError::Transport(ReadinessTransportError::Connect(_))
+        ));
+        assert_eq!(closed.to_string(), "The readiness listener is unavailable");
+
+        let malformed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let malformed_addr = malformed_listener.local_addr().unwrap();
+        let malformed_server = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt as _;
+            let (mut socket, _) = malformed_listener.accept().await.unwrap();
+            socket.write_all(b"not-http\r\n\r\n").await.unwrap();
+        });
+        let malformed = probe_readiness(malformed_addr, READINESS_PROBE_BUDGET)
+            .await
+            .err()
+            .unwrap();
+        malformed_server.await.unwrap();
+        assert!(matches!(
+            malformed,
+            ReadinessError::Transport(ReadinessTransportError::Http(_))
+        ));
+        assert_eq!(
+            malformed.to_string(),
+            "The readiness listener is unavailable"
+        );
     }
 
     #[tokio::test]
@@ -1757,48 +1836,205 @@ mod tests {
         task.abort();
     }
 
+    /// Obtain a Member credential through the Worker RPCs of a running server.
+    /// The Worker must already hold the connection generation named "generation".
+    pub(crate) async fn exchange_member_credential(
+        client: &reqwest::Client,
+        base: &str,
+        worker_token: &str,
+        binding: azami_protocol::azami::v1::MemberCredentialBinding,
+    ) -> String {
+        use azami_protocol::{
+            MEMBER_CREDENTIAL_HEADER, MEMBER_PREPARATION_HEADER,
+            azami::v1::{
+                ExchangeMemberCredentialRequest, MemberCredentialRevision, ObservationSnapshot,
+                ObservedPane, ObservedSession, ReportObservationsRequest,
+                report_observations_request,
+            },
+        };
+
+        let post = |method: &str, body| {
+            client
+                .post(format!("{base}/azami.v1.WorkerService/{method}"))
+                .bearer_auth(worker_token)
+                .header(header::CONTENT_TYPE, "application/proto")
+                .header("connect-protocol-version", "1")
+                .body::<axum::body::Bytes>(body)
+        };
+        let observations = ReportObservationsRequest {
+            connection_generation: "generation".into(),
+            sequence: 1,
+            report: Some(report_observations_request::Report::Snapshot(Box::new(
+                ObservationSnapshot {
+                    panes: vec![ObservedPane {
+                        pane_id: binding.pane_id.clone(),
+                        session: ObservedSession {
+                            session_id: binding.session_id.clone(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ))),
+            ..Default::default()
+        };
+        post(
+            "ReportObservations",
+            connectrpc::codec::encode_proto(&observations).unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        let prepared = post(
+            "PrepareMemberCredential",
+            connectrpc::codec::encode_proto(&binding).unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        let proof = prepared.headers()[MEMBER_PREPARATION_HEADER].clone();
+        let revision: MemberCredentialRevision =
+            connectrpc::codec::decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+        let exchanged = post(
+            "ExchangeMemberCredential",
+            connectrpc::codec::encode_proto(&ExchangeMemberCredentialRequest {
+                binding: binding.into(),
+                revision: revision.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .header(MEMBER_PREPARATION_HEADER, proof)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        exchanged.headers()[MEMBER_CREDENTIAL_HEADER]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
     #[tokio::test]
     async fn production_api_distinguishes_retired_rpcs_from_unavailable_admission() {
+        use azami_application::{InitialSeating, SeatingCommand};
+        use azami_formation::{
+            FormationDefinition, MemberId, RoleId, RunId, RunStart, SeatBinding, SeatingActor,
+            SeatingChange,
+        };
+        use azami_protocol::azami::v1::{MemberCredentialBinding, WorkerResources};
+
         let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
             .await
             .unwrap();
-        let token = "test-only-client-token";
-        let hashes = TokenHashes {
-            client: Some(Sha256::digest(token.as_bytes()).into()),
-            worker: None,
-        };
+        let worker_token = "test-only-worker-token";
         let storage = Arc::new(
             migrate_at_startup(SecretString::from(sqlite_fixture.url()))
                 .await
                 .unwrap(),
         );
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
-        let (phase, view) = watch::channel(ServerPhase::Starting);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "node",
+            &base,
+            &Sha256::digest(worker_token.as_bytes()).into(),
+        )
+        .await
+        .unwrap();
+        let (phase, view) = watch::channel(ServerPhase::Ready);
         let workers = Arc::new(
             workers::WorkerTransport::new(
-                storage,
+                Arc::clone(&storage),
                 Duration::from_secs(30),
                 azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-                hashes,
             )
             .with_server_phase(view.clone()),
         );
-        let (base, task) = start_router(api_router(
+        let run = RunId("run:admission-fixture".into());
+        workers
+            .lifecycle
+            .start_with_seating(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "start-admission-fixture",
+                    occurred_at: 1,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "operator".into(),
+                    },
+                },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                        )
+                        .unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "test".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: vec![SeatingChange::Add {
+                        role: RoleId("lead".into()),
+                        member: MemberId("leader".into()),
+                        binding: SeatBinding {
+                            window_id: None,
+                            node_id: "node".into(),
+                            pane_id: "pane".into(),
+                            session_id: "session".into(),
+                        },
+                    }],
+                },
+                |_| true,
+            )
+            .await
+            .unwrap();
+        workers.connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let router = api_router(
             workers,
-            hashes,
             false,
             ApiAdmission {
                 reader,
                 phase: view,
                 active: Arc::new(RwLock::new(())),
             },
-        ))
-        .await;
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
+        let token = exchange_member_credential(
+            &client,
+            &base,
+            worker_token,
+            MemberCredentialBinding {
+                run_id: run.0,
+                member_id: "leader".into(),
+                pane_id: "pane".into(),
+                session_id: "session".into(),
+                ..Default::default()
+            },
+        )
+        .await;
         for (server_phase, status, code) in [
             (
                 ServerPhase::Starting,
@@ -1825,7 +2061,7 @@ mod tests {
             let rpc = "ListMemberPanes";
             let response = client
                 .post(format!("{base}/azami.v1.FormationService/{rpc}"))
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .header(header::CONTENT_TYPE, "application/proto")
                 .header("connect-protocol-version", "1")
                 .send()
@@ -1848,7 +2084,7 @@ mod tests {
         ] {
             let response = client
                 .post(format!("{base}/azami.v1.FormationService/{rpc}"))
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .header(header::CONTENT_TYPE, "application/proto")
                 .header("connect-protocol-version", "1")
                 .send()
@@ -1866,8 +2102,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (workers, _sqlite_fixture) = api_auth_fixture(&base, Some(token)).await;
-        let router = workers::with_request_origin(api(TokenHashes::default()), false)
-            .layer(axum::Extension(workers));
+        let router = workers::with_request_origin(api(), false).layer(axum::Extension(workers));
         let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let request = || client.get(format!("{base}/livez"));
@@ -1925,7 +2160,6 @@ mod tests {
             storage,
             Duration::from_secs(30),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         ));
         (workers, sqlite_fixture)
     }
@@ -1938,12 +2172,8 @@ mod tests {
             Router::new().route(
                 "/actor",
                 get(
-                    |axum::Extension(principal): axum::Extension<RunPrincipal>| async move {
-                        match principal {
-                            RunPrincipal::Operator { .. } => "operator",
-                            RunPrincipal::Worker => "worker",
-                            RunPrincipal::Member { .. } => "member",
-                        }
+                    |axum::Extension(_principal): axum::Extension<RunPrincipal>| async move {
+                        "member"
                     },
                 ),
             )
@@ -1954,11 +2184,8 @@ mod tests {
             let base = format!("http://{}", listener.local_addr().unwrap());
             let (workers, _sqlite_fixture) =
                 api_auth_fixture(&base, client_configured.then_some(client_token)).await;
-            let api = workers::with_request_origin(
-                authenticated_api(router(), TokenHashes::default()),
-                false,
-            )
-            .layer(axum::Extension(workers));
+            let api = workers::with_request_origin(authenticated_api(router()), false)
+                .layer(axum::Extension(workers));
             let task = tokio::spawn(async move { axum::serve(listener, api).await });
             let request = || client.get(format!("{base}/actor"));
             let worker = request().bearer_auth(worker_token).send().await.unwrap();

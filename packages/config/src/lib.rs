@@ -18,7 +18,6 @@ mod protected_file;
 mod protected_file;
 mod resolve;
 mod schema;
-mod verification;
 #[cfg(windows)]
 mod windows_worker_service;
 mod worker_deployment;
@@ -44,7 +43,7 @@ pub use explain::{
 pub use resolve::{
     DEFAULT_DELIVERY_DEADLINE_MS, DISPLAY_LANGUAGE_ENV, DisplayPreference, Environment, Execution,
     FileLayer, Invocation, Origin, ResolveError, ResolveInputs, Resolved, ResolvedSettings,
-    ServerDefaults, WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions, WorkflowValues, resolve,
+    WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions, WorkflowValues, resolve,
     resolve_display_preference, resolve_worker,
 };
 pub use schema::{
@@ -55,7 +54,6 @@ pub use schema::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
-pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
 pub use worker_deployment::{
     WorkerDeployment, WorkerTiming, apply_saved_worker_origin, canonical_worker_origin,
     load_worker_origin, remove_worker_origin, save_worker_origin, valid_worker_display_name,
@@ -477,16 +475,6 @@ pub fn save_user_language(
     write_config_atomically(&path, source.as_bytes(), permissions, original.as_deref())
 }
 
-/// Save an approved Worker adapter setting.
-pub fn save_worker_adapter(
-    path: &Path,
-    plugin: &str,
-    enabled: bool,
-    socket: Option<&Path>,
-) -> io::Result<()> {
-    prepare_worker_adapter(path, plugin, enabled, socket)?()
-}
-
 /// Prepare a comment-preserving approval edit before applying external registration.
 /// Publishing checks that the original configuration is still current.
 pub fn prepare_worker_adapter(
@@ -776,27 +764,6 @@ pub fn load_repository_config(
     check_version(&path, &source, version)?;
     let settings = decode(&path, &source)?;
     Ok(Some(ConfigFile { path, settings }))
-}
-
-/// Read the optional workflow of a version 1 Formation definition.
-/// The host supplies the original TOML to retain its line and column positions.
-/// The Formation parser validates the surrounding definition independently.
-pub fn parse_formation_workflow(
-    path: &Path,
-    source: &str,
-) -> Result<Option<ConfigFile<WorkflowOptions>>, ConfigError> {
-    let version = decode::<VersionHeader>(path, source)?.version;
-    check_version(path, source, version)?;
-    let FormationWorkflow { workflow } = decode(path, source)?;
-    Ok(workflow.map(|settings| ConfigFile {
-        path: path.to_owned(),
-        settings,
-    }))
-}
-
-#[derive(Deserialize)]
-struct FormationWorkflow {
-    workflow: Option<WorkflowOptions>,
 }
 
 #[derive(Deserialize)]

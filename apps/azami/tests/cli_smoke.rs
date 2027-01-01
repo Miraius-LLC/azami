@@ -1319,27 +1319,56 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
     );
 }
 
-fn available_health_port() -> String {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-        .to_string()
+/// Run a Server that fails at its Ledger. It opens the health port first and refuses port
+/// zero, so another process can take a free port before the Server binds it. Try another then.
+fn failed_server_output(command: &mut Command) -> std::process::Output {
+    use std::{
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    // A Ledger that accepts the connection starts a Server that never exits.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut server = command
+            .env("AZAMI_HEALTH_PORT", port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        while server.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                server.kill().unwrap();
+                let output = server.wait_with_output().unwrap();
+                panic!("the Server kept running instead of failing: {output:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let output = server.wait_with_output().unwrap();
+        if !String::from_utf8_lossy(&output.stdout).contains("listener_address_in_use") {
+            return output;
+        }
+        assert!(Instant::now() < deadline, "no free health port: {output:?}");
+    }
 }
 
 fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
     let fixture = ServerConfigFixture::new(cause);
     let config = "fixture's server.toml";
     fixture.write(config, "");
-    let output = fixture
-        .azami()
-        .args(["--json", "server", "start"])
-        .env("AZAMI_HEALTH_PORT", available_health_port())
-        .env("AZAMI_CONFIG", config)
-        .env("AZAMI_DATABASE_URL", url)
-        .output()
-        .unwrap();
+    let output = failed_server_output(
+        fixture
+            .azami()
+            .args(["--json", "server", "start"])
+            .env("AZAMI_CONFIG", config)
+            .env("AZAMI_DATABASE_URL", url),
+    );
     let next = if retry_safe && cfg!(windows) {
         r#"if ([string]::IsNullOrEmpty($env:AZAMI_DATABASE_URL)) { throw 'Restore the original AZAMI_DATABASE_URL' }; azami server start --config 'fixture''s server.toml'"#
     } else if retry_safe {
@@ -1357,7 +1386,7 @@ fn assert_ledger_diagnostic(
     retry_safe: bool,
     next: &str,
 ) {
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     assert!(diagnostic.starts_with('{'), "{diagnostic}");
     for field in [
@@ -1397,14 +1426,13 @@ fn sqlite_missing_ledger_file_reports_its_redacted_cause() {
 fn sqlite_unknown_ledger_migration_reports_typed_refusal_without_writing() {
     let fixture = ServerConfigFixture::new("unknown-ledger");
     fixture.write("private-value.db", "unrecognized content");
-    let output = fixture
-        .azami()
-        .args(["--json", "server", "start"])
-        .env("AZAMI_HEALTH_PORT", available_health_port())
-        .env("AZAMI_DATABASE_URL", "sqlite://private-value.db?mode=rwc")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    let output = failed_server_output(
+        fixture
+            .azami()
+            .args(["--json", "server", "start"])
+            .env("AZAMI_DATABASE_URL", "sqlite://private-value.db?mode=rwc"),
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = std::str::from_utf8(&output.stderr).unwrap();
     let diagnostic: serde_json::Value =
         serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
@@ -1434,15 +1462,14 @@ fn ledger_connection_guidance_names_deployment_sources_in_english_and_japanese()
         (&["--lang", "ja"][..], "配置設定ファイル"),
         (&["--lang", "ja", "--json"][..], "deployment file"),
     ] {
-        let output = fixture
-            .azami()
-            .env_remove("AZAMI_DATABASE_URL")
-            .args(args)
-            .args(["server", "start", "--config", "deployment.toml"])
-            .env("AZAMI_HEALTH_PORT", available_health_port())
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        let output = failed_server_output(
+            fixture
+                .azami()
+                .env_remove("AZAMI_DATABASE_URL")
+                .args(args)
+                .args(["server", "start", "--config", "deployment.toml"]),
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains(expected), "{stderr}");
         assert!(stderr.contains("AZAMI_DATABASE_URL"), "{stderr}");
@@ -1455,20 +1482,13 @@ fn ledger_connection_guidance_names_deployment_sources_in_english_and_japanese()
 #[test]
 fn server_startup_reports_unavailable_ledger_before_readiness() {
     let fixture = ServerConfigFixture::new("ledger-before-readiness");
-    let health_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let url = "sqlite://private-value/missing.db?mode=rw";
-    let output = fixture
-        .azami()
-        .args(["--json", "server", "start", "--listen", "127.0.0.1:7420"])
-        .env("AZAMI_HEALTH_PORT", health_port.to_string())
-        .env("AZAMI_DATABASE_URL", url)
-        .output()
-        .unwrap();
-    assert_ne!(health_port, 7420);
+    let output = failed_server_output(
+        fixture
+            .azami()
+            .args(["--json", "server", "start", "--listen", "127.0.0.1:7420"])
+            .env("AZAMI_DATABASE_URL", url),
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let identity = stderr
         .lines()
@@ -3560,7 +3580,9 @@ async fn member_status_does_not_contact_an_unapproved_terminal() {
         if registered {
             herdr_registration::register(&config);
         }
-        azami_config::save_worker_adapter(&config_file, "herdr", enabled, Some(&socket)).unwrap();
+        azami_config::prepare_worker_adapter(&config_file, "herdr", enabled, Some(&socket))
+            .unwrap()()
+        .unwrap();
         if published {
             worker.publish_provider_socket(&socket).unwrap();
         } else {
@@ -3594,8 +3616,9 @@ fn publish_fixture_terminal(
     config: &std::path::Path,
     socket: &std::path::Path,
 ) -> receipt_socket::FixtureTargets {
-    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-        .unwrap();
+    azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+        .unwrap()()
+    .unwrap();
     herdr_registration::register(config);
     let receipt = azami_worker::hook_receipts::socket_path_for_runtime(socket.parent()).unwrap();
     let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
@@ -7434,21 +7457,21 @@ mod worker_connection {
                 ("task write", 13, 2),
                 // A named Team resolves its visible sequence before reading the new Result.
                 // The history suffix is counted separately.
-                ("task read", 10, 4),
+                ("task read", 8, 3),
                 ("task list", 5, 2),
                 ("member show", 7, 3),
                 ("team show", 5, 2),
-                ("task wait", 12, 5),
+                ("task wait", 10, 4),
             ];
             if keep_active {
                 // Name lookup and any indexed history ranges are checked separately.
                 budgets[4] = ("member show", 11, 5);
-                budgets.push(("task wait with continuation", 14, 6));
+                budgets.push(("task wait with continuation", 12, 5));
                 budgets.extend([
                     ("wait one empty", 7, 3),
-                    ("wait one Result", 12, 5),
+                    ("wait one Result", 10, 4),
                     ("wait eight empty", 7, 3),
-                    ("wait eight, last Result", 12, 5),
+                    ("wait eight, last Result", 10, 4),
                 ]);
                 if std::env::var_os("AZAMI_WAIT_BATCH_BASELINE_BIN").is_some() {
                     budgets.extend([
@@ -9871,7 +9894,7 @@ mod worker_connection {
                     })
                     .collect();
                 lifecycle
-                    .start_named_with_seating(
+                    .start_named_with_admission(
                         &azami_application::SeatingCommand {
                             run: &team,
                             command_id: &start_id,
@@ -9887,25 +9910,27 @@ mod worker_connection {
                         },
                         azami_formation::TeamName::parse(&start_id).unwrap(),
                         None,
-                        |_| true,
+                        azami_storage::SeatingAdmission::new(|_| true),
                     )
                     .await
                     .unwrap();
                 if !keep_active {
                     lifecycle
-                        .end(
+                        .end_with_entry(
                             &azami_application::RunCommand {
                                 run: &team,
                                 command_id: &format!("close-fixture-{index}"),
                                 occurred_at: 2,
                             },
-                            &azami_application::RunPrincipal::Member {
+                            &azami_application::RunPrincipal {
                                 run: team.clone(),
                                 role: role.clone(),
                                 member: member.clone(),
                                 binding: binding.clone(),
                                 placement_event: None,
                             },
+                            None,
+                            None,
                         )
                         .await
                         .unwrap();
@@ -13914,12 +13939,13 @@ mod worker_connection {
             &fixture.origin,
         )
         .unwrap();
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &socket_directory.join("azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
         let socket = socket_directory.join("herdr/herdr.sock");
         let default_listener = UnixListener::bind(&socket).unwrap();
@@ -13954,12 +13980,13 @@ mod worker_connection {
         let receipt =
             azami_worker::hook_receipts::socket_path_for_runtime(Some(socket_directory)).unwrap();
         for enabled in [true, false] {
-            azami_config::save_worker_adapter(
+            azami_config::prepare_worker_adapter(
                 &socket_directory.join("azami/config.toml"),
                 "herdr",
                 enabled,
                 None,
             )
+            .unwrap()()
             .unwrap();
             let mut command = tokio::process::Command::from(fixture.directory.azami());
             command
@@ -13988,12 +14015,13 @@ mod worker_connection {
                 crate::herdr_registration::register(socket_directory);
             }
         }
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &socket_directory.join("azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
 
         let absent = socket_directory.join("absent.sock");

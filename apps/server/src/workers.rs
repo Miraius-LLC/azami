@@ -175,7 +175,6 @@ pub(crate) struct WorkerTransport {
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
-    hashes: crate::config::TokenHashes,
     code_enrollment_key: Option<crate::config::TokenHash>,
     pub(crate) local_enrollment_authority: Option<crate::config::TokenHash>,
     enrollment_origin: Option<String>,
@@ -201,7 +200,6 @@ impl WorkerTransport {
         storage: Arc<Storage>,
         lease_timeout: Duration,
         lifetimes: ServerCredentialLifetimes,
-        hashes: crate::config::TokenHashes,
     ) -> Self {
         Self {
             formation_notice_renderer: None,
@@ -232,7 +230,6 @@ impl WorkerTransport {
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
-            hashes,
             code_enrollment_key: None,
             local_enrollment_authority: None,
             enrollment_origin: None,
@@ -405,11 +402,7 @@ impl WorkerTransport {
         headers: &HeaderMap,
         allow_ended: bool,
     ) -> Result<RunPrincipal, MemberAuthFailure> {
-        match self.authenticate_member(headers, allow_ended).await {
-            Err(MemberAuthFailure::Rejected) => crate::bearer_principal(self.hashes, headers)
-                .map_err(|_| MemberAuthFailure::Rejected),
-            outcome => outcome,
-        }
+        self.authenticate_member(headers, allow_ended).await
     }
 
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
@@ -604,7 +597,7 @@ impl WorkerTransport {
             .seat_binding(&member)
             .cloned()
             .ok_or(MemberAuthFailure::Rejected)?;
-        Ok(RunPrincipal::Member {
+        Ok(RunPrincipal {
             run: run_id,
             member,
             role,
@@ -873,7 +866,7 @@ impl HandshakeService for WorkerTransport {
                         Vec::new()
                     })
                     .into_iter()
-                    .filter(|(_, window, _)| window.starts_with("tty::"))
+                    .filter(|(_, window, _)| window.starts_with("tty:"))
                     .map(|(pane_id, window_id, session_id)| {
                         azami_protocol::azami::v1::ContinuationBinding {
                             pane_id,
@@ -2007,6 +2000,8 @@ impl WorkerService for WorkerTransport {
         };
         let admission_event_id =
             (!request.admission_event_id.is_empty()).then_some(request.admission_event_id.as_str());
+        let admission_generation = (!request.admission_generation.is_empty())
+            .then_some(request.admission_generation.as_str());
         let non_submission = match request.non_submission.as_option() {
             Some(details) if reason == DeliveryDeferralReason::NoEligibleNativeRoute => {
                 use azami_formation::{
@@ -2028,19 +2023,25 @@ impl WorkerService for WorkerTransport {
                     Some(WireNonSubmission::SessionMismatch) => Reason::SessionMismatch,
                     Some(WireNonSubmission::RejectedBeforeInput) => Reason::RejectedBeforeInput,
                     Some(WireNonSubmission::Unavailable) => Reason::Unavailable,
+                    Some(WireNonSubmission::NoticeExpired) => Reason::NoticeExpired,
                     _ => return Err(invalid()),
                 };
                 if admission_event_id.is_some_and(|id| id.trim().is_empty())
                     || (admission_event_id.is_none() && reason != Reason::DeadlineExpired)
+                    || ((admission_generation.is_some() || reason == Reason::NoticeExpired)
+                        && (admission_event_id.is_none()
+                            || route != Route::SessionSocket
+                            || !matches!(reason, Reason::DeadlineExpired | Reason::NoticeExpired)))
                 {
                     return Err(invalid());
                 }
                 Some(azami_formation::DeliveryNonSubmissionReport {
                     admission_event_id,
+                    admission_generation,
                     details: azami_formation::DeliveryNonSubmission { route, reason },
                 })
             }
-            None if admission_event_id.is_none() => None,
+            None if admission_event_id.is_none() && admission_generation.is_none() => None,
             _ => return Err(delivery_receipt_error(DeliveryReceiptError::InvalidCommand)),
         };
         // Details report earlier route selection only. An older server ignores
@@ -2108,6 +2109,11 @@ impl WorkerService for WorkerTransport {
             command_id: &request.command_id,
             occurred_at: now_ms()?,
         };
+        let recoverable_observation_wait = reason == DeliveryDeferralReason::ObservationUnavailable
+            || non_submission.as_ref().is_some_and(|non_submission| {
+                non_submission.details.reason
+                    != azami_formation::DeliveryNonSubmissionReason::SessionMismatch
+            });
         let destination = std::sync::OnceLock::new();
         let (event_id, notice) = self
             .lifecycle
@@ -2124,6 +2130,11 @@ impl WorkerService for WorkerTransport {
                             .verify_delivery_route(binding, &request.connection_generation)?;
                         let _ = destination.set(binding.clone());
                         Ok(route)
+                    }),
+                    Some(&|seat, relocated| {
+                        self.connections
+                            .rebind_delivery(seat, relocated)
+                            .unwrap_or(azami_storage::RebindDelivery::OwnedManual)
                     }),
                 ),
                 || {
@@ -2155,8 +2166,33 @@ impl WorkerService for WorkerTransport {
             &id,
             worker_at_capacity,
         );
-        if !worker_at_capacity && let Some(binding) = destination.get() {
-            self.connections.wake_observation_order(Some(binding));
+        if !worker_at_capacity {
+            let wake_target = if let Some(binding) = destination.get().cloned() {
+                let sequence = if recoverable_observation_wait {
+                    self.storage
+                        .delivery_registration_sequence(&id)
+                        .await
+                        .unwrap_or(None)
+                } else {
+                    None
+                };
+                Some((sequence, binding))
+            } else {
+                self.storage
+                    .delivery_recovery_wake_target(&id)
+                    .await
+                    .unwrap_or(None)
+                    .map(|(sequence, binding)| {
+                        (recoverable_observation_wait.then_some(sequence), binding)
+                    })
+            };
+            if let Some((sequence, binding)) = wake_target {
+                self.connections.wake_observation_order(Some(&binding));
+                if let Some(sequence) = sequence {
+                    self.connections
+                        .wake_observation_task_recovery(&binding, sequence);
+                }
+            }
         }
         drop(_admission);
         if let Some(notice) = notice {

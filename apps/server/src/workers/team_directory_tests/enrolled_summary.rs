@@ -1,5 +1,5 @@
 use super::*;
-use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
+use azami_application::{RunCommand, RunLifecycle};
 use azami_formation::{EnrolledCreate, Run, TeamName};
 use azami_protocol::azami::v1::{
     EnrolledTeamSummary, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
@@ -91,19 +91,20 @@ async fn check(url: &str) {
                 )
                 .await;
 
-            let operator = RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            };
+            let coordinator = fixture.coordinator_for(&selected.0).await;
             fixture
                 .transport
                 .lifecycle
-                .rename_team(
-                    &operator,
-                    &selected,
-                    "rename-summary",
-                    2,
+                .rename_team_with_entry(
+                    &coordinator,
+                    &azami_application::RunCommand {
+                        run: &selected,
+                        command_id: "rename-summary",
+                        occurred_at: 2,
+                    },
                     &TeamName::parse("after").unwrap(),
                     || Ok(()),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -144,13 +145,15 @@ async fn check(url: &str) {
             fixture
                 .transport
                 .lifecycle
-                .end(
+                .end_with_entry(
                     &RunCommand {
                         run: &colliding,
                         command_id: "end-summary-collision",
                         occurred_at: 3,
                     },
-                    &operator,
+                    &fixture.coordinator_for(&colliding.0).await,
+                    None,
+                    None,
                 )
                 .await
                 .unwrap();

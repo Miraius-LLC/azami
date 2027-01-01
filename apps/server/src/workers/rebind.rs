@@ -1,6 +1,6 @@
 //! Preview and commit the exact bindings of a Member recovery.
 
-use azami_formation::{MemberId, RunId, SeatBinding};
+use azami_formation::{MemberId, Run, RunId, SeatBinding};
 use azami_protocol::azami::v1::{
     MemberRebindResult, PickerSeat, RebindMember, RegisteredRebindDelivery,
 };
@@ -225,24 +225,16 @@ impl WorkerTransport {
     ) -> Result<MemberRebindResult, ConnectError> {
         let relocate = authority.relocates_coordinator();
         let destination = target.binding;
-        let delivery = match ExternalSession::classify(&destination.session_id) {
-            ExternalSession::Native => RebindDelivery::Native,
-            ExternalSession::Owned { .. } if authority.relocates_coordinator() => {
-                RebindDelivery::OwnedManual
-            }
-            ExternalSession::Owned { .. } => {
-                self.connections
-                    .refresh_owned_delivery_events(&self.storage)
-                    .await
-                    .map_err(rebind_error)?;
-                if self.connections.owned_rebind_delivery_ready(&destination) {
-                    RebindDelivery::OwnedTask
-                } else {
-                    RebindDelivery::OwnedManual
-                }
-            }
-            _ => return Err(rebind_error(LedgerError::TargetSessionIneligible)),
-        };
+        if !relocate && !ExternalSession::classify(&destination.session_id).is_native() {
+            self.connections
+                .refresh_owned_delivery_events(&self.storage)
+                .await
+                .map_err(rebind_error)?;
+        }
+        let delivery = self
+            .connections
+            .rebind_delivery(&destination, relocate)
+            .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
         let outcome = self
             .storage
             .rebind_member_with_delivery(
@@ -359,17 +351,19 @@ impl WorkerTransport {
             {
                 return Err(unobserved());
             }
+            let member = seated_member(&outcome.projection, member);
             return rebind_result(outcome, &member);
         }
         let authority = RebindAuthority::EnrolledCoordinator {
             origin,
             digest: &digest,
         };
-        let (_, previous) = self
+        let (run, previous) = self
             .storage
             .read_rebind_placement(&team, &authority, &member)
             .await
             .map_err(rebind_error)?;
+        let member = seated_member(&run, member);
         let target = Target {
             previous,
             binding: destination,
@@ -378,6 +372,13 @@ impl WorkerTransport {
         self.commit_rebind(&team, &member, &request.command_id, authority, target)
             .await
     }
+}
+
+/// Replace a Role or short reference with the Member that the Ledger selected.
+fn seated_member(run: &Run, selector: MemberId) -> MemberId {
+    run.select_seated_member(&selector.0)
+        .cloned()
+        .unwrap_or(selector)
 }
 
 pub(super) fn rebind_result(
@@ -468,10 +469,6 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(10),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: Some([17; 32]),
-                worker: None,
-            },
         );
         let team = RunId("run:owned".into());
         RunLifecycle::new(storage)

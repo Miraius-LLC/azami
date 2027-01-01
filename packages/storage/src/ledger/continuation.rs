@@ -415,14 +415,21 @@ async fn plan(
         .transpose()
         .map_err(|_| LedgerError::InvalidEvent)?;
     let mut placements = Vec::new();
-    enrolled_seats::visit_binding_histories(tx.connection(), &source, true, |rows| {
-        let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let cache = tx.committed_histories.clone();
+    for (team, through) in member_entry::directory_snapshots(tx.connection(), Some(&source)).await?
+    {
+        // The Worker waits briefly for its plan, so do not queue for a replay slot.
+        let history = cache
+            .snapshot_with_optional_replay_slot(tx, &RunId(team), Some(through))
+            .await?
+            .ok_or(LedgerError::InvalidEvent)?;
+        let run = history.projection()?;
+        let rows = history.events();
         for role in run.effective_roles() {
             if let Some(member) = run.occupant(&role.id)
                 && run.seat_binding(member) == Some(&source)
             {
-                let event = member_entry::placement_event_id(rows, member)
+                let event = member_entry::placement_event_id_in(rows, member)
                     .ok_or(LedgerError::InvalidEvent)?;
                 let placement = Placement {
                     team: run.id().0.clone(),
@@ -448,7 +455,7 @@ async fn plan(
                             Ok(Placement {
                                 team: run.id().0.clone(),
                                 member: occupant.0.clone(),
-                                event: member_entry::placement_event_id(rows, occupant)
+                                event: member_entry::placement_event_id_in(rows, occupant)
                                     .ok_or(LedgerError::InvalidEvent)?
                                     .into(),
                             })
@@ -461,9 +468,7 @@ async fn plan(
                 }
             }
         }
-        Ok(())
-    })
-    .await?;
+    }
     Ok(ContinuationPlan {
         intent,
         source,
@@ -495,9 +500,9 @@ async fn apply(
             let placement = &planned.source;
             let team = RunId(placement.team.clone());
             let member = MemberId(placement.member.clone());
-            let rows = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
-            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-            let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            let history = tx.0.current_writer_history(&team).await?;
+            let rows = history.events();
+            let mut run = history.projection()?.clone();
             let mut outcome = ContinuationTeamOutcome {
                 team: placement.team.clone(),
                 member: placement.member.clone(),
@@ -519,8 +524,8 @@ async fn apply(
                     occurred_at,
                 };
                 let old =
-                    rebind::current_rebind_source(&run, &rows, &member, &placement.event)?.clone();
-                let entry = worker_rebind_event(&request, &run, &rows);
+                    rebind::current_rebind_source(&run, rows, &member, &placement.event)?.clone();
+                let entry = worker_rebind_event(&request, &run, rows);
                 let event = entry.event_id.clone();
                 outcome.continued = append_rebind(
                     tx,
@@ -530,7 +535,7 @@ async fn apply(
                         node_id: destination.node_id.clone(),
                     },
                     &mut run,
-                    &rows,
+                    rows,
                     (rebind::RebindDelivery::Native, true, None),
                 )
                 .await?

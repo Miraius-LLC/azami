@@ -27,6 +27,7 @@ url = "2"
 test-fixtures = ["dep:tempfile"]
 
 [dev-dependencies]
+azami-storage = { path = ".", features = ["test-fixtures"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = "3"
 

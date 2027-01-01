@@ -398,6 +398,28 @@ async fn enrolled_directories_leave_capacity_for_foreground_history(url: &str) {
     let teams = list().await.unwrap();
     assert_eq!(teams.len(), 1);
     assert_eq!(teams[0].id(), &RunId("listed".into()));
+
+    // The Picker waits two seconds for one Team, so this read must finish even
+    // while larger reads hold every replay slot.
+    let histories = &storage.writer_histories;
+    let busy = [
+        histories.acquire_replay_slot().await.unwrap(),
+        histories.acquire_replay_slot().await.unwrap(),
+    ];
+    let listed_team = RunId("listed".into());
+    let summary = timeout_at(
+        Instant::now() + std::time::Duration::from_secs(2),
+        storage.read_enrolled_team_summary(
+            &listed.node_id,
+            (ORIGIN, &[29; 32]),
+            Ok(&listed_team),
+            || Ok(()),
+        ),
+    )
+    .await
+    .expect("one enrolled Team must not wait for a replay slot");
+    assert_eq!(summary.unwrap().unwrap().id(), &listed_team);
+    drop(busy);
     crate::test_fixtures::close_pool(&storage).await;
 }
 
@@ -971,7 +993,7 @@ async fn seed_scan_successor(storage: &Storage, team: &str, binding: &SeatBindin
     .await;
 }
 
-async fn scan_storage(url: &str) -> Storage {
+pub(super) async fn scan_storage(url: &str) -> Storage {
     let storage = Storage::connect(url).await.unwrap();
     storage
         .migrate(crate::MigrationMode::Explicit)
@@ -980,7 +1002,7 @@ async fn scan_storage(url: &str) -> Storage {
     storage
 }
 
-fn scan_binding(node: &str, pane: &str) -> SeatBinding {
+pub(super) fn scan_binding(node: &str, pane: &str) -> SeatBinding {
     SeatBinding {
         window_id: None,
         node_id: node.into(),
@@ -1114,7 +1136,7 @@ async fn warm_delivery_order_sees_an_external_task_close(url: &str) {
         .await
         .unwrap();
     external
-        .append_task_close(
+        .append_task_close_with_admission(
             &entry(
                 "close-earlier",
                 RunTransition::CloseTask {
@@ -1124,6 +1146,7 @@ async fn warm_delivery_order_sees_an_external_task_close(url: &str) {
             ),
             &binding,
             |_, _, _, _| Ok(()),
+            None,
         )
         .await
         .unwrap();
@@ -1601,21 +1624,32 @@ impl TerminalScanFixture {
             },
         );
         storage
-            .append_worker_delivery_evidence_for_offer(&bind, Some(GENERATION), || Ok(()))
-            .await
-            .unwrap();
-        let admit = || {
-            storage.append_delivery_input_admission(
-                &delivery,
-                node,
-                DeliveryInputBinding {
-                    generation: GENERATION,
-                    expected_session_id: &self.binding.session_id,
-                    bind_event_id: &bind.event_id,
-                },
-                (60_000, 0),
+            .append_worker_delivery_evidence_with_reference(
+                &bind,
+                Some(GENERATION),
+                None,
+                false,
+                (false, None, None),
                 || Ok(()),
             )
+            .await
+            .unwrap();
+        let admit = async || {
+            storage
+                .append_delivery_input_with_credential(
+                    &delivery,
+                    node,
+                    DeliveryInputBinding {
+                        generation: GENERATION,
+                        expected_session_id: &self.binding.session_id,
+                        bind_event_id: &bind.event_id,
+                    },
+                    (60_000, 0),
+                    None,
+                    |_| Ok(()),
+                )
+                .await
+                .map(|admission| admission.map(|admission| admission.event_id))
         };
 
         // The receiver can acknowledge input only after the next scan.
@@ -1739,7 +1773,14 @@ impl TerminalScanFixture {
             receipt.occurred_at = occurred_at;
             for _ in 0..2 {
                 storage
-                    .append_worker_delivery_evidence_checked(&receipt, None, None, true, || Ok(()))
+                    .append_worker_delivery_evidence_with_reference(
+                        &receipt,
+                        None,
+                        None,
+                        true,
+                        (false, None, None),
+                        || Ok(()),
+                    )
                     .await
                     .unwrap();
             }
@@ -1980,9 +2021,10 @@ async fn shared_window_task_creation_read_trial() {
             },
         };
         let started = std::time::Instant::now();
-        let (result, reads, rows) = counted_rows(storage.append_task_fenced_delivery(
+        let (result, reads, rows) = counted_rows(storage.append_task_fenced_delivery_ordered(
             &entry,
             &binding,
+            crate::TaskOfferChecks::default(),
             |_, _| Ok(("generation".into(), true)),
         ))
         .await;
@@ -2078,4 +2120,11 @@ async fn subscription_recovery_reads_no_extra_history(url: &str) {
     assert_eq!(after.initial_observation_positions, [registration - 1]);
     assert_eq!((after_reads, after_rows), (1, 5));
     eprintln!("Team history SELECTs: {after_reads}; rows: {after_rows}");
+
+    // A deferral report looks up its page after committing. The warm history
+    // supplies it: one identity check, and no event is replayed.
+    let (target, reads, rows) =
+        counted_rows(combined_reader.delivery_recovery_wake_target(&delivery)).await;
+    assert_eq!(target.unwrap(), Some((registration, binding)));
+    assert_eq!((reads, rows), (1, 0));
 }

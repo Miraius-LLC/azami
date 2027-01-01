@@ -108,12 +108,13 @@ impl Popup {
         command_path: std::ffi::OsString,
         pane: &str,
     ) -> Self {
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &fixture.directory.0.join("xdg/azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
         herdr_registration::register(&fixture.directory.0.join("xdg"));
         let runtime = opening.parent().unwrap();
@@ -924,7 +925,7 @@ async fn verify_notice_capacity(
     fill_fixture_notice_capacity(&storage, &RunId(team.into()), &MemberId("member-2".into()))
         .await
         .unwrap();
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     assert_eq!(
         fixture_pending_notice_counts(&storage).await.unwrap(),
         (255, guides)

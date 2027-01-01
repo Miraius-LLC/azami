@@ -1,0 +1,234 @@
+--- a/packages/application/src/run_reads.rs
++++ b/packages/application/src/run_reads.rs
+@@ -1951,4 +1951,231 @@
+         let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+         assert_task_read_single_snapshot_and_guards(storage).await;
+     }
++
++    #[tokio::test]
++    async fn j28_task_read_probe_sample() {
++        use std::io::Write as _;
++
++        let Some(out_path) = std::env::var_os("AZAMI_J28_PROBE_OUT") else {
++            return;
++        };
++        let mode = std::env::var("AZAMI_J28_MODE").unwrap();
++        let db_url = std::env::var("AZAMI_J28_DB_URL").unwrap();
++        let storage = Arc::new(Storage::connect(&db_url).await.unwrap());
++        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
++        let origin = "http://127.0.0.1:8000";
++        let worker_digest = [41u8; 32];
++        let run = RunId("run:j28-task-read-bench".into());
++        let lead = MemberId("lead-member".into());
++        let worker = MemberId("worker-member".into());
++        let lead_binding = SeatBinding {
++            window_id: None,
++            node_id: "node".into(),
++            pane_id: "lead".into(),
++            session_id: "session-lead".into(),
++        };
++        let worker_binding = SeatBinding {
++            window_id: None,
++            node_id: "node".into(),
++            pane_id: "worker".into(),
++            session_id: "session-worker".into(),
++        };
++        let lead_principal = RunPrincipal::Member {
++            run: run.clone(),
++            member: lead.clone(),
++            role: RoleId("lead".into()),
++            binding: lead_binding.clone(),
++            placement_event: None,
++        };
++        let worker_principal = RunPrincipal::Member {
++            run: run.clone(),
++            member: worker.clone(),
++            role: RoleId("work".into()),
++            binding: worker_binding.clone(),
++            placement_event: None,
++        };
++        let task = TaskId("task:bench".into());
++
++        if mode == "seed" {
++            storage.migrate(MigrationMode::Explicit).await.unwrap();
++            let _reader = storage.register_ledger_reader().await.unwrap();
++            seed_enrolled_worker(&storage, "node", origin, &worker_digest)
++                .await
++                .unwrap();
++            let now_ms = i64::try_from(
++                SystemTime::now()
++                    .duration_since(UNIX_EPOCH)
++                    .unwrap()
++                    .as_millis(),
++            )
++            .unwrap();
++            lifecycle
++                .start_with_seating(
++                    &SeatingCommand {
++                        run: &run,
++                        command_id: "start",
++                        occurred_at: now_ms,
++                        actor: &SeatingActor::Operator {
++                            operator_id: "operator".into(),
++                        },
++                    },
++                    InitialSeating {
++                        start: RunStart {
++                            definition: FormationDefinition::from_toml(
++                                "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'work'\n",
++                            )
++                            .unwrap(),
++                            definition_digest: "fixture-digest".into(),
++                            azami_version: "0.0.3".into(),
++                            policy_version: "1".into(),
++                            enrolled_create: None,
++                        },
++                        operator_id: "operator".into(),
++                        communication_tag: None,
++                        source_run: None,
++                        seats: vec![
++                            SeatingChange::Add {
++                                role: RoleId("lead".into()),
++                                member: lead,
++                                binding: lead_binding,
++                            },
++                            SeatingChange::Add {
++                                role: RoleId("work".into()),
++                                member: worker.clone(),
++                                binding: worker_binding,
++                            },
++                        ],
++                    },
++                    |_| true,
++                )
++                .await
++                .unwrap();
++            azami_storage::test_fixtures::seed_message_history(
++                &storage,
++                &run,
++                &MemberId("lead-member".into()),
++                64,
++            )
++            .await
++            .unwrap();
++            lifecycle
++                .create_task_with_delivery(
++                    &RunCommand {
++                        run: &run,
++                        command_id: "issue-bench",
++                        occurred_at: now_ms + 10,
++                    },
++                    &lead_principal,
++                    Task {
++                        id: task.clone(),
++                        member: worker,
++                        summary: "Benchmark task read".into(),
++                        touching: vec![],
++                        acceptance: vec!["Preserve four report bodies".into()],
++                    },
++                    |_| Err(DeliveryDeferralReason::WorkerUnavailable),
++                )
++                .await
++                .unwrap();
++            for index in 0..4i64 {
++                let kind = if index < 3 {
++                    ReportKind::Progress
++                } else {
++                    ReportKind::Result
++                };
++                let id = format!("report:bench-{index}");
++                lifecycle
++                    .report_with_body(
++                        &RunCommand {
++                            run: &run,
++                            command_id: &id,
++                            occurred_at: now_ms + 20 + index,
++                        },
++                        &worker_principal,
++                        &task,
++                        ReportId(id.clone()),
++                        kind,
++                        &format!("benchmark report body {index}"),
++                    )
++                    .await
++                    .unwrap();
++            }
++            return;
++        }
++
++        let _reader = storage.register_ledger_reader().await.unwrap();
++        let credential = (origin, &worker_digest);
++        let placement = placement_for(&storage, &run, &lead_binding, credential).await;
++        let live_checks = AtomicUsize::new(0);
++        let confirm_live = || {
++            live_checks.fetch_add(1, Ordering::SeqCst);
++            Ok(())
++        };
++        let scope = MemberReadScope {
++            placement: &placement,
++            binding: &lead_binding,
++            credential,
++            confirm_live: &confirm_live,
++            proof_access: None,
++        };
++        for _ in 0..3 {
++            let page = lifecycle
++                .read_task_reports_with_entry(&lead_principal, &run, &task, 0, 0, Some(scope))
++                .await
++                .unwrap();
++            assert_eq!(page.entries.len(), 4);
++        }
++
++        let batch = 5usize;
++        let mut total_reads = 0u64;
++        let mut total_snapshots = 0usize;
++        let mut total_auths = 0usize;
++        let mut total_live = 0usize;
++        let started = std::time::Instant::now();
++        for _ in 0..batch {
++            let (page, (reads, snapshots, auths, live)) = count_read_passes(
++                &storage,
++                &live_checks,
++                lifecycle.read_task_reports_with_entry(
++                    &lead_principal,
++                    &run,
++                    &task,
++                    0,
++                    0,
++                    Some(scope),
++                ),
++            )
++            .await;
++            let page = page.unwrap();
++            assert_eq!(page.entries.len(), 4);
++            assert_eq!(
++                page.entries[3].body.as_deref(),
++                Some("benchmark report body 3")
++            );
++            total_reads += reads;
++            total_snapshots += snapshots;
++            total_auths += auths;
++            total_live += live;
++        }
++        let elapsed_ns = started.elapsed().as_nanos();
++        let backend = std::env::var("AZAMI_J28_BACKEND").unwrap();
++        let cohort = std::env::var("AZAMI_J28_COHORT").unwrap();
++        let pair = std::env::var("AZAMI_J28_PAIR").unwrap();
++        let order = std::env::var("AZAMI_J28_ORDER").unwrap();
++        let arm = std::env::var("AZAMI_J28_ARM").unwrap();
++        let mut file = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(out_path)
++            .unwrap();
++        writeln!(
++            file,
++            "{backend}\t{cohort}\t{pair}\t{order}\t{arm}\t{batch}\t{elapsed_ns}\t{}\t{}\t{}\t{}",
++            total_reads / u64::try_from(batch).unwrap(),
++            total_snapshots / batch,
++            total_auths / batch,
++            total_live / batch,
++        )
++        .unwrap();
++    }
+ }

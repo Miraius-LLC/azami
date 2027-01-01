@@ -114,7 +114,7 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
             name: Some(TeamName::parse(team).unwrap()),
         };
         storage
-            .append_seating_command(
+            .append_seating_with_notice(
                 &[
                     event("start", team, start),
                     event(
@@ -130,22 +130,26 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
                 ],
                 &actor,
                 None,
-                |_| true,
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None,
             )
             .await
             .unwrap();
         if closed {
             storage
-                .append_run_end(
+                .append_run_end_with_admission(
                     &event("end", "close-inventory-team", RunTransition::End),
                     &actor,
+                    None,
+                    None,
                     None,
                 )
                 .await
                 .unwrap();
         } else if team == "renamed" {
             storage
-                .rebind_member(
+                .rebind_member_with_delivery(
                     MemberRebind {
                         run: &run,
                         member: &MemberId("coordinator-member".into()),
@@ -159,12 +163,19 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
                         occurred_at: 2,
                     },
                     RebindAuthority::Owner(owner),
-                    async |_| Ok(((), Ok(()))),
+                    crate::RebindDelivery::Native,
+                    {
+                        let confirm = async |_| Ok(((), Ok(())));
+                        async move |binding, _| {
+                            let (guard, checked) = confirm(binding).await?;
+                            Ok((guard, checked.map(|()| None)))
+                        }
+                    },
                 )
                 .await
                 .unwrap();
             storage
-                .rename_team(
+                .rename_team_with_admission(
                     TeamRename {
                         run: &run,
                         command_id: "rename-inventory-team",
@@ -174,6 +185,7 @@ async fn seed_coordinator_inventory(storage: &Storage, node: &str) {
                         member: None,
                     },
                     || Ok(()),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -937,16 +949,11 @@ async fn check_registry(url: &str) {
         .unwrap();
     assert!(!restored.reset_enrollment_registry(&OPERATOR).await.unwrap());
     assert!(!restored.reset_enrollment_registry(&fresh).await.unwrap());
-    #[cfg(feature = "test-fixtures")]
-    {
-        restored.lose_next_prepared_commit_acknowledgement();
-        assert!(matches!(
-            restored.reset_enrollment_registry(&second).await,
-            Err(LedgerError::CommitUnknown)
-        ));
-    }
-    #[cfg(not(feature = "test-fixtures"))]
-    assert!(restored.reset_enrollment_registry(&second).await.unwrap());
+    restored.lose_next_prepared_commit_acknowledgement();
+    assert!(matches!(
+        restored.reset_enrollment_registry(&second).await,
+        Err(LedgerError::CommitUnknown)
+    ));
     drop(restored);
     let reopened = Storage::open_ledger(url, MigrationMode::Explicit)
         .await

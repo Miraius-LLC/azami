@@ -224,6 +224,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 GatedEventKind::MessageNoticeRetryScheduled.name(),
                 super::message_notices::CODEX_RETRY_VERSION,
             ),
+            (
+                GatedEventKind::DeliveryInputNotSent.name(),
+                super::NOTICE_EXPIRY_VERSION,
+            ),
             (super::messages::EVENT_KIND, SCHEMA_VERSION),
         ])
         .chain(owned_delivery_event_versions())
@@ -426,7 +430,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns an error if the older reader cannot be admitted.
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn register_pre_owned_delivery_reader_fixture(
         &self,
     ) -> Result<LedgerReaderLease, LedgerError> {
@@ -632,9 +636,9 @@ impl LedgerReaderLease {
     /// Returns an error if the database cannot remove the registration.
     pub async fn retire(&self) -> Result<(), LedgerError> {
         self.retire_with_error(|stage, error| {
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             eprintln!("Ledger reader retirement failed at {stage}: {error}");
-            #[cfg(not(feature = "test-fixtures"))]
+            #[cfg(not(any(test, feature = "test-fixtures")))]
             let _ = (stage, error);
         })
         .await

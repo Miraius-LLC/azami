@@ -690,12 +690,7 @@ impl WorkerTransport {
                 return Err(EntryError::InvalidScope.rpc_error());
             };
             let mut actor = prepared_principal(&pending, placement);
-            if let RunPrincipal::Member {
-                placement_event, ..
-            } = &mut actor
-            {
-                *placement_event = Some(placement.event_id.clone());
-            }
+            actor.placement_event = Some(placement.event_id.clone());
             let intent = crate::run_commands::canonical_member_seating_intent(
                 &intent,
                 &placement.seat.run,

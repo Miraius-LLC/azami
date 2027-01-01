@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod brand_logo;
 mod build_identity;
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
+mod claude_start;
 mod code_enrollment;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod codex_stdio;
@@ -59,10 +61,18 @@ use azami_server::{
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+#[cfg(all(test, windows))]
+#[path = "../../../tests/support/windows_socket.rs"]
+mod windows_socket;
+// Windows runs the tests before its managed launch uses this module.
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
+mod codex_arguments;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_codex;
+#[cfg(all(test, windows))]
+mod managed_codex_windows;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
 #[cfg(windows)]
@@ -71,8 +81,14 @@ mod owned_codex;
 mod owned_mcp;
 #[cfg(windows)]
 mod owned_worker;
+#[cfg(test)]
+mod windows_claude;
 #[cfg(all(test, windows))]
 mod windows_formation_cli;
+#[cfg(windows)]
+mod windows_launch;
+#[cfg(all(test, windows))]
+mod windows_registration;
 #[cfg(windows)]
 mod windows_worker_service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -492,18 +508,40 @@ fn antigravity_tool_conversation() -> Option<OsString> {
     )
 }
 
+/// Name the agent whose sandbox may have hidden the caller's window.
+///
+/// Codex sets its variable only for a command inside the macOS sandbox. Antigravity names its
+/// conversation to every command, so only a missing window suggests its sandbox.
+fn sandboxed_agent(
+    reason: azami_cli::DiagnosticReason,
+    antigravity: bool,
+    codex_sandbox: bool,
+) -> Option<&'static str> {
+    use azami_cli::DiagnosticReason::{MemberBindingRejected, MemberPaneContextMissing};
+    match reason {
+        MemberPaneContextMissing if antigravity => Some("Antigravity"),
+        // Inside Herdr, the window is known but the sandbox hides its Worker.
+        MemberPaneContextMissing | MemberBindingRejected if codex_sandbox => Some("Codex"),
+        _ => None,
+    }
+}
+
 fn report_failure(failure: Failure, json: bool, language: Language) -> u8 {
     let language = if json { Language::English } else { language };
     let mut report = failure.terminal_report(language);
-    if report.diagnostic.as_ref().is_some_and(|diagnostic| {
-        matches!(
+    let codex_sandbox = std::env::var_os("CODEX_SANDBOX").is_some_and(|name| !name.is_empty());
+    if let Some(agent) = report.diagnostic.as_ref().and_then(|diagnostic| {
+        sandboxed_agent(
             diagnostic.reason,
-            azami_cli::DiagnosticReason::MemberPaneContextMissing
+            antigravity_tool_conversation().is_some(),
+            codex_sandbox,
         )
-    }) && antigravity_tool_conversation().is_some()
-        && let Ok(message) = azami_cli::product_catalog(language)
-            .and_then(|catalog| catalog.render("cli-member-no-pane-agy", &[]))
-    {
+    }) && let Ok(message) = azami_cli::product_catalog(language).and_then(|catalog| {
+        catalog.render(
+            "cli-member-unverified-in-sandbox",
+            &[("agent", azami_i18n::MessageValue::Text(agent))],
+        )
+    }) {
         report.message = message;
     }
     if json {
@@ -521,10 +559,7 @@ async fn resolve_member_selection(
     if actor.run.is_empty() || actor.as_member.is_empty() || team_selector_is_name(&actor.run) {
         let seats = configured_member_seats_with_binding(binding)
             .await
-            .map_err(|error| Failure::SelectedActor {
-                mode: "member",
-                error: Box::new(error),
-            })?;
+            .map_err(|error| Failure::SelectedActor(Box::new(error)))?;
         resolve_member_selection_from_seats(actor, seats)?;
     }
     Ok(())
@@ -540,23 +575,20 @@ fn resolve_member_selection_from_seats(
         actor.run.clone_from(&seats[0].run_id);
     }
     *actor = azami_cli::member_selection::resolve(actor, &seats).map_err(|error| {
-        Failure::SelectedActor {
-            mode: "member",
-            error: Box::new(
-                if error == azami_cli::member_selection::SelectionError::NoMatch
-                    && !actor.run.is_empty()
-                {
-                    Failure::ExplicitTeamSeatUnavailable {
-                        inspect: format!(
-                            "azami team show {}",
-                            azami_cli::quote_command_word(&actor.run)
-                        ),
-                    }
-                } else {
-                    Failure::MemberSelection(error)
-                },
-            ),
-        }
+        Failure::SelectedActor(Box::new(
+            if error == azami_cli::member_selection::SelectionError::NoMatch
+                && !actor.run.is_empty()
+            {
+                Failure::ExplicitTeamSeatUnavailable {
+                    inspect: format!(
+                        "azami team show {}",
+                        azami_cli::quote_command_word(&actor.run)
+                    ),
+                }
+            } else {
+                Failure::MemberSelection(error)
+            },
+        ))
     })?;
     Ok(())
 }
@@ -1707,7 +1739,7 @@ async fn run_command(
             {
                 if team.is_some()
                     && !arguments.is_empty()
-                    && managed_codex::resume_session(&arguments).is_none()
+                    && codex_arguments::resume_session(&arguments).is_none()
                 {
                     return Err(Failure::InvalidArguments);
                 }
@@ -2350,10 +2382,8 @@ async fn write_pane_contexts(
     language: Language,
 ) -> Result<(), Failure> {
     let mut terminal = Vec::new();
-    let classify = |error| Failure::SelectedActor {
-        mode: "member",
-        error: Box::new(seated_list_failure(error, WindowRead::PaneList)),
-    };
+    let classify =
+        |error| Failure::SelectedActor(Box::new(seated_list_failure(error, WindowRead::PaneList)));
     let mut contexts = Vec::new();
     let mut binding = None;
     let prepared = formation_entry::contexts(
@@ -3030,7 +3060,7 @@ impl MemberConfiguration {
         {
             use azami_worker::antigravity::SharedCaller;
             let conversation = antigravity_tool_conversation();
-            match local_antigravity_caller().await {
+            match reported_antigravity_caller().await? {
                 Some(SharedCaller::Receiver(receiver))
                     if receiver.attached()
                         && conversation.as_deref().is_none_or(|reported| {
@@ -3149,6 +3179,30 @@ async fn local_antigravity_caller() -> Option<azami_worker::antigravity::SharedC
     tokio::task::spawn_blocking(move || azami_worker::antigravity::caller(conversation.as_deref()))
         .await
         .ok()?
+}
+
+/// Wait while the calling conversation may still be reported by its own window.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn reported_antigravity_caller()
+-> Result<Option<azami_worker::antigravity::SharedCaller>, Failure> {
+    use azami_worker::antigravity::SharedCaller;
+
+    let caller = local_antigravity_caller().await;
+    if !matches!(caller, Some(SharedCaller::Unreported)) {
+        return Ok(caller);
+    }
+    let configuration = LocalWorkerConfiguration::load()?;
+    let deadline = member_phase_deadline(&configuration.resolve()?)?;
+    azami_client::retry_unavailable(deadline, async |_| match local_antigravity_caller().await {
+        Some(SharedCaller::Unreported) => Err(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable(Some(
+                azami_client::MemberObservationStage::LocalObservation,
+            )),
+        )),
+        caller => Ok(caller),
+    })
+    .await
+    .map_err(Failure::MemberConnection)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4604,7 +4658,7 @@ fn log_readiness_failure(error: &ReadinessError, retry_command: String) -> Failu
     let cause = match error {
         ReadinessError::Reported(reason) => Some(reason.code()),
         ReadinessError::Transport(_) => Some("listener_unreachable"),
-        ReadinessError::ClientSetup(_) | ReadinessError::UnexpectedStatus(_) => None,
+        ReadinessError::UnexpectedStatus(_) => None,
     };
     let failure = Failure::ReadinessCheckFailed {
         cause,

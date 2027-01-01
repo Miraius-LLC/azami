@@ -1,9 +1,9 @@
 use std::{fs, path::PathBuf};
 
 use azami_config::{
-    CheckMode, ConfigFile, Environment, Execution, FileLayer, Guidance, Invocation, LanguagePolicy,
-    Origin, ResolveInputs, ServerDefaults, ShippingDefaults, WorkflowOptions,
-    load_repository_config, load_system_config, load_user_config, resolve,
+    CheckMode, Environment, Execution, FileLayer, Invocation, LanguagePolicy, Origin,
+    ResolveInputs, ShippingDefaults, WorkflowOptions, load_repository_config, load_system_config,
+    load_user_config, resolve,
 };
 use tempfile::tempdir;
 
@@ -119,23 +119,18 @@ fn applies_workflow_precedence_and_retains_provenance_per_role() {
     let repo = tempdir().unwrap();
     fs::write(
         repo.path().join(".azami.toml"),
-        "version = 1\n[language]\ncommunication = 'ja'\nartifact = 'en'\n[formation]\ndefinition = 'formation.toml'\n[guidance.roles]\nwriter = 'writer.md'\nshipper = 'old.md'\n[shipping]\nautomatic = false\n[shipping.review.required_by_change_type]\ndocs = true\n[shipping.checks]\nselector = 'verify'\nfull_suite = 'all'\n",
+        "version = 1\n[language]\ncommunication = 'ja'\nartifact = 'en'\n[formation]\ndefinition = 'formation.toml'\n[guidance.roles]\nwriter = 'writer.md'\nshipper = 'shipper.md'\n[shipping]\nautomatic = false\n[shipping.review.required_by_change_type]\ndocs = true\n[shipping.checks]\nselector = 'verify'\nfull_suite = 'all'\n",
     ).unwrap();
     let repository = load_repository_config(repo.path()).unwrap().unwrap();
-    let formation = ConfigFile {
-        path: repo.path().join("formation.toml"),
-        settings: WorkflowOptions {
-            language: LanguagePolicy {
-                communication: Some("en".into()),
-                artifact: None,
-            },
-            guidance: Guidance {
-                roles: [("shipper".into(), PathBuf::from("updated.md"))].into(),
-                ..Guidance::default()
-            },
-            ..WorkflowOptions::default()
-        },
-    };
+    let xdg = tempdir().unwrap();
+    let user_path = xdg.path().join("azami/config.toml");
+    fs::create_dir(user_path.parent().unwrap()).unwrap();
+    fs::write(
+        &user_path,
+        "version = 1\n[language]\ncommunication = 'en'\n[guidance.roles]\nreviewer = 'reviewer.md'\nshipper = 'user.md'\n",
+    )
+    .unwrap();
+    let user = load_user_config(Some(xdg.path()), None).unwrap().unwrap();
     let invocation = Invocation {
         workflow: WorkflowOptions {
             language: LanguagePolicy {
@@ -152,8 +147,8 @@ fn applies_workflow_precedence_and_retains_provenance_per_role() {
     };
     let resolved = resolve(
         ResolveInputs {
+            execution: Execution::Local(Some(&user)),
             repository: Some(&repository),
-            formation: Some(&formation),
             ..ResolveInputs::default()
         },
         &Environment::default(),
@@ -176,7 +171,11 @@ fn applies_workflow_precedence_and_retains_provenance_per_role() {
     );
     assert_eq!(
         workflow.roles["shipper"].origin,
-        Origin::File(FileLayer::Formation, &formation.path)
+        Origin::File(FileLayer::Repository, &repository.path)
+    );
+    assert_eq!(
+        workflow.roles["reviewer"].origin,
+        Origin::File(FileLayer::User, &user_path)
     );
     assert!(workflow.automatic.value);
     assert!(workflow.required_review["docs"].value);
@@ -187,7 +186,7 @@ fn applies_workflow_precedence_and_retains_provenance_per_role() {
 }
 
 #[test]
-fn deployment_workflow_has_its_own_scope_and_checks_replace_as_a_group() {
+fn user_workflow_overrides_system_and_checks_replace_as_a_group() {
     let dir = tempdir().unwrap();
     let system_path = dir.path().join("system.toml");
     fs::write(
@@ -195,46 +194,36 @@ fn deployment_workflow_has_its_own_scope_and_checks_replace_as_a_group() {
         "version = 1\n[shipping]\nautomatic = false\n[shipping.checks]\nselector = 'system'\nfull_suite = 'system-all'\n",
     ).unwrap();
     let system = load_system_config(&system_path).unwrap().unwrap();
-    let deployment = ConfigFile {
-        path: dir.path().join("deployment.toml"),
-        settings: ServerDefaults {
-            shipping: ShippingDefaults {
-                automatic: Some(true),
-                checks: Some(azami_config::CheckSelection {
-                    mode: Some(CheckMode::Selector("deployment".into())),
-                    full_suite: None,
-                }),
-            },
-            locked_keys: vec!["shipping.automatic".into()],
-        },
-    };
-    let invocation = Invocation {
-        lang: Some("ja".into()),
-        ..Invocation::default()
-    };
+    let user_path = dir.path().join("azami/config.toml");
+    fs::create_dir(user_path.parent().unwrap()).unwrap();
+    fs::write(
+        &user_path,
+        "version = 1\n[shipping]\nautomatic = true\n[shipping.checks]\nselector = 'user'\n[policy]\nlocked_keys = ['shipping.automatic']\n",
+    )
+    .unwrap();
+    let user = load_user_config(Some(dir.path()), None).unwrap().unwrap();
     let resolved = resolve(
         ResolveInputs {
             system: Some(&system),
-            execution: Execution::Server(Some(&deployment)),
+            execution: Execution::Local(Some(&user)),
             ..ResolveInputs::default()
         },
         &Environment::default(),
-        &invocation,
+        &Invocation::default(),
     )
     .unwrap();
-    assert!(resolved.lang.is_none());
     assert!(resolved.workflow.automatic.value);
     assert_eq!(
         resolved.workflow.locked_keys.unwrap().origin,
-        Origin::File(FileLayer::Deployment, &deployment.path),
+        Origin::File(FileLayer::User, &user_path),
     );
     assert_eq!(
         resolved.workflow.automatic.origin,
-        Origin::File(FileLayer::Deployment, &deployment.path)
+        Origin::File(FileLayer::User, &user_path)
     );
     assert!(resolved.workflow.full_suite.is_none());
     assert!(
-        matches!(resolved.workflow.check_mode.unwrap().value, CheckMode::Selector(name) if name == "deployment")
+        matches!(resolved.workflow.check_mode.unwrap().value, CheckMode::Selector(name) if name == "user")
     );
 
     let resolved = resolve(

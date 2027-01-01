@@ -8,11 +8,16 @@ use crate::{FormationDefinition, MemberId, Role, RoleId, Task, TaskId};
 mod cancellation;
 use cancellation::CancellationNotice;
 pub use cancellation::CancellationNoticeSummary;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use cancellation::{
+    begin_cancellation_summary_projection_count, count_cancellation_summary_projections,
+    take_cancellation_summary_projection_count,
+};
 mod recovery;
 mod seating;
 pub use recovery::{
-    DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary, WindowTaskOrder,
-    WindowTaskProbe, WindowTaskProbeKind,
+    DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary, TaskDeliveryFailure,
+    WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
 };
 
 pub use seating::{SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError};
@@ -233,6 +238,8 @@ pub enum DeliveryNonSubmissionReason {
     SessionMismatch,
     RejectedBeforeInput,
     Unavailable,
+    /// The notice asked the agent to fetch its body, and its deadline passed first.
+    NoticeExpired,
 }
 
 /// Durable details for a verified non-submission.
@@ -246,6 +253,8 @@ pub struct DeliveryNonSubmission {
 #[derive(Debug, Clone, Copy)]
 pub struct DeliveryNonSubmissionReport<'a> {
     pub admission_event_id: Option<&'a str>,
+    /// The admitting generation, when reported on a later connection.
+    pub admission_generation: Option<&'a str>,
     pub details: DeliveryNonSubmission,
 }
 

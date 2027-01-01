@@ -21,6 +21,7 @@ use tokio::{
 use crate::peer::invalid;
 
 pub(super) const SOCKET: &str = "agy.sock";
+const TURN: std::time::Duration = std::time::Duration::from_millis(50);
 const RECORDED_BYTES: usize = 3991;
 
 pub(crate) struct Server {
@@ -153,6 +154,31 @@ async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<
     let mut line = String::new();
     socket.read_line(&mut line).await?;
     let request: Value = serde_json::from_str(&line)?;
+    if let Some(probe) = request["cliProbe"].as_object() {
+        let args = probe.get("args").ok_or_else(invalid)?;
+        let configure = |cli: &mut Command| {
+            for (key, field) in [
+                (super::CONVERSATION_ENV, "conversationId"),
+                ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "rootConversationId"),
+            ] {
+                if let Some(id) = request[field].as_str() {
+                    cli.env(key, id);
+                } else {
+                    cli.env_remove(key);
+                }
+            }
+        };
+        let mut invocation = json!({"args": args});
+        if let Some(stdin) = probe.get("stdin").filter(|value| !value.is_null()) {
+            invocation["stdin"] = stdin.clone();
+        }
+        let output = crate::peer::invoke_cli(&invocation, None, &configure).await?;
+        socket
+            .get_mut()
+            .write_all(format!("{output}\n").as_bytes())
+            .await?;
+        return Ok(());
+    }
     if let Some(probe) = request["taskProbe"].as_object() {
         let team = probe.get("team").and_then(Value::as_str).ok_or_else(invalid)?;
         let task = probe.get("task").and_then(Value::as_str).ok_or_else(invalid)?;
@@ -188,6 +214,9 @@ async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<
         "rootConversationId":id,"invocationNum":invocation,"lastUserInput":notice.unwrap_or("Fixture hook input")});
     let response = if notice.is_some() {
         let output = super::run_callback(payload, Some("AZAMI_AGY_PRE_INVOCATION")).await?;
+        // A real turn lasts seconds. Linux stamps process starts in 10 ms ticks, so
+        // keep the callback that ends this turn from sharing the hook's tick.
+        tokio::time::sleep(TURN).await;
         if output.is_empty() {
             Value::Null
         } else {

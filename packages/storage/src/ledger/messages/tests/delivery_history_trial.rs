@@ -55,7 +55,12 @@ async fn issue(storage: &Storage, seat: &Seat, command: &str) {
         },
     };
     storage
-        .append_task_fenced_delivery(&entry, &seat.binding, |_, _| Ok(("original".into(), true)))
+        .append_task_fenced_delivery_ordered(
+            &entry,
+            &seat.binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Ok(("original".into(), true)),
+        )
         .await
         .unwrap();
 }
@@ -101,7 +106,7 @@ async fn trial(url: &str) {
         (NODE, "original"),
         DeliveryDeferralReason::NoEligibleNativeRoute,
         10,
-        (None, Some((ORIGIN, &seats[0].digest)), None),
+        (None, Some((ORIGIN, &seats[0].digest)), None, None),
         || Ok(()),
     ))
     .await;

@@ -414,13 +414,10 @@ pub(super) async fn run(
         .stdout(Stdio::piped())
         .kill_on_drop(true);
     // Inherited provider hooks must not publish this launch before verification.
+    crate::windows_launch::remove_inherited_identity(&mut command);
     for (key, _) in std::env::vars_os() {
         let uppercase = key.to_string_lossy().to_ascii_uppercase();
-        if uppercase.starts_with("AZAMI_")
-            || crate::composition::is_host_environment_variable(&uppercase)
-            || uppercase == "CODEX_THREAD_ID"
-            || uppercase == "CODEX_SESSION_ID"
-        {
+        if matches!(uppercase.as_str(), "CODEX_THREAD_ID" | "CODEX_SESSION_ID") {
             command.env_remove(key);
         }
     }
@@ -430,12 +427,7 @@ pub(super) async fn run(
     }
     let deadline = Instant::now() + STARTUP;
     let (child, input, output) = {
-        use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
-        let mut child = CommandWrap::from(command)
-            .wrap(KillOnDrop)
-            .wrap(JobObject)
-            .spawn()
-            .map_err(Error::Launch)?;
+        let mut child = crate::windows_launch::spawn_in_job(command).map_err(Error::Launch)?;
         let input = child.stdin().take().ok_or(Error::Connection)?;
         let output = child.stdout().take().ok_or(Error::Connection)?;
         (child, input, output)
@@ -508,7 +500,9 @@ pub(super) async fn run(
     .await;
 
     drop(connection);
-    finish_windows_provider(child).await?;
+    crate::windows_launch::finish_job(child)
+        .await
+        .map_err(Error::Launch)?;
     let thread = result?;
     if json_output {
         writeln!(
@@ -517,18 +511,6 @@ pub(super) async fn run(
             json!({"result": {"thread_id": thread, "launch_generation": generation}})
         )
         .map_err(Error::Console)?;
-    }
-    Ok(())
-}
-
-async fn finish_windows_provider(
-    mut child: Box<dyn process_wrap::tokio::ChildWrapper>,
-) -> Result<(), Error> {
-    match timeout(SHUTDOWN, child.wait()).await {
-        Ok(status) => {
-            status.map_err(Error::Launch)?;
-        }
-        Err(_) => Box::into_pin(child.kill()).await.map_err(Error::Launch)?,
     }
     Ok(())
 }
@@ -707,11 +689,12 @@ async fn relay_worker_delivery(
 ) -> io::Result<()> {
     use crate::owned_worker::{
         OwnedDeliveryOutcome as WireOutcome, OwnedDeliveryReply as Reply,
-        OwnedDeliveryRequest as Request, read_delivery_frame, write_delivery_frame,
+        OwnedDeliveryRequest as Request,
     };
+    use crate::windows_launch::{read_frame, write_frame};
 
     loop {
-        let response = match read_delivery_frame::<Request>(&mut stream).await? {
+        let response = match read_frame::<Request>(&mut stream).await? {
             Request::CheckMessage { reference } => {
                 let (reply, received) = oneshot::channel();
                 offers
@@ -808,7 +791,7 @@ async fn relay_worker_delivery(
                 outcome: WireOutcome::TurnStarted { .. }
             }
         );
-        write_delivery_frame(&mut stream, &response).await?;
+        write_frame(&mut stream, &response).await?;
         if started && stream.read_u8().await? > 1 {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -3118,8 +3101,10 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn worker_pipe_disconnect_cancels_approval_and_reaps_provider_job() {
-        use crate::owned_worker::windows::{Process, connect, image, listen, rendezvous};
-        use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+        use crate::{
+            owned_worker::windows::{Process, image},
+            windows_launch::{connect, listen, rendezvous},
+        };
         use tokio::sync::oneshot;
 
         match std::env::var(APPROVAL_FIXTURE_MODE).as_deref() {
@@ -3139,7 +3124,7 @@ mod tests {
         let executable = image(&std::env::current_exe().unwrap()).unwrap();
         let (owner, worker) = timeout(Duration::from_secs(5), async {
             tokio::join!(
-                async { connect(&pipe, executable).unwrap() },
+                async { connect(&pipe, executable).await.unwrap() },
                 listener.accept()
             )
         })
@@ -3152,11 +3137,7 @@ mod tests {
             .env("AZAMI_FIXTURE_FRAMES", &frames)
             .stdin(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = CommandWrap::from(command)
-            .wrap(KillOnDrop)
-            .wrap(JobObject)
-            .spawn()
-            .unwrap();
+        let mut child = crate::windows_launch::spawn_in_job(command).unwrap();
         let provider = Process::open(child.id().unwrap()).unwrap();
         let mut connection = Connection {
             input: child.stdin().take().unwrap(),
@@ -3201,7 +3182,7 @@ mod tests {
         assert!(matches!(result, Err(Error::OwnedWorker)));
         assert!(input.is_closed());
         drop(connection);
-        finish_windows_provider(child).await.unwrap();
+        crate::windows_launch::finish_job(child).await.unwrap();
         assert!(!provider.running());
         timeout(Duration::from_secs(5), async {
             while descendant.running() {

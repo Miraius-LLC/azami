@@ -28,6 +28,16 @@ impl DeliveryRecoveryOutcome {
     }
 }
 
+/// Why a Task stays undelivered until its coordinator acts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskDeliveryFailure {
+    BindingChanged,
+    InvalidIdentity,
+    UnsupportedRuntime,
+    PayloadTooLarge,
+    NoticesExpired,
+}
+
 /// Durable evidence permitting a fresh attempt, independent of readiness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +96,40 @@ impl Run {
             (id, state) = self.deliveries.get_key_value(predecessor)?;
         }
         Some(id)
+    }
+
+    /// How many earlier offers this handoff intent has made to the same seat.
+    pub fn delivery_prior_attempts(&self, delivery: &DeliveryId) -> u32 {
+        let mut attempts = 0;
+        let mut current = self.deliveries.get(delivery);
+        while let Some(state) = current {
+            current = state
+                .predecessor
+                .as_ref()
+                .and_then(|predecessor| self.deliveries.get(predecessor))
+                .filter(|prior| prior.destination == state.destination);
+            attempts += u32::from(current.is_some());
+        }
+        attempts
+    }
+
+    /// Whether this Task's notices to its current seat have expired too often to
+    /// send another. Each one cost the agent a turn without handing over the body.
+    /// A seat that moved away and came back starts a new count.
+    fn notices_exhausted(&self, current: &DeliveryState) -> bool {
+        const MAX_EXPIRED_NOTICES: usize = 3;
+        std::iter::successors(Some(current), |state| {
+            self.deliveries
+                .get(state.predecessor.as_ref()?)
+                .filter(|prior| prior.destination == current.destination && !prior.retired)
+        })
+        .filter(|state| {
+            state.non_submission.as_ref().is_some_and(|(_, details)| {
+                details.reason == DeliveryNonSubmissionReason::NoticeExpired
+            })
+        })
+        .count()
+            >= MAX_EXPIRED_NOTICES
     }
 
     pub fn delivery_successor(&self, delivery: &DeliveryId) -> Option<&DeliveryId> {
@@ -177,6 +221,22 @@ impl Run {
         Some((state, task))
     }
 
+    /// The current seat of an input that was proven unsent only after its seat moved.
+    /// The move itself could not continue this Delivery without that proof.
+    pub fn unsent_delivery_moved_seat(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Option<(&MemberId, &SeatBinding)> {
+        let (state, task) = self.rebind_head(delivery)?;
+        if !state.retired
+            || self.delivery_recovery_proof(delivery)
+                != Some(DeliveryRecoveryProof::ConfirmedNonSubmission)
+        {
+            return None;
+        }
+        self.seat_bindings.get_key_value(&task.task.member)
+    }
+
     /// Return eligible heads for the original placement, before replacing it.
     pub fn rebind_delivery_heads(&self, member: &MemberId) -> Vec<DeliveryId> {
         let mut heads: Vec<_> = self
@@ -216,7 +276,9 @@ impl Run {
         let (prior, task) = self
             .rebind_head(predecessor)
             .ok_or(TransitionError::InvalidReceiptEvidence)?;
-        if !prior.retired || &prior.destination == destination {
+        // A seat may return to its first conversation before the input is proven
+        // unsent, so a retired predecessor can name the same destination.
+        if !prior.retired {
             return Err(TransitionError::InvalidDeliveryDestination);
         }
         let task = task.task.id.clone();
@@ -229,11 +291,10 @@ impl Run {
             state.task.is_some()
                 && state.offered_generation.is_none()
                 && state.deferred.is_none()
-                && state.predecessor.as_ref().is_some_and(|id| {
-                    self.deliveries
-                        .get(id)
-                        .is_some_and(|prior| prior.destination != state.destination)
-                })
+                && state
+                    .predecessor
+                    .as_ref()
+                    .is_some_and(|id| self.deliveries.get(id).is_some_and(|prior| prior.retired))
         })
     }
 
@@ -342,6 +403,7 @@ impl Run {
             || state
                 .recovery_outcome
                 .is_some_and(DeliveryRecoveryOutcome::is_blocked)
+            || self.notices_exhausted(state)
         {
             return None;
         }
@@ -469,7 +531,7 @@ impl Run {
     }
 
     /// A current, definitive reason a Task could not reach its assignee.
-    pub fn task_delivery_failure(&self, delivery: &DeliveryId) -> Option<DeliveryRecoveryOutcome> {
+    pub fn task_delivery_failure(&self, delivery: &DeliveryId) -> Option<TaskDeliveryFailure> {
         let (state, _) = self.recovery_intent(delivery)?;
         if state.successor.is_some()
             || state.retired
@@ -480,17 +542,35 @@ impl Run {
         {
             return None;
         }
+        if self.notices_exhausted(state) {
+            return Some(TaskDeliveryFailure::NoticesExpired);
+        }
         if let Some(outcome) = state.recovery_outcome {
-            return outcome.is_blocked().then_some(outcome);
+            return match outcome {
+                DeliveryRecoveryOutcome::BindingChanged => {
+                    Some(TaskDeliveryFailure::BindingChanged)
+                }
+                DeliveryRecoveryOutcome::InvalidIdentity => {
+                    Some(TaskDeliveryFailure::InvalidIdentity)
+                }
+                DeliveryRecoveryOutcome::UnsupportedRuntime => {
+                    Some(TaskDeliveryFailure::UnsupportedRuntime)
+                }
+                DeliveryRecoveryOutcome::PayloadTooLarge => {
+                    Some(TaskDeliveryFailure::PayloadTooLarge)
+                }
+                DeliveryRecoveryOutcome::Ready
+                | DeliveryRecoveryOutcome::Unavailable
+                | DeliveryRecoveryOutcome::AtCapacity
+                | DeliveryRecoveryOutcome::ObservationUnavailable => None,
+            };
         }
         match state.deferred? {
-            DeliveryDeferralReason::BindingChanged => Some(DeliveryRecoveryOutcome::BindingChanged),
-            DeliveryDeferralReason::PayloadTooLarge => {
-                Some(DeliveryRecoveryOutcome::PayloadTooLarge)
-            }
+            DeliveryDeferralReason::BindingChanged => Some(TaskDeliveryFailure::BindingChanged),
+            DeliveryDeferralReason::PayloadTooLarge => Some(TaskDeliveryFailure::PayloadTooLarge),
             DeliveryDeferralReason::WorkerIncompatible
             | DeliveryDeferralReason::NativeAgentUnsupported => {
-                Some(DeliveryRecoveryOutcome::UnsupportedRuntime)
+                Some(TaskDeliveryFailure::UnsupportedRuntime)
             }
             _ => None,
         }
@@ -510,7 +590,7 @@ impl Run {
         Some(self.delivery_recovery_proof(delivery).is_none())
     }
 
-    pub fn task_delivery_failure_reason(&self, task: &TaskId) -> Option<DeliveryRecoveryOutcome> {
+    pub fn task_delivery_failure_reason(&self, task: &TaskId) -> Option<TaskDeliveryFailure> {
         self.deliveries.iter().find_map(|(delivery, state)| {
             (state.task.as_ref() == Some(task))
                 .then(|| self.task_delivery_failure(delivery))
@@ -546,6 +626,8 @@ impl Run {
                 ("confirming_input", "awaiting_input_confirmation")
             } else if !self.recovery_intent_eligible(head) {
                 ("stopped", "task_or_destination_changed")
+            } else if self.notices_exhausted(current) {
+                ("blocked", "no_eligible_native_route")
             } else if let Some(outcome) = current
                 .recovery_outcome
                 .filter(|outcome| outcome.is_blocked())
@@ -1132,6 +1214,139 @@ mod tests {
     }
 
     #[test]
+    fn an_unsent_input_follows_its_moved_seat_only_while_the_task_still_needs_it() {
+        let member = MemberId("lead".into());
+        let move_to = |run: &mut Run, session: &str| {
+            let destination = SeatBinding {
+                session_id: session.into(),
+                ..run.seat_binding(&member).unwrap().clone()
+            };
+            apply(
+                run,
+                RunTransition::MemberRebound {
+                    member: member.clone(),
+                    previous_placement: "old".into(),
+                    coordinator_placement: "coordinator".into(),
+                    destination: destination.clone(),
+                    binding_revision: "checked".into(),
+                    administrator_recovery: false,
+                },
+            )
+            .unwrap();
+            destination
+        };
+        let unsent = |delivery: &DeliveryId| RunTransition::ConfirmDeliveryNoInput {
+            delivery: delivery.clone(),
+            generation: "generation".into(),
+            admission_event_id: Some("admission".into()),
+            details: DeliveryNonSubmission {
+                reason: DeliveryNonSubmissionReason::DeadlineExpired,
+                route: DeliveryNativeRoute::SessionQueue,
+            },
+        };
+
+        // Without a move, the normal recovery path owns the Delivery.
+        let (mut run, original) = fixture();
+        admit(&mut run, &original);
+        let mut unmoved = run.clone();
+        apply(&mut unmoved, unsent(&original)).unwrap();
+        assert_eq!(unmoved.unsent_delivery_moved_seat(&original), None);
+
+        // The move alone proves nothing about an unresolved input.
+        move_to(&mut run, "second");
+        assert_eq!(run.unsent_delivery_moved_seat(&original), None);
+
+        let mut uncertain = run.clone();
+        apply(
+            &mut uncertain,
+            RunTransition::AbandonDeliveryInput {
+                delivery: original.clone(),
+                reason: "unknown after disconnect".into(),
+                checked_at_ms: 1000,
+            },
+        )
+        .unwrap();
+        let _ = apply(&mut uncertain, unsent(&original));
+        assert_eq!(uncertain.unsent_delivery_moved_seat(&original), None);
+
+        let destination = move_to(&mut run, "session");
+        apply(&mut run, unsent(&original)).unwrap();
+        assert_eq!(
+            run.unsent_delivery_moved_seat(&original),
+            Some((&member, &destination)),
+            "a seat that returned still needs the Task"
+        );
+        let task = TaskId("task".into());
+        let changes: [fn(&mut Run, &TaskId, &MemberId); 4] = [
+            |run, task, _| run.tasks.get_mut(task).unwrap().closed = true,
+            |run, task, _| run.tasks.get_mut(task).unwrap().generation += 1,
+            |run, _, member| drop(run.seat_bindings.remove(member)),
+            |run, _, _| run.ended = true,
+        ];
+        for change in changes {
+            let mut stopped = run.clone();
+            change(&mut stopped, &task, &member);
+            assert_eq!(stopped.unsent_delivery_moved_seat(&original), None);
+        }
+
+        let rebound = DeliveryId("delivery:rebound".into());
+        let registration = |delivery: &DeliveryId| RunTransition::RegisterReboundDelivery {
+            delivery: delivery.clone(),
+            predecessor: original.clone(),
+            destination: destination.clone(),
+            before_admission: false,
+        };
+        apply(&mut run, registration(&rebound)).unwrap();
+        assert!(run.rebound_delivery_awaits_first_offer(&rebound));
+        assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+        assert_eq!(run.unsent_delivery_moved_seat(&original), None);
+        assert!(apply(&mut run, registration(&DeliveryId("delivery:other".into()))).is_err());
+
+        // A third expired notice reported after the seat left and returned
+        // continues there instead of counting against the earlier visit.
+        let (mut run, mut delivery) = fixture();
+        for _ in 0..2 {
+            expire(
+                &mut run,
+                &delivery,
+                DeliveryNonSubmissionReason::NoticeExpired,
+            );
+            delivery = offer_again(&mut run, &delivery);
+        }
+        admit(&mut run, &delivery);
+        move_to(&mut run, "second");
+        let destination = move_to(&mut run, "session");
+        apply(
+            &mut run,
+            RunTransition::ConfirmDeliveryNoInput {
+                delivery: delivery.clone(),
+                generation: "generation".into(),
+                admission_event_id: Some("admission".into()),
+                details: DeliveryNonSubmission {
+                    reason: DeliveryNonSubmissionReason::NoticeExpired,
+                    route: DeliveryNativeRoute::SessionSocket,
+                },
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            run.unsent_delivery_moved_seat(&delivery),
+            Some((&member, &destination))
+        );
+        apply(
+            &mut run,
+            RunTransition::RegisterReboundDelivery {
+                delivery: rebound.clone(),
+                predecessor: delivery,
+                destination: destination.clone(),
+                before_admission: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+    }
+
+    #[test]
     fn an_existing_receipt_blocks_admission_as_a_recorded_outcome() {
         let (mut run, delivery) = fixture();
         apply(
@@ -1301,6 +1516,147 @@ mod tests {
                 reason != DeliveryNonSubmissionReason::SessionMismatch
             );
         }
+    }
+
+    fn expire(run: &mut Run, delivery: &DeliveryId, reason: DeliveryNonSubmissionReason) {
+        admit(run, delivery);
+        apply(
+            run,
+            RunTransition::ConfirmDeliveryNoInput {
+                delivery: delivery.clone(),
+                generation: "generation".into(),
+                admission_event_id: Some("admission".into()),
+                details: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionSocket,
+                    reason,
+                },
+            },
+        )
+        .unwrap();
+    }
+
+    fn offer_again(run: &mut Run, delivery: &DeliveryId) -> DeliveryId {
+        let next = DeliveryId(format!("{}+", delivery.0));
+        for transition in [
+            RunTransition::RecordDeliveryRecovery {
+                delivery: delivery.clone(),
+                outcome: DeliveryRecoveryOutcome::Ready,
+            },
+            RunTransition::RegisterDeliverySuccessor {
+                delivery: next.clone(),
+                predecessor: delivery.clone(),
+            },
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery: next.clone(),
+                generation: "generation".into(),
+                previous_generation: None,
+            },
+        ] {
+            apply(run, transition).unwrap();
+        }
+        next
+    }
+
+    #[test]
+    fn the_third_expired_notice_to_one_seat_stops_the_next_and_names_the_failure() {
+        use DeliveryNonSubmissionReason::{
+            DeadlineExpired, NoticeExpired, RejectedBeforeInput, Unavailable,
+        };
+        let (mut run, mut delivery) = fixture();
+        let destination = run.deliveries[&delivery].destination.clone();
+        // Attempts that put nothing into the conversation do not count.
+        for reason in [
+            NoticeExpired,
+            DeadlineExpired,
+            Unavailable,
+            DeadlineExpired,
+            NoticeExpired,
+            RejectedBeforeInput,
+            DeadlineExpired,
+        ] {
+            expire(&mut run, &delivery, reason);
+            assert_eq!(run.delivery_recovery_target(&delivery), Some(&destination));
+            assert_eq!(run.task_delivery_failure(&delivery), None, "{reason:?}");
+            delivery = offer_again(&mut run, &delivery);
+        }
+        expire(&mut run, &delivery, NoticeExpired);
+        assert_eq!(run.delivery_recovery_target(&delivery), None);
+        assert_eq!(
+            run.task_delivery_failure(&delivery),
+            Some(TaskDeliveryFailure::NoticesExpired)
+        );
+        let summaries = run.delivery_recovery_summaries();
+        let [summary] = summaries.as_slice() else {
+            panic!("expected one Task: {summaries:?}");
+        };
+        assert_eq!(
+            (summary.state.as_str(), summary.reason_code.as_str()),
+            ("blocked", "no_eligible_native_route")
+        );
+        // The stopped Task does not hold back later work for the window.
+        assert!(!run.has_earlier_window_task(
+            &destination,
+            None,
+            WindowTaskOrder::Recovery("generation", None)
+        ));
+
+        // A seat that moved away and back counts from zero.
+        let mut returned = run.clone();
+        returned.deliveries.get_mut(&delivery).unwrap().retired = true;
+        let next = DeliveryId("delivery:returned".into());
+        let task = TaskId("task".into());
+        returned
+            .link_delivery_successor(&next, &delivery, &task, &destination)
+            .unwrap();
+        assert!(!returned.notices_exhausted(&returned.deliveries[&next]));
+
+        // The Task stays unsent, so another window may still receive it.
+        let member = MemberId("lead".into());
+        assert_eq!(
+            run.rebind_delivery_heads(&member),
+            std::slice::from_ref(&delivery)
+        );
+        let moved = SeatBinding {
+            pane_id: "another-pane".into(),
+            ..destination
+        };
+        let rebound = DeliveryId("delivery:moved".into());
+        for transition in [
+            RunTransition::MemberRebound {
+                member,
+                previous_placement: "original".into(),
+                coordinator_placement: "coordinator".into(),
+                destination: moved.clone(),
+                binding_revision: "verified".into(),
+                administrator_recovery: false,
+            },
+            RunTransition::RegisterReboundDelivery {
+                delivery: rebound.clone(),
+                predecessor: delivery.clone(),
+                destination: moved.clone(),
+                before_admission: false,
+            },
+        ] {
+            apply(&mut run, transition).unwrap();
+        }
+        assert_eq!(run.task_delivery_failure(&delivery), None);
+        for transition in [
+            RunTransition::RecordDeliveryRecovery {
+                delivery: rebound.clone(),
+                outcome: DeliveryRecoveryOutcome::Ready,
+            },
+            RunTransition::ReserveFencedDeliveryOffer {
+                delivery: rebound.clone(),
+                generation: "generation".into(),
+                previous_generation: None,
+            },
+        ] {
+            apply(&mut run, transition).unwrap();
+        }
+        // The new window gets its own three notices.
+        expire(&mut run, &rebound, NoticeExpired);
+        assert_eq!(run.delivery_recovery_target(&rebound), Some(&moved));
+        assert_eq!(run.task_delivery_failure(&rebound), None);
     }
 
     #[test]

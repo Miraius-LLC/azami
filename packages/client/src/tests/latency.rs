@@ -75,7 +75,7 @@ async fn direct(
         let version = negotiated_version(&reply.into_owned()).unwrap();
         assert_eq!(version, 1);
         if matches!(operation, Operation::Cold) {
-            return version.to_le_bytes().to_vec();
+            return Vec::new();
         }
 
         let stub = FormationServiceClient::new(transport, config);
@@ -171,7 +171,8 @@ async fn connect_latency() {
                     let bytes = if compare_client && arm == 1 {
                         match operation {
                             Operation::Cold => {
-                                client.connect().await.unwrap().to_le_bytes().to_vec()
+                                let _reader = client.clone().into_report_reader().await.unwrap();
+                                Vec::new()
                             }
                             _ => client.start_run(request).await.unwrap().encode_to_vec(),
                         }
@@ -184,11 +185,9 @@ async fn connect_latency() {
                         (trace.handshakes, trace.starts, trace.commits),
                         operation.counts()
                     );
-                    let expected = match operation {
-                        Operation::Cold => 1_u32.to_le_bytes().to_vec(),
-                        _ => run_reply().encode_to_vec(),
-                    };
-                    assert_eq!(bytes, expected);
+                    if !matches!(operation, Operation::Cold) {
+                        assert_eq!(bytes, run_reply().encode_to_vec());
+                    }
                     if pair >= 5 {
                         samples.push((series, operation, pair - 5, arm, elapsed.as_nanos()));
                     }

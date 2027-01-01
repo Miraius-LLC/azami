@@ -90,7 +90,7 @@ pub(super) enum DirectFailure {
     #[error("{}", azami_formation::message::DIRECT_AGENT_UNAVAILABLE)]
     AgentUnavailable,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[error("{}", azami_formation::message::DIRECT_AGENT_UNAVAILABLE)]
+    #[error("{}", azami_formation::message::DIRECT_RECEIVER_BUSY)]
     SharedReceiverBusy,
     #[cfg(unix)]
     #[error("The agent could not accept input through its native route.")]
@@ -2809,7 +2809,7 @@ mod tests {
         );
         assert_eq!(
             report.reason,
-            azami_formation::message::DIRECT_AGENT_UNAVAILABLE
+            azami_formation::message::DIRECT_RECEIVER_BUSY
         );
         assert_eq!(report.reconciliation_pending, Some(false));
         assert!(server.await.unwrap().is_empty());
@@ -5207,6 +5207,61 @@ mod tests {
         );
         deliveries.advance(&submit).await.unwrap();
         assert_eq!(received.try_recv().unwrap(), "returned");
+    }
+
+    /// An older Server can offer a moved Message again without withdrawing it first.
+    #[tokio::test]
+    async fn a_second_offer_for_another_window_stops_input_to_the_first() {
+        for queued in [false, true] {
+            let mut deliveries = DirectDeliveries::default();
+            let release = Arc::new(tokio::sync::Notify::new());
+            let (started, mut attempts) = mpsc::unbounded_channel();
+            let (entered, mut inputs) = mpsc::unbounded_channel();
+            let submit = |offer: Delivery, _, tracking: DirectTracking| {
+                let (release, started, entered) =
+                    (Arc::clone(&release), started.clone(), entered.clone());
+                async move {
+                    let window = offer.window_id.unwrap();
+                    started.send(()).unwrap();
+                    if window == "old" {
+                        release.notified().await;
+                    }
+                    if !*tracking.cancelled.borrow() {
+                        entered.send((offer.delivery_id, window)).unwrap();
+                    }
+                    Ok(AttemptOutcome::Complete)
+                }
+            };
+            let offer = |delivery: &str, window: &str| Delivery {
+                delivery_id: delivery.into(),
+                pane_id: window.into(),
+                window_id: Some(window.into()),
+                short_reference: "1234abcd".into(),
+                direct_offer_reference: Some(format!("{delivery}-{window}")),
+                ..Default::default()
+            };
+            if queued {
+                deliveries.push(offer("earlier", "old"), &submit);
+            }
+            deliveries.push(offer("moved", "old"), &submit);
+            attempts.recv().await.unwrap();
+            deliveries.push(offer("moved", "new"), &submit);
+            release.notify_one();
+            while deliveries.has_work() {
+                deliveries.advance(&submit).await.unwrap();
+            }
+            let mut entered = Vec::new();
+            while let Ok(input) = inputs.try_recv() {
+                entered.push(input);
+            }
+            entered.sort();
+            let mut expected = vec![("moved".to_owned(), "new".to_owned())];
+            if queued {
+                expected.insert(0, ("earlier".into(), "old".into()));
+            }
+            assert_eq!(entered, expected);
+            assert!(deliveries.offers.is_empty());
+        }
     }
 
     #[tokio::test]

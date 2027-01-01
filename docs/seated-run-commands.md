@@ -128,7 +128,7 @@ with `azami member show`.
 
 While the original process is running, the seat stays in its original
 window. If the old terminal closes while the Worker is stopped, automatic
-recovery on macOS requires proof that the saved terminal ended. If Azami
+recovery requires proof that the saved terminal ended. If Azami
 cannot prove that, delivery waits on the recorded seat until it can be
 [restored](#restore-a-members-seat). If an earlier Message offer is
 uncertain, follow the [original-offer guidance](#restore-delivery-after-a-machine-restarts).
@@ -146,7 +146,7 @@ same registered machine. Use `--team TEAM-ID` and, if needed,
 `--member MEMBER-ID` before `--` to keep the launch scoped to that seat.
 This works in ordinary terminals and Herdr. Check the new window with
 `azami member show` after the Worker verifies the continuation and that the
-original window has ended. In an ordinary macOS terminal, the Worker can
+original window has ended. In an ordinary macOS or Linux terminal, the Worker can
 also verify that the old terminal ended while the Worker was stopped.
 
 The resumed conversation keeps its Member, open Tasks, and pending work
@@ -188,11 +188,12 @@ From the new foreground Claude Code conversation on macOS or Linux, run:
 azami member move MEMBER
 ```
 
-Use the exact Member ID. This can restore a coordinator or Member when the enrolled Worker observed
-the old Claude in the same live Herdr pane and can verify its exit. If
-multiple Teams qualify, select one with `--team TEAM-ID`. Use a different
-pane for unrelated work. A later Claude in the same pane can inherit the
-seat, including its retained Messages and coordinator authority.
+Name the Member by Role, eight-digit reference, or Member ID. This can
+restore a coordinator or Member when the enrolled Worker observed the old
+Claude in the same live Herdr pane and can verify its exit. If multiple
+Teams qualify, select one with `--team TEAM-ID`. Use a different pane for
+unrelated work. A later Claude in the same pane can inherit the seat,
+including its retained Messages and coordinator authority.
 
 If the command gives an uncertain result, use
 `azami member move MEMBER --command-id COMMAND-ID` to inspect the original

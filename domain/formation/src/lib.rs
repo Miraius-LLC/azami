@@ -26,8 +26,14 @@ pub use run::{
     DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, DeliveryRecoveryOutcome,
     DeliveryRecoveryProof, DeliveryRecoverySummary, DeliveryRoute, OwnedDeliveryEvidence,
     ReplayError, Report, ReportId, ReportKind, Run, RunEvent, RunId, RunStart, RunTransition,
-    SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError, TaskState,
-    TransitionError, WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
+    SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError, TaskDeliveryFailure,
+    TaskState, TransitionError, WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
+};
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub use run::{
+    begin_cancellation_summary_projection_count, count_cancellation_summary_projections,
+    take_cancellation_summary_projection_count,
 };
 pub use team_name::{TeamName, TeamNameError};
 

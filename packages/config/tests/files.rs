@@ -226,6 +226,25 @@ fn check_rules_are_typed_and_exclusive_with_a_selector() {
 }
 
 #[test]
+fn user_check_rules_are_exclusive_with_a_selector() {
+    let xdg = tempdir().unwrap();
+    let path = xdg.path().join("azami/config.toml");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "version = 1\n[shipping.checks]\nselector = 'pick-checks'\nrules = []\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        load_user_config(Some(xdg.path()), None),
+        Err(ConfigError::Invalid {
+            kind: InvalidConfig::Schema,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn rejects_duplicate_and_malformed_toml() {
     let repo = tempdir().unwrap();
     let path = repo.path().join(".azami.toml");
@@ -357,8 +376,8 @@ fn versionless_server_timing_keys_keep_the_missing_version_diagnostic() {
 
 #[cfg(unix)]
 #[test]
-fn save_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
-    use azami_config::{load_user_config, save_worker_adapter};
+fn prepare_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
+    use azami_config::{load_user_config, prepare_worker_adapter};
     use std::{fs, path::Path};
 
     let xdg = tempfile::tempdir().unwrap();
@@ -370,8 +389,8 @@ fn save_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
     )
     .unwrap();
     let endpoint = Path::new("/example/herdr.sock");
-    save_worker_adapter(&path, "herdr", true, Some(endpoint)).unwrap();
-    save_worker_adapter(&path, "herdr", false, None).unwrap();
+    prepare_worker_adapter(&path, "herdr", true, Some(endpoint)).unwrap()().unwrap();
+    prepare_worker_adapter(&path, "herdr", false, None).unwrap()().unwrap();
     let disabled = fs::read_to_string(&path).unwrap();
     assert!(disabled.contains("lang = 'ja' # keep this preference"));
     assert!(
@@ -389,6 +408,8 @@ fn save_worker_adapter_preserves_the_saved_socket_and_unrelated_settings() {
     let worker = settings.plugins["herdr"].worker.as_ref().unwrap();
     assert!(!worker.enabled);
     assert_eq!(worker.socket.as_deref(), Some(endpoint));
-    assert!(save_worker_adapter(&path, "herdr", true, Some(Path::new("relative.sock"))).is_err());
+    assert!(
+        prepare_worker_adapter(&path, "herdr", true, Some(Path::new("relative.sock"))).is_err()
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), disabled);
 }

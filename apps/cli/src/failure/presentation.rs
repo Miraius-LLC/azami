@@ -108,9 +108,9 @@ impl Failure {
             report.retry_same_command = Some(command);
             return Some(report);
         }
-        if let Self::SelectedActor { mode, error } = self {
+        if let Self::SelectedActor(error) = self {
             let mut report = error.terminal_report(language);
-            report.actor = Some(serde_json::json!({"mode": mode}));
+            report.actor = Some(serde_json::json!({"mode": "member"}));
             return Some(report);
         }
         if let Self::TaskWaitContext {

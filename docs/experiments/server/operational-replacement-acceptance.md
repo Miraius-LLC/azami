@@ -22,7 +22,7 @@ anchor = "preregistration"
 
 ## Preregistration
 
-This trial supplies evidence for [release criterion 3](../../../TODO.md)
+This trial supplies evidence for [release criterion 2](../../roadmap/v0-0-3.md#completion-criteria)
 on replacing the Server and the live Worker independently. Follow the
 [Server replacement guide](../../operations/server.md#replace-the-server)
 and the [managed Worker acceptance requirements](../../../openspec/changes/converge-local-installations/tasks.md#2-stage-2-activation-and-recovery).
@@ -52,6 +52,12 @@ runner and the affected Nodes. Keep the ordinary command deadlines and
 the effect deadline below.
 
 ### Run the synthetic operational workload
+
+The `criterion3-*` names below come from the original trial and its earlier
+criterion numbering. Those tools predate the current CLI and Delivery marker.
+Before the next cycle, prepare tools for the candidate's `azami config show`,
+`azami node show`, and `[azami-delivery:v3 …]` marker, and create the Team from
+the lead's own window. Keep the boundaries, counts, and deadlines in this record.
 
 Use a fresh trial identifier of four to twenty lowercase ASCII letters or
 digits. Open two unused Herdr agent sessions on the probe Node, with
@@ -482,7 +488,7 @@ same-logon control remains open.
 
 ## Decision
 
-Keep criterion 3 open. The December 28 switch still had a read refusal, and no two complete fixed-build operational pairs were recorded.
+Keep [release criterion 2](../../roadmap/v0-0-3.md#completion-criteria) open. The December 28 switch still had a read refusal, and no two complete fixed-build operational pairs were recorded.
 
 Cycle 1 failed during Worker replacement.
 Cycle 2 completed every sampled Member read, with required operational

@@ -15,7 +15,7 @@ fn binding(i: usize) -> SeatBinding {
     }
 }
 fn principal(i: usize) -> RunPrincipal {
-    RunPrincipal::Member {
+    RunPrincipal {
         placement_event: None,
         run: RunId("run".into()),
         member: MemberId(format!("member-{i}")),
@@ -56,8 +56,9 @@ async fn append(storage: &Storage, n: i64, transition: RunTransition) {
         entry.actor.role = Some(RoleId(format!("role-{index}")));
         entry.actor.session_id = Some(binding(index).session_id);
         storage
-            .append_bound_member_report(&entry, &binding(index), "fixture report")
+            .append_member_report_with_notification(&entry, &binding(index), "fixture report", None)
             .await
+            .map(|(result, _)| result)
             .unwrap();
     } else {
         storage.append_run_command(&[entry]).await.unwrap();
@@ -113,7 +114,10 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
         )
         .await
         .unwrap();
-    let empty = lifecycle.read_status(&principal(1), &run).await.unwrap();
+    let empty = lifecycle
+        .read_status_with_entry(&principal(1), &run, None)
+        .await
+        .unwrap();
     assert_eq!(empty.member_overview.members.len(), 8);
     assert!(
         empty
@@ -154,7 +158,7 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
     .await;
     for i in 2..=3 {
         lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &azami_application::RunCommand {
                     run: &run,
                     command_id: &format!("cancel-{i}"),
@@ -163,6 +167,7 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
                 &principal(1),
                 TaskId(format!("task:{i}")),
                 "Replaced".into(),
+                None,
             )
             .await
             .unwrap();
@@ -180,7 +185,10 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
         },
     )
     .await;
-    let status = lifecycle.read_status(&principal(1), &run).await.unwrap();
+    let status = lifecycle
+        .read_status_with_entry(&principal(1), &run, None)
+        .await
+        .unwrap();
     let rows = status.member_overview.members;
     assert_eq!(rows.len(), 8);
     assert!(rows[1].open_tasks.is_empty() && rows[2].open_tasks.is_empty());
@@ -203,21 +211,28 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
     );
     assert!(rows[4].open_tasks[0].has_result);
     let own = lifecycle
-        .read_status(&principal(3), &run)
+        .read_status_with_entry(&principal(3), &run, None)
         .await
         .unwrap()
         .member_overview;
     assert_eq!(own.scope, "self");
     assert_eq!(own.members.len(), 1);
     assert_eq!(own.members[0].member.0, "member-3");
-    assert!(lifecycle.read_status(&principal(99), &run).await.is_err());
     assert!(
         lifecycle
-            .read_status(
-                &RunPrincipal::Operator {
-                    operator_id: "other".into()
+            .read_status_with_entry(&principal(99), &run, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        lifecycle
+            .read_status_with_entry(
+                &RunPrincipal {
+                    run: RunId("other".into()),
+                    ..principal(1)
                 },
-                &run
+                &run,
+                None
             )
             .await
             .is_err()
@@ -262,7 +277,17 @@ async fn legacy_unowned_runs_retain_their_authorization_rejection() {
         .unwrap();
     assert!(
         lifecycle
-            .read_status(&RunPrincipal::deployment_operator(), &run)
+            .read_status_with_entry(
+                &RunPrincipal {
+                    placement_event: None,
+                    run: run.clone(),
+                    member: MemberId("lead".into()),
+                    role: RoleId("lead".into()),
+                    binding: binding(1),
+                },
+                &run,
+                None
+            )
             .await
             .is_err()
     );

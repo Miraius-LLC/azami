@@ -39,7 +39,7 @@ pub(super) fn run() -> bool {
     };
     // Keep placeholder native artifacts out of any real cross-build.
     let cache = exe.with_file_name("windows-clippy-target");
-    Command::new("cargo")
+    super::cargo_environment::cargo()
         .args(["clippy", "--locked", "--workspace", "--all-targets"])
         .args(["--target", TARGET, "--target-dir"])
         .arg(cache)

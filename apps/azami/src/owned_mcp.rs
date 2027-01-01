@@ -447,10 +447,11 @@ mod local {
 
     pub(crate) async fn connect(path: &Path, hello: Hello<'_>) -> io::Result<Stream> {
         #[cfg(windows)]
-        let mut stream = crate::owned_worker::windows::connect(
+        let mut stream = crate::windows_launch::connect(
             path,
             crate::owned_worker::windows::image(&std::env::current_exe()?)?,
-        )?;
+        )
+        .await?;
         let mut frame = zeroize::Zeroizing::new(serde_json::to_vec(&hello)?);
         let len = u16::try_from(frame.len()).map_err(|_| io::ErrorKind::InvalidData)?;
         stream.write_u16(len).await?;
@@ -782,7 +783,7 @@ impl Launch {
         let Some(pane) = target.map(|target| target.0) else {
             return Ok(None);
         };
-        let Ok(endpoint) = crate::owned_worker::windows::rendezvous() else {
+        let Ok(endpoint) = crate::windows_launch::rendezvous() else {
             return Ok(None);
         };
         let Some((executable, image)) = azami_cli::skills::executable_on_path("codex.exe")
@@ -889,7 +890,7 @@ pub(super) async fn native_caller() -> Option<(String, String, String)> {
     use tokio::io::AsyncReadExt as _;
 
     #[cfg(windows)]
-    let endpoint = crate::owned_worker::windows::rendezvous().ok()?;
+    let endpoint = crate::windows_launch::rendezvous().ok()?;
     tokio::time::timeout(std::time::Duration::from_millis(500), async {
         let mut stream = connect(&endpoint, Hello::Caller).await.ok()?;
         let length = usize::from(stream.read_u16().await.ok()?);

@@ -148,6 +148,9 @@ pub struct DeliveryRecoveryCandidate {
     pub destination: SeatBinding,
     pub task: Task,
     pub root: DeliveryId,
+    /// Earlier offers in the same recovery chain. Retries keep slowing down
+    /// when each refused offer gets a new successor.
+    pub prior_attempts: u32,
     pub last_outcome: Option<DeliveryRecoveryOutcome>,
 }
 
@@ -196,7 +199,7 @@ pub(super) async fn window_has_earlier_delivery(
             AND ((seat.window_id IS NOT NULL AND seat.window_id = $3)
               OR ((seat.window_id IS NULL OR $3 IS NULL) AND seat.pane_id = $4 AND seat.session_id = $5))
             AND d.kind = 'message' AND d.state = 'waiting' AND d.offer_route = 'direct'
-            AND d.input_unknown = 2 AND d.started_ms IS NULL AND d.reason = $11
+            AND d.input_unknown = 2 AND d.started_ms IS NULL AND d.reason IN ($11, $12)
             AND m.body_swept = 0 AND m.expires_ms > ({clock})
             AND d.outcome_ms + {hold} > ({clock})
         ) AS held_message, peers.team_id
@@ -233,6 +236,7 @@ pub(super) async fn window_has_earlier_delivery(
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
                 .bind(messages::direct::reason::AGENT_UNAVAILABLE)
+                .bind(messages::direct::reason::RECEIVER_BUSY)
                 .fetch_all(c)
                 .await
         }
@@ -249,6 +253,7 @@ pub(super) async fn window_has_earlier_delivery(
                 .bind(!matches!(order, WindowTaskOrder::Capacity))
                 .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
                 .bind(messages::direct::reason::AGENT_UNAVAILABLE)
+                .bind(messages::direct::reason::RECEIVER_BUSY)
                 .fetch_all(c)
                 .await
         }
@@ -314,6 +319,63 @@ impl Storage {
         tx.finish(result).await
     }
 
+    /// Return the registration sequence and current recovery destination of a
+    /// committed Delivery's latest attempt, so post-admission deferrals can wake
+    /// targeted scans even when the seat moved.
+    pub async fn delivery_recovery_wake_target(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<Option<(i64, azami_formation::SeatBinding)>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            const SQL: &str =
+                "SELECT sequence, run_id FROM azami_ledger_events WHERE event_id = $1";
+            let row: Option<(i64, String)> = match tx.connection() {
+                LedgerConnection::Sqlite(c) => {
+                    sqlx::query_as(SQL)
+                        .bind(&delivery.0)
+                        .fetch_optional(c)
+                        .await
+                }
+                LedgerConnection::Postgres(c) => {
+                    sqlx::query_as(SQL)
+                        .bind(&delivery.0)
+                        .fetch_optional(c)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let Some((sequence, run)) = row else {
+                return Ok(None);
+            };
+            let mut teams = HashMap::new();
+            let mut skipped = HashSet::new();
+            let Some(projection) =
+                restore_delivery_scan_team(&mut teams, &mut tx.0, &RunId(run), &mut skipped)
+                    .await?
+            else {
+                return Ok(None);
+            };
+            let mut head = delivery;
+            while let Some(next) = projection.delivery_successor(head) {
+                head = next;
+            }
+            let Some(binding) = projection.delivery_recovery_target(head).cloned() else {
+                return Ok(None);
+            };
+            let sequence = if head == delivery {
+                sequence
+            } else {
+                delivery_registration_sequence(tx.connection(), head)
+                    .await?
+                    .ok_or(LedgerError::InvalidEvent)?
+            };
+            Ok(Some((sequence, binding)))
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Read one bounded page of registration identities, retaining the cursor
     /// even when every identity in that page has already finished.
     pub async fn deferred_delivery_candidates(
@@ -355,6 +417,7 @@ impl Storage {
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
+                        prior_attempts: projection.delivery_prior_attempts(&delivery),
                         run, root,
                         task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
                         destination: destination.clone(), delivery,

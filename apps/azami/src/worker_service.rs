@@ -57,6 +57,10 @@ struct Plan {
     provider_socket: Option<PathBuf>,
     provider_source: String,
     environment: BTreeMap<String, String>,
+    /// Commands wait for the Worker, so launchd must not throttle it behind them.
+    /// A definition installed before this setting gains it on its next restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    interactive: bool,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -436,13 +440,18 @@ fn plist(paths: &Paths, plan: &Plan) -> Result<Vec<u8>, Error> {
         .iter()
         .map(|arg| format!("<string>{}</string>", xml(arg)))
         .collect::<String>();
+    let process_type = if plan.interactive {
+        "<key>ProcessType</key><string>Interactive</string>\n"
+    } else {
+        ""
+    };
     Ok(format!(r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>{}</string>
 <key>ProgramArguments</key><array>{args}</array>
 <key>WorkingDirectory</key><string>{}</string>
-<key>RunAtLoad</key><true/>
+{process_type}<key>RunAtLoad</key><true/>
 <key>KeepAlive</key><false/>
 <key>ExitTimeOut</key><integer>30</integer>
 <key>Umask</key><integer>63</integer>
@@ -845,6 +854,7 @@ fn validate_update(
         update.next.plan.provider_socket.clone(),
         &update.next.plan.provider_source,
     )?;
+    expected.interactive |= update.next.plan.interactive;
     if expected != update.next.plan || update.previous.worker_path != update.next.worker_path {
         return Err(Error::DefinitionConflict);
     }
@@ -1190,10 +1200,16 @@ async fn restart_with_approved_adapter(paths: &Paths, manager: &impl Manager) ->
 }
 
 async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
+    let desired_plan = |saved: &Plan| {
+        desired_plan(paths, saved).map(|desired| Plan {
+            interactive: paths.platform == Platform::Mac,
+            ..desired
+        })
+    };
     let pending = read_update(paths)?;
     let next = if let Some(update) = pending {
         let (_, job) = validate_update(paths, manager, &update)?;
-        let desired = desired_plan(paths, &update.previous.plan)?;
+        let desired = desired_plan(&update.previous.plan)?;
         if desired == update.next.plan {
             let running = job.as_ref().filter(|job| job.pid.is_some());
             if let Some(job) = running {
@@ -1225,7 +1241,7 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
     let desired = if let Some(next) = next {
         next
     } else {
-        let desired = desired_plan(paths, &saved.plan)?;
+        let desired = desired_plan(&saved.plan)?;
         if desired != saved.plan {
             preflight_adapter_restart(paths, &desired).await?;
         }
@@ -1670,6 +1686,7 @@ async fn plan(
         provider_socket: None,
         provider_source: String::new(),
         environment,
+        interactive: paths.platform == Platform::Mac,
     };
     let (socket, source) = match provider {
         Some(provider) => (
@@ -1888,6 +1905,11 @@ async fn describe_observed_registration(
         let reference = update.map_or(&manifest.plan, |update| &update.previous.plan);
         let Ok((desired, enabled)) = approved_plan(paths, reference) else {
             return (Some(AdapterSettings::Pending), false);
+        };
+        // Only the terminal settings can be pending here.
+        let desired = Plan {
+            interactive: manifest.plan.interactive,
+            ..desired
         };
         let settings = if desired == manifest.plan {
             adapter_settings(&desired, managed.as_ref())

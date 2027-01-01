@@ -471,8 +471,9 @@ async fn run_connections(
         let attempt = async {
             let reports_observations = host.is_some() || reports.is_some();
             let mut report = report.clone();
-            report.recover_ended_terminals =
-                cfg!(target_os = "macos") && reports_observations && !connected_once;
+            report.recover_ended_terminals = cfg!(any(target_os = "macos", target_os = "linux"))
+                && reports_observations
+                && !connected_once;
             let reports_owned = host
                 .as_ref()
                 .is_some_and(|host| host.supports_owned_observations())
@@ -550,7 +551,7 @@ async fn run_connections(
                     }
                     if let Some(producer) = &mut reports {
                         producer.restart(worker.generation().into());
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
                         if !connected_once {
                             producer.recover_ended_terminals(&worker);
                         }
@@ -582,7 +583,9 @@ async fn run_connections(
                     };
                     let ready = tokio::select! {
                         biased;
-                        () = &mut shutdown => return Ok(()),
+                        () = &mut shutdown => {
+                            return withdraw_after(&worker, std::future::ready(Ok(()))).await;
+                        }
                         result = initialize => result.inspect_err(|error| prior_reason = Some(error.code())),
                     };
                     if let Err(error) = ready {
@@ -612,6 +615,8 @@ async fn run_connections(
                 });
                 connected_once = true;
                 on_connected(&worker);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                crate::antigravity::connect_notice_worker(&worker);
                 #[cfg(unix)]
                 let replay_directory = if let Some(control) = &control {
                     ReceiptStore::replay_directory(
@@ -804,7 +809,9 @@ async fn serve_connection(
     };
     let replay = tokio::select! {
         biased;
-        () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
+        () = &mut shutdown => {
+            return ConnectionEnd::Stopped(withdraw_after(worker, std::future::ready(Ok(()))).await);
+        }
         result = replay_receipt => result,
     };
     if let Err(error) = replay
@@ -1070,6 +1077,7 @@ async fn serve_connection(
                             })
                             .and(capacity)
                     };
+                    let finish_delivery = withdraw_after(worker, finish_delivery);
                     return finish_delivery_interruption(
                         Ok(()),
                         None,
@@ -1092,7 +1100,7 @@ async fn serve_connection(
             Ok(()),
             None,
             drain_connection(
-                settle_capacity_report(&mut capacity_report),
+                withdraw_after(worker, settle_capacity_report(&mut capacity_report)),
                 receipts,
                 renew,
             ),
@@ -1496,6 +1504,24 @@ async fn forward_receipts(
             .expect("hook Receipt queue")
             .remove(index);
         receipts.settled.notify_one();
+    }
+}
+
+/// Finish the delivery in flight, then report the Task bodies nobody took while
+/// this generation is still valid.
+fn withdraw_after(
+    worker: &ConnectedWorker,
+    delivery: impl Future<Output = Result<(), ClientError>>,
+) -> impl Future<Output = Result<(), ClientError>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let stopped = std::time::Instant::now();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = worker;
+    async move {
+        let result = delivery.await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::antigravity::withdraw_unclaimed_notices(worker, stopped).await;
+        result
     }
 }
 

@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::owned_mcp::Stream;
+use crate::windows_launch::{read_frame, write_frame};
 use azami_plugin::TargetId;
 
 use windows::WindowsOwnedHost as LaunchHost;
@@ -22,7 +23,6 @@ use tokio::{
     time::timeout,
 };
 
-const FRAME_LIMIT: u16 = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 // A submitted attempt can still return correlated turn evidence after its permit expires.
 const OWNED_SUBMISSION_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
@@ -237,11 +237,11 @@ impl OwnedTaskRelay {
                         biased;
                         () = reply.closed() => return,
                         response = timeout(OWNED_SUBMISSION_REPLY_TIMEOUT, async {
-                            write_delivery_frame(&mut stream, &request).await?;
+                            write_frame(&mut stream, &request).await?;
                             if !read_only {
                                 stream.write_all(body.as_bytes()).await?;
                             }
-                            read_delivery_frame::<OwnedDeliveryReply>(&mut stream).await
+                            read_frame::<OwnedDeliveryReply>(&mut stream).await
                         }) => response,
                     };
                     let Ok(Ok(OwnedDeliveryReply::Outcome { outcome })) = response else {
@@ -264,30 +264,6 @@ impl OwnedTaskRelay {
     }
 }
 
-pub(super) async fn write_delivery_frame(
-    socket: &mut Stream,
-    value: &impl Serialize,
-) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    let length = u16::try_from(bytes.len())
-        .ok()
-        .filter(|size| *size <= FRAME_LIMIT)
-        .ok_or(io::ErrorKind::InvalidData)?;
-    socket.write_u16(length).await?;
-    socket.write_all(&bytes).await
-}
-
-pub(super) async fn read_delivery_frame<T: serde::de::DeserializeOwned>(
-    socket: &mut Stream,
-) -> io::Result<T> {
-    let length = socket.read_u16().await?;
-    if length == 0 || length > FRAME_LIMIT {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut bytes = vec![0; usize::from(length)];
-    socket.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
-}
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 type Key = [u8; 32];
 type Senders = Mutex<HashMap<Key, Option<oneshot::Sender<Stream>>>>;
@@ -326,8 +302,8 @@ pub(super) fn start_windows_dispatch(
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
 ) -> io::Result<JoinSet<()>> {
-    let path = windows::rendezvous()?;
-    let listener = windows::listen(&path)?;
+    let path = crate::windows_launch::rendezvous()?;
+    let listener = crate::windows_launch::listen(&path)?;
     Ok(dispatch(
         listener,
         host.clone(),
@@ -337,7 +313,7 @@ pub(super) fn start_windows_dispatch(
     ))
 }
 
-type Listener = windows::OwnedListener;
+type Listener = crate::windows_launch::Listener;
 
 fn dispatch(
     listener: Listener,
@@ -387,16 +363,6 @@ impl Drop for Pending<'_> {
     }
 }
 
-async fn read_hello(socket: &mut Stream) -> io::Result<Hello> {
-    let length = socket.read_u16().await?;
-    if length == 0 || length > FRAME_LIMIT {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut bytes = vec![0; length as usize];
-    socket.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
-}
-
 async fn attach(
     mut stream: Stream,
     pending: &Senders,
@@ -406,7 +372,7 @@ async fn attach(
     deliveries: Arc<OwnedTaskRelay>,
 ) -> io::Result<()> {
     let peer = host.verify_azami(&stream)?;
-    let hello = timeout(FRAME_TIMEOUT, read_hello(&mut stream)).await??;
+    let hello = timeout(FRAME_TIMEOUT, read_frame(&mut stream)).await??;
     match hello {
         Hello::Caller => {
             let caller = host.caller(&peer);
