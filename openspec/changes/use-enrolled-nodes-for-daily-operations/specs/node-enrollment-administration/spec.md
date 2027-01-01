@@ -178,6 +178,12 @@ SHALL use the same command and argument rules.
 - **THEN** the Server records the move without issuing a preview or confirmation code
 - **AND** a lookup by the Member and original Command ID is read-only, and rejects a supplied pane ID that differs from the recorded destination
 
+#### Scenario: The Member already occupies the selected pane
+
+- **WHEN** the seat already followed its conversation to the selected pane and current Worker evidence confirms that conversation there
+- **THEN** the command reports the current seat as restored and the Server records no change
+- **AND** another conversation, another Member's pane, or unconfirmed evidence is still refused
+
 ### Requirement: Move Members between Roles in one batch
 
 `member move MEMBER --role ROLE` SHALL pair each positional Member with

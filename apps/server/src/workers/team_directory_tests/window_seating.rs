@@ -1206,6 +1206,37 @@ async fn exercise_explicit_rebind_source(url: &str) {
             .unwrap();
         let placements = transport.storage.direct_seats_for_team(&run).await.unwrap();
         assert_eq!(placements[member].1, recovered);
+
+        // The seat can follow its conversation before the coordinator names the same window.
+        let recorded = transport
+            .storage
+            .read_run_latest_sequence(&run)
+            .await
+            .unwrap();
+        rebind("already-seated", recovered)
+            .await
+            .error_for_status()
+            .unwrap();
+        for (sequence, session, continuity_only, window) in [
+            (7, replacement, true, recovered),
+            (8, later, false, recovered),
+            (9, replacement, false, coordinator),
+        ] {
+            observe(sequence, recovered, session, continuity_only, target);
+            let refused = rebind(&format!("refused-{sequence}"), window).await;
+            let status = refused.status();
+            let body = refused.text().await.unwrap();
+            assert!(status.is_client_error(), "{sequence}: {status}: {body}");
+        }
+        assert_eq!(
+            transport
+                .storage
+                .read_run_latest_sequence(&run)
+                .await
+                .unwrap(),
+            recorded,
+            "naming the current seat must not change the Ledger"
+        );
     };
     Fixture::with_database(url).await.run(exercise).await;
 }

@@ -710,6 +710,22 @@ impl Storage {
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
+            if !authority.relocates_coordinator()
+                && old.pane_id == request.destination.pane_id
+                && old.session_id == request.destination.session_id
+            {
+                // The seat already followed its conversation to this window.
+                let (guard, checked) = confirm(old, false).await?;
+                let outcome = checked.and_then(|_| {
+                    authority.confirm_live()?;
+                    let outcome = RebindOutcome {
+                        projection: run,
+                        continued: Vec::new(),
+                    };
+                    Ok((outcome, true))
+                });
+                return Ok((outcome, Some(guard)));
+            }
             let source_revoked =
                 if let RebindAuthority::EnrolledCoordinator { origin, .. } = &authority {
                     crate::workers::explicitly_revoked_node(tx.connection(), origin, &old.node_id)
