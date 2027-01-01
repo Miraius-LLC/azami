@@ -48,6 +48,11 @@
   [conversation recovery](docs/seated-run-commands.md#switching-claude-code-conversations).
   A window update during an observation no longer leaves a Claude Code
   seat unavailable until the Worker restarts.
+- **Remove a seat by the name you see.** `azami member delete` accepts a Role
+  or an eight-digit Member reference. Use `id=` to select an exact Member ID.
+- **Start another agent from an Antigravity window.** Commands use the seat of
+  the nearest agent that started them, so the nested agent no longer acts
+  from the Antigravity seat.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
@@ -81,7 +86,9 @@
   continue when their windows are verified again, when delivery slots free
   up, or when a Claude Code conversation reopens in another window. This
   includes Nodes with long delivery histories. An unanswered check in one
-  window leaves work in other windows free to proceed. A Herdr window
+  window leaves work in other windows free to proceed. A Worker
+  replacement that is called off no longer leaves a waiting Task idle for
+  up to a minute. A Herdr window
   receives its first input only after its eligibility is verified.
 - **Keep new input moving during recovery.** Read-only checks of earlier
   Messages no longer hold up new Messages to the same window. A Worker can
@@ -98,6 +105,9 @@
   unconfirmed result if it cannot be verified by the deadline. Unsent Messages and
   Reports are preserved when a Worker registers again. Use the original
   Command ID to look up uncertain writes.
+- **Know whether to wait.** Task creation says when a waiting Task will arrive
+  by itself. Member addition names the windows whose conversation has not
+  started yet.
 - **Learn when a start is unconfirmed.** The sender or coordinator is
   notified when a first Message, Task, or Report cannot be confirmed,
   including after Claude Code exits. Azami allows time for confirmation
@@ -164,7 +174,10 @@
 - **Keep the Herdr Picker across Homebrew upgrades.** Run
   `azami plugin install herdr` to move an older registration off a
   versioned keg.
-- Update the D-Bus dependencies used by the Linux credential store.
+- **Keep Node credentials in owner-only files on macOS and Linux.** Azami no
+  longer includes Keychain or Secret Service support there. Nodes already
+  registered with a v0.0.3 development build keep working. Windows continues
+  to use Credential Manager.
 
 ## 2026-12
 
