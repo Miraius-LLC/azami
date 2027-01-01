@@ -1037,6 +1037,11 @@ async fn exercise_explicit_rebind_source(url: &str) {
         ExecuteFormationEntryResponse, RebindMember, execute_formation_entry_response,
     };
 
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::MessageScope;
+    use futures_util::StreamExt as _;
+    use sha2::{Digest as _, Sha256};
+
     let exercise = async |fixture: &mut Fixture| {
         let transport = &fixture.transport;
         let connections = &transport.connections;
@@ -1044,9 +1049,12 @@ async fn exercise_explicit_rebind_source(url: &str) {
             "node",
             "generation",
             WorkerResources::default(),
-            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
         );
-        let _subscription = connections.subscribe("node", "generation").unwrap();
+        let mut deliveries = connections.subscribe("node", "generation").unwrap();
         let run = RunId("run:held-source".into());
         let coordinator = "lead";
         let caller = "lead-session";
@@ -1322,11 +1330,73 @@ async fn exercise_explicit_rebind_source(url: &str) {
             Some("destination-new-address-window")
         );
         report(11, vec![caller_pane, reopened]);
+        let credential = digest("directory-worker");
+        let sender = MemberId(coordinator.into());
+        let scope = MessageScope {
+            team: &run,
+            member: &sender,
+            binding: &lead_binding,
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let body = b"Deliver after the recorded window is corrected.";
+        let receiver = MemberId(member.into());
+        let pending = transport
+            .storage
+            .prepare_message(
+                scope,
+                MessageRoute::OwnMember(receiver.clone()),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let recorded = transport
+            .storage
+            .submit_direct_message(scope, &pending.command_id, body, || Ok(()))
+            .await
+            .unwrap();
+        let message = format!("delivery:{}", recorded.receipt.id);
+        let claim = async || {
+            transport
+                .storage
+                .claim_direct_offer(
+                    &message,
+                    "node",
+                    "reopened-window",
+                    recovered,
+                    &receiver,
+                    "fixture-ref",
+                )
+                .await
+                .unwrap()
+        };
+        assert!(
+            claim().await.is_none(),
+            "the earlier marker must hold the Message"
+        );
         rebind("reopened-window", recovered)
             .await
             .error_for_status()
             .unwrap();
         assert_eq!(window().await.as_deref(), Some("reopened-window"));
+        let offered = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let delivery = deliveries.next().await.unwrap().unwrap();
+                if delivery.delivery_id == message {
+                    return delivery;
+                }
+            }
+        })
+        .await
+        .expect("the waiting Message must reach the corrected window");
+        assert_eq!(
+            offered.action.as_known(),
+            Some(DeliveryAction::DirectHandOff)
+        );
+        assert_eq!(offered.pane_id, recovered);
+        assert_eq!(offered.window_id.as_deref(), Some("reopened-window"));
+        assert!(claim().await.is_none(), "the Message must be offered once");
     };
     Fixture::with_database(url).await.run(exercise).await;
 }
