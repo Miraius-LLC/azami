@@ -7,6 +7,8 @@ use interprocess::os::windows::{
     named_pipe::{PipeListenerOptions, pipe_mode::Bytes, tokio::PipeListener},
     security_descriptor::SecurityDescriptor,
 };
+#[cfg(test)]
+use process_wrap::tokio::CreationFlags;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
 use tokio::{process::Command, time::timeout};
 use widestring::U16CString;
@@ -61,6 +63,17 @@ pub(crate) fn remove_inherited_identity(command: &mut Command) {
 /// Start the command in a job that ends its descendants with the returned child.
 pub(crate) fn spawn_in_job(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
     CommandWrap::from(command)
+        .wrap(KillOnDrop)
+        .wrap(JobObject)
+        .spawn()
+}
+
+/// Start a background command in its own job, apart from the launcher's console.
+#[cfg(test)]
+pub(crate) fn spawn_in_job_without_window(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    CommandWrap::from(command)
+        .wrap(CreationFlags(CREATE_NO_WINDOW))
         .wrap(KillOnDrop)
         .wrap(JobObject)
         .spawn()

@@ -66,6 +66,8 @@ mod codex_arguments;
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_codex;
+#[cfg(all(test, windows))]
+mod managed_codex_windows;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_worker;
 #[cfg(windows)]
