@@ -326,8 +326,8 @@ pub(super) fn start_windows_dispatch(
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
 ) -> io::Result<JoinSet<()>> {
-    let path = windows::rendezvous()?;
-    let listener = windows::listen(&path)?;
+    let path = crate::windows_launch::rendezvous()?;
+    let listener = crate::windows_launch::listen(&path)?;
     Ok(dispatch(
         listener,
         host.clone(),
@@ -337,7 +337,7 @@ pub(super) fn start_windows_dispatch(
     ))
 }
 
-type Listener = windows::OwnedListener;
+type Listener = crate::windows_launch::Listener;
 
 fn dispatch(
     listener: Listener,

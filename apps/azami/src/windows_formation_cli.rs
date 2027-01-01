@@ -31,6 +31,7 @@ use crate::{
         self,
         windows::{WindowsOwnedHost, WindowsTerminal},
     },
+    windows_launch,
 };
 
 const TEST: &str =
@@ -102,7 +103,7 @@ async fn verified_windows_caller_writes_and_closes_a_task_and_team() {
             Ok("owner") => owner().await,
             Ok("provider") => provider().await,
             Ok("tool") => {
-                let pipe = owned_worker::windows::rendezvous().unwrap();
+                let pipe = windows_launch::rendezvous().unwrap();
                 let mut stream = owned_mcp::connect(&pipe, Hello::Tool { key: &KEY })
                     .await
                     .unwrap();
@@ -123,7 +124,7 @@ async fn owner() {
     println!("PROVIDER={pid}");
     let mut gates = BufReader::new(tokio::io::stdin()).lines();
     gates.next_line().await.unwrap().unwrap();
-    let pipe = owned_worker::windows::rendezvous().unwrap();
+    let pipe = windows_launch::rendezvous().unwrap();
     let image = owned_worker::windows::image(&std::env::current_exe().unwrap()).unwrap();
     let epoch = std::env::var("AZAMI_WINDOWS_CLI_EPOCH").unwrap();
     let mut stream = owned_mcp::connect(

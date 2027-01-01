@@ -90,7 +90,7 @@ impl Managed {
 
     fn listen(path: &std::path::Path) -> Result<Self> {
         let listener =
-            crate::owned_worker::windows::listen(path).map_err(|_| ServiceFailure::StartFailed)?;
+            crate::windows_launch::listen(path).map_err(|_| ServiceFailure::StartFailed)?;
         let process = Process::open(std::process::id()).map_err(|_| ServiceFailure::StartFailed)?;
         let (status, reported) = watch::channel(RuntimeState {
             connection: Connection::Starting,
