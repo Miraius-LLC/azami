@@ -129,15 +129,14 @@ impl PopupBackend {
 
 async fn verify_reviewed_windows<'a>(
     bindings: impl IntoIterator<Item = &'a Binding>,
-    changed: &'static str,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let local = bindings
         .into_iter()
         .filter(|binding| !binding.session.is_empty())
         .filter_map(|binding| binding.local.as_ref().map(|window| (binding, window)))
         .collect::<Vec<_>>();
     if local.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
     let targets = super::adapter_targets(
         local
@@ -147,18 +146,20 @@ async fn verify_reviewed_windows<'a>(
     )
     .await
     .map_err(|error| picker_connection_error(&error))?;
-    if local.iter().all(|(binding, window)| {
+    Ok(local.iter().all(|(binding, window)| {
         targets.iter().any(|target| {
             target.source == window.source
                 && target.source_window.as_deref() == Some(window.window.as_str())
                 && target.target == binding.pane
                 && target.session.as_deref() == Some(binding.session.as_str())
         })
-    }) {
-        Ok(())
-    } else {
-        Err(changed)
-    }
+    }))
+}
+
+fn added_windows_unchanged(unchanged: bool) -> Result<(), &'static str> {
+    unchanged
+        .then_some(())
+        .ok_or(BackendNotice::AdditionChanged.label())
 }
 
 impl Backend for PopupBackend {
@@ -387,8 +388,9 @@ impl Backend for PopupBackend {
             return Ok(None);
         }
         if matches!(action, AdditionAction::Submit { .. }) {
-            verify_reviewed_windows(&addition.bindings, BackendNotice::AdditionChanged.label())
+            verify_reviewed_windows(&addition.bindings)
                 .await
+                .and_then(added_windows_unchanged)
                 .map_err(|title| WriteError {
                     review_again: true,
                     title: Some(title),
@@ -444,8 +446,9 @@ impl Backend for PopupBackend {
             .flat_map(|addition| &addition.bindings)
             .chain(changes.reviewed().filter_map(|row| row.binding.as_ref()));
         if !lookup {
-            verify_reviewed_windows(bindings, BackendNotice::AdditionChanged.label())
+            verify_reviewed_windows(bindings)
                 .await
+                .and_then(added_windows_unchanged)
                 .map_err(|title| WriteError {
                     review_again: true,
                     title: Some(title),
@@ -534,29 +537,27 @@ impl Backend for PopupBackend {
         })
     }
 
-    async fn create(&self, intent: Intent) -> Result<Outcome<create::Unconfirmed>, &'static str> {
-        verify_reviewed_windows(
-            intent.seats.iter().map(|seat| &seat.binding),
-            BackendNotice::CreationChanged.label(),
-        )
-        .await?;
-        let config =
-            crate::LocalWorkerConfiguration::load().map_err(|_| BackendNotice::Connect.label())?;
-        let settings = config
-            .resolve()
-            .map_err(|_| BackendNotice::Connect.label())?;
-        let origin = settings
-            .server_url
-            .as_ref()
-            .ok_or(BackendNotice::Connect.label())?;
+    async fn create(&self, intent: &Intent) -> Result<Outcome<create::Unconfirmed>, CreateError> {
+        if !verify_reviewed_windows(intent.seats.iter().map(|seat| &seat.binding))
+            .await
+            .map_err(CreateError::NotSent)?
+        {
+            return Err(CreateError::ReviewAgain(
+                BackendNotice::CreationChanged.label(),
+            ));
+        }
+        let unavailable = || CreateError::NotSent(BackendNotice::Connect.label());
+        let config = crate::LocalWorkerConfiguration::load().map_err(|_| unavailable())?;
+        let settings = config.resolve().map_err(|_| unavailable())?;
+        let origin = settings.server_url.as_ref().ok_or_else(unavailable)?;
         let client = crate::enrolled_worker_client(
             origin.value.as_str(),
             settings.non_replayable_unary_deadline_ms().get(),
         )
-        .map_err(|error| picker_connection_error(&error))?;
+        .map_err(|error| CreateError::NotSent(picker_connection_error(&error)))?;
         match create::confirm(client, intent)
             .await
-            .map_err(|error| create_refusal(error.code()))?
+            .map_err(|error| CreateError::ReviewAgain(create_refusal(error.code())))?
         {
             create::Outcome::Created { result, lookup } => Ok(Outcome::Created {
                 result: creation(result),
