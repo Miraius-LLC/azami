@@ -130,6 +130,14 @@ command ID, belongs in the matching hook response.
 - **WHEN** the outstanding notice is resolved and the current receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
 
+#### Scenario: The callback that ends a turn is lost
+
+- **WHEN** a window last reported work more than 60 seconds ago without a pending tool approval
+- **AND** the public status of the connected server, matched by PID and address, reports no active turns
+- **THEN** Azami treats the window as idle and delivers each waiting item once
+- **AND** asks each server at most once per minute
+- **AND** keeps the window busy when the server reports an active turn, its status cannot be read, the last callback showed a pending approval, or a newer callback arrives during the check
+
 #### Scenario: The notice expires without confirmed start
 
 - **WHEN** after the deadline a fresh observation shows that the same conversation is idle in the verified receiving window, including when it has moved to another window, and start is still unconfirmed

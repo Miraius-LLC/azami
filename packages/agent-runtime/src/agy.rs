@@ -44,6 +44,8 @@ pub use ObservationReadError as HookReadError;
 pub struct StatusObservation {
     pub conversation_id: Option<String>,
     pub idle: bool,
+    /// A tool approval is on screen.
+    pub approval_shown: bool,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +53,7 @@ struct StatusInput {
     #[serde(deserialize_with = "Option::deserialize")]
     conversation_id: Option<String>,
     agent_state: Option<String>,
+    tool_confirmation_pending: Option<bool>,
 }
 
 impl StatusObservation {
@@ -68,6 +71,7 @@ impl StatusObservation {
         Ok(Self {
             conversation_id,
             idle: status.agent_state.as_deref() == Some("idle"),
+            approval_shown: status.tool_confirmation_pending == Some(true),
         })
     }
 }

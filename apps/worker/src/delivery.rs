@@ -885,7 +885,9 @@ pub mod native_input {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub use startup_notice::startup_notice_child;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) use startup_notice::{NoticeSender, SENDER as STARTUP_NOTICE_SENDER};
+    pub(crate) use startup_notice::{
+        NoticeSender, SENDER as STARTUP_NOTICE_SENDER, server_has_no_turns,
+    };
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(crate) enum CodexReconciliation {
