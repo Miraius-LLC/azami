@@ -91,6 +91,10 @@
   Explicit configuration overrides reach both the App Server and TUI.
   Open Codex directly to use a named profile. See
   [seating](docs/getting-started.md#open-codex-for-seating).
+- **Report from sandboxed Codex.** The Azami skills and
+  [setup guide](docs/getting-started.md#let-sandboxed-codex-run-azami) show the
+  Codex rules and the report format that run outside the sandbox without
+  repeated prompts. Checked with Codex 0.180.0 on macOS.
 
 ### Tasks and Messages
 
