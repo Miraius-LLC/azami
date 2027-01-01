@@ -4560,7 +4560,7 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     for pane in [REVIEW_PANE, SUCCESSOR_PANE] {
         assert!(error["message"].as_str().unwrap().contains(pane), "{error}");
     }
-    successful_member(
+    let review_added = successful_member(
         &fixture,
         binary,
         PANE,
@@ -4568,6 +4568,12 @@ async fn check_shorter_write_targets(database: Option<&str>) {
         None,
     )
     .await;
+    let review_member = review_added["result"]["added"][0]["member_id"]
+        .as_str()
+        .unwrap();
+    let review_displayed = azami_formation::ShortReference::from_member_id(review_member)
+        .unwrap()
+        .to_string();
     let add = ["member", "add", "--team", TEAM, "--new-role", "docs"];
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
     let added = successful_member(&fixture, binary, PANE, &add, None).await;
@@ -4601,7 +4607,133 @@ async fn check_shorter_write_targets(database: Option<&str>) {
         &fixture,
         binary,
         PANE,
+        &[
+            "member", "move", &displayed, "review", "--role", "review", "--role", "docs", "--team",
+            TEAM,
+        ],
+        None,
+    )
+    .await;
+    let id_short = format!("id={displayed}");
+    for rejected in ["missing-member", "id=review", id_short.as_str()] {
+        let (status, error) = fixture
+            .invoke_from(
+                binary,
+                PANE,
+                &["member", "move", rejected, "--role", "docs", "--team", TEAM],
+                None,
+                false,
+            )
+            .await;
+        assert_eq!(status.code(), Some(2), "{rejected}: {error}");
+        assert_eq!(error["code"], "invalid_arguments", "{rejected}: {error}");
+    }
+    let exact_docs = format!("id={docs}");
+    let exact_review = format!("id={review_member}");
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "member",
+            "move",
+            &exact_docs,
+            &exact_review,
+            "--role",
+            "docs",
+            "--role",
+            "review",
+            "--team",
+            TEAM,
+        ],
+        None,
+    )
+    .await;
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
         &["member", "delete", &displayed, "--team", TEAM],
+        None,
+    )
+    .await;
+    let colliding = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "member",
+            "add",
+            "--team",
+            TEAM,
+            "--new-role",
+            &review_displayed,
+        ],
+        None,
+    )
+    .await;
+    let colliding_id = format!(
+        "id={}",
+        colliding["result"]["added"][0]["member_id"]
+            .as_str()
+            .unwrap()
+    );
+    let (status, ambiguous) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "member",
+                "move",
+                &review_displayed,
+                "--role",
+                "docs",
+                "--team",
+                TEAM,
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{ambiguous}");
+    assert_eq!(ambiguous["code"], "invalid_arguments", "{ambiguous}");
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "member",
+            "move",
+            &exact_review,
+            "--role",
+            "docs",
+            "--team",
+            TEAM,
+        ],
+        None,
+    )
+    .await;
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "member",
+            "move",
+            &exact_review,
+            "--role",
+            "review",
+            "--team",
+            TEAM,
+        ],
+        None,
+    )
+    .await;
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", &colliding_id, "--team", TEAM],
         None,
     )
     .await;
