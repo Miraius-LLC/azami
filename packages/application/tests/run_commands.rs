@@ -3163,208 +3163,325 @@ async fn readmit(f: &Fixture, previous: &DeliveryId, credential: (&str, &[u8; 32
     delivery
 }
 
-#[tokio::test]
-async fn three_expired_notices_tell_the_coordinator_once_and_leave_the_task_movable() {
-    use azami_formation::DeliveryNonSubmissionReason::{DeadlineExpired, NoticeExpired};
-    use azami_storage::messages::DirectWindowKind;
+const ENROLLED: (&str, &[u8; 32]) = ("http://127.0.0.1:7413", &[32; 32]);
+const COORDINATOR_WINDOW: &str = "coordinator-window";
 
-    // An older Worker reports the same expiry without naming the notice.
-    for reason in [DeadlineExpired, NoticeExpired] {
-        // The coordinator's notice expires by the time its Task was created.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        let (f, task, mut delivery, _, _) =
-            admitted_delivery_at((60_000, 60_000), now.try_into().unwrap()).await;
-        let credential = ("http://127.0.0.1:7413", &[32; 32]);
-        azami_storage::test_fixtures::seed_enrolled_worker(
-            &f.storage,
-            "node",
-            credential.0,
-            credential.1,
+/// An admitted Task whose coordinator has a window for delivery notices.
+async fn notified_delivery() -> (Fixture, TaskId, DeliveryId) {
+    // The coordinator's notice expires by the time its Task was created.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let (f, task, delivery, _, _) =
+        admitted_delivery_at((60_000, 60_000), now.try_into().unwrap()).await;
+    azami_storage::test_fixtures::seed_enrolled_worker(&f.storage, "node", ENROLLED.0, ENROLLED.1)
+        .await
+        .unwrap();
+    let binding = leader_binding(&f);
+    f.storage
+        .remember_direct_window(
+            &binding.node_id,
+            &binding.pane_id,
+            &binding.session_id,
+            COORDINATOR_WINDOW,
         )
         .await
         .unwrap();
-        let RunPrincipal::Member { binding, .. } = &f.leader else {
-            unreachable!("the fixture leader is a seated Member");
-        };
-        f.storage
-            .remember_direct_window(
-                &binding.node_id,
-                &binding.pane_id,
+    (f, task, delivery)
+}
+
+fn leader_binding(f: &Fixture) -> &SeatBinding {
+    let RunPrincipal::Member { binding, .. } = &f.leader else {
+        unreachable!("the fixture leader is a seated Member");
+    };
+    binding
+}
+
+async fn waiting_notices(f: &Fixture) -> Vec<String> {
+    let binding = leader_binding(f);
+    f.storage
+        .waiting_direct_messages_for_window(
+            &binding.node_id,
+            Some(&binding.pane_id),
+            Some(COORDINATOR_WINDOW),
+        )
+        .await
+        .unwrap()
+        .ready
+        .into_iter()
+        .map(|row| row.delivery_id)
+        .collect()
+}
+
+async fn claim_notice(f: &Fixture, notice: &str) -> Option<String> {
+    let binding = leader_binding(f);
+    f.storage
+        .claim_direct_offer_with_body(
+            notice,
+            &binding.node_id,
+            (
+                Some(&binding.pane_id),
+                COORDINATOR_WINDOW,
                 &binding.session_id,
-                "coordinator-window",
+            ),
+            (
+                &MemberId("leader".into()),
+                azami_storage::messages::DirectWindowKind::Adapter,
+            ),
+            "3a303120",
+            false,
+        )
+        .await
+        .unwrap()
+        .map(|(_, _, body, _)| body.expect("the notice carries its body"))
+}
+
+/// Let three notices expire, starting with an admitted one.
+async fn expire_three(
+    f: &Fixture,
+    mut delivery: DeliveryId,
+    reason: azami_formation::DeliveryNonSubmissionReason,
+) -> DeliveryId {
+    for attempt in 1..=3 {
+        if attempt > 1 {
+            delivery = readmit(f, &delivery, ENROLLED).await;
+        }
+        let admission = format!("delivery-input:{}", delivery.0);
+        // A lost reply can repeat the report.
+        for _ in 0..2 {
+            report_expired(
+                f,
+                &delivery,
+                ("node", "later"),
+                (&admission, Some("generation")),
+                reason,
             )
             .await
             .unwrap();
-        let notices = async || {
-            let waiting = f
+        }
+    }
+    delivery
+}
+
+/// Move the assignee to another conversation and return its continued Task.
+async fn move_assignee(f: &Fixture, task: &TaskId, session: &str) -> (SeatBinding, DeliveryId) {
+    let worker = MemberId("worker".into());
+    let query = azami_storage::MemberEntryQuery {
+        binding: leader_binding(f),
+        team: Some(&f.run),
+        team_name: None,
+        authorize: None,
+        allow_ended_coordinator: false,
+        infer_task: false,
+    };
+    let coordinator = f
+        .storage
+        .with_member_entry(query, ENROLLED, |mut placements| {
+            Ok(placements.pop().expect("the coordinator keeps its seat"))
+        })
+        .await
+        .unwrap();
+    let authority = azami_storage::RebindAuthority::Coordinator {
+        placement: &coordinator,
+        admission: Some(azami_storage::MemberWriteAdmission {
+            query,
+            credential: ENROLLED,
+            consume: &|_| Ok(()),
+            confirm_live: &|| Ok(()),
+            commit_gate: None,
+            record_outcome: &|_| {},
+        }),
+    };
+    let (run, previous) = f
+        .storage
+        .read_rebind_placement(&f.run, &authority, &worker)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: session.into(),
+        ..run.seat_binding(&worker).unwrap().clone()
+    };
+    let moved = f
+        .storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &f.run,
+                member: &worker,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: "verified-revision",
+                command_id: &format!("move:{session}"),
+                occurred_at: 6,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    let rebound = moved
+        .continued
+        .into_iter()
+        .find_map(|(moved, delivery)| (moved == *task).then_some(delivery))
+        .expect("the undelivered Task moves with its assignee");
+    (destination, rebound)
+}
+
+#[tokio::test]
+async fn three_expired_notices_tell_the_coordinator_once_and_leave_the_task_movable() {
+    use azami_formation::DeliveryNonSubmissionReason::{DeadlineExpired, NoticeExpired};
+
+    // An older Worker reports the same expiry without naming the notice.
+    let (f, _, first) = notified_delivery().await;
+    let last = expire_three(&f, first, DeadlineExpired).await;
+    let run = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
+    assert!(run.delivery_recovery_target(&last).is_some());
+    assert!(waiting_notices(&f).await.is_empty());
+
+    let (f, task, first) = notified_delivery().await;
+    let last = expire_three(&f, first, NoticeExpired).await;
+    let run = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
+    assert!(run.delivery_recovery_target(&last).is_none());
+    let notice = format!("non-delivery:task-notice:{}", last.0);
+    assert_eq!(waiting_notices(&f).await, std::slice::from_ref(&notice));
+    let body = claim_notice(&f, &notice).await.unwrap();
+    assert!(
+        body.contains("did not pick up the notice 3 times"),
+        "{body}"
+    );
+    assert!(body.contains(&format!("Task {} ", task.0)), "{body}");
+    assert!(body.contains("azami member list"), "{body}");
+
+    // Creating the Task again does not wait for the stopped one.
+    f.lifecycle
+        .create_task_with_fenced_delivery(
+            &RunCommand {
+                run: &f.run,
+                command_id: "create-again",
+                occurred_at: 5,
+            },
+            &f.leader,
+            Task {
+                id: TaskId("again".into()),
+                member: MemberId("worker".into()),
+                summary: "Run the example".into(),
+                touching: vec![],
+                acceptance: vec!["The example runs".into()],
+            },
+            |_, _| Ok(("generation".into(), true)),
+        )
+        .await
+        .unwrap();
+    let run = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
+    let again = DeliveryId("delivery:create-again".into());
+    assert_eq!(run.delivery_deferral_reason(&again), None);
+    assert!(!run.has_earlier_window_task(
+        run.seat_binding(&MemberId("worker".into())).unwrap(),
+        Some(&again),
+        azami_formation::WindowTaskOrder::Recovery("generation", None),
+    ));
+
+    // So does moving the assignee, and the new window counts from zero.
+    let (destination, rebound) = move_assignee(&f, &task, "replacement").await;
+    assert_eq!(readmit(&f, &rebound, ENROLLED).await, rebound);
+    report_untaken(
+        &f,
+        &rebound,
+        ("node", "later"),
+        &format!("delivery-input:{}", rebound.0),
+        Some("generation"),
+    )
+    .await
+    .unwrap();
+    let run = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
+    assert_eq!(run.delivery_recovery_target(&rebound), Some(&destination));
+}
+
+#[tokio::test]
+async fn an_earlier_notice_does_not_silence_a_later_stop() {
+    use azami_formation::{
+        DeliveryNonSubmissionReason::NoticeExpired, DeliveryRecoveryOutcome::UnsupportedRuntime,
+    };
+    use azami_storage::messages::DirectMessageOutcome;
+
+    #[derive(Debug, PartialEq)]
+    enum Earlier {
+        Delivered,
+        Offered,
+        OtherReason,
+    }
+
+    for earlier in [Earlier::Delivered, Earlier::Offered, Earlier::OtherReason] {
+        let (f, task, first) = notified_delivery().await;
+        if earlier == Earlier::OtherReason {
+            report_untaken(
+                &f,
+                &first,
+                ("node", "later"),
+                &format!("delivery-input:{}", first.0),
+                Some("generation"),
+            )
+            .await
+            .unwrap();
+            let (_, candidates) = f
                 .storage
-                .waiting_direct_messages_for_window(
-                    &binding.node_id,
-                    Some(&binding.pane_id),
-                    Some("coordinator-window"),
+                .deferred_delivery_candidates(
+                    "node",
+                    "generation",
+                    None,
+                    0,
+                    &mut std::collections::HashSet::new(),
                 )
                 .await
                 .unwrap();
-            let ids = waiting.ready.into_iter().map(|row| row.delivery_id);
-            ids.collect::<Vec<_>>()
+            f.storage
+                .recover_deferred_delivery(
+                    &candidates[0],
+                    UnsupportedRuntime,
+                    "generation",
+                    ENROLLED,
+                    None,
+                    |_| Ok(()),
+                )
+                .await
+                .unwrap();
+        } else {
+            expire_three(&f, first, NoticeExpired).await;
+        }
+        let waiting = waiting_notices(&f).await;
+        let [notice] = waiting.as_slice() else {
+            panic!("{earlier:?}: expected one notice, found {waiting:?}");
         };
-        for attempt in 1..=3 {
-            if attempt > 1 {
-                delivery = readmit(&f, &delivery, credential).await;
-            }
-            assert!(notices().await.is_empty(), "attempt {attempt}");
-            let admission = format!("delivery-input:{}", delivery.0);
-            // A lost reply can repeat the report.
-            for _ in 0..2 {
-                report_expired(
-                    &f,
-                    &delivery,
-                    ("node", "later"),
-                    (&admission, Some("generation")),
-                    reason,
+        claim_notice(&f, notice).await.unwrap();
+        if earlier != Earlier::Offered {
+            f.storage
+                .record_direct_message_outcome(
+                    notice,
+                    "node",
+                    (COORDINATOR_WINDOW, None),
+                    ENROLLED,
+                    DirectMessageOutcome::HandedOff,
                 )
                 .await
                 .unwrap();
-            }
         }
-        let run = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
-        if reason == DeadlineExpired {
-            assert!(run.delivery_recovery_target(&delivery).is_some());
-            assert!(notices().await.is_empty());
-            continue;
-        }
-        assert!(run.delivery_recovery_target(&delivery).is_none());
-        let notice = format!("non-delivery:task-notice:{}", task.0);
-        assert_eq!(notices().await, std::slice::from_ref(&notice));
-        let (_, _, body, _) = f
-            .storage
-            .claim_direct_offer_with_body(
-                &notice,
-                &binding.node_id,
-                (
-                    Some(&binding.pane_id),
-                    "coordinator-window",
-                    &binding.session_id,
-                ),
-                (&MemberId("leader".into()), DirectWindowKind::Adapter),
-                "3a303120",
-                false,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        let body = body.unwrap();
+
+        let (_, rebound) = move_assignee(&f, &task, "replacement").await;
+        // A notice about the window the assignee left is no longer true.
+        assert_eq!(claim_notice(&f, notice).await, None, "{earlier:?}");
+        let started = readmit(&f, &rebound, ENROLLED).await;
+        let last = expire_three(&f, started, NoticeExpired).await;
+        let later = format!("non-delivery:task-notice:{}", last.0);
+        assert_eq!(
+            waiting_notices(&f).await,
+            std::slice::from_ref(&later),
+            "{earlier:?}"
+        );
+        let body = claim_notice(&f, &later).await.unwrap();
         assert!(
             body.contains("did not pick up the notice 3 times"),
             "{body}"
         );
-        assert!(body.contains("azami member list"), "{body}");
-
-        // Creating the Task again does not wait for the stopped one.
-        f.lifecycle
-            .create_task_with_fenced_delivery(
-                &RunCommand {
-                    run: &f.run,
-                    command_id: "create-again",
-                    occurred_at: 5,
-                },
-                &f.leader,
-                Task {
-                    id: TaskId("again".into()),
-                    member: MemberId("worker".into()),
-                    summary: "Run the example".into(),
-                    touching: vec![],
-                    acceptance: vec!["The example runs".into()],
-                },
-                |_, _| Ok(("generation".into(), true)),
-            )
-            .await
-            .unwrap();
-        let run = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
-        let again = DeliveryId("delivery:create-again".into());
-        assert_eq!(run.delivery_deferral_reason(&again), None);
-        let worker = MemberId("worker".into());
-        let original = run.seat_binding(&worker).unwrap().clone();
-        assert!(!run.has_earlier_window_task(
-            &original,
-            Some(&again),
-            azami_formation::WindowTaskOrder::Recovery("generation", None),
-        ));
-
-        // So does moving the assignee, and the new window counts from zero.
-        let query = azami_storage::MemberEntryQuery {
-            binding,
-            team: Some(&f.run),
-            team_name: None,
-            authorize: None,
-            allow_ended_coordinator: false,
-            infer_task: false,
-        };
-        let coordinator = f
-            .storage
-            .with_member_entry(query, credential, |mut placements| {
-                Ok(placements.pop().expect("the coordinator keeps its seat"))
-            })
-            .await
-            .unwrap();
-        let authority = azami_storage::RebindAuthority::Coordinator {
-            placement: &coordinator,
-            admission: Some(azami_storage::MemberWriteAdmission {
-                query,
-                credential,
-                consume: &|_| Ok(()),
-                confirm_live: &|| Ok(()),
-                commit_gate: None,
-                record_outcome: &|_| {},
-            }),
-        };
-        let (_, previous) = f
-            .storage
-            .read_rebind_placement(&f.run, &authority, &worker)
-            .await
-            .unwrap();
-        let destination = SeatBinding {
-            session_id: "replacement-session".into(),
-            ..original
-        };
-        let moved = f
-            .storage
-            .rebind_member(
-                azami_storage::MemberRebind {
-                    run: &f.run,
-                    member: &worker,
-                    previous_placement: &previous,
-                    destination: &destination,
-                    binding_revision: "verified-revision",
-                    command_id: "move-assignee",
-                    occurred_at: 6,
-                },
-                authority,
-                |_| async { Ok(((), Ok(()))) },
-            )
-            .await
-            .unwrap();
-        let rebound = moved
-            .continued
-            .iter()
-            .find_map(|(moved, delivery)| (*moved == task).then_some(delivery))
-            .expect("the stopped Task moves with its assignee");
-        let started = readmit(&f, rebound, credential).await;
-        assert_eq!(&started, rebound);
-        report_expired(
-            &f,
-            &started,
-            ("node", "later"),
-            (&format!("delivery-input:{}", started.0), Some("generation")),
-            reason,
-        )
-        .await
-        .unwrap();
-        let run = f.lifecycle.load_run(&f.run).await.unwrap().unwrap();
-        assert_eq!(run.delivery_recovery_target(&started), Some(&destination));
     }
 }
 

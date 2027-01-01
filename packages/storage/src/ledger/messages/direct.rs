@@ -436,26 +436,27 @@ pub(in crate::ledger) async fn register_task_failure(
     delivery: &DeliveryId,
     blocked_window: bool,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
-    let eligible = if blocked_window {
-        run.window_rebind_input_unconfirmed(delivery).is_some()
-    } else {
-        run.task_delivery_failure(delivery).is_some()
-    };
-    if !eligible {
-        return Ok(None);
+    if blocked_window {
+        if run.window_rebind_input_unconfirmed(delivery).is_none() {
+            return Ok(None);
+        }
+        return register_task_failure_notice(tx, run, delivery, None, &delivery.0).await;
     }
-    let evidence = if blocked_window {
-        delivery.0.as_str()
-    } else {
-        ""
+    let Some(failure) = run.task_delivery_failure(delivery) else {
+        return Ok(None);
     };
-    register_task_failure_notice(tx, run, delivery, evidence).await
+    // Each window can stop on its own, so an earlier notice must not hide this one.
+    let stopped = (failure == azami_formation::TaskDeliveryFailure::NoticesExpired)
+        .then_some(delivery.0.as_str());
+    register_task_failure_notice(tx, run, delivery, stopped, "").await
 }
 
+/// Keep one notice per Task, or one per stopped delivery when `stopped` names it.
 async fn register_task_failure_notice(
     tx: &mut LedgerWriteTx,
     run: &Run,
     delivery: &DeliveryId,
+    stopped: Option<&str>,
     evidence: &str,
 ) -> Result<Option<MessageEndpoint>, LedgerError> {
     let Some((task, _)) = run.delivery_binding(delivery) else {
@@ -474,7 +475,10 @@ async fn register_task_failure_notice(
                AND NOT EXISTS (SELECT 1 FROM azami_delivery_references WHERE delivery_id = $1)
              ON CONFLICT (delivery_id) DO NOTHING RETURNING delivery_id",
         )
-        .bind(format!("{TASK_FAILURE_PREFIX}{}", task.0))
+        .bind(format!(
+            "{TASK_FAILURE_PREFIX}{}",
+            stopped.unwrap_or(&task.0)
+        ))
         .bind(&run.id().0)
         .bind(&task.0)
         .bind(&coordinator.0)
@@ -1232,7 +1236,17 @@ impl Storage {
             if run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
                 return Ok(None);
             }
-            let task = azami_formation::TaskId(key.into());
+            let stopped = DeliveryId(key.into());
+            let (task, failure) = if let Some((task, _)) = run.delivery_binding(&stopped) {
+                (task.clone(), run.task_delivery_failure(&stopped))
+            } else {
+                let task = azami_formation::TaskId(key.into());
+                // A stopped delivery has its own notice.
+                let failure = run.task_delivery_failure_reason(&task).filter(|failure| {
+                    *failure != azami_formation::TaskDeliveryFailure::NoticesExpired
+                });
+                (task, failure)
+            };
             let body = if let Some(original) = socket_task {
                 run.delivery_has_open_assignment(&DeliveryId(original.into()))
                     .then(String::new)
@@ -1255,8 +1269,7 @@ impl Storage {
                         task_failure_body(&team, state.task(), azami_formation::TaskDeliveryFailure::BindingChanged)
                     });
                 }
-                run.task_delivery_failure_reason(&task)
-                    .map(|failure| task_failure_body(&team, state.task(), failure))
+                failure.map(|failure| task_failure_body(&team, state.task(), failure))
                 })
             };
             Some((team, sequence, body))
@@ -2351,7 +2364,7 @@ impl Storage {
                         continue;
                     }
                     register_task_failure_notice(
-                        &mut tx, &run, &original, &format!("{FIRST_INPUT_NOTICE}{}", original.0),
+                        &mut tx, &run, &original, None, &format!("{FIRST_INPUT_NOTICE}{}", original.0),
                     ).await?
                 } else {
                     register_non_delivery(&mut tx, &delivery, &reason).await?

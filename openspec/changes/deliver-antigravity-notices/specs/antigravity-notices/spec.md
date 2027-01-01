@@ -139,7 +139,7 @@ command ID, belongs in the matching hook response.
 
 - **WHEN** three notices for the same Task and seat have each passed their deadline without any hook taking the body, including when the Worker was replaced between them
 - **THEN** Azami records the third as not submitted, sends no further notice for that Task to that seat, and shows the delivery as blocked in the Task list and the Team view
-- **AND** notifies the coordinator once that the Task has not reached the assignee and what to do next, without saying that no resend is needed
+- **AND** notifies the coordinator that the Task has not reached the assignee and what to do next, once for each seat where it stops, even if an earlier notice about the Task was offered or delivered
 - **AND** an attempt that ended before its notice was sent, such as a refusal from a busy receiver or a deadline that passed first, does not count
 - **AND** a Task created again by the coordinator, or a seat that moved to another window, starts a new count and can start once
 
