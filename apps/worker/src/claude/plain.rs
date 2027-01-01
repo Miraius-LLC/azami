@@ -897,7 +897,8 @@ impl ObservationUpdates for Updates {
                     self.mixed,
                 );
 
-                self.processes = conversation_processes(&next, &shared, &duplicates, &current);
+                let processes = conversation_processes(&next, &shared, &duplicates, &current);
+                let owners = std::mem::replace(&mut self.processes, processes);
                 self.host.publish_routes(&next, pending);
                 self.host.report_rebind_blocks(duplicates);
 
@@ -912,7 +913,10 @@ impl ObservationUpdates for Updates {
                 self.pending.extend(
                     self.panes
                         .iter()
-                        .filter(|(id, pane)| previous.get(*id) != Some(*pane))
+                        .filter(|(id, pane)| {
+                            previous.get(*id) != Some(*pane)
+                                || owners.get(*id) != self.processes.get(*id)
+                        })
                         .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone())),
                 );
                 self.routes = next;
@@ -1392,6 +1396,42 @@ mod tests {
         assert_eq!(ended.pane_id, original.target.0);
         assert_eq!(Some(ended.window_id), original.window_id);
         assert_eq!(ended.session_id, original.session.unwrap().id.0);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_is_reported_again_once_one_process_owns_it() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::create_dir(root.path().join("sessions")).unwrap();
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        let (_first, _) = register_terminal(root.path(), "first.sock", session);
+        let (second, _) = register_terminal(root.path(), "second.sock", session);
+        let host = PlainClaude::from_test_config(root.path().to_owned());
+        let mut subscription = host.observe(false).await.unwrap();
+        let panes = &subscription.initial.panes;
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            assert!(
+                subscription
+                    .updates
+                    .conversation_process(&pane.target)
+                    .is_none()
+            );
+        }
+
+        drop(second);
+        host.changed.notify_one();
+        let target = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let ObservationChange::PaneUpdated(pane) =
+                    subscription.updates.next().await.unwrap()
+                {
+                    break pane.target;
+                }
+            }
+        })
+        .await
+        .expect("the remaining process must report its conversation again");
+        assert!(subscription.updates.conversation_process(&target).is_some());
     }
 
     #[tokio::test]
