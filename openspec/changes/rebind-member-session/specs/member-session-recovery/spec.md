@@ -24,6 +24,12 @@ continuation. An explicit replacement SHALL use existing seating authority.
 - **THEN** the Member's seat and open work follow the new conversation
 - **AND** input that the earlier conversation may have received is not sent again
 
+#### Scenario: The terminal host still lists the ended agent
+
+- **WHEN** the Worker confirms that a Member's agent ended and a new agent opens in its terminal
+- **AND** the terminal host still lists the ended agent in that same window without a verified foreground
+- **THEN** the listing does not keep the seat from following the new conversation
+
 #### Scenario: The earlier conversation returns after a new agent took the seat
 
 - **WHEN** the earlier conversation reopens in another window
