@@ -87,7 +87,7 @@ async fn exercise(
         None
     };
     let mut lead = Window::start(world, host, coordinator, LEAD, &lead).await?;
-    lead.member.await_seating_target(&lead.pane).await?;
+    lead.member.await_seating_target(&lead.label).await?;
 
     let existing = if entry == Entry::Create {
         None

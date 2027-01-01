@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    agy_missing_trace::await_notice, agy_work_notice, await_message_input, has_message_input,
-    input_once, list, rows, seat_at,
+    agy_missing_trace::await_notice, agy_task_busy::await_activity, agy_work_notice,
+    await_message_input, has_message_input, input_once, list, rows, seat_at,
 };
 
 pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<()> {
@@ -156,11 +156,11 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
             list::started(&mut lead, &team, &[&first, &second]).await?;
             receiver.provider_event("turn-idle").await?;
 
-            // Exercise recovery when no idle observation diff reaches the Server:
-            // an expired unstarted notice leaves the published pane state "idle",
-            // so two busy refusals park the next Message in AwaitingAvailableAgent
-            // and a later idle callback emits no PaneUpdated diff. Heartbeat retry
-            // must still deliver the waiting Message once.
+            // An expired notice still reserves the conversation for a late hook.
+            // The next Message is refused once, and the Worker then reports the
+            // window as working. That report can arrive before the Server's own
+            // retry, so a second refusal is not certain. The Message must wait
+            // and arrive once after the window turns idle.
             let unconfirmed_body = "Expire without starting a turn.";
             let unconfirmed = lead.sends_to(&recipient, unconfirmed_body).await?;
             let unconfirmed_notice = await_notice(&receiver, &unconfirmed).await?;
@@ -171,16 +171,16 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
             )
             .await?;
 
-            let third_body =
-                "Deliver once even when no idle observation diff reaches the Server.";
+            let third_body = "Deliver once after the expired notice releases the window.";
             let third = lead.sends_to(&recipient, third_body).await?;
             let third_delivery = format!("delivery:{third}");
-            await_worker_refusals(&worker_log, &third_delivery, 2, world.deadline.at()).await?;
+            await_worker_refusal(&worker_log, &third_delivery, world.deadline.at()).await?;
+            await_activity(&world, &mut lead, &team, &member, "working").await?;
             let third_row = list::sent_message(&mut lead, &team, &third).await?;
             assert_eq!(third_row["delivery_stage"], "waiting", "{third_row}");
             assert!(
                 third_row["reason"].is_null() && !lead.check_input_count(third_body)?,
-                "parked Antigravity Message reported failure: {third_row}"
+                "waiting Antigravity Message reported failure: {third_row}"
             );
             assert_no_notice_for(&world, &third)?;
 
@@ -224,37 +224,25 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider) -> Result<(
     outcome.and(world.finish().await)
 }
 
-async fn await_worker_refusals(
-    worker_log: &Path,
-    delivery: &str,
-    expected: usize,
-    deadline: Instant,
-) -> Result<()> {
+async fn await_worker_refusal(worker_log: &Path, delivery: &str, deadline: Instant) -> Result<()> {
     tokio::time::timeout_at(deadline, async {
         loop {
-            let count = std::fs::read_to_string(worker_log)
-                .ok()
-                .map_or(0, |contents| {
-                    contents
-                        .lines()
-                        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                        .filter(|row| {
-                            row["delivery_id"] == delivery
-                                && row["event"] == "direct_delivery_attempt"
-                                && row["outcome"] == "not_handed_off"
-                        })
-                        .count()
-                });
-            if count >= expected {
+            let refused = std::fs::read_to_string(worker_log).is_ok_and(|contents| {
+                contents
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .any(|row| {
+                        row["delivery_id"] == delivery
+                            && row["event"] == "direct_delivery_attempt"
+                            && row["outcome"] == "not_handed_off"
+                    })
+            });
+            if refused {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .map_err(|_| {
-        io::Error::other(format!(
-            "timed out waiting for {expected} busy refusals of {delivery}"
-        ))
-    })?
+    .map_err(|_| io::Error::other(format!("the Worker never refused {delivery} as busy")))?
 }

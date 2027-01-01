@@ -426,6 +426,12 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     worker::reconnect::run(binary, &peer, std::path::Path::new(&launcher), sender, recipient).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
+                if selection == "member/reject-nested-agent"
+                    && available.get(1).is_some_and(|member| member.name != "Codex")
+                {
+                    println!("SKIP {selection}: only a Codex window checks the agents inside it");
+                    return Ok(ExitCode::from(77));
+                }
                 if matches!(
                     selection,
                     "message/write-reconnect-before-commit"

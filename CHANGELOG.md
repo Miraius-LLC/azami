@@ -34,9 +34,10 @@
   unseated window is available, Member addition selects it. The Picker
   marks seated windows, directs you to the coordinator's window to add
   Members, and can show available windows when the Team lookup times out.
-  Pressing Enter while it loads shows a hint. If the Picker cannot check the
-  selected windows in time, the Team review stays open. Press Enter to try
-  again or R to refresh the window list.
+  Pressing Enter while it loads shows a hint, and the cursor stays
+  on the window you chose. If the Picker cannot check the selected windows
+  in time, the Team review stays open. Press Enter to try again or R to
+  refresh the window list.
 - **Read Team status quickly and clearly.** Status shows seats, open Tasks,
   and unresolved delivery, and stays fast in Teams with long histories.
   From a registered Node, `team show` accepts an eight-digit Team reference
@@ -167,6 +168,11 @@
   return before dispatch completes, and overlapping attempts to submit the
   same item no longer stall other Team commands. Direct deliveries use the
   configured delivery deadline.
+- **Keep other Teams working while a long history loads.** A Server that has
+  just started reads a Team's history before it takes the lock that all writes
+  share. With 85,000 Events on SQLite, moving a seat held that lock for 8 ms
+  instead of 359 ms, and 17 ms instead of 175 ms on PostgreSQL. See the
+  [measurements](docs/experiments/storage/large-team-history-reads.md).
 - **Finish expiry checks sooner after a Server restart.** The first check
   skips deliveries that already have an outcome. Checks for Teams with
   very long histories keep their progress after a timeout. See the
