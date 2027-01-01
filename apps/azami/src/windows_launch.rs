@@ -10,13 +10,13 @@ use interprocess::os::windows::{
 #[cfg(test)]
 use process_wrap::tokio::CreationFlags;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     process::Command,
     time::{Instant, sleep, timeout},
 };
 use widestring::U16CString;
-use winsafe::{HPROCESSLIST, co};
 
 pub(crate) type Listener = PipeListener<Bytes, Bytes>;
 
@@ -95,13 +95,20 @@ pub(crate) async fn read_frame<T: serde::de::DeserializeOwned>(
 
 /// Read the parent of every process. Open the processes to compare first.
 pub(crate) fn parent_processes() -> io::Result<BTreeMap<u32, u32>> {
-    let mut snapshot = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
-        .map_err(|_| io::ErrorKind::PermissionDenied)?;
-    snapshot
-        .iter_processes()
-        .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
-        .collect::<Result<_, _>>()
-        .map_err(|_| io::ErrorKind::PermissionDenied.into())
+    // Winsafe 0.0.29 leaks the snapshot handle after a complete listing. Its next release
+    // closes it: https://github.com/rodrigocfd/winsafe/issues/206
+    let mut system = System::new().map_err(|_| io::ErrorKind::PermissionDenied)?;
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let parents: BTreeMap<_, _> = system
+        .processes()
+        .iter()
+        .filter_map(|(pid, process)| Some((pid.as_u32(), process.parent()?.as_u32())))
+        .collect();
+    // Sysinfo reports a failed snapshot as an empty list.
+    if parents.is_empty() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(parents)
 }
 
 /// Connect to an agent's local socket without a readiness driver for that socket type.
@@ -271,5 +278,28 @@ mod tests {
         .unwrap();
         assert_eq!(reply, b"accepted");
         assert_eq!(received, body);
+    }
+
+    #[test]
+    fn reading_parent_processes_keeps_no_handles() {
+        const READS: u32 = 200;
+
+        let handles = || {
+            winsafe::HPROCESS::GetCurrentProcess()
+                .GetProcessHandleCount()
+                .unwrap()
+        };
+        // The first read may load libraries that stay open.
+        assert!(
+            parent_processes()
+                .unwrap()
+                .contains_key(&std::process::id())
+        );
+        let before = handles();
+        for _ in 0..READS {
+            parent_processes().unwrap();
+        }
+        // Other tests in this process may open a few handles meanwhile.
+        assert!(handles() < before + READS / 2);
     }
 }
