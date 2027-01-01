@@ -368,14 +368,14 @@ pub(crate) fn reserve_notice(
     let expires = Arc::downgrade(&pending);
     tokio::spawn(crate::diagnostics::inherit_sink(async move {
         tokio::time::sleep_until(deadline.into()).await;
-        if let Some(pending) = expires.upgrade() {
-            if let Some(untaken) = pending.withdraw() {
-                if untaken.admission.is_some() {
-                    pending.held_delivery.store(true, Ordering::Release);
-                }
-                drop(pending);
-                untaken.settle().await;
+        if let Some(pending) = expires.upgrade()
+            && let Some(untaken) = pending.withdraw()
+        {
+            if untaken.admission.is_some() {
+                pending.held_delivery.store(true, Ordering::Release);
             }
+            drop(pending);
+            untaken.settle().await;
         }
     }));
     Ok(NoticeReservation(pending))
