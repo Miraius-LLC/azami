@@ -413,9 +413,9 @@ async fn writer_history_transactions(url: &str) {
 
 const ORIGIN: &str = "https://messages.example.test";
 
-struct Seat {
-    placement: MemberPlacement,
-    binding: SeatBinding,
+pub(in crate::ledger) struct Seat {
+    pub(in crate::ledger) placement: MemberPlacement,
+    pub(in crate::ledger) binding: SeatBinding,
     digest: [u8; 32],
 }
 
@@ -894,7 +894,7 @@ async fn seed_team_with_roles<const N: usize>(
     seats
 }
 
-fn team_seats<const N: usize>(
+pub(in crate::ledger) fn team_seats<const N: usize>(
     id: &str,
     name: Option<&TeamName>,
     roles: [(&str, &str, u8); N],
@@ -922,7 +922,7 @@ fn team_seats<const N: usize>(
     })
 }
 
-async fn seed_team_seats(
+pub(in crate::ledger) async fn seed_team_seats(
     storage: &Storage,
     team: &RunId,
     owner: &str,
@@ -6815,6 +6815,8 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
         );
         tx.finish(Ok(())).await.unwrap();
     }
+    // Count a cold read, without what the setup commands kept.
+    storage.writer_histories.forget_fixture_prefixes();
 
     let seats = ["lead", "worker"].map(|role| Seat {
         placement: MemberPlacement {
@@ -8628,7 +8630,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     // Preserve read-side coverage for a notice registered by an older Server.
     let mut tx = storage.begin_ledger_write().await.unwrap();
     let member = MemberId("window-loss-next".into());
-    let (team, _) = load_team(&mut tx.0, &run).await.unwrap().unwrap();
+    let team = tx.0.team_history(&run).await.unwrap().unwrap();
+    let team = team.projection().unwrap();
     let binding = team.seat_binding(&member).unwrap().clone();
     let now = database_time_ms(&mut tx).await.unwrap();
     message_notices::register(

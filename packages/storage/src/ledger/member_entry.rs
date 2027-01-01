@@ -42,25 +42,25 @@ pub struct MemberEntryQuery<'a> {
 /// Select how the placement snapshot is ordered against Ledger writes.
 #[derive(Clone, Copy)]
 pub enum MemberEntryAccess {
+    /// Replay every Event again, as the reference for the shared history.
     ReadSnapshot,
     /// Read-only authority with the shared committed Team prefix.
     SharedReadSnapshot,
     /// Directory authority comes only from active seats.
     ActiveDirectory,
+    /// Order the check against Ledger writes.
     WriterFence,
-    /// Use the shared prefix while preserving writer ordering of the check.
-    SharedWriterFence,
 }
 
 impl MemberEntryAccess {
     fn uses_writer(self) -> bool {
-        matches!(self, Self::WriterFence | Self::SharedWriterFence)
+        matches!(self, Self::WriterFence)
     }
 
     fn uses_shared_history(self) -> bool {
         matches!(
             self,
-            Self::SharedReadSnapshot | Self::ActiveDirectory | Self::SharedWriterFence
+            Self::SharedReadSnapshot | Self::ActiveDirectory | Self::WriterFence
         )
     }
 }
@@ -212,7 +212,8 @@ impl Storage {
             transaction.finish(result).await
         } else {
             let mut transaction = if access.uses_shared_history() {
-                self.begin_ledger_history_read().await?
+                self.begin_team_history_read(query.team, query.team_name)
+                    .await?
             } else {
                 self.begin_ledger_read().await?
             };
@@ -264,23 +265,25 @@ pub(super) async fn read_member_placements(
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
-    read_member_placements_inspecting(
+    read_placements(
         &mut transaction.0,
         query,
         credential,
         false,
+        true,
+        None,
         |_, _, _, _| {},
     )
     .await
 }
 
+#[cfg(test)]
 pub(super) async fn read_member_placements_inspecting(
     transaction: &mut LedgerTransaction,
     query: MemberEntryQuery<'_>,
     credential: (&str, &[u8; 32]),
     active_only: bool,
-    inspect: impl FnMut(Cow<'_, Run>, PlacementHistory<'_>, &[MemberPlacement], &[MemberPlacement])
-    + Send,
+    inspect: impl FnMut(Cow<'_, Run>, HistoryEvents<'_>, &[MemberPlacement], &[MemberPlacement]) + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     read_placements(
         transaction,
@@ -292,20 +295,6 @@ pub(super) async fn read_member_placements_inspecting(
         inspect,
     )
     .await
-}
-
-pub(super) enum PlacementHistory<'a> {
-    Streamed(&'a mut Vec<LedgerEvent>),
-    Cached(HistoryEvents<'a>),
-}
-
-impl PlacementHistory<'_> {
-    fn placement_event_id(&self, member: &MemberId) -> Option<&str> {
-        match self {
-            Self::Streamed(rows) => placement_event_id(rows, member),
-            Self::Cached(rows) => placement_event_id_in(*rows, member),
-        }
-    }
 }
 
 pub(super) async fn read_directory_placements(
@@ -341,7 +330,7 @@ async fn read_placements(
     active_only: bool,
     reuse_history: bool,
     mut directory: Option<&mut Vec<Run>>,
-    mut inspect: impl FnMut(Cow<'_, Run>, PlacementHistory<'_>, &[MemberPlacement], &[MemberPlacement])
+    mut inspect: impl FnMut(Cow<'_, Run>, HistoryEvents<'_>, &[MemberPlacement], &[MemberPlacement])
     + Send,
 ) -> Result<Vec<MemberPlacement>, LedgerError> {
     crate::workers::require_worker_on_connection(
@@ -360,7 +349,7 @@ async fn read_placements(
     if short_team.is_some() {
         query.team_name = None;
     }
-    let mut project = |run: Cow<'_, Run>, history: PlacementHistory<'_>| {
+    let mut project = |run: Cow<'_, Run>, history: HistoryEvents<'_>| {
         if short_team.is_some_and(|selector| !selector.matches_selector(run.id(), run.name())) {
             return Ok(());
         }
@@ -376,8 +365,7 @@ async fn read_placements(
             if let Some(member) = run.occupant(&role.id)
                 && run.seat_binding(member) == Some(query.binding)
             {
-                let event_id = history
-                    .placement_event_id(member)
+                let event_id = placement_event_id_in(history, member)
                     .ok_or(LedgerError::InvalidEvent)?
                     .to_owned();
                 let selected = match query.authorize {
@@ -438,56 +426,25 @@ async fn read_placements(
         for (team, through) in teams {
             cache
                 .read_snapshot(transaction, &RunId(team), Some(through), |run, rows| {
-                    project(Cow::Borrowed(run), PlacementHistory::Cached(rows))
+                    project(Cow::Borrowed(run), rows)
                 })
                 .await?;
-        }
-    } else if !all_active
-        && transaction.writer_history.is_some()
-        && let Some(team) = query.team
-        && query.team_name.is_none()
-    {
-        let history = transaction.current_writer_history(team).await?;
-        if let Some(run) = history.run.as_deref()
-            && !(active_only && run.is_ended())
-        {
-            project(
-                Cow::Borrowed(run),
-                PlacementHistory::Cached(history.events()),
-            )?;
         }
     } else if reuse_history {
-        let cache = transaction.committed_histories.clone();
-        if let Some(team) = query.team
-            && query.team_name.is_none()
-        {
-            cache
-                .read_optional_snapshot(transaction, team, None, |run, rows| {
-                    if active_only && run.is_ended() {
-                        return Ok(());
-                    }
-                    project(Cow::Borrowed(run), PlacementHistory::Cached(rows))
-                })
-                .await?;
-        } else {
-            let teams = if query.team_name.is_some() {
-                named_snapshot_candidates(transaction.connection(), query.team, query.team_name)
-                    .await?
-            } else if query.allow_ended_coordinator {
-                super::enrolled_seats::binding_snapshot_candidates(
-                    transaction.connection(),
-                    query.binding,
-                )
-                .await?
-            } else {
-                directory_snapshots(transaction.connection(), Some(query.binding)).await?
+        let teams = placement_candidates(
+            transaction.connection(),
+            query.binding,
+            (query.team, query.team_name),
+            !query.allow_ended_coordinator,
+        )
+        .await?;
+        for (team, latest) in teams {
+            let Some(history) = transaction.team_history_at(&team, latest).await? else {
+                continue;
             };
-            for (team, through) in teams {
-                cache
-                    .read_snapshot(transaction, &RunId(team), Some(through), |run, rows| {
-                        project(Cow::Borrowed(run), PlacementHistory::Cached(rows))
-                    })
-                    .await?;
+            let run = history.projection()?;
+            if !(active_only && run.is_ended()) {
+                project(Cow::Borrowed(run), history.events())?;
             }
         }
     } else {
@@ -496,7 +453,7 @@ async fn read_placements(
             #[cfg(test)]
             super::messages::tests::record_replay(history.len());
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            project(Cow::Owned(run), PlacementHistory::Streamed(history))
+            project(Cow::Owned(run), HistoryEvents::from_slice(history))
         };
         let connection = transaction.connection();
         visit_member_histories(
@@ -525,6 +482,26 @@ async fn read_placements(
     placements
         .sort_by(|a, b| (&a.seat.run.0, &a.seat.member.0).cmp(&(&b.seat.run.0, &b.seat.member.0)));
     Ok(placements)
+}
+
+/// List the Teams that can hold the caller's seat and their latest sequences.
+/// A Team selected by ID is listed without checking that it exists.
+pub(super) async fn placement_candidates(
+    connection: LedgerConnection<'_>,
+    binding: &SeatBinding,
+    (team, name): (Option<&RunId>, Option<&azami_formation::TeamName>),
+    active_only: bool,
+) -> Result<Vec<(RunId, Option<i64>)>, LedgerError> {
+    let teams = match (team, name) {
+        (Some(team), None) => return Ok(vec![(team.clone(), None)]),
+        (_, Some(_)) => named_snapshot_candidates(connection, team, name).await?,
+        (None, None) if active_only => directory_snapshots(connection, Some(binding)).await?,
+        (None, None) => enrolled_seats::binding_snapshot_candidates(connection, binding).await?,
+    };
+    Ok(teams
+        .into_iter()
+        .map(|(team, latest)| (RunId(team), Some(latest)))
+        .collect())
 }
 
 async fn named_snapshot_candidates(
@@ -769,7 +746,7 @@ async fn member_read_snapshot(
     check_member_read_credential(transaction, id, scope).await?;
     let cache = transaction.committed_histories.clone();
     let history = cache
-        .snapshot(transaction, id, None)
+        .snapshot_with_optional_replay_slot(transaction, id, None)
         .await
         .map_err(|error| match error {
             LedgerError::Read
@@ -826,7 +803,7 @@ impl Storage {
         scope: MemberReadScope<'_>,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> T + Send,
     ) -> Result<T, LedgerError> {
-        let mut transaction = self.begin_ledger_history_read().await?;
+        let mut transaction = self.begin_team_history_read(Some(id), None).await?;
         let result = inspect_member_read_history(&mut transaction.0, id, scope, |run, rows| {
             (scope.confirm_live)()?;
             Ok(inspect(run, rows))
@@ -851,7 +828,7 @@ impl Storage {
         {
             crate::ledger::ledger_write!(self).await?.0
         } else {
-            self.begin_ledger_history_read().await?.0
+            self.begin_team_history_read(Some(id), None).await?.0
         };
         let result = member_read_snapshot(&mut transaction, id, scope)
             .await
@@ -882,13 +859,12 @@ impl Storage {
         id: &RunId,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> T + Send,
     ) -> Result<Option<T>, LedgerError> {
-        let mut transaction = self.begin_ledger_history_read().await?;
-        let result = self
-            .writer_histories
-            .read_optional_snapshot(&mut transaction.0, id, None, |run, rows| {
-                Ok(inspect(run, rows))
-            })
-            .await;
+        let mut transaction = self.begin_team_history_read(Some(id), None).await?;
+        let result = transaction.0.team_history(id).await.and_then(|history| {
+            history
+                .map(|history| Ok(inspect(history.projection()?, history.events())))
+                .transpose()
+        });
         transaction.finish(result).await
     }
 
@@ -963,7 +939,7 @@ impl Storage {
         if sequences.is_empty() {
             return Ok(std::collections::BTreeMap::new());
         }
-        let mut transaction = self.begin_ledger_history_read().await?;
+        let mut transaction = self.begin_team_history_read(Some(run), None).await?;
         let result = async {
             inspect_member_read_history(&mut transaction.0, run, scope, |current, _| {
                 authorize(current)
@@ -990,13 +966,12 @@ impl Storage {
         scope: Option<MemberReadScope<'_>>,
         select: impl FnOnce(&Run, HistoryEvents<'_>) -> Result<(T, Vec<i64>), E> + Send,
     ) -> Result<Option<Result<(T, std::collections::BTreeMap<i64, String>), E>>, LedgerError> {
-        let mut tx = self.begin_ledger_history_read().await?;
+        let mut tx = self.begin_team_history_read(Some(id), None).await?;
         let result = async {
             let history = if let Some(scope) = scope {
                 member_read_snapshot(&mut tx.0, id, scope).await?
             } else {
-                let Some(history) = self.writer_histories.snapshot(&mut tx.0, id, None).await?
-                else {
+                let Some(history) = tx.0.team_history(id).await? else {
                     return Ok(None);
                 };
                 history
@@ -1059,7 +1034,7 @@ impl Storage {
         {
             crate::ledger::ledger_write!(self).await?.0
         } else {
-            self.begin_ledger_history_read().await?.0
+            self.begin_team_history_read(Some(id), None).await?.0
         };
         let result = async {
             let history = if let Some(scope) = scope {
@@ -1067,7 +1042,7 @@ impl Storage {
                 (scope.confirm_live)()?;
                 history
             } else {
-                let Some(history) = self.writer_histories.snapshot(&mut tx, id, None).await? else {
+                let Some(history) = tx.team_history(id).await? else {
                     return Ok(None);
                 };
                 history
@@ -1178,24 +1153,21 @@ async fn committed_member_command(
     if query.team.is_some_and(|requested| requested != &team) {
         return Ok(None);
     }
-    let rows = read_run_events_through(transaction.connection(), &team, i64::MAX).await?;
+    let Some(history) = transaction.0.team_history(&team).await? else {
+        return Ok(None);
+    };
+    let projection = history.projection()?;
+    let rows: Vec<_> = history.events().iter().collect();
     let Ok(index) = rows.binary_search_by_key(&range.first_sequence, |row| row.sequence) else {
         return Ok(None);
     };
-    let projection = Run::replay(
-        &rows
-            .iter()
-            .map(|row| row.entry.event.clone())
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| LedgerError::InvalidEvent)?;
     if query
         .team_name
         .is_some_and(|name| !name.matches_selector(&team, projection.name()))
     {
         return Ok(None);
     }
-    let row = &rows[index];
+    let row = rows[index];
     let (Some(member), Some(role)) = (&row.entry.actor.member, &row.entry.actor.role) else {
         return Ok(None);
     };
@@ -1217,7 +1189,7 @@ async fn committed_member_command(
             member: member.clone(),
             role: role.clone(),
         },
-        event_id: placement_event_id(&rows, member)
+        event_id: placement_event_id_in(history.events(), member)
             .ok_or(LedgerError::InvalidEvent)?
             .to_owned(),
         ended: closed_here,
@@ -1297,7 +1269,7 @@ async fn committed_member_command(
                 member: member.clone(),
                 destination: destination.clone(),
                 outcome: Box::new(super::rebind::rebind_outcome(
-                    &rows,
+                    &history,
                     index,
                     range.last_sequence,
                 )?),
