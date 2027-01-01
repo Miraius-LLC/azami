@@ -119,8 +119,8 @@ impl WriterHistories {
         unreadable.extend(team);
     }
 
-    #[cfg(test)]
-    pub(super) fn forget_fixture_prefixes(&self) {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub(crate) fn forget_fixture_prefixes(&self) {
         self.entries.lock().unwrap().clear();
     }
 
