@@ -2108,6 +2108,11 @@ impl WorkerService for WorkerTransport {
             command_id: &request.command_id,
             occurred_at: now_ms()?,
         };
+        let recoverable_observation_wait = reason == DeliveryDeferralReason::ObservationUnavailable
+            || non_submission.as_ref().is_some_and(|non_submission| {
+                non_submission.details.reason
+                    != azami_formation::DeliveryNonSubmissionReason::SessionMismatch
+            });
         let destination = std::sync::OnceLock::new();
         let (event_id, notice) = self
             .lifecycle
@@ -2155,8 +2160,33 @@ impl WorkerService for WorkerTransport {
             &id,
             worker_at_capacity,
         );
-        if !worker_at_capacity && let Some(binding) = destination.get() {
-            self.connections.wake_observation_order(Some(binding));
+        if !worker_at_capacity {
+            let wake_target = if let Some(binding) = destination.get().cloned() {
+                let sequence = if recoverable_observation_wait {
+                    self.storage
+                        .delivery_registration_sequence(&id)
+                        .await
+                        .unwrap_or(None)
+                } else {
+                    None
+                };
+                Some((sequence, binding))
+            } else {
+                self.storage
+                    .delivery_recovery_wake_target(&id)
+                    .await
+                    .unwrap_or(None)
+                    .map(|(sequence, binding)| {
+                        (recoverable_observation_wait.then_some(sequence), binding)
+                    })
+            };
+            if let Some((sequence, binding)) = wake_target {
+                self.connections.wake_observation_order(Some(&binding));
+                if let Some(sequence) = sequence {
+                    self.connections
+                        .wake_observation_task_recovery(&binding, sequence);
+                }
+            }
         }
         drop(_admission);
         if let Some(notice) = notice {

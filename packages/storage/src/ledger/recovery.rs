@@ -314,6 +314,51 @@ impl Storage {
         tx.finish(result).await
     }
 
+    /// Return the registration sequence and current recovery destination for a
+    /// committed Delivery so post-admission deferrals can wake targeted scans.
+    pub async fn delivery_recovery_wake_target(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<Option<(i64, azami_formation::SeatBinding)>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            const SQL: &str =
+                "SELECT sequence, run_id FROM azami_ledger_events WHERE event_id = $1";
+            let row: Option<(i64, String)> = match tx.connection() {
+                LedgerConnection::Sqlite(c) => {
+                    sqlx::query_as(SQL)
+                        .bind(&delivery.0)
+                        .fetch_optional(c)
+                        .await
+                }
+                LedgerConnection::Postgres(c) => {
+                    sqlx::query_as(SQL)
+                        .bind(&delivery.0)
+                        .fetch_optional(c)
+                        .await
+                }
+            }
+            .map_err(|_| LedgerError::Read)?;
+            let Some((sequence, run)) = row else {
+                return Ok(None);
+            };
+            let mut teams = HashMap::new();
+            let mut skipped = HashSet::new();
+            let Some(projection) =
+                restore_delivery_scan_team(&mut teams, &mut tx.0, &RunId(run), &mut skipped)
+                    .await?
+            else {
+                return Ok(None);
+            };
+            Ok(projection
+                .delivery_recovery_target(delivery)
+                .cloned()
+                .map(|binding| (sequence, binding)))
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Read one bounded page of registration identities, retaining the cursor
     /// even when every identity in that page has already finished.
     pub async fn deferred_delivery_candidates(

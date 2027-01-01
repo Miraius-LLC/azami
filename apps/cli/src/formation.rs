@@ -807,7 +807,11 @@ impl<'a> From<&'a azami_client::DeliveryRecoverySummary> for RecoveryOutput<'a> 
         let waiting_detail = (value.state == "waiting")
             .then(|| waiting_detail_code(&value.reason_code, value.waiting_detail.as_known()))
             .flatten();
-        let guidance = delivery_guidance(waiting_detail.unwrap_or(&value.reason_code));
+        let reason = waiting_detail.unwrap_or(&value.reason_code);
+        let guidance = match (value.state.as_str(), reason) {
+            ("waiting", "checking_native_route") => delivery_guidance("no_eligible_native_route"),
+            (_, reason) => delivery_guidance(reason),
+        };
         Self {
             task_id: &value.task_id,
             root_delivery_id: &value.root_delivery_id,

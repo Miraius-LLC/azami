@@ -198,11 +198,17 @@ impl WorkerConnections {
             if outcome == DeliveryRecoveryOutcome::ObservationUnavailable {
                 return self.confirm_delivery_generation(node, generation);
             }
-            if self
-                .recovery_binding(&check.candidate.destination, generation)
-                .as_ref()
-                == Some(&check.revision)
-            {
+            let expected = if outcome == DeliveryRecoveryOutcome::Ready {
+                self.input_binding(
+                    &check.candidate.destination,
+                    generation,
+                    super::InputBinding::TaskOffer { window: None },
+                )
+                .ok()
+            } else {
+                self.recovery_binding(&check.candidate.destination, generation)
+            };
+            if expected.as_ref() == Some(&check.revision) {
                 return Ok(());
             }
             self.confirm_delivery_generation(node, generation)?;
@@ -434,6 +440,32 @@ impl DeliveryRecovery {
                 {
                     connection.finish_capacity_check(true);
                 }
+            } else if check.capacity_destination.is_none()
+                && let Some(due) = self.deferred.due.get_mut(&check.candidate.delivery)
+            {
+                let after = check.candidate.registration_sequence.saturating_sub(1);
+                if now < due.at {
+                    due.observation_after_retry = Some(after);
+                    let next = self.deferred.next_observation_retry;
+                    self.deferred.next_observation_retry =
+                        Some(next.map_or(due.at, |retry| retry.min(due.at)));
+                }
+                if let Ok(as_of) = now_ms() {
+                    let mut schedule = self.connections.recovery_schedule.lock().unwrap();
+                    schedule.retain(|_, retry| *retry >= as_of.saturating_sub(120_000));
+                    schedule.insert(
+                        check.candidate.delivery.clone(),
+                        as_of.saturating_add(
+                            i64::try_from(due.at.saturating_duration_since(now).as_millis())
+                                .unwrap_or(i64::MAX),
+                        ),
+                    );
+                }
+                self.connections.remember_observation_task_wait(
+                    &check.candidate.destination,
+                    check.candidate.registration_sequence,
+                    Some(&self.generation),
+                );
             }
             self.connections.release_capacity_offer(
                 &self.node,
@@ -735,6 +767,16 @@ impl DeliveryRecovery {
             if subscription_full && !subscription_has_room {
                 continue;
             }
+            let recoverable_observation_wait = !is_capacity_wait
+                && matches!(
+                    candidate.deferral,
+                    Some(
+                        DeliveryDeferralReason::ObservationUnavailable
+                            | DeliveryDeferralReason::NoEligibleNativeRoute
+                            | DeliveryDeferralReason::NativeSocketMissing
+                            | DeliveryDeferralReason::CodexThreadMissing
+                    )
+                );
             let had_due = self.deferred.due.contains_key(&candidate.delivery);
             let first_observed_retry = candidate.last_outcome
                 == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
@@ -783,9 +825,41 @@ impl DeliveryRecovery {
                 && !candidate.has_fenced_offer
                 && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
             let before_retry = !capacity_triggered && now < due.at;
+            if !had_due
+                && before_retry
+                && recoverable_observation_wait
+                && !initial_observation_wait
+                && !first_observed_retry
+                && !waits_for_order
+            {
+                match self.connections.input_binding(
+                    &candidate.destination,
+                    &self.generation,
+                    super::InputBinding::TaskOffer {
+                        window: candidate.destination.window_id.as_deref(),
+                    },
+                ) {
+                    Ok(current_revision) => {
+                        due.early_revision = Some(current_revision);
+                    }
+                    Err(LedgerError::DeliveryWorkerMaintenance) => {
+                        self.deferred.due.remove(&candidate.delivery);
+                        self.connections
+                            .recovery_schedule
+                            .lock()
+                            .unwrap()
+                            .remove(&candidate.delivery);
+                        self.restore_paused_observation_scans();
+                        return Ok(None);
+                    }
+                    Err(_) => {
+                        due.require_original_window = true;
+                    }
+                }
+            }
             let early = before_retry && !initial_observation_wait;
             let watch_observation = initial_observation_wait || due.require_original_window;
-            if watch_observation
+            if (watch_observation || recoverable_observation_wait)
                 && waits_for_order
                 && let Some(revision) = order_revision
             {
@@ -811,8 +885,9 @@ impl DeliveryRecovery {
                     || first_observed_retry
                     || (early
                         && due.early_revision.is_some()
-                        && candidate.last_outcome
-                            == Some(DeliveryRecoveryOutcome::ObservationUnavailable))
+                        && (recoverable_observation_wait
+                            || candidate.last_outcome
+                                == Some(DeliveryRecoveryOutcome::ObservationUnavailable)))
             });
             let revision = if waits_for_order
                 || (early && window.is_none() && !first_observed_retry)
@@ -844,19 +919,27 @@ impl DeliveryRecovery {
                 }
             };
             let Some(revision) = revision else {
-                if candidate.last_outcome.is_some()
-                    && before_retry
-                    && matches!(scan, DeferredScan::Observation(_))
-                    && self.deferred.observation_scan_positions.contains(&after)
+                if before_retry
+                    && (recoverable_observation_wait
+                        || (candidate.last_outcome.is_some()
+                            && matches!(scan, DeferredScan::Observation(_))
+                            && self.deferred.observation_scan_positions.contains(&after)))
                 {
-                    // The start-up hint found the waiting Task before it was
-                    // due. Rejoin the observation queue at its existing deadline.
+                    // Rejoin the observation retry queue at the existing deadline
+                    // without crawling earlier historical registration pages.
                     due.observation_after_retry = Some(after);
                     let next = self.deferred.next_observation_retry;
                     self.deferred.next_observation_retry =
                         Some(next.map_or(due.at, |retry| retry.min(due.at)));
+                } else if !before_retry && !capacity_triggered {
+                    let as_of = now_ms()?;
+                    self.connections
+                        .recovery_schedule
+                        .lock()
+                        .unwrap()
+                        .insert(candidate.delivery.clone(), as_of.saturating_add(1_000));
                 }
-                if watch_observation && !waits_for_order {
+                if (watch_observation || recoverable_observation_wait) && !waits_for_order {
                     self.connections.remember_observation_task_wait(
                         binding,
                         candidate.registration_sequence,
