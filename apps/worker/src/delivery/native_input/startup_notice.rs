@@ -18,11 +18,26 @@ use rustix::{
     pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt},
     termios::{Winsize, tcsetwinsize},
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::oneshot, task::JoinHandle};
 
 const EXECUTABLE: &str = "AZAMI_INTERNAL_STARTUP_NOTICE_EXECUTABLE";
 pub(crate) const SENDER: &str = "AZAMI_INTERNAL_STARTUP_NOTICE_SENDER";
+
 const SENDER_LIFETIME: Duration = Duration::from_secs(15);
+
+/// The process that carries one notice to the provider.
+pub(crate) struct NoticeSender {
+    stop: oneshot::Sender<()>,
+    ended: JoinHandle<()>,
+}
+
+impl NoticeSender {
+    /// Stop the sender and wait until it can no longer submit its notice.
+    pub(crate) async fn close(self) {
+        let _ = self.stop.send(());
+        let _ = self.ended.await;
+    }
+}
 
 pub(super) struct NoticeText {
     pub notice: String,
@@ -143,7 +158,7 @@ pub(super) fn launch(
     directory: &Path,
     session: &str,
     notice: &str,
-) -> io::Result<()> {
+) -> io::Result<NoticeSender> {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
     fcntl_setfd(&master, FdFlags::CLOEXEC)?;
     rustix::fs::fcntl_setfl(&master, OFlags::NONBLOCK)?;
@@ -195,15 +210,17 @@ pub(super) fn launch(
             }
         }
     });
-    tokio::spawn(async move {
+    let (stop, stopped) = oneshot::channel();
+    let ended = tokio::spawn(async move {
         tokio::select! {
             _ = child.wait() => return,
             _ = drain => {},
             () = tokio::time::sleep(SENDER_LIFETIME) => {},
+            Ok(()) = stopped => {},
         }
         let _ = child.kill().await;
     });
-    Ok(())
+    Ok(NoticeSender { stop, ended })
 }
 
 #[cfg(test)]

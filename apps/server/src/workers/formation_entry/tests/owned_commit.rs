@@ -1516,6 +1516,7 @@ async fn seed_native_deliveries(
                         (
                             Some(DeliveryNonSubmissionReport {
                                 admission_event_id: Some(&admission),
+                                admission_generation: None,
                                 details: DeliveryNonSubmission {
                                     route: DeliveryNativeRoute::SessionQueue,
                                     reason: DeliveryNonSubmissionReason::RejectedBeforeInput,

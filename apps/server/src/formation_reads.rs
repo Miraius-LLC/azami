@@ -442,6 +442,7 @@ fn wire_deferral(notice: azami_application::DeliveryDeferralNotice) -> DeliveryD
             Reason::SessionMismatch => DeliveryNonSubmissionReason::SessionMismatch,
             Reason::RejectedBeforeInput => DeliveryNonSubmissionReason::RejectedBeforeInput,
             Reason::Unavailable => DeliveryNonSubmissionReason::Unavailable,
+            Reason::NoticeExpired => DeliveryNonSubmissionReason::NoticeExpired,
         };
         DeliveryNonSubmission {
             route: route.into(),

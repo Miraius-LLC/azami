@@ -18,6 +18,8 @@ use crate::MigrationFailure;
 // Codex thread-store deferrals use delivery_deferred v4 with a v1 fallback.
 // Other detailed deferrals use delivery_deferred v3. Until all readers support it,
 // writers keep recording the compatible base reason without a schema migration.
+// An expired notice uses delivery_input_not_sent v3 with a v1 fallback to
+// deadline_expired. Earlier Events retain their meaning.
 // Change the generation only when older binaries cannot use the ledger.
 // Assignment cancellation extends the versioned Event registry. Reader
 // agreement gates the new Event; it requires no database migration.

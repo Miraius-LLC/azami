@@ -16,6 +16,7 @@ pub(super) const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 pub(super) const NATIVE_BIND_VERSION: i64 = 2;
 pub(super) const OWNED_BIND_VERSION: i64 = 3;
 pub(super) const OWNED_DELIVERY_VERSION: i64 = 2;
+pub(super) const NOTICE_EXPIRY_VERSION: i64 = 3;
 pub(super) const SERVER_INPUT_ABANDONMENT_VERSION: i64 = 2;
 pub(super) const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 pub(super) const DETAILED_DEFERRAL_VERSION: i64 = 3;
@@ -193,6 +194,14 @@ pub(super) fn transition_schema_version(transition: &RunTransition) -> i64 {
                 },
             ..
         } => OWNED_DELIVERY_VERSION,
+        RunTransition::ConfirmDeliveryNoInput {
+            details:
+                azami_formation::DeliveryNonSubmission {
+                    reason: azami_formation::DeliveryNonSubmissionReason::NoticeExpired,
+                    ..
+                },
+            ..
+        } => NOTICE_EXPIRY_VERSION,
         RunTransition::DeferDelivery {
             reason: DeliveryDeferralReason::PayloadTooLarge,
             ..

@@ -2120,4 +2120,11 @@ async fn subscription_recovery_reads_no_extra_history(url: &str) {
     assert_eq!(after.initial_observation_positions, [registration - 1]);
     assert_eq!((after_reads, after_rows), (1, 5));
     eprintln!("Team history SELECTs: {after_reads}; rows: {after_rows}");
+
+    // A deferral report looks up its page after committing. The warm history
+    // supplies it: one identity check, and no event is replayed.
+    let (target, reads, rows) =
+        counted_rows(combined_reader.delivery_recovery_wake_target(&delivery)).await;
+    assert_eq!(target.unwrap(), Some((registration, binding)));
+    assert_eq!((reads, rows), (1, 0));
 }

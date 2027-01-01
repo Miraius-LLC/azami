@@ -94,7 +94,7 @@ impl Storage {
                         EXCEPT
                         SELECT run_id, 'delivery-input:' || ", $delivery, "
                         FROM azami_ledger_events
-                        WHERE sequence > $1 AND sequence <= $2 AND schema_version IN (1, 2)
+                        WHERE sequence > $1 AND sequence <= $2 AND schema_version IN (1, 2, 3)
                           AND event_type IN ('delivery_input_abandoned',
                                              'delivery_input_not_sent', 'delivery_receipt_recorded')
                     )

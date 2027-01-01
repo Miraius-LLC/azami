@@ -1,11 +1,14 @@
 //! Stable reason markers already stored by released Ledger writers.
 
-use azami_formation::message::{CODEX_ENDPOINT_CONFIRMATION_EXPIRED, DIRECT_AGENT_UNAVAILABLE};
+use azami_formation::message::{
+    CODEX_ENDPOINT_CONFIRMATION_EXPIRED, DIRECT_AGENT_UNAVAILABLE, DIRECT_RECEIVER_BUSY,
+};
 
 pub(in crate::ledger) const WINDOW_MISSING: &str =
     "The recipient's seated window is no longer available.";
 pub(in crate::ledger) const AGENT_UNAVAILABLE: &str =
     "The Worker could not identify the agent in the recipient's window.";
+pub(in crate::ledger) const RECEIVER_BUSY: &str = "The recipient is working on another turn.";
 pub(in crate::ledger) const CODEX_THREAD_MISSING: &str =
     "The recipient's Codex conversation could not be verified.";
 pub(in crate::ledger) const SEAT_MOVED: &str =
@@ -21,6 +24,7 @@ pub(super) const WORKER_DISCONNECTED: &str = "The Worker disconnected before con
 const PRESENTATION: &[(&str, &str)] = &[
     (WINDOW_MISSING, super::DIRECT_WINDOW_MISSING),
     (AGENT_UNAVAILABLE, DIRECT_AGENT_UNAVAILABLE),
+    (RECEIVER_BUSY, DIRECT_RECEIVER_BUSY),
     (
         CODEX_THREAD_MISSING,
         "The recipient's Codex conversation could not be verified.",
@@ -47,9 +51,20 @@ const PRESENTATION: &[(&str, &str)] = &[
 pub(super) fn from_worker(reason: &str) -> &str {
     match reason {
         DIRECT_AGENT_UNAVAILABLE => AGENT_UNAVAILABLE,
+        DIRECT_RECEIVER_BUSY => RECEIVER_BUSY,
         CODEX_ENDPOINT_CONFIRMATION_EXPIRED => CODEX_ENDPOINT_EXPIRED,
         _ => reason,
     }
+}
+
+/// Whether the delivery waits for a short retry instead of failing.
+pub(super) fn holds(marker: &str) -> bool {
+    matches!(marker, AGENT_UNAVAILABLE | RECEIVER_BUSY)
+}
+
+/// The reason a sender sees. Waiting for the recipient's turn needs none.
+pub(in crate::ledger::messages) fn sender_reason(marker: String) -> Option<String> {
+    (marker != RECEIVER_BUSY).then(|| display_owned(marker))
 }
 
 pub(in crate::ledger::messages) fn display(marker: &str) -> &str {
@@ -59,7 +74,7 @@ pub(in crate::ledger::messages) fn display(marker: &str) -> &str {
         .unwrap_or(marker)
 }
 
-pub(in crate::ledger::messages) fn display_owned(marker: String) -> String {
+fn display_owned(marker: String) -> String {
     let text = display(&marker);
     if text == marker {
         marker
@@ -78,6 +93,7 @@ mod tests {
             [
                 WINDOW_MISSING,
                 AGENT_UNAVAILABLE,
+                RECEIVER_BUSY,
                 CODEX_THREAD_MISSING,
                 SEAT_MOVED,
                 INPUT_UNCONFIRMED,
@@ -88,6 +104,7 @@ mod tests {
             [
                 "The recipient's seated window is no longer available.",
                 "The Worker could not identify the agent in the recipient's window.",
+                "The recipient is working on another turn.",
                 "The recipient's Codex conversation could not be verified.",
                 "The recipient's seat changed before delivery was confirmed.",
                 "Could not confirm input in the original conversation.",

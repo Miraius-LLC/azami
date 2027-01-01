@@ -4366,6 +4366,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 (
                     Some(azami_formation::DeliveryNonSubmissionReport {
                         admission_event_id: Some(&no_input_admission),
+                        admission_generation: None,
                         details: azami_formation::DeliveryNonSubmission {
                             route: azami_formation::DeliveryNativeRoute::SessionQueue,
                             reason:
@@ -5480,6 +5481,60 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 .unwrap()
                 .contains("delivery_invalid_transition")
         );
+        {
+            use azami_protocol::azami::v1::{
+                DeliveryNativeRoute as Route, DeliveryNonSubmissionReason as Reason,
+            };
+            // Only an expired, admitted socket notice can name its admitting generation.
+            for (event_id, route, reason) in [
+                (admission_id, Route::SessionQueue, Reason::DeadlineExpired),
+                (
+                    admission_id,
+                    Route::SessionSocket,
+                    Reason::RejectedBeforeInput,
+                ),
+                ("", Route::SessionSocket, Reason::DeadlineExpired),
+                (admission_id, Route::SessionQueue, Reason::NoticeExpired),
+                ("", Route::SessionSocket, Reason::NoticeExpired),
+            ] {
+                let refused = http
+                    .post(format!(
+                        "{origin}/azami.v1.WorkerService/ReportDeliveryDeferral"
+                    ))
+                    .bearer_auth(credential)
+                    .header("content-type", "application/proto")
+                    .header("connect-protocol-version", "1")
+                    .body(
+                        connectrpc::codec::encode_proto(&ReportDeliveryDeferralRequest {
+                            command_id: "deferral".into(),
+                            delivery_id: delivery.0.clone(),
+                            connection_generation: "before".into(),
+                            reason: WireReason::NoEligibleNativeRoute.into(),
+                            admission_event_id: event_id.to_owned(),
+                            admission_generation: "before".into(),
+                            non_submission: azami_protocol::azami::v1::DeliveryNonSubmission {
+                                route: route.into(),
+                                reason: reason.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+                assert!(
+                    refused
+                        .text()
+                        .await
+                        .unwrap()
+                        .contains("Invalid Delivery command")
+                );
+            }
+        }
         let wrong_reason = defer(admission_id, WireReason::BindingChanged)
             .await
             .unwrap();
