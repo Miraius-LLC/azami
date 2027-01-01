@@ -985,7 +985,8 @@ impl Storage {
                 .iter()
                 .any(|(_, _, _, is_window_notice)| *is_window_notice)
             {
-                load_team(&mut read.0, team).await?.and_then(|(run, _)| {
+                read.0.team_history(team).await?.and_then(|history| {
+                    let run = history.run.as_deref()?;
                     if run.is_ended() {
                         None
                     } else {
@@ -1217,14 +1218,14 @@ impl Storage {
                 return Ok(None);
             };
             let team = RunId(team);
-            let history = read_run_events_through(read.0.connection(), &team, i64::MAX).await?;
+            let history = read
+                .0
+                .team_history(&team)
+                .await?
+                .ok_or(MessageError::Storage)?;
             read.finish(Ok(())).await?;
-            let sequence = history.last().ok_or(MessageError::Storage)?.sequence;
-            let events = history
-                .into_iter()
-                .map(|row| row.entry.event)
-                .collect::<Vec<_>>();
-            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+            let sequence = history.sequence();
+            let run = history.projection()?;
             if run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
                 return Ok(None);
             }
@@ -1237,7 +1238,7 @@ impl Storage {
                 if !blocked_offer.is_empty()
                     && let Some(unconfirmed) =
                         if let Some(original) = blocked_offer.strip_prefix(FIRST_INPUT_NOTICE) {
-                            first_task_input_unconfirmed(&run, &DeliveryId(original.into())).then_some(true)
+                            first_task_input_unconfirmed(run, &DeliveryId(original.into())).then_some(true)
                         } else {
                             run.window_rebind_input_unconfirmed(&DeliveryId(blocked_offer))
                         }

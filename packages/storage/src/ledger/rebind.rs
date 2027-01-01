@@ -327,14 +327,14 @@ impl Storage {
                 let team = RunId(seat.team_id.clone());
                 let member = MemberId(seat.member_id.clone());
                 let old = seat.binding();
+                let history = tx.0.current_writer_history(&team).await?;
+                let run = history.projection()?;
                 if !matches_launch
                     || window.is_none()
                     || (!matches!(source, ObservedRebindSource::Ended(_))
                         && window != seat.window_id.as_deref())
                 {
                     // A rejected rebind can still leave a notice for the coordinator.
-                    let history = tx.0.current_writer_history(&team).await?;
-                    let run = history.projection()?;
                     if !run.is_ended()
                         && run.seat_binding(&member) == Some(&old)
                         && member_entry::placement_event_id_in(history.events(), &member)
@@ -344,8 +344,6 @@ impl Storage {
                     }
                     continue;
                 }
-                let history = tx.0.current_writer_history(&team).await?;
-                let run = history.projection()?;
                 if run.is_ended()
                     || current_rebind_source(
                         run,
@@ -487,11 +485,11 @@ impl Storage {
                 .await?
                 .filter(|range| range.run_id == team.0)
                 .ok_or(LedgerError::CommitUnknown)?;
-            let rows = read_run_events_through(tx.connection(), team, range.last_sequence).await?;
+            let history = tx.0.recorded_history(team, range.last_sequence).await?;
             let actor = SeatingActor::EnrolledWorker {
                 node_id: destination.node_id.clone(),
             };
-            let outcome = recorded_rebind(&rows, &range, &actor, member, None)?;
+            let outcome = recorded_rebind(&history, &range, &actor, member, None)?;
             let binding = outcome.projection.seat_binding(member);
             if !binding.is_some_and(|saved| {
                 saved.node_id == destination.node_id
@@ -518,16 +516,15 @@ impl Storage {
     ) -> Result<RebindOutcome, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
-            let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
-            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-            if rows.is_empty() {
+            let history =
+                tx.0.team_history(team)
+                    .await?
+                    .ok_or(LedgerError::RunActorRequired)?;
+            if history.projection()?.operator_id() != Some(owner) {
                 return Err(LedgerError::RunActorRequired);
             }
-            let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if run.operator_id() != Some(owner) {
-                return Err(LedgerError::RunActorRequired);
-            }
-            if !rows
+            if !history
+                .events()
                 .iter()
                 .any(|row| row.entry.command_id.as_deref() == Some(command_id))
             {
@@ -538,7 +535,7 @@ impl Storage {
                 .filter(|range| range.run_id == team.0)
                 .ok_or(LedgerError::CommitUnknown)?;
             recorded_rebind(
-                &rows,
+                &history,
                 &range,
                 &SeatingActor::Operator {
                     operator_id: owner.into(),
@@ -635,15 +632,13 @@ impl Storage {
             {
                 admit_member_write_in_transaction(&mut tx, admission).await?;
             }
-            let rows = read_run_events_through(tx.connection(), request.run, i64::MAX).await?;
-            if rows.is_empty() {
-                return Err(LedgerError::RunActorRequired);
-            }
-            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-            let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            if run.is_ended()
-                || !authority.permits(&run, HistoryEvents::from_slice(&rows), request.member)
-            {
+            let history =
+                tx.0.team_history(request.run)
+                    .await?
+                    .ok_or(LedgerError::RunActorRequired)?;
+            let rows = history.events();
+            let mut run = history.projection()?.clone();
+            if run.is_ended() || !authority.permits(&run, rows, request.member) {
                 return Err(LedgerError::RunActorRequired);
             }
             if delivery != RebindDelivery::Native
@@ -661,7 +656,7 @@ impl Storage {
                 }
                 let expected = (!matches!(authority, RebindAuthority::Coordinator { .. }))
                     .then_some(&transition);
-                let outcome = recorded_rebind(&rows, &range, &actor, request.member, expected)?;
+                let outcome = recorded_rebind(&history, &range, &actor, request.member, expected)?;
                 if outcome.projection.seat_binding(request.member) != Some(request.destination) {
                     return Err(LedgerError::CommandConflict);
                 }
@@ -669,13 +664,9 @@ impl Storage {
                 return Ok((Ok((outcome, true)), None));
             }
 
-            let old = current_rebind_source(
-                &run,
-                HistoryEvents::from_slice(&rows),
-                request.member,
-                request.previous_placement,
-            )?
-            .clone();
+            let old =
+                current_rebind_source(&run, rows, request.member, request.previous_placement)?
+                    .clone();
             if (authority.requires_same_pane() && old.pane_id != request.destination.pane_id)
                 || (!authority.relocates_coordinator()
                     && old.node_id != request.destination.node_id)
@@ -706,7 +697,7 @@ impl Storage {
                 (&old, entry),
                 &actor,
                 &mut run,
-                HistoryEvents::from_slice(&rows),
+                rows,
                 (
                     delivery,
                     matches!(
@@ -980,24 +971,25 @@ pub(super) fn worker_rebind_event(
 }
 
 fn recorded_rebind(
-    rows: &[LedgerEvent],
+    history: &TeamHistory,
     range: &CommandRange,
     actor: &SeatingActor,
     member: &MemberId,
     expected: Option<&RunTransition>,
 ) -> Result<RebindOutcome, LedgerError> {
-    let index = rows
+    let (index, row) = history
+        .events()
         .iter()
-        .position(|row| row.sequence == range.first_sequence)
+        .enumerate()
+        .find(|(_, row)| row.sequence == range.first_sequence)
         .ok_or(LedgerError::InvalidEvent)?;
-    let row = &rows[index];
     if !matches!(&row.entry.event.transition, RunTransition::MemberRebound { member: recorded, .. } if recorded == member)
         || expected.is_some_and(|expected| &row.entry.event.transition != expected)
         || !same_seating_actor(row.seating_actor.as_ref(), Some(actor))
     {
         return Err(LedgerError::CommandConflict);
     }
-    rebind_outcome(rows, index, range.last_sequence)
+    rebind_outcome(history, index, range.last_sequence)
 }
 
 pub(super) fn finish_observed<G: Send + 'static, T: Send + 'static>(
@@ -1012,13 +1004,11 @@ pub(super) fn finish_observed<G: Send + 'static, T: Send + 'static>(
 }
 
 pub(super) fn rebind_outcome(
-    rows: &[LedgerEvent],
+    history: &TeamHistory,
     first: usize,
     last: i64,
 ) -> Result<RebindOutcome, LedgerError> {
-    let rows = &rows[..rows.partition_point(|row| row.sequence <= last)];
-    let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-    let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+    let (projection, rows) = history.through(last)?;
     let mut continued = Vec::new();
     let command = rows[first].entry.command_id.as_deref();
     let suffix = &rows[first + 1..];

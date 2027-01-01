@@ -1,8 +1,11 @@
-use crate::ObservedRebindSource;
+use crate::{
+    MemberEntryAccess, MemberEntryQuery, ObservedRebindSource, RecordedMemberCommand,
+    StatusHistoryTarget,
+};
 
 use super::{
     delivery_scan_tests::{append_events, scan_binding, scan_storage},
-    member_discovery_tests::{counted, counted_rows, seed},
+    member_discovery_tests::{counted, counted_rows, directory_trial, seed, seed_placement},
     *,
 };
 
@@ -226,4 +229,381 @@ async fn register_first_input(storage: &Storage, team: &str, delivery: &Delivery
         .await
         .unwrap();
     tx.finish(Ok(())).await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_kept_team_readers_load_only_new_events() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    kept_team_readers_load_only_new_events(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_kept_team_readers_load_only_new_events() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    kept_team_readers_load_only_new_events(database.url()).await;
+}
+
+/// Run one reader after another Storage has added an Event. It must see that
+/// Event without reading the Events this Storage already keeps.
+async fn reads_only_new<T>(
+    (storage, other): (&Storage, &Storage),
+    (team, binding): (&RunId, &SeatBinding),
+    label: &str,
+    read: impl Future<Output = T>,
+) -> T {
+    storage.with_run_history(team, |_, _| ()).await.unwrap();
+    let added = RunTransition::RecordMessage {
+        by: MemberId("member".into()),
+    };
+    append_events(other, &team.0, binding, [(format!("new-{label}"), added)]).await;
+    let ((value, _, decoded), streamed) =
+        directory_trial::counted_streamed_rows(counted_rows(read)).await;
+    let rows = decoded.max(streamed);
+    assert!((1..20).contains(&rows), "{label} read {rows} Events");
+    value
+}
+
+async fn kept_team_readers_load_only_new_events(url: &str) {
+    let storage = scan_storage(url).await;
+    let other = Storage::connect(url).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL)
+        .await
+        .unwrap();
+    let binding = scan_binding("node", "pane");
+    let team = RunId("kept".into());
+    let member = MemberId("member".into());
+    let name = TeamName::parse("kept-name").unwrap();
+    seed_placement(
+        &storage,
+        &team.0,
+        "operator",
+        Some(name.clone()),
+        &binding,
+        false,
+    )
+    .await;
+    storage
+        .remember_direct_window("node", "pane", &binding.session_id, "window")
+        .await
+        .unwrap();
+    let messages = (0..200).map(|index| {
+        let by = member.clone();
+        (
+            format!("message-{index}"),
+            RunTransition::RecordMessage { by },
+        )
+    });
+    append_events(&storage, &team.0, &binding, messages).await;
+    let failed = DeliveryId("delivery:failed".into());
+    append_events(
+        &storage,
+        &team.0,
+        &binding,
+        [
+            issue("failed"),
+            (
+                failed.0.clone(),
+                RunTransition::RegisterDelivery {
+                    delivery: failed.clone(),
+                    task: TaskId("task:failed".into()),
+                    destination: binding.clone(),
+                },
+            ),
+            (
+                "defer-failed".into(),
+                RunTransition::DeferDelivery {
+                    delivery: failed.clone(),
+                    generation: None,
+                    reason: DeliveryDeferralReason::BindingChanged,
+                },
+            ),
+            issue("closed"),
+            (
+                "result-closed".into(),
+                RunTransition::RecordReport {
+                    task: TaskId("task:closed".into()),
+                    report: azami_formation::Report {
+                        id: azami_formation::ReportId("report:closed".into()),
+                        by: member.clone(),
+                        kind: azami_formation::ReportKind::Result,
+                    },
+                },
+            ),
+        ],
+    )
+    .await;
+    let mut tx = ledger_write!(&storage).await.unwrap();
+    let history = tx.0.current_writer_history(&team).await.unwrap();
+    messages::direct::register_task_failure(&mut tx, history.projection().unwrap(), &failed, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = database_time_ms(&mut tx).await.unwrap();
+    let sql = "UPDATE azami_ledger_events SET occurred_at = $1
+         WHERE run_id = $2 AND event_type = 'assignment_issued'";
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            let update = sqlx::query(sql).bind(now).bind(&team.0);
+            update.execute(conn).await.map(|_| ()).unwrap();
+        }
+        LedgerConnection::Postgres(conn) => {
+            let update = sqlx::query(sql).bind(now).bind(&team.0);
+            update.execute(conn).await.map(|_| ()).unwrap();
+        }
+    }
+    let close = NewLedgerEvent {
+        event_id: "close-task".into(),
+        command_id: Some("close-command".into()),
+        occurred_at: now,
+        source_at: None,
+        actor: LedgerActor {
+            member: Some(member.clone()),
+            role: history.projection().unwrap().member_role(&member).cloned(),
+            session_id: Some(binding.session_id.clone()),
+            ..LedgerActor::default()
+        },
+        node_id: None,
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition: RunTransition::CloseTask {
+                by: member.clone(),
+                task: TaskId("task:closed".into()),
+            },
+        },
+    };
+    let sequence = append(tx.connection(), &close, None, None, None)
+        .await
+        .unwrap();
+    record_command_range(tx.connection(), "close-command", &team, &[sequence])
+        .await
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let stores = (&storage, &other);
+    let seat = (&team, &binding);
+    let credential = (ORIGIN, &CREDENTIAL);
+    let query = |team_name| MemberEntryQuery {
+        binding: &binding,
+        team: None,
+        team_name,
+        authorize: None,
+        allow_ended_coordinator: false,
+        infer_task: false,
+    };
+    for (label, team_name) in [("entry by name", Some(&name)), ("entry by seat", None)] {
+        let entry = storage.with_member_entry(query(team_name), credential, Ok);
+        let placements = reads_only_new(stores, seat, label, entry).await.unwrap();
+        assert_eq!(placements.len(), 1, "{label}");
+        assert_eq!(placements[0].seat.run, team, "{label}");
+    }
+    let recorded = storage.with_member_command_reconciliation(
+        query(None),
+        credential,
+        "close-command",
+        None,
+        Ok,
+    );
+    let recorded = reads_only_new(stores, seat, "recorded command", recorded).await;
+    assert!(matches!(
+        recorded.unwrap(),
+        Some((_, RecordedMemberCommand::TaskClose { .. }))
+    ));
+    let directory = storage.read_team_directory_snapshot();
+    let directory = reads_only_new(stores, seat, "Operator directory", directory).await;
+    assert_eq!(directory.unwrap().len(), 1);
+    let status = storage.with_status_history(
+        StatusHistoryTarget::OperatorName("operator", &name),
+        |_, rows| {
+            Ok::<_, ()>((
+                rows.iter().next_back().unwrap().entry.event_id.clone(),
+                false,
+            ))
+        },
+    );
+    let status = reads_only_new(stores, seat, "named status", status).await;
+    assert_eq!(status.unwrap().unwrap().unwrap().0, "new-named status");
+    let failure = storage.claim_direct_offer(
+        "non-delivery:task-notice:task:failed",
+        "node",
+        "window",
+        &binding.session_id,
+        &member,
+        "failure-notice",
+    );
+    let failure = reads_only_new(stores, seat, "Task failure notice", failure).await;
+    assert!(failure.unwrap().is_some());
+    let loaded = reads_only_new(stores, seat, "Team projection", storage.read_team(&team)).await;
+    let (run, sequence) = loaded.unwrap().unwrap();
+    let rows = storage.read_run_events(&team).await.unwrap();
+    assert_eq!(sequence, rows.last().unwrap().sequence);
+    let events: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
+    assert_eq!(run, Run::replay(&events).unwrap());
+
+    // Long replays of other Teams hold both slots. A kept Team still answers.
+    let _first = storage
+        .writer_histories
+        .acquire_replay_slot()
+        .await
+        .unwrap();
+    let _second = storage
+        .writer_histories
+        .acquire_replay_slot()
+        .await
+        .unwrap();
+    let shown = async {
+        let by_id = MemberEntryQuery {
+            team: Some(&team),
+            ..query(None)
+        };
+        for query in [by_id, query(Some(&name))] {
+            let placements = storage
+                .with_member_entry_authority(
+                    query,
+                    credential,
+                    MemberEntryAccess::SharedReadSnapshot,
+                    false,
+                    |_, _| true,
+                    |placements, _, _| Ok(placements),
+                )
+                .await
+                .unwrap();
+            assert_eq!(placements.len(), 1);
+        }
+        let status = StatusHistoryTarget::Team(&team, None);
+        let shown = storage.with_status_history(status, |_, _| Ok::<_, ()>(((), true)));
+        assert!(shown.await.unwrap().is_some());
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), shown)
+        .await
+        .expect("a kept Team must not wait for a replay slot");
+}
+
+#[tokio::test]
+async fn sqlite_writer_sees_a_commit_made_while_it_waited() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    writer_sees_a_commit_made_while_it_waited(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_writer_sees_a_commit_made_while_it_waited() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    writer_sees_a_commit_made_while_it_waited(database.url()).await;
+}
+
+/// Hold the writer on another connection with an uncommitted Task, start the
+/// operation, and commit only once the operation waits for the writer.
+async fn commit_while_waiting<T>(
+    other: &Storage,
+    team: &RunId,
+    id: &str,
+    operation: impl Future<Output = T>,
+) -> T {
+    let (event_id, transition) = issue(id);
+    let mut writer = other.begin_ledger_write().await.unwrap();
+    let event = NewLedgerEvent {
+        event_id,
+        command_id: None,
+        occurred_at: 1,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        causation_id: None,
+        event: RunEvent {
+            run: team.clone(),
+            transition,
+        },
+    };
+    append(writer.connection(), &event, None, None, None)
+        .await
+        .unwrap();
+    let acquiring = Arc::new(tokio::sync::Notify::new());
+    let operation =
+        crate::writer_diagnostics::TEST_WRITER_ACQUIRING.scope(Arc::clone(&acquiring), operation);
+    tokio::pin!(operation);
+    tokio::select! {
+        _ = &mut operation => panic!("the operation did not wait for the writer"),
+        () = acquiring.notified() => {}
+    }
+    writer.finish(Ok(())).await.unwrap();
+    operation.await
+}
+
+async fn writer_sees_a_commit_made_while_it_waited(url: &str) {
+    let storage = scan_storage(url).await;
+    let other = Storage::connect(url).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL)
+        .await
+        .unwrap();
+    let binding = scan_binding("node", "pane");
+    let team = RunId("waiting".into());
+    let name = TeamName::parse("waiting-name").unwrap();
+    seed_placement(
+        &storage,
+        &team.0,
+        "operator",
+        Some(name.clone()),
+        &binding,
+        false,
+    )
+    .await;
+    storage
+        .remember_direct_window("node", "pane", &binding.session_id, "window")
+        .await
+        .unwrap();
+    storage.with_run_history(&team, |_, _| ()).await.unwrap();
+
+    // Only the Task committed during the wait makes this move register a notice.
+    let moved_binding = SeatBinding {
+        session_id: "second-session".into(),
+        ..binding.clone()
+    };
+    let source = ObservedRebindSource::Native {
+        continues: Some(|_, _| true),
+        current_windows: None,
+        checked_snapshot: false,
+    };
+    let rebind = storage.rebind_observed_window(
+        &moved_binding,
+        (Some("window"), "second-session", source),
+        (ORIGIN, &CREDENTIAL),
+        |_| async { Some(()) },
+    );
+    let moved = commit_while_waiting(&other, &team, "by-rebind", rebind).await;
+    assert_eq!(moved.unwrap().retired_placements.len(), 1);
+    let recorded = storage.read_run_events(&team).await.unwrap();
+    let notices = recorded.iter().filter(|row| {
+        matches!(
+            row.entry.event.transition,
+            RunTransition::RegisterMessageNotice { .. }
+        )
+    });
+    assert_eq!(notices.count(), 1, "the rebind used an older history");
+    assert_history_is_current(&storage, &team, &moved_binding).await;
+
+    for (id, team_name) in [("by-name", Some(&name)), ("by-seat", None)] {
+        let query = MemberEntryQuery {
+            binding: &moved_binding,
+            team: None,
+            team_name,
+            authorize: None,
+            allow_ended_coordinator: false,
+            infer_task: false,
+        };
+        let task = TaskId(format!("task:{id}"));
+        let entry = storage.with_member_entry_authority(
+            query,
+            (ORIGIN, &CREDENTIAL),
+            MemberEntryAccess::WriterFence,
+            false,
+            |run, _| run.task(&task).is_some(),
+            |placements, _, authorized| Ok((placements.len(), authorized)),
+        );
+        let admitted = commit_while_waiting(&other, &team, id, entry).await;
+        assert_eq!(admitted.unwrap(), (1, true), "{id} used an older history");
+    }
 }

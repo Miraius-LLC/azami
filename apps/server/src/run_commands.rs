@@ -850,7 +850,7 @@ async fn read_picker_view(
         }
         let name = azami_formation::TeamName::parse(&name)
             .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
-        let (run, _) = lifecycle
+        let run = lifecycle
             .load_operator_named_team(&principal, &name)
             .await
             .map_err(load_error)?

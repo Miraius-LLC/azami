@@ -12,52 +12,40 @@ pub struct TeamRename<'a> {
     pub member: Option<(&'a SeatBinding, &'a str)>,
 }
 
-pub(super) fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
+#[cfg(test)]
+fn projection(rows: &[LedgerEvent]) -> Result<Run, LedgerError> {
     let history: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
     Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)
 }
 
-#[derive(sqlx::FromRow)]
-struct NamedEventRow {
-    #[sqlx(flatten)]
-    event: EventRow,
-    allocation_event_id: String,
-}
-
 pub(super) async fn active_team_by_name(
-    connection: LedgerConnection<'_>,
+    transaction: &mut LedgerTransaction,
     operator: &str,
     name: &TeamName,
-) -> Result<Option<(String, Vec<LedgerEvent>)>, LedgerError> {
-    const SQL: &str = "SELECT e.sequence, e.event_id, e.run_id, e.assignment_id, e.event_type,
-        e.schema_version, e.occurred_at, e.source_at, e.actor_member_id, e.actor_role_id,
-        e.actor_session_id, e.node_id, e.command_id, e.causation_id, e.transition, e.actor_kind,
-        e.actor_operator_id, n.allocation_event_id
-        FROM azami_active_team_names n JOIN azami_ledger_events e ON e.run_id = n.run_id
-        WHERE n.operator_id = $1 AND n.name = $2 ORDER BY e.sequence";
-    let rows: Vec<NamedEventRow> = match connection {
+) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
+    const SQL: &str = "SELECT run_id FROM azami_active_team_names
+        WHERE operator_id = $1 AND name = $2";
+    let team: Option<String> = match transaction.connection() {
         LedgerConnection::Sqlite(connection) => {
-            sqlx::query_as(SQL)
+            sqlx::query_scalar(SQL)
                 .bind(operator)
                 .bind(name.as_str())
-                .fetch_all(connection)
+                .fetch_optional(connection)
                 .await
         }
         LedgerConnection::Postgres(connection) => {
-            sqlx::query_as(SQL)
+            sqlx::query_scalar(SQL)
                 .bind(operator)
                 .bind(name.as_str())
-                .fetch_all(connection)
+                .fetch_optional(connection)
                 .await
         }
     }
     .map_err(|_| LedgerError::Read)?;
-    let Some(first) = rows.first() else {
-        return Ok(None);
-    };
-    let allocation = first.allocation_event_id.clone();
-    let history = decode_history(rows.into_iter().map(|row| row.event).collect())?;
-    Ok(Some((allocation, history)))
+    match team {
+        Some(team) => transaction.team_history(&RunId(team)).await,
+        None => Ok(None),
+    }
 }
 
 fn placement<'a>(
@@ -77,7 +65,7 @@ fn placement<'a>(
 }
 
 impl Storage {
-    /// Read an active Team's full history in the authenticated Operator's namespace.
+    /// Read an active Team in the authenticated Operator's namespace.
     ///
     /// # Errors
     /// Returns a ledger read or decoding failure.
@@ -85,12 +73,13 @@ impl Storage {
         &self,
         operator: &str,
         name: &TeamName,
-    ) -> Result<Vec<LedgerEvent>, LedgerError> {
+    ) -> Result<Option<Run>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
-        let rows = active_team_by_name(tx.connection(), operator, name)
-            .await
-            .map(|team| team.map_or_default(|(_, rows)| rows));
-        tx.finish(rows).await
+        let history = active_team_by_name(&mut tx.0, operator, name).await;
+        tx.finish(history)
+            .await?
+            .map(|history| history.projection().cloned())
+            .transpose()
     }
 
     /// Capture the ledger Event that placed the authenticated coordinator.
@@ -103,17 +92,13 @@ impl Storage {
         actor: &SeatingActor,
         binding: &SeatBinding,
     ) -> Result<String, LedgerError> {
-        let rows = self.read_run_events(run).await?;
-        if rows.is_empty() {
-            return Err(LedgerError::SeatBindingChanged);
-        }
-        placement(
-            &projection(&rows)?,
-            HistoryEvents::from_slice(&rows),
-            actor,
-            binding,
-        )
-        .map(str::to_owned)
+        let mut tx = self.begin_ledger_read().await?;
+        let history = tx.0.team_history(run).await;
+        let history = tx
+            .finish(history)
+            .await?
+            .ok_or(LedgerError::SeatBindingChanged)?;
+        placement(history.projection()?, history.events(), actor, binding).map(str::to_owned)
     }
 
     /// Rename an owned Team under the writer fence, or return its recorded result.
@@ -332,13 +317,13 @@ pub(super) async fn team_name_storage_contract(
             .read_operator_team_by_name("foreign-owner", &old_name)
             .await
             .unwrap()
-            .is_empty()
+            .is_none()
     );
     let selected = storage
         .read_operator_team_by_name("names-owner", &old_name)
         .await
         .unwrap();
-    assert_eq!(projection(&selected).unwrap().id(), &first);
+    assert_eq!(selected.unwrap().id(), &first);
 
     let task = Task {
         id: TaskId("task:names-live".into()),
@@ -534,14 +519,12 @@ pub(super) async fn team_name_conflicts_and_replay(
         .await
         .unwrap();
     assert_eq!(
-        projection(
-            &storage
-                .read_operator_team_by_name("names-foreign", &original)
-                .await
-                .unwrap()
-        )
-        .unwrap()
-        .id(),
+        storage
+            .read_operator_team_by_name("names-foreign", &original)
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
         &cross
     );
 
@@ -712,7 +695,7 @@ pub(super) async fn team_name_conflicts_and_replay(
             .read_operator_team_by_name("names-race", &replacement)
             .await
             .unwrap()
-            .is_empty()
+            .is_none()
     );
     assert_eq!(
         storage
@@ -750,5 +733,5 @@ pub(super) async fn team_name_conflicts_and_replay(
         .read_operator_team_by_name("names-race", &replacement)
         .await
         .unwrap();
-    assert_eq!(projection(&visible).unwrap().id(), loser);
+    assert_eq!(visible.unwrap().id(), loser);
 }

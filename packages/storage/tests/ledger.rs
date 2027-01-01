@@ -1544,15 +1544,22 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
             .await
             .unwrap();
         assert_eq!(bodies[&sequence], legacy_body);
+        // A Server started on that Ledger has not kept the earlier digest.
+        let restarted = Storage::connect(&format!(
+            "sqlite://{}",
+            f._directory.path().join("ledger.sqlite").display(),
+        ))
+        .await
+        .unwrap();
         assert_eq!(
-            f.storage
+            restarted
                 .append_bound_member_report(&report, &f.worker_binding, legacy_body)
                 .await
                 .unwrap(),
             result
         );
         assert_eq!(
-            f.storage
+            restarted
                 .append_bound_member_report(&report, &f.worker_binding, "different\0report")
                 .await,
             Err(LedgerError::CommandConflict),

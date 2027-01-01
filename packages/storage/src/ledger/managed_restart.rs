@@ -54,35 +54,29 @@ impl RestartReservation {
         }
     }
 
-    fn matches_placement(&self, projection: &Run, rows: &[LedgerEvent]) -> bool {
+    fn matches_placement(&self, projection: &Run, rows: HistoryEvents<'_>) -> bool {
         let member = MemberId(self.member_id.clone());
         !projection.is_ended()
             && projection.seat_binding(&member) == Some(&self.old_binding())
-            && placement_event_id(rows, &member) == Some(&self.placement)
+            && placement_event_id_in(rows, &member) == Some(&self.placement)
     }
 
-    fn matches_coordinator(&self, projection: &Run, rows: &[LedgerEvent]) -> bool {
+    fn matches_coordinator(&self, projection: &Run, rows: HistoryEvents<'_>) -> bool {
         let coordinator = MemberId(self.coordinator_id.clone());
         projection.occupant(&projection.start_facts().definition.coordinator) == Some(&coordinator)
-            && placement_event_id(rows, &coordinator) == Some(&self.coordinator_placement)
+            && placement_event_id_in(rows, &coordinator) == Some(&self.coordinator_placement)
     }
 }
 
-use super::member_entry::placement_event_id;
+use super::member_entry::placement_event_id_in;
 
-async fn load_run(
+async fn load_history(
     tx: &mut LedgerWriteTx,
-    run: &RunId,
-) -> Result<(Run, Vec<LedgerEvent>), LedgerError> {
-    let rows = read_run_events_through(tx.connection(), run, i64::MAX).await?;
-    let projection = Run::replay(
-        &rows
-            .iter()
-            .map(|row| row.entry.event.clone())
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| LedgerError::InvalidEvent)?;
-    Ok((projection, rows))
+    team: &RunId,
+) -> Result<Arc<TeamHistory>, LedgerError> {
+    tx.0.team_history(team)
+        .await?
+        .ok_or(LedgerError::InvalidEvent)
 }
 
 async fn by_command(
@@ -146,7 +140,8 @@ impl Storage {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             crate::workers::require_worker(&mut tx, &binding.node_id, credential.0, credential.1).await?;
-            let (run, rows) = load_run(&mut tx, team).await?;
+            let history = load_history(&mut tx, team).await?;
+            let (run, rows) = (history.projection()?, history.events());
             let role = &run.start_facts().definition.coordinator;
             if run.is_ended()
                 || run.occupant(role) != Some(coordinator)
@@ -154,7 +149,7 @@ impl Storage {
             {
                 return Err(LedgerError::RunActorRequired);
             }
-            let coordinator_placement = placement_event_id(&rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
+            let coordinator_placement = placement_event_id_in(rows, coordinator).ok_or(LedgerError::InvalidEvent)?;
             if let Some(mut existing) = by_command(&mut tx, command).await? {
                 if existing.run_id != team.0 || existing.member_id != target.0 {
                     return Ok((None, coordinator_placement.to_owned()));
@@ -162,8 +157,8 @@ impl Storage {
                 if existing.phase == "claimed" && database_time_ms(&mut tx).await? >= existing.expires_at {
                     set_phase(&mut tx, &mut existing, "unseated").await?;
                 } else if existing.phase == "reserved"
-                    && (!existing.matches_placement(&run, &rows)
-                        || !existing.matches_coordinator(&run, &rows)
+                    && (!existing.matches_placement(run, rows)
+                        || !existing.matches_coordinator(run, rows)
                         || database_time_ms(&mut tx).await? >= existing.expires_at
                         || !exited(&existing.old_binding()).is_ok_and(|launch| launch.parent == existing.parent_id))
                 {
@@ -186,7 +181,7 @@ impl Storage {
             {
                 return Err(LedgerError::ManagedRestartWorkUnresolved);
             }
-            let placement = placement_event_id(&rows, target).ok_or(LedgerError::InvalidEvent)?;
+            let placement = placement_event_id_in(rows, target).ok_or(LedgerError::InvalidEvent)?;
             let role = run.member_role(target).ok_or(LedgerError::InvalidEvent)?;
             if !crate::workers::active_enrolled_node(tx.connection(), Some(intent.origin), &target_binding.node_id).await? {
                 return Err(LedgerError::WorkerCredentialRejected);
@@ -276,7 +271,8 @@ impl Storage {
             }).map_err(|_| LedgerError::Read)? else {
                 return Ok(None);
             };
-            let (run, rows) = load_run(&mut tx, &RunId(candidate.run_id.clone())).await?;
+            let history = load_history(&mut tx, &RunId(candidate.run_id.clone())).await?;
+            let (run, rows) = (history.projection()?, history.events());
             let coordinator = run.seat_binding(&MemberId(candidate.coordinator_id.clone()));
             let coordinator_enrolled = if let Some(binding) = coordinator {
                 crate::workers::active_enrolled_node(tx.connection(), Some(credential.0), &binding.node_id).await?
@@ -285,8 +281,8 @@ impl Storage {
             };
             let Some(binding) = coordinator.filter(|_| {
                 coordinator_enrolled
-                    && candidate.matches_placement(&run, &rows)
-                    && candidate.matches_coordinator(&run, &rows)
+                    && candidate.matches_placement(run, rows)
+                    && candidate.matches_coordinator(run, rows)
                     && run.can_restart_member(&MemberId(candidate.member_id.clone()), &candidate.old_binding())
             }) else {
                 set_phase(&mut tx, &mut candidate, "closed").await?;
@@ -351,12 +347,13 @@ impl Storage {
                 return Err(LedgerError::InvalidCommand);
             }
             let team = RunId(saved.run_id.clone());
-            let (run, rows) = load_run(&mut tx, &team).await?;
+            let history = load_history(&mut tx, &team).await?;
+            let (run, rows) = (history.projection()?, history.events());
             let coordinator_role = &run.start_facts().definition.coordinator;
             let coordinator = MemberId(saved.coordinator_id.clone());
             let old_member = MemberId(saved.member_id.clone());
-            let valid = saved.matches_coordinator(&run, &rows)
-                && saved.matches_placement(&run, &rows)
+            let valid = saved.matches_coordinator(run, rows)
+                && saved.matches_placement(run, rows)
                 && run.can_restart_member(&old_member, &saved.old_binding());
             let now = database_time_ms(&mut tx).await?;
             if now >= saved.expires_at
@@ -415,7 +412,6 @@ impl Storage {
                     intent_digest: None,
                     binding_window: Box::new(|_| Ok(None)),
                 }),
-                None,
             )
             .await?;
             if !matches!(

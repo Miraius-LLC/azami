@@ -304,23 +304,19 @@ impl RunLifecycle {
         &self,
         principal: &RunPrincipal,
         name: &azami_formation::TeamName,
-    ) -> Result<Option<(Run, Vec<azami_storage::LedgerEvent>)>, LoadRunError> {
+    ) -> Result<Option<Run>, LoadRunError> {
         let RunPrincipal::Operator { operator_id } = principal else {
             return Err(RunAuthorizationError::Denied.into());
         };
-        let events = self
+        Ok(self
             .storage
             .read_operator_team_by_name(operator_id, name)
-            .await?;
-        if events.is_empty() {
-            return Ok(None);
-        }
-        let history: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
-        let run = Run::replay(&history)?;
-        Ok((!run.is_ended()
-            && run.operator_id() == Some(operator_id.as_str())
-            && run.name() == Some(name))
-        .then_some((run, events)))
+            .await?
+            .filter(|run| {
+                !run.is_ended()
+                    && run.operator_id() == Some(operator_id.as_str())
+                    && run.name() == Some(name)
+            }))
     }
 
     /// Rename using the original authenticated Team and placement.
@@ -574,12 +570,17 @@ impl RunLifecycle {
         Ok(self.load_run_snapshot(run).await?.map(|(run, _)| run))
     }
 
-    /// Replays a Run and captures the final sequence of that exact history.
+    /// Loads a Run and the final sequence of that exact history.
     /// Use the sequence only for an equality check at the storage boundary.
     ///
     /// # Errors
     /// Returns an error if the events cannot be loaded or replayed.
     pub async fn load_run_snapshot(&self, run: &RunId) -> Result<Option<(Run, i64)>, LoadRunError> {
+        match self.storage.read_team(run).await {
+            Err(LedgerError::InvalidEvent) => {}
+            team => return Ok(team?),
+        }
+        // Read an invalid history again to report which rule it breaks.
         let history = self.storage.read_run_events(run).await?;
         let Some(sequence) = history.last().map(|event| event.sequence) else {
             return Ok(None);

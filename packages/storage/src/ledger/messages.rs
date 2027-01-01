@@ -17,8 +17,7 @@ use super::{
         CurrentSeat, current_message_member_seat, current_message_seats_at,
         current_team_seats_with_placement,
     },
-    read_run_events_through, record_command_range, recorded_range, require_active,
-    transaction_time_ms, write_secrets,
+    record_command_range, recorded_range, require_active, transaction_time_ms, write_secrets,
 };
 use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
 pub use direct::first_input::FirstInputOffer;
@@ -339,30 +338,6 @@ async fn finish<T>(
             Err(error)
         }
     }
-}
-
-async fn load_team(
-    tx: &mut LedgerTransaction,
-    team: &RunId,
-) -> Result<Option<(Run, Vec<super::LedgerEvent>)>, MessageError> {
-    let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
-    replay_team(rows)
-}
-
-fn replay_team(
-    rows: Vec<super::LedgerEvent>,
-) -> Result<Option<(Run, Vec<super::LedgerEvent>)>, MessageError> {
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let events = rows
-        .iter()
-        .map(|row| row.entry.event.clone())
-        .collect::<Vec<_>>();
-    #[cfg(test)]
-    tests::record_replay(rows.len());
-    let run = Run::replay(&events).map_err(|_| MessageError::Storage)?;
-    Ok(Some((run, rows)))
 }
 
 /// Candidate identity from the Member credential registry. Storage verifies it

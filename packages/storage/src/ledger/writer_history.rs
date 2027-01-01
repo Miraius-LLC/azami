@@ -159,7 +159,24 @@ impl TeamHistory {
         }
     }
 
-    fn sequence(&self) -> i64 {
+    /// The Events a command could see and the state they produced. Only a
+    /// command older than the latest Event needs another replay.
+    pub(super) fn through(&self, last: i64) -> Result<(Run, Vec<&LedgerEvent>), LedgerError> {
+        let rows: Vec<_> = self
+            .events()
+            .iter()
+            .take_while(|row| row.sequence <= last)
+            .collect();
+        let run = if self.sequence() <= last {
+            self.projection()?.clone()
+        } else {
+            let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
+            Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?
+        };
+        Ok((run, rows))
+    }
+
+    pub(super) fn sequence(&self) -> i64 {
         self.chunks
             .last()
             .and_then(|chunk| chunk.last())
@@ -202,6 +219,22 @@ impl WriterHistories {
             .iter()
             .find(|history| history.is_for(id) && history.sequence() <= through)
             .cloned()
+    }
+
+    /// Whether the selected Team already has a kept history. Only newer Events
+    /// need a replay then, so its reader can skip the foreground replay slot.
+    pub(super) fn keeps(&self, team: Option<&RunId>, name: Option<&TeamName>) -> bool {
+        (team.is_some() || name.is_some())
+            && self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter_map(|history| history.run.as_deref())
+                .any(|run| {
+                    team.is_none_or(|team| run.id() == team)
+                        && name.is_none_or(|name| name.matches_selector(run.id(), run.name()))
+                })
     }
 
     /// Inspect one snapshot without taking the Ledger writer fence. The
@@ -505,6 +538,61 @@ impl LedgerTransaction {
             .as_ref()
             .filter(|pending| &pending.id == id)
             .map(|pending| pending.history.clone())
+    }
+
+    /// Read one Team from its kept history plus any newer Events, or return
+    /// nothing for a Team without Events. A writer
+    /// checks for those Events while it holds the lock.
+    pub(super) async fn team_history(
+        &mut self,
+        id: &RunId,
+    ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
+        if self.writer_history.is_some() {
+            let history = self.current_writer_history(id).await?;
+            return Ok(history.run.is_some().then_some(history));
+        }
+        self.committed_histories
+            .clone()
+            .snapshot_with_optional_replay_slot(self, id, None)
+            .await
+    }
+
+    /// Read one Team whose latest sequence came from this transaction. A kept
+    /// history that reaches it needs no further query outside a writer.
+    pub(super) async fn team_history_at(
+        &mut self,
+        id: &RunId,
+        latest: Option<i64>,
+    ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
+        if self.writer_history.is_some() || latest.is_none() {
+            return self.team_history(id).await;
+        }
+        self.committed_histories
+            .clone()
+            .snapshot_with_optional_replay_slot(self, id, latest)
+            .await
+    }
+
+    /// Read a Team that holds a recorded command. An unreadable later Event
+    /// must not hide the result, so this falls back to the Events through it.
+    pub(super) async fn recorded_history(
+        &mut self,
+        id: &RunId,
+        last: i64,
+    ) -> Result<Arc<TeamHistory>, LedgerError> {
+        match self.team_history(id).await {
+            Ok(Some(history)) => return Ok(history),
+            Ok(None)
+            | Err(LedgerError::InvalidEvent | LedgerError::UnsupportedSchemaVersion(_)) => {}
+            Err(error) => return Err(error),
+        }
+        let rows = read_run_events_through(self.connection(), id, last).await?;
+        let run = Run::replay(&formation_events(&rows)).map_err(|_| LedgerError::InvalidEvent)?;
+        Ok(Arc::new(TeamHistory {
+            run: Some(Arc::new(run)),
+            chunks: vec![Arc::new(rows)],
+            weight: 0,
+        }))
     }
 
     /// Read the current history under the database writer lock. Call on the

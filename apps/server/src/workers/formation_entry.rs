@@ -452,7 +452,6 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::TaskWrite
         | Route::TaskWait
         | Route::TaskWaitOpen => MemberEntryAccess::SharedReadSnapshot,
-        Route::TaskClose => MemberEntryAccess::SharedWriterFence,
         _ => MemberEntryAccess::WriterFence,
     }
 }
