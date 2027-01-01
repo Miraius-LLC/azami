@@ -286,6 +286,27 @@ pub(super) async fn replace_agents(
         }
         waiting.seen("the new agent received the Member's Message");
         main.check_roles(&team, None, None, &[], &[], roles).await?;
+
+        if first.terminal_agent() == "claude"
+            && second.terminal_agent() == "codex"
+            && !unobserved
+            && round == 1
+        {
+            // Herdr still lists the ended Codex here. Behind the shell, the Claude Code
+            // that took the seat cannot prove its window and must not act as either agent.
+            let Window { pane, member, .. } = &mut main.members[0];
+            host.invoke(&["pane", "send-keys", pane, "ctrl+z"]).await?;
+            await_shell(&host, pane, &world).await?;
+            host.invoke(&["pane", "run", pane, "bg"]).await?;
+            let refusal = member.invoke_failure(&["member", "show"], None).await?;
+            assert_eq!(
+                refusal["diagnostic"]["reason"], "member_caller_session_mismatch",
+                "{refusal}"
+            );
+            host.invoke(&["pane", "run", pane, "fg"]).await?;
+            main.await_windows().await?;
+            main.check_roles(&team, None, None, &[], &[], roles).await?;
+        }
     }
 
     host.invoke(&["pane", "send-keys", &main.lead.pane, "ctrl+c"])
