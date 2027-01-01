@@ -32,6 +32,11 @@ fn only_an_explicit_idle_callback_reports_idle() {
     assert!(StatusObservation::read(idle.as_slice()).unwrap().idle);
     assert!(!StatusObservation::read(busy.as_slice()).unwrap().idle);
     assert!(!StatusObservation::read(unknown.as_slice()).unwrap().idle);
+    for (pending, shown) in [(",\"tool_confirmation_pending\":true", true), ("", false)] {
+        let input = format!(r#"{{"conversation_id":null,"agent_state":"tool_use"{pending}}}"#);
+        let status = StatusObservation::read(input.as_bytes()).unwrap();
+        assert_eq!((status.idle, status.approval_shown), (false, shown));
+    }
 }
 
 #[test]

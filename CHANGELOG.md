@@ -73,6 +73,9 @@
 - **Reopen an Antigravity conversation in another window.** Once Azami
   verifies that the original window's agent has ended, the seat follows the
   same conversation and waiting Tasks and Messages arrive there.
+- **Receive work after Antigravity misses an idle update.** If a window still
+  looks busy a minute after its last update, Azami asks the Antigravity
+  server. Waiting Tasks and Messages arrive once the server has no active turns.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.
@@ -122,7 +125,9 @@
   there is proof that the original attempt submitted no input. Codex
   delivery supports helper agents and `/side`. Input accepted into a running
   Codex turn can stay pending until the turn ends, then reports an
-  unconfirmed result if it cannot be verified by the deadline. Unsent Messages and
+  unconfirmed result if it cannot be verified by the deadline. An internal
+  Codex error after submission no longer causes a second copy. Many Codex
+  notifications before its answer no longer leave the result unknown. Unsent Messages and
   Reports are preserved when a Worker registers again. Use the original
   Command ID to look up uncertain writes.
 - **Know whether to wait.** Task creation says when a waiting Task will arrive

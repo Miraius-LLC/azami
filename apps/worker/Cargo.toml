@@ -14,20 +14,23 @@ azami-i18n = { path = "../../packages/i18n" }
 azami-message = { path = "../../packages/message" }
 azami-formation = { path = "../../domain/formation" }
 azami-plugin.workspace = true
+futures-util = { version = "0.3", features = ["sink"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex.workspace = true
 sha2.workspace = true
 thiserror = "2"
 tokio = { workspace = true, features = ["fs", "io-util", "process", "sync"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(unix)'.dependencies]
 base64 = "0.23"
-futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 tempfile = "3"
-tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 rustix = { version = "1", features = ["event", "fs", "process", "pty", "termios", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+socket2 = "0.6.7"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nix = { version = "0.32", features = ["socket", "user"] }
@@ -45,4 +48,5 @@ rustix = { version = "1", features = ["pty", "termios"] }
 
 [dev-dependencies]
 buffa = "0.9.2"
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

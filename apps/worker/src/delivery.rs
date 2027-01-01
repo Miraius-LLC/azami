@@ -19,6 +19,13 @@ use azami_plugin::{
     HandoffEvidence, HostFuture, NonSubmissionReason, Submission, SubmissionOutcome,
 };
 
+#[cfg(any(unix, windows))]
+mod codex_connection;
+#[cfg(any(unix, windows))]
+mod input_write;
+#[cfg(any(windows, test))]
+pub mod launched_codex;
+
 pub(crate) enum DirectInput {
     Unobserved,
     #[cfg(unix)]
@@ -844,7 +851,6 @@ mod socket_fixture {
 pub mod native_input {
     use std::{
         borrow::Cow,
-        collections::{BTreeMap, BTreeSet},
         io,
         path::PathBuf,
         process::Stdio,
@@ -862,19 +868,26 @@ pub mod native_input {
     use sha2::{Digest, Sha256};
     use tokio::{process::Command, time::timeout_at};
 
+    pub(crate) use super::codex_connection::codex_thread_id;
     use super::*;
+    use super::{
+        codex_connection::{
+            CodexConnection, codex_conversation_changed, reply_id, selectable_codex_conversation,
+            until,
+        },
+        input_write::{InputDeadline, InputWriteOutcome, InputWriter},
+    };
 
     mod codex;
-    mod input_write;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     mod startup_notice;
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub use startup_notice::startup_notice_child;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) use startup_notice::{NoticeSender, SENDER as STARTUP_NOTICE_SENDER};
-
-    use input_write::{InputDeadline, InputWriteOutcome, InputWriter};
+    pub(crate) use startup_notice::{
+        NoticeSender, SENDER as STARTUP_NOTICE_SENDER, server_has_no_turns,
+    };
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(crate) enum CodexReconciliation {
@@ -3032,13 +3045,6 @@ pub mod native_input {
         Ok(URL_SAFE_NO_PAD.encode(bytes))
     }
 
-    async fn until<T>(deadline: Instant, operation: impl Future<Output = T>) -> Option<T> {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        timeout_at(deadline.into(), operation).await.ok()
-    }
-
     #[derive(Debug, PartialEq, Eq)]
     enum AdmissionRetry {
         Ready,
@@ -3307,17 +3313,6 @@ pub mod native_input {
         Ok(help.contains("--thread") && help.contains("--message"))
     }
 
-    pub(crate) fn codex_thread_id(id: &str) -> bool {
-        id.len() == 36
-            && id.bytes().enumerate().all(|(index, byte)| {
-                if matches!(index, 8 | 13 | 18 | 23) {
-                    byte == b'-'
-                } else {
-                    byte.is_ascii_hexdigit()
-                }
-            })
-    }
-
     impl NativeDelivery for SelectedInput<'_> {
         fn submit<'a>(
             &'a self,
@@ -3534,14 +3529,6 @@ pub mod native_input {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub type CodexReadiness = Option<HostFuture<'static, Option<()>>>;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn codex_conversation_changed(frame: &serde_json::Value) -> bool {
-        matches!(
-            frame["method"].as_str(),
-            Some("thread/started" | "thread/closed")
-        )
-    }
-
     /// Verify the current conversation and optionally wait for the loaded set to change.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub async fn codex_loaded_conversation(
@@ -3595,128 +3582,6 @@ pub mod native_input {
         conversation
     }
 
-    async fn selectable_codex_conversation(
-        connection: &mut CodexConnection,
-        expected: Option<&str>,
-        request_id: &mut u64,
-        mut signals: Option<&mut (bool, bool)>,
-    ) -> Option<String> {
-        let mut reply = async |connection: &mut CodexConnection,
-                               single: Option<u64>,
-                               reads: &BTreeMap<u64, &str>| {
-            // The caller bounds the probe by time. Busy children can emit many notifications.
-            connection
-                .read_matching(usize::MAX, |frame| {
-                    if let Some((_, changed)) = signals.as_deref_mut() {
-                        *changed |= codex_conversation_changed(frame);
-                    }
-                    frame["id"]
-                        .as_u64()
-                        .is_some_and(|id| single == Some(id) || reads.contains_key(&id))
-                })
-                .await
-                .ok()
-        };
-        let mut conversation = None;
-        let mut cursor = None;
-        let mut seen_cursors = BTreeSet::new();
-        let mut checked = BTreeSet::new();
-        let mut missing = BTreeSet::new();
-        let mut confirming = false;
-        let mut root_still_loaded = false;
-        loop {
-            *request_id += 1;
-            connection
-                .send(
-                    &serde_json::json!({
-                        "id":request_id, "method":"thread/loaded/list", "params":{"cursor":cursor}
-                    })
-                    .to_string(),
-                )
-                .await?;
-            let mut reads = BTreeMap::new();
-            let response = reply(connection, Some(*request_id), &reads).await?;
-            let result = response.get("result")?;
-            for id in result.get("data")?.as_array()? {
-                let id = id.as_str().filter(|id| codex_thread_id(id))?;
-                if confirming {
-                    if missing.contains(id) || !checked.contains(id) {
-                        return None;
-                    }
-                    root_still_loaded |= conversation.as_deref() == Some(id);
-                    continue;
-                }
-                checked.insert(id.to_owned());
-                if expected == Some(id) {
-                    if conversation.replace(id.to_owned()).is_some() {
-                        if let Some((waiting, _)) = &mut signals {
-                            *waiting = true;
-                        }
-                        return None;
-                    }
-                    continue;
-                }
-                *request_id += 1;
-                connection
-                    .send(
-                        &serde_json::json!({
-                            "id":request_id, "method":"thread/read",
-                            "params":{"threadId":id,"includeTurns":false}
-                        })
-                        .to_string(),
-                    )
-                    .await?;
-                reads.insert(*request_id, id);
-            }
-            while !reads.is_empty() {
-                let response = reply(connection, None, &reads).await?;
-                let id = reads.remove(&response["id"].as_u64()?)?;
-                if response.get("error").is_some() {
-                    missing.insert(id.to_owned());
-                    continue;
-                }
-                let thread = &response["result"]["thread"];
-                if thread["id"].as_str() != Some(id) {
-                    return None;
-                }
-                let source = thread["threadSource"].as_str();
-                if matches!(source, Some("thread_title" | "tui_side_chat"))
-                    || !thread["parentThreadId"].is_null()
-                    || thread["source"].get("subAgent").is_some()
-                {
-                    continue;
-                }
-                if conversation.replace(id.to_owned()).is_some() {
-                    if let Some((waiting, _)) = &mut signals {
-                        *waiting = true;
-                    }
-                    return None;
-                }
-            }
-            match &result["nextCursor"] {
-                serde_json::Value::Null if !confirming && !missing.is_empty() => {
-                    confirming = true;
-                    seen_cursors.clear();
-                    cursor = None;
-                }
-                serde_json::Value::Null => break,
-                serde_json::Value::String(next) if seen_cursors.insert(next.clone()) => {
-                    cursor = Some(next.clone());
-                }
-                _ => return None,
-            }
-        }
-        if confirming && conversation.is_some() && !root_still_loaded {
-            return None;
-        }
-        if conversation.is_none()
-            && let Some((empty, _)) = signals
-        {
-            *empty = true;
-        }
-        conversation
-    }
-
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
         let home = std::env::var_os("CODEX_HOME")
             .filter(|path| !path.is_empty())
@@ -3738,22 +3603,7 @@ pub mod native_input {
         codex::protected_socket_path(alias)
     }
 
-    type CodexSocket = tokio_tungstenite::WebSocketStream<InputWriter<tokio::net::UnixStream>>;
-
-    struct CodexStdio {
-        _child: tokio::process::Child,
-        input: InputWriter<tokio::process::ChildStdin>,
-        output: tokio::io::BufReader<tokio::process::ChildStdout>,
-    }
-
-    enum CodexConnection {
-        Stdio(Box<CodexStdio>),
-        Socket(Box<CodexSocket>),
-    }
-
     impl CodexConnection {
-        const MAX_REPLY_BYTES: usize = 1024 * 1024;
-
         async fn open(endpoint: &CodexQueue) -> Option<Self> {
             if let Some(path) = &endpoint.socket {
                 match Self::connect_socket_with_window(path, endpoint.window.as_ref()).await {
@@ -3767,21 +3617,7 @@ pub mod native_input {
                 }
             }
 
-            let mut child = Command::new(&endpoint.executable)
-                .args(["app-server", "--stdio"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-                .ok()?;
-            let input = child.stdin.take()?;
-            let output = tokio::io::BufReader::new(child.stdout.take()?);
-            Some(Self::Stdio(Box::new(CodexStdio {
-                _child: child,
-                input: InputWriter::new(input),
-                output,
-            })))
+            Self::start(&endpoint.executable)
         }
 
         #[cfg(test)]
@@ -3806,140 +3642,26 @@ pub mod native_input {
             if let Some(window) = window {
                 codex::verify_window_peer(&stream, window)?;
             }
-            let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-                .max_message_size(Some(Self::MAX_REPLY_BYTES))
-                .max_frame_size(Some(Self::MAX_REPLY_BYTES));
-            let (socket, _) = tokio_tungstenite::client_async_with_config(
-                "ws://localhost/",
-                InputWriter::new(stream),
-                Some(config),
-            )
-            .await
-            .map_err(std::io::Error::other)?;
-            Ok(Self::Socket(Box::new(socket)))
-        }
-
-        async fn send(&mut self, json: &str) -> Option<()> {
-            use futures_util::SinkExt as _;
-            use tokio::io::AsyncWriteExt as _;
-
-            match self {
-                Self::Stdio(stdio) => {
-                    stdio.input.write_all(json.as_bytes()).await.ok()?;
-                    stdio.input.write_all(b"\n").await.ok()
-                }
-                Self::Socket(socket) => socket
-                    .send(tokio_tungstenite::tungstenite::Message::Text(
-                        json.to_owned().into(),
-                    ))
-                    .await
-                    .ok(),
-            }
-        }
-
-        fn begin_input(&mut self, deadline: InputDeadline) {
-            match self {
-                Self::Stdio(stdio) => stdio.input.begin(deadline, false),
-                Self::Socket(socket) => socket.get_mut().begin(deadline, false),
-            }
-        }
-
-        fn finish_input(&mut self, sent: bool) -> InputWriteOutcome {
-            match self {
-                Self::Stdio(stdio) => stdio.input.finish(sent),
-                Self::Socket(socket) => socket.get_mut().finish(sent),
-            }
-        }
-
-        async fn send_input(
-            &mut self,
-            json: &str,
-            deadline: Instant,
-            input_deadline: Option<InputDeadline>,
-        ) -> InputWriteOutcome {
-            if let Some(fence) = input_deadline {
-                self.begin_input(fence);
-            }
-            let sent = matches!(
-                until(deadline, async {
-                    use tokio::io::AsyncWriteExt as _;
-
-                    self.send(json).await?;
-                    if input_deadline.is_some()
-                        && let Self::Stdio(stdio) = self
-                    {
-                        stdio.input.flush().await.ok()?;
-                    }
-                    Some(())
-                })
-                .await,
-                Some(Some(()))
-            );
-            if input_deadline.is_some() {
-                self.finish_input(sent)
-            } else if sent {
-                InputWriteOutcome::Sent
-            } else {
-                InputWriteOutcome::Uncertain
-            }
+            Self::over(stream).await
         }
 
         async fn reply(&mut self, id: u64) -> Option<serde_json::Value> {
             self.read_reply(id).await.ok()
         }
 
-        async fn read_reply(&mut self, id: u64) -> std::io::Result<serde_json::Value> {
-            self.read_matching(32, |value| value["id"].as_u64() == Some(id))
+        /// Read what Codex answered about an input that it may already have.
+        ///
+        /// The new turn can send many notifications first, so only the caller's deadline ends
+        /// the wait.
+        async fn input_reply(&mut self, id: u64) -> Option<serde_json::Value> {
+            self.read_matching(usize::MAX, |value| reply_id(value) == Some(id))
                 .await
+                .ok()
         }
 
-        async fn read_matching(
-            &mut self,
-            limit: usize,
-            mut matches: impl FnMut(&serde_json::Value) -> bool,
-        ) -> std::io::Result<serde_json::Value> {
-            use futures_util::StreamExt as _;
-            use std::io::{Error, ErrorKind};
-            use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
-            use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
-
-            for _ in 0..limit {
-                let value: serde_json::Value = match self {
-                    Self::Stdio(stdio) => {
-                        let mut line = Vec::new();
-                        let mut bounded = (&mut stdio.output).take(Self::MAX_REPLY_BYTES as u64);
-                        if bounded.read_until(b'\n', &mut line).await? == 0 {
-                            return Err(ErrorKind::UnexpectedEof.into());
-                        }
-                        if !line.ends_with(b"\n") {
-                            return Err(ErrorKind::InvalidData.into());
-                        }
-                        serde_json::from_slice(&line)?
-                    }
-                    Self::Socket(socket) => {
-                        let frame = socket
-                            .next()
-                            .await
-                            .ok_or(ErrorKind::UnexpectedEof)?
-                            .map_err(|error| match error {
-                                SocketError::Capacity(_) => {
-                                    Error::new(ErrorKind::InvalidData, error)
-                                }
-                                SocketError::Io(error) => error,
-                                _ => Error::other(error),
-                            })?;
-                        match frame {
-                            Message::Text(text) => serde_json::from_str(text.as_str())?,
-                            Message::Close(_) => return Err(ErrorKind::UnexpectedEof.into()),
-                            _ => continue,
-                        }
-                    }
-                };
-                if matches(&value) {
-                    return Ok(value);
-                }
-            }
-            Err(ErrorKind::InvalidData.into())
+        async fn read_reply(&mut self, id: u64) -> io::Result<serde_json::Value> {
+            self.read_matching(32, |value| reply_id(value) == Some(id))
+                .await
         }
 
         async fn active_turn(&mut self, session: &str, id: u64) -> io::Result<Option<String>> {
@@ -3977,18 +3699,6 @@ pub mod native_input {
             }
             connection.initialize().await?;
             Some(connection)
-        }
-
-        async fn initialize(&mut self) -> Option<()> {
-            self.send(r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"azami","version":"1"},"capabilities":{"experimentalApi":true}}}"#).await?;
-            let reply = self
-                .read_matching(usize::MAX, |frame| frame["id"] == 1)
-                .await
-                .ok()?;
-            if reply.get("result").is_none() || reply.get("error").is_some() {
-                return None;
-            }
-            self.send(r#"{"method":"initialized"}"#).await
         }
     }
 
@@ -4247,7 +3957,9 @@ pub mod native_input {
                     InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
                     InputWriteOutcome::Uncertain => return Ok(codex::QueueReply::Uncertain),
                 }
-                let reply = until(request.deadline, connection.reply(4)).await.flatten();
+                let reply = until(request.deadline, connection.input_reply(4))
+                    .await
+                    .flatten();
                 let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
                     if let Some(check) = &reconciliation
                         && track_pickup
@@ -4336,7 +4048,9 @@ pub mod native_input {
             );
         }
         let reply = match written {
-            InputWriteOutcome::Sent => until(request.deadline, connection.reply(2)).await.flatten(),
+            InputWriteOutcome::Sent => until(request.deadline, connection.input_reply(2))
+                .await
+                .flatten(),
             InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
             InputWriteOutcome::Uncertain => None,
         };
@@ -5499,6 +5213,77 @@ printf '%s\n' '{"id":2,"result":{}}'
         }
 
         #[tokio::test]
+        async fn codex_queue_errors_release_the_input_only_when_it_was_not_stored() {
+            let host = Host {
+                agent: "codex",
+                socket: None,
+                changes: AtomicUsize::new(0),
+                replace_after_selection: false,
+                failed_lookups: 0,
+                lookup_delay: Duration::ZERO,
+            };
+            let offer = Delivery {
+                action: DeliveryAction::DirectHandOff.into(),
+                expected_session_id: BINDING.into(),
+                window_id: Some(WINDOW.into()),
+                ..offer()
+            };
+            // Codex reports a failure after storing the input as an internal error.
+            for (code, not_stored) in [
+                (-32600, true),
+                (-32601, true),
+                (-32602, true),
+                (-32001, true),
+                (-32603, false),
+                (-32000, false),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let executable = queue_fixture(directory.path());
+                let script = std::fs::read_to_string(&executable).unwrap();
+                let error = serde_json::json!({
+                    "id": 2, "error": {"code": code, "message": "fixture"},
+                });
+                std::fs::write(
+                    &executable,
+                    script.replace(r#"{"id":2,"result":{}}"#, &error.to_string()),
+                )
+                .unwrap();
+                let outcome = try_direct_input_with(
+                    &host,
+                    &AgentCatalog::bundled().unwrap(),
+                    &offer,
+                    &TargetId(offer.pane_id.clone()),
+                    "Message body",
+                    (
+                        Instant::now() + Duration::from_secs(5),
+                        CodexReconciliation::None,
+                        false,
+                        &CodexDeliveryProbe::default(),
+                        None,
+                        None,
+                    ),
+                    (
+                        async |_: &str, _: Instant| Ok(unpinned_queue(executable.clone())),
+                        |_: &str, _| true,
+                        || std::future::ready(Ok(())),
+                    ),
+                )
+                .await;
+                let expected = if not_stored {
+                    SubmissionOutcome::DefinitiveNonSubmission(
+                        NonSubmissionReason::RejectedBeforeInput,
+                    )
+                } else {
+                    SubmissionOutcome::Uncertain
+                };
+                assert!(
+                    matches!(&outcome, Ok(DirectInput::Native(_, actual)) if *actual == expected),
+                    "code {code}"
+                );
+            }
+        }
+
+        #[tokio::test]
         async fn direct_codex_uses_the_pinned_thread_and_submits_the_whole_body() {
             let directory = tempfile::tempdir().unwrap();
             let executable = queue_fixture(directory.path());
@@ -6104,6 +5889,85 @@ done
                     assert_eq!(outcome, SubmissionOutcome::Uncertain);
                 }
             }
+        }
+
+        #[tokio::test]
+        async fn codex_answers_an_input_after_the_notifications_of_a_busy_turn() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::tungstenite::Message;
+
+            let (_directory, endpoint, listener) = codex_initialization_fixture();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let client = async {
+                submit_codex(
+                    &endpoint,
+                    SESSION,
+                    "delivery:message:busy",
+                    (Some("delivery:message:busy"), true, false),
+                    Submission {
+                        target: &TargetId("pane".into()),
+                        expected_session: &SessionId(SESSION.into()),
+                        text: "Message body.",
+                        deadline,
+                    },
+                    (
+                        (|| false, None),
+                        || async { Ok::<_, DirectQueueError>(()) },
+                        None,
+                        (false, std::future::ready(Ok(false))),
+                    ),
+                    None,
+                )
+                .await
+            };
+            let peer = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut inputs = Vec::new();
+                while let Some(Ok(Message::Text(frame))) = socket.next().await {
+                    let request: Value = serde_json::from_str(&frame).unwrap();
+                    let method = request["method"].as_str().unwrap();
+                    let mut reply = match method {
+                        "initialize" => json!({"result": {}}),
+                        "initialized" => continue,
+                        "thread/turns/list" => {
+                            json!({"result": {"data": [{"id": "turn", "status": "inProgress"}]}})
+                        }
+                        "thread/read" => json!({"result": {"thread": {
+                            "id": SESSION, "status": {"type": "active"}
+                        }}}),
+                        "turn/steer" => json!({"error": {
+                            "code": -32600, "message": "no active turn to steer"
+                        }}),
+                        "thread/queue/add" => json!({"result": {}}),
+                        unexpected => panic!("unexpected RPC {unexpected}"),
+                    };
+                    if matches!(method, "turn/steer" | "thread/queue/add") {
+                        inputs.push(method.to_owned());
+                        for _ in 0..40 {
+                            let notice = json!({"method": "fixture/notice"}).to_string();
+                            socket.send(Message::Text(notice.into())).await.unwrap();
+                        }
+                    }
+                    reply["id"] = request["id"].clone();
+                    socket
+                        .send(Message::Text(reply.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+                inputs
+            };
+            let (reply, inputs) =
+                tokio::time::timeout_at(deadline.into(), async { tokio::join!(client, peer) })
+                    .await
+                    .expect("Codex fixture did not finish by the submission deadline");
+            // Each input has an answer, so neither outcome is unknown.
+            let Ok(reply) = reply else {
+                panic!("the input was not sent");
+            };
+            assert_eq!(reply, codex::QueueReply::Accepted);
+            assert_eq!(inputs, ["turn/steer", "thread/queue/add"]);
         }
 
         #[tokio::test]
@@ -13794,3 +13658,6 @@ pub mod hook_receipts {
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+#[cfg(all(test, windows))]
+#[path = "../../../tests/support/windows_socket.rs"]
+mod windows_socket;

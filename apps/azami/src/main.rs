@@ -61,6 +61,9 @@ use azami_server::{
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+#[cfg(all(test, windows))]
+#[path = "../../../tests/support/windows_socket.rs"]
+mod windows_socket;
 // Windows runs the tests before its managed launch uses this module.
 #[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
 mod codex_arguments;

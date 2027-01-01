@@ -2,7 +2,7 @@ use std::{net::SocketAddrV4, num::NonZeroU64};
 
 use azami_plugin::unix_process::process_info;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Process {
     pub(super) pid: u32,
     pub(super) generation: NonZeroU64,

@@ -46,6 +46,10 @@ const SCENARIOS: &[&str] = &[
     "task/create-agy-worker-replaced",
     "task/create-agy-hook-absent",
     "task/create-agy-slow-sender",
+    "task/create-agy-missed-idle",
+    "task/create-agy-active-turn",
+    "task/create-agy-approval-shown",
+    "task/create-agy-new-turn",
     "task/create-agy-window-resumed",
     "task/create-agy-hook-restart",
     "task/create-agy-hook-reconnect",
@@ -122,6 +126,10 @@ fn main() -> ExitCode {
                     | "task/create-agy-worker-replaced"
                     | "task/create-agy-hook-absent"
                     | "task/create-agy-slow-sender"
+                    | "task/create-agy-missed-idle"
+                    | "task/create-agy-active-turn"
+                    | "task/create-agy-approval-shown"
+                    | "task/create-agy-new-turn"
                     | "task/create-agy-window-resumed"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
@@ -145,6 +153,10 @@ fn main() -> ExitCode {
                         | "task/create-agy-worker-replaced"
                         | "task/create-agy-hook-absent"
                         | "task/create-agy-slow-sender"
+                        | "task/create-agy-missed-idle"
+                        | "task/create-agy-active-turn"
+                        | "task/create-agy-approval-shown"
+                        | "task/create-agy-new-turn"
                         | "task/create-agy-window-resumed"
                         | "task/write-agy-hook"
                         | "task/write-agy-reference"
@@ -198,6 +210,10 @@ fn main() -> ExitCode {
                     | "task/create-agy-worker-replaced"
                     | "task/create-agy-hook-absent"
                     | "task/create-agy-slow-sender"
+                    | "task/create-agy-missed-idle"
+                    | "task/create-agy-active-turn"
+                    | "task/create-agy-approval-shown"
+                    | "task/create-agy-new-turn"
                     | "task/create-agy-window-resumed"
                     | "task/create-agy-hook-restart"
                     | "task/create-agy-hook-reconnect"
@@ -295,6 +311,17 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 if selection == "message/write-agy-hook-restart" {
                     let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
                     message::agy_restart::run(binary, &peer, coordinator).await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if let Some(case) = match selection {
+                    "task/create-agy-missed-idle" => Some(message::agy_missed_idle::Case::Lost),
+                    "task/create-agy-active-turn" => Some(message::agy_missed_idle::Case::ActiveTurn),
+                    "task/create-agy-approval-shown" => Some(message::agy_missed_idle::Case::Approval),
+                    "task/create-agy-new-turn" => Some(message::agy_missed_idle::Case::NewTurn),
+                    _ => None,
+                } {
+                    let coordinator = azami_e2e::scenarios::agy::coordinator(&available)?;
+                    message::agy_missed_idle::run(binary, &peer, coordinator, case).await?;
                     return Ok(ExitCode::SUCCESS);
                 }
                 if let Some(case) = match selection {
