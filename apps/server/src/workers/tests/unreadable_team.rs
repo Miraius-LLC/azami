@@ -86,7 +86,7 @@ async fn isolate_unreadable_team(database_url: &str) {
         };
         let task = TaskId(format!("task:{id}"));
         lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run,
                     command_id: &format!("deliver-{id}"),
@@ -100,13 +100,14 @@ async fn isolate_unreadable_team(database_url: &str) {
                     touching: vec![],
                     acceptance: vec!["Recover the fixture once".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Ok(("previous".into(), true)),
             )
             .await
             .unwrap();
         if run == &healthy {
             lifecycle
-                .report_with_body(
+                .report_with_notification(
                     &RunCommand {
                         run,
                         command_id: "write-result",
@@ -119,6 +120,7 @@ async fn isolate_unreadable_team(database_url: &str) {
                     "Fixture report",
                 )
                 .await
+                .map(|(result, _)| result)
                 .unwrap();
         }
     }

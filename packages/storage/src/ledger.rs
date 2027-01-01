@@ -725,6 +725,7 @@ impl Storage {
     /// Returns an error if the backend does not support the ledger, or if the
     /// event cannot be written, including input containing a recognized
     /// credential. Matching command retries return the original sequence.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn append_run_event(&self, entry: &NewLedgerEvent) -> Result<i64, LedgerError> {
         if entry.command_id.is_some() {
             let result = self.append_run_command(std::slice::from_ref(entry)).await?;
@@ -756,87 +757,12 @@ impl Storage {
     /// Returns an error for an unsupported backend, an empty or inconsistent
     /// batch, conflicting intent, recognized credentials in a new event,
     /// invalid replay, or a storage failure.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn append_run_command(
         &self,
         entries: &[NewLedgerEvent],
     ) -> Result<LedgerCommandResult, LedgerError> {
         self.write_command(entries, CommandWrite::Regular).await
-    }
-
-    /// Records Worker evidence while its connection generation remains current.
-    ///
-    /// # Errors
-    /// Returns a connection or ledger failure before committing evidence.
-    pub async fn append_worker_delivery_evidence(
-        &self,
-        entry: &NewLedgerEvent,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_worker_delivery_evidence_for_offer(entry, None, confirm_connection)
-            .await
-    }
-
-    /// Records Worker evidence for the current fenced offer generation.
-    ///
-    /// # Errors
-    /// Returns a generation, connection, or ledger failure before committing evidence.
-    pub async fn append_worker_delivery_evidence_for_offer(
-        &self,
-        entry: &NewLedgerEvent,
-        generation: Option<&str>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_worker_delivery_evidence_with_credential(
-            entry,
-            generation,
-            None,
-            confirm_connection,
-        )
-        .await
-    }
-
-    /// Records Worker evidence and revalidates the supplied credential inside the write.
-    ///
-    /// # Errors
-    /// Returns an error if authentication, validation, or the ledger write fails.
-    pub async fn append_worker_delivery_evidence_with_credential(
-        &self,
-        entry: &NewLedgerEvent,
-        generation: Option<&str>,
-        credential: Option<WorkerCredential<'_>>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_worker_delivery_evidence_checked(
-            entry,
-            generation,
-            credential,
-            false,
-            confirm_connection,
-        )
-        .await
-    }
-
-    /// Record evidence, optionally requiring the original admission for a new hook receipt.
-    ///
-    /// # Errors
-    /// Returns an error for invalid evidence, credentials, or a failed ledger write.
-    pub async fn append_worker_delivery_evidence_checked(
-        &self,
-        entry: &NewLedgerEvent,
-        generation: Option<&str>,
-        credential: Option<WorkerCredential<'_>>,
-        require_input_admission: bool,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_worker_delivery_evidence_with_reference(
-            entry,
-            generation,
-            credential,
-            require_input_admission,
-            (false, None, None),
-            confirm_connection,
-        )
-        .await
     }
 
     /// Appends evidence and registers a compact hook reference in the same transaction.
@@ -888,6 +814,7 @@ impl Storage {
     ///
     /// Returns a typed error if the binding changed or the Run ended, or a
     /// ledger error if the command is invalid or cannot be committed.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn append_bound_member_command(
         &self,
         entry: &NewLedgerEvent,
@@ -909,49 +836,6 @@ impl Storage {
                 reserve_delivery: None,
                 close_lease: None,
             },
-        )
-        .await
-    }
-
-    /// Issues an Assignment and registers its Delivery in one ledger command.
-    ///
-    /// # Errors
-    /// Returns a typed error if either binding is invalid or the write fails.
-    pub async fn append_task_delivery(
-        &self,
-        entry: &NewLedgerEvent,
-        expected: &SeatBinding,
-        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_task_fenced_delivery(entry, expected, |destination, previous| {
-            if previous.is_some() {
-                return Err(DeliveryDeferralReason::WorkerUnavailable);
-            }
-            reserve(destination).map(|generation| (generation, false))
-        })
-        .await
-    }
-
-    /// Issues a Delivery and allows a matching retry to replace an unadmitted offer.
-    ///
-    /// # Errors
-    /// Returns a typed error if the original command conflicts or cannot be recorded.
-    /// A matching replay retains the recorded Task even if its reoffer fails.
-    pub async fn append_task_fenced_delivery(
-        &self,
-        entry: &NewLedgerEvent,
-        expected: &SeatBinding,
-        reserve: impl FnMut(
-            &SeatBinding,
-            Option<&str>,
-        ) -> Result<(String, bool), DeliveryDeferralReason>
-        + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_task_fenced_delivery_ordered(
-            entry,
-            expected,
-            TaskOfferChecks::default(),
-            reserve,
         )
         .await
     }
@@ -986,23 +870,6 @@ impl Storage {
         .await
     }
 
-    /// Records a Member report and its separately retained text in one command.
-    ///
-    /// # Errors
-    /// Returns an error if the body is too long or contains a recognized
-    /// credential, a new body contains NUL, the actor's binding changed, or
-    /// the command cannot commit.
-    pub async fn append_bound_member_report(
-        &self,
-        entry: &NewLedgerEvent,
-        expected: &SeatBinding,
-        body: &str,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_member_report_with_notification(entry, expected, body, None)
-            .await
-            .map(|(result, _)| result)
-    }
-
     /// Record a Report and return whether this commit registered a notification.
     /// The notification value is absent on replay.
     ///
@@ -1035,20 +902,6 @@ impl Storage {
         .await
     }
 
-    /// Closes a Task, recording expired input as unknown under the same writer lock.
-    ///
-    /// # Errors
-    /// Rejects stale seats, missing Results, active leases, and failed writes.
-    pub async fn append_task_close(
-        &self,
-        entry: &NewLedgerEvent,
-        expected: &SeatBinding,
-        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_task_close_with_admission(entry, expected, confirm_lease, None)
-            .await
-    }
-
     /// Close a Task through the same writer fence as the prepared Member proof.
     /// # Errors
     /// Rejects invalid proof, stale seats, unresolved input, and ledger failures.
@@ -1076,26 +929,6 @@ impl Storage {
             None,
         )
         .await
-    }
-
-    /// Records a Run termination by its Operator or current coordinator.
-    ///
-    /// The transaction checks the actor's authority, the coordinator's verified
-    /// seat binding, and that the Run has no open Assignments. A matching retry
-    /// returns the original result.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for an invalid command, an unauthorized actor, a changed
-    /// Member binding, an ended Run, open Assignments, or a failed ledger write.
-    pub async fn append_run_end(
-        &self,
-        entry: &NewLedgerEvent,
-        actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_run_end_with_admission(entry, actor, expected, None, None)
-            .await
     }
 
     /// End a Team under the writer fence with a prepared Member admission.
@@ -1138,21 +971,6 @@ impl Storage {
             None,
         )
         .await
-    }
-
-    /// Records a reasoned cancellation through the Run management transaction.
-    ///
-    /// # Errors
-    /// Rejects unauthorized actors, unresolved admissions, closed Assignments,
-    /// and writes unsupported by live ledger readers.
-    pub async fn append_task_cancellation(
-        &self,
-        entry: &NewLedgerEvent,
-        actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_task_cancellation_with_admission(entry, actor, expected, None)
-            .await
     }
 
     /// Cancel a Task through the same writer fence as the prepared Member proof.
@@ -1262,49 +1080,6 @@ impl Storage {
     ///
     /// The callback checks each proposed seat only for a new command, under the write transaction.
     ///
-    /// # Errors
-    ///
-    /// Returns an error for an invalid command, stale plan, ineligible binding,
-    /// unauthorized actor, or failed ledger write.
-    pub async fn append_seating_command(
-        &self,
-        entries: &[NewLedgerEvent],
-        actor: &SeatingActor,
-        expected_revision: Option<&[usize]>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_seating_command_with_intent(
-            entries,
-            actor,
-            expected_revision,
-            None,
-            binding_is_current,
-        )
-        .await
-    }
-
-    /// Commits a seating plan with the digest of the original selection.
-    /// # Errors
-    /// Returns a ledger error if the plan or its replay fails validation.
-    pub async fn append_seating_command_with_intent(
-        &self,
-        entries: &[NewLedgerEvent],
-        actor: &SeatingActor,
-        expected_revision: Option<&[usize]>,
-        intent_digest: Option<[u8; 32]>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_seating_with_notice(
-            entries,
-            actor,
-            expected_revision,
-            intent_digest,
-            SeatingAdmission::new(binding_is_current),
-            None,
-        )
-        .await
-    }
-
     /// Commit seating and register any Messages rendered for its occupied seats.
     ///
     /// # Errors
@@ -1331,28 +1106,6 @@ impl Storage {
             intent_digest,
             admission,
             (|| Ok(()), notice),
-        )
-        .await
-    }
-
-    /// Commits or replays a Role addition and rechecks the caller before releasing the write fence.
-    ///
-    /// # Errors
-    /// Rejects invalid Role additions or a failed final authority check.
-    pub async fn append_role_add_command(
-        &self,
-        entries: &[NewLedgerEvent],
-        actor: &SeatingActor,
-        revision: &[usize],
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-        confirm_actor: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_role_add_with_notice(
-            entries,
-            actor,
-            revision,
-            SeatingAdmission::new(binding_is_current),
-            (confirm_actor, None),
         )
         .await
     }
@@ -2082,32 +1835,6 @@ impl Storage {
         transaction.finish(outcome).await
     }
 
-    /// Records one Worker deferral per Delivery, independent of caller command IDs.
-    ///
-    /// # Errors
-    /// Returns a conflict for different evidence or an error if the ledger write fails.
-    /// An unknown Delivery or one registered to another Node returns `None`.
-    pub async fn append_worker_delivery_deferral(
-        &self,
-        delivery: &DeliveryId,
-        worker: (&str, &str),
-        reason: DeliveryDeferralReason,
-        occurred_at: i64,
-        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<String>, LedgerError> {
-        self.append_worker_deferral_with_credential(
-            delivery,
-            worker,
-            reason,
-            occurred_at,
-            (non_submission, None, None),
-            confirm_connection,
-        )
-        .await
-        .map(|recorded| recorded.map(|(event, _)| event))
-    }
-
     /// Records a deferral after revalidating the supplied Worker credential.
     ///
     /// # Errors
@@ -2232,31 +1959,6 @@ impl Storage {
         }
         .await;
         transaction.finish(outcome).await
-    }
-
-    /// Consumes the sole input admission after verifying the saved Bind Event.
-    ///
-    /// # Errors
-    /// Returns a typed rejection for a closed Assignment, a mismatched offer or
-    /// binding, or any later attempt to admit this Delivery again.
-    pub async fn append_delivery_input_admission(
-        &self,
-        delivery: &DeliveryId,
-        node: &str,
-        binding: DeliveryInputBinding<'_>,
-        (lease_ms, grace_ms): (i64, i64),
-        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<String>, LedgerError> {
-        self.append_delivery_input_with_credential(
-            delivery,
-            node,
-            binding,
-            (lease_ms, grace_ms),
-            None,
-            |_| confirm_connection(),
-        )
-        .await
-        .map(|admission| admission.map(|admission| admission.event_id))
     }
 
     /// Admits fenced input after revalidating the supplied Worker credential.
@@ -3654,6 +3356,7 @@ fn require_delivery_route(
 }
 
 enum CommandWrite<'a> {
+    #[cfg(any(test, feature = "test-fixtures"))]
     Regular,
     WorkerEvidence {
         generation: Option<&'a str>,
@@ -3691,7 +3394,9 @@ impl<'a> CommandWrite<'a> {
         match self {
             Self::Seating(preconditions) => Some(preconditions.actor),
             Self::End { actor, .. } => Some(actor),
-            Self::Regular | Self::WorkerEvidence { .. } | Self::BoundMember { .. } => None,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            Self::Regular => None,
+            Self::WorkerEvidence { .. } | Self::BoundMember { .. } => None,
         }
     }
 
@@ -3831,6 +3536,7 @@ fn apply_single(mut run: Run, entry: &NewLedgerEvent) -> Result<Run, LedgerError
     Ok(run)
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 async fn validate_unkeyed_legacy_transition(
     transaction: &mut LedgerWriteTx,
     entry: &NewLedgerEvent,
@@ -6495,7 +6201,14 @@ mod core_contract {
 
         assert_eq!(
             storage
-                .append_seating_command(&start, &actor, None, |_| true)
+                .append_seating_with_notice(
+                    &start,
+                    &actor,
+                    None,
+                    None,
+                    crate::SeatingAdmission::new(|_| true),
+                    None
+                )
                 .await,
             Err(LedgerError::ReservedMemberId)
         );
@@ -6518,7 +6231,14 @@ mod core_contract {
         writer.finish(Ok(())).await.unwrap();
 
         let started = storage
-            .append_seating_command(&start, &actor, None, |_| panic!("retry must replay"))
+            .append_seating_with_notice(
+                &start,
+                &actor,
+                None,
+                None,
+                crate::SeatingAdmission::new(|_| panic!("retry must replay")),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(started.sequences, sequences);
@@ -6546,9 +6266,14 @@ mod core_contract {
         *member = MemberId("replacement-member".into());
         assert_eq!(
             storage
-                .append_seating_command(&changed, &actor, None, |_| panic!(
-                    "conflict must not write"
-                ))
+                .append_seating_with_notice(
+                    &changed,
+                    &actor,
+                    None,
+                    None,
+                    crate::SeatingAdmission::new(|_| panic!("conflict must not write")),
+                    None
+                )
                 .await,
             Err(LedgerError::CommandConflict)
         );
@@ -6568,12 +6293,13 @@ mod core_contract {
         // and result must not survive, and the same command ID can be retried.
         assert!(
             storage
-                .append_seating_command_with_intent(
+                .append_seating_with_notice(
                     &changes,
                     &actor,
                     Some(&revision),
                     Some(digest),
-                    |_| true
+                    crate::SeatingAdmission::new(|_| true),
+                    None
                 )
                 .await
                 .is_err()
@@ -6587,12 +6313,13 @@ mod core_contract {
         );
         changes[1].event_id = "vacate-seat".into();
         let written = storage
-            .append_seating_command_with_intent(
+            .append_seating_with_notice(
                 &changes,
                 &actor,
                 Some(&revision),
                 Some(digest),
-                |_| true,
+                crate::SeatingAdmission::new(|_| true),
+                None,
             )
             .await
             .unwrap();
@@ -6664,7 +6391,14 @@ mod core_contract {
             [lead],
         );
         storage
-            .append_seating_command(&initial, actor, None, |_| true)
+            .append_seating_with_notice(
+                &initial,
+                actor,
+                None,
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None,
+            )
             .await
             .unwrap();
         for (mode, create_roles) in [("vacant", false), ("new", true)] {
@@ -6738,11 +6472,24 @@ mod core_contract {
                 )| {
                     if create_roles {
                         storage
-                            .append_role_add_command(entries, actor, revision, |_| true, || Ok(()))
+                            .append_role_add_with_notice(
+                                entries,
+                                actor,
+                                revision,
+                                crate::SeatingAdmission::new(|_| true),
+                                (|| Ok(()), None),
+                            )
                             .await
                     } else {
                         storage
-                            .append_seating_command(entries, actor, Some(revision), |_| true)
+                            .append_seating_with_notice(
+                                entries,
+                                actor,
+                                Some(revision),
+                                None,
+                                crate::SeatingAdmission::new(|_| true),
+                                None,
+                            )
                             .await
                     }
                 };
@@ -6851,12 +6598,12 @@ mod core_contract {
         let (entries, changes) = batch("expand", 4);
         let revision = before.seating_revision(&changes);
         let attempt = || {
-            storage.append_role_add_command(
+            storage.append_role_add_with_notice(
                 &entries,
                 &coordinator,
                 &revision,
-                |_| true,
-                confirm_actor,
+                crate::SeatingAdmission::new(|_| true),
+                (confirm_actor, None),
             )
         };
         assert!(matches!(
@@ -6890,12 +6637,14 @@ mod core_contract {
         let (reserved, reserved_changes) = batch("reserved", 2);
         assert_eq!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &reserved,
                     &coordinator,
                     &before.seating_revision(&reserved_changes),
-                    |_| panic!("reserved batch must not confirm a target"),
-                    confirm_actor
+                    crate::SeatingAdmission::new(|_| panic!(
+                        "reserved batch must not confirm a target"
+                    )),
+                    (confirm_actor, None)
                 )
                 .await,
             Err(LedgerError::ReservedMemberId),
@@ -6904,12 +6653,12 @@ mod core_contract {
         let (old_collision, _) = batch("vacate", 1);
         assert_eq!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &old_collision,
                     &coordinator,
                     &revision,
-                    |_| true,
-                    confirm_actor
+                    crate::SeatingAdmission::new(|_| true),
+                    (confirm_actor, None)
                 )
                 .await,
             Err(LedgerError::CommandConflict)
@@ -6920,7 +6669,13 @@ mod core_contract {
         extra.push(extra_seat);
         assert_eq!(
             storage
-                .append_role_add_command(&extra, &coordinator, &revision, |_| true, confirm_actor)
+                .append_role_add_with_notice(
+                    &extra,
+                    &coordinator,
+                    &revision,
+                    crate::SeatingAdmission::new(|_| true),
+                    (confirm_actor, None)
+                )
                 .await,
             Err(LedgerError::InvalidCommand)
         );
@@ -6941,18 +6696,21 @@ mod core_contract {
         let targets_verified = AtomicUsize::new(0);
         assert_eq!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &entries,
                     &coordinator,
                     &revision,
-                    |_| {
+                    crate::SeatingAdmission::new(|_| {
                         targets_verified.fetch_add(1, Ordering::Relaxed);
                         true
-                    },
-                    || {
-                        assert_eq!(targets_verified.load(Ordering::Relaxed), changes.len());
-                        Err(LedgerError::RunActorRequired)
-                    },
+                    }),
+                    (
+                        || {
+                            assert_eq!(targets_verified.load(Ordering::Relaxed), changes.len());
+                            Err(LedgerError::RunActorRequired)
+                        },
+                        None
+                    )
                 )
                 .await,
             Err(LedgerError::RunActorRequired)
@@ -6996,24 +6754,24 @@ mod core_contract {
         );
         assert_eq!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &entries,
                     &coordinator,
                     &revision,
-                    |_| panic!("retry rechecked target"),
-                    || Err(LedgerError::RunActorRequired),
+                    crate::SeatingAdmission::new(|_| panic!("retry rechecked target")),
+                    (|| Err(LedgerError::RunActorRequired), None)
                 )
                 .await,
             Err(LedgerError::RunActorRequired)
         );
         assert_eq!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &entries,
                     &coordinator,
                     &revision,
-                    |_| panic!("retry rechecked target"),
-                    confirm_actor
+                    crate::SeatingAdmission::new(|_| panic!("retry rechecked target")),
+                    (confirm_actor, None)
                 )
                 .await,
             Ok(added.clone())
@@ -7064,12 +6822,12 @@ mod core_contract {
         let next_revision = added.projection.seating_revision(&next_changes);
         assert!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &next,
                     &coordinator,
                     &next_revision,
-                    |_| false,
-                    confirm_actor
+                    crate::SeatingAdmission::new(|_| false),
+                    (confirm_actor, None)
                 )
                 .await
                 .is_err()
@@ -7077,12 +6835,12 @@ mod core_contract {
         assert_eq!(storage.read_run_events(run).await.unwrap(), history);
         assert_eq!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &next,
                     &coordinator,
                     &next_revision,
-                    |_| true,
-                    confirm_actor
+                    crate::SeatingAdmission::new(|_| true),
+                    (confirm_actor, None)
                 )
                 .await
                 .unwrap()
@@ -7104,19 +6862,19 @@ mod core_contract {
         let current_run = Run::replay(&current_events).unwrap();
         let expected = current_run.seating_revision(&competing);
         let (a, b) = tokio::join!(
-            storage.append_role_add_command(
+            storage.append_role_add_with_notice(
                 &left,
                 &coordinator,
                 &expected,
-                |_| true,
-                confirm_actor
+                crate::SeatingAdmission::new(|_| true),
+                (confirm_actor, None)
             ),
-            storage.append_role_add_command(
+            storage.append_role_add_with_notice(
                 &right,
                 &coordinator,
                 &expected,
-                |_| true,
-                confirm_actor
+                crate::SeatingAdmission::new(|_| true),
+                (confirm_actor, None)
             ),
         );
         let (winner, loser) = if a.is_ok() { (a, b) } else { (b, a) };
@@ -7175,7 +6933,7 @@ mod core_contract {
         let before_transfer = storage.read_run_events(run).await.unwrap();
         assert_eq!(
             storage
-                .append_seating_command(
+                .append_seating_with_notice(
                     &[
                         event(
                             "reserved-transfer-header",
@@ -7190,14 +6948,18 @@ mod core_contract {
                     ],
                     owner,
                     Some(&transfer_revision),
-                    |_| panic!("reserved transfer must not confirm a target"),
+                    None,
+                    crate::SeatingAdmission::new(|_| panic!(
+                        "reserved transfer must not confirm a target"
+                    )),
+                    None
                 )
                 .await,
             Err(LedgerError::ReservedMemberId),
         );
         assert_eq!(storage.read_run_events(run).await.unwrap(), before_transfer);
         storage
-            .append_seating_command(
+            .append_seating_with_notice(
                 &[
                     event(
                         "transfer-header",
@@ -7212,7 +6974,9 @@ mod core_contract {
                 ],
                 owner,
                 Some(&transfer_revision),
-                |_| true,
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None,
             )
             .await
             .unwrap();
@@ -7245,19 +7009,25 @@ mod core_contract {
         );
         assert_eq!(
             storage
-                .append_role_add_command(
+                .append_role_add_with_notice(
                     &stale,
                     &coordinator,
                     &stale_revision,
-                    |_| true,
-                    confirm_actor
+                    crate::SeatingAdmission::new(|_| true),
+                    (confirm_actor, None)
                 )
                 .await,
             Err(LedgerError::RunActorRequired)
         );
         assert_eq!(storage.read_run_events(run).await.unwrap(), before_denials);
         storage
-            .append_run_end(&event("end", "end", RunTransition::End), owner, None)
+            .append_run_end_with_admission(
+                &event("end", "end", RunTransition::End),
+                owner,
+                None,
+                None,
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -7488,8 +7258,9 @@ async fn worker_delivery_fence_contract(url: &str) {
     for entry in progress {
         if matches!(entry.event.transition, RunTransition::RecordReport { .. }) {
             storage
-                .append_bound_member_report(&entry, &binding, "Fixture report")
+                .append_member_report_with_notification(&entry, &binding, "Fixture report", None)
                 .await
+                .map(|(result, _)| result)
                 .unwrap();
         } else {
             storage
@@ -7515,9 +7286,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     let simple = task("worker-fence-simple", "simple");
     let simple_delivery = DeliveryId("delivery:worker-fence-simple".into());
     let simple_result = storage
-        .append_task_fenced_delivery(&simple, &binding, |_, _| {
-            Err(DeliveryDeferralReason::WorkerUnavailable)
-        })
+        .append_task_fenced_delivery_ordered(
+            &simple,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -7545,7 +7319,17 @@ async fn worker_delivery_fence_contract(url: &str) {
     let historical = task("worker-fence-legacy-offer", "legacy-offer");
     let historical_delivery = DeliveryId("delivery:worker-fence-legacy-offer".into());
     let historical_result = storage
-        .append_task_delivery(&historical, &binding, |_| Ok("legacy-generation".into()))
+        .append_task_fenced_delivery_ordered(
+            &historical,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, previous| {
+                if previous.is_some() {
+                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                }
+                Ok(("legacy-generation".into(), false))
+            },
+        )
         .await
         .unwrap();
     assert!(
@@ -7563,9 +7347,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     let create_task = task("worker-fence-assign", "worker-fence-assignment");
     assert_eq!(
         storage
-            .append_task_fenced_delivery(&create_task, &binding, |_, _| {
-                Ok(("generation".into(), true))
-            })
+            .append_task_fenced_delivery_ordered(
+                &create_task,
+                &binding,
+                crate::TaskOfferChecks::default(),
+                |_, _| { Ok(("generation".into(), true)) }
+            )
             .await,
         Err(LedgerError::EventKindUnavailable)
     );
@@ -7588,9 +7375,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     writer.finish(Ok(())).await.unwrap();
     let early_offline = task("worker-fence-early-offline", "early-offline");
     let result = storage
-        .append_task_fenced_delivery(&early_offline, &binding, |_, _| {
-            Err(DeliveryDeferralReason::WorkerOffline)
-        })
+        .append_task_fenced_delivery_ordered(
+            &early_offline,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Err(DeliveryDeferralReason::WorkerOffline),
+        )
         .await
         .unwrap();
     let early_delivery = DeliveryId("delivery:worker-fence-early-offline".into());
@@ -7610,9 +7400,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     activation.finish(Ok(())).await.unwrap();
 
     storage
-        .append_task_fenced_delivery(&create_task, &binding, |_, _| {
-            Ok(("generation".into(), true))
-        })
+        .append_task_fenced_delivery_ordered(
+            &create_task,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let seat_matches = |current: &Run| {
@@ -7656,9 +7449,14 @@ async fn worker_delivery_fence_contract(url: &str) {
     let credential = Some((origin, &digest));
     assert!(matches!(
         storage
-            .append_worker_delivery_evidence_with_credential(&bind, Some("old"), credential, || Ok(
-                ()
-            ))
+            .append_worker_delivery_evidence_with_reference(
+                &bind,
+                Some("old"),
+                credential,
+                false,
+                (false, None, None),
+                || Ok(())
+            )
             .await,
         Err(LedgerError::DeliveryTransition(
             TransitionError::DeliveryOfferGenerationMismatch
@@ -7681,10 +7479,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     ));
     let prior_rows = storage.read_run_events(&run).await.unwrap().len();
     let (saved, statements, rows) = member_discovery_tests::counted_rows(
-        storage.append_worker_delivery_evidence_with_credential(
+        storage.append_worker_delivery_evidence_with_reference(
             &bind,
             Some("generation"),
             credential,
+            false,
+            (false, None, None),
             || Ok(()),
         ),
     )
@@ -7700,11 +7500,13 @@ async fn worker_delivery_fence_contract(url: &str) {
     );
     assert_eq!(
         storage
-            .append_worker_delivery_evidence_with_credential(
+            .append_worker_delivery_evidence_with_reference(
                 &bind,
                 Some("generation"),
                 credential,
-                || Ok(()),
+                false,
+                (false, None, None),
+                || Ok(())
             )
             .await,
         Ok(saved.clone())
@@ -7763,15 +7565,23 @@ async fn worker_delivery_fence_contract(url: &str) {
         ))
     );
     storage
-        .append_task_fenced_delivery(&create_task, &binding, |_, _| {
-            panic!("admitted input cannot be reoffered")
-        })
+        .append_task_fenced_delivery_ordered(
+            &create_task,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| panic!("admitted input cannot be reoffered"),
+        )
         .await
         .unwrap();
 
     let oversized = task("worker-fence-oversized", "oversized");
     storage
-        .append_task_fenced_delivery(&oversized, &binding, |_, _| Ok(("generation".into(), true)))
+        .append_task_fenced_delivery_ordered(
+            &oversized,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let oversized_delivery = DeliveryId("delivery:worker-fence-oversized".into());
@@ -7779,9 +7589,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     let current = storage.register_ledger_reader().await.unwrap();
     let offline = task("worker-fence-offline", "offline");
     storage
-        .append_task_fenced_delivery(&offline, &binding, |_, _| {
-            Err(DeliveryDeferralReason::WorkerOffline)
-        })
+        .append_task_fenced_delivery_ordered(
+            &offline,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Err(DeliveryDeferralReason::WorkerOffline),
+        )
         .await
         .unwrap();
     let offline_event = storage.read_run_events(&run).await.unwrap().pop().unwrap();
@@ -7812,7 +7625,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     legacy.retire().await.unwrap();
     let no_socket = task("worker-fence-no-socket", "no-socket");
     storage
-        .append_task_fenced_delivery(&no_socket, &binding, |_, _| Ok(("generation".into(), true)))
+        .append_task_fenced_delivery_ordered(
+            &no_socket,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let no_socket_delivery = DeliveryId("delivery:worker-fence-no-socket".into());
@@ -7855,7 +7673,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     ));
     let codex = task("worker-fence-codex-store", "codex-store");
     storage
-        .append_task_fenced_delivery(&codex, &binding, |_, _| Ok(("generation".into(), true)))
+        .append_task_fenced_delivery_ordered(
+            &codex,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let codex_delivery = DeliveryId("delivery:worker-fence-codex-store".into());
@@ -7907,7 +7730,12 @@ async fn worker_delivery_fence_contract(url: &str) {
     ));
     let reissued = task("worker-fence-reoffer", "reoffer-assignment");
     storage
-        .append_task_fenced_delivery(&reissued, &binding, |_, _| Ok(("generation".into(), true)))
+        .append_task_fenced_delivery_ordered(
+            &reissued,
+            &binding,
+            crate::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let reoffer_id = DeliveryId("delivery:worker-fence-reoffer".into());
@@ -8257,7 +8085,7 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         };
         let start = v1::fixture_start();
         storage
-            .append_seating_command(
+            .append_seating_with_notice(
                 &[
                     event(
                         "start",
@@ -8287,12 +8115,14 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                     operator_id: "operator".into(),
                 },
                 None,
-                |_| true,
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None,
             )
             .await
             .unwrap();
         storage
-            .append_task_delivery(
+            .append_task_fenced_delivery_ordered(
                 &event(
                     "assign",
                     "assign",
@@ -8309,24 +8139,32 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
                     },
                 ),
                 &binding,
-                |_| Ok("original-generation".into()),
+                crate::TaskOfferChecks::default(),
+                |_, previous| {
+                    if previous.is_some() {
+                        return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                    }
+                    Ok(("original-generation".into(), false))
+                },
             )
             .await
             .unwrap();
 
         let delivery = DeliveryId("delivery:assign".into());
         let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
-        let (returned_early, rejection) = observe_rollback(
-            &pool,
-            storage.append_worker_delivery_deferral(
-                &delivery,
-                ("node", "wrong-generation"),
-                reason,
-                2,
-                None,
-                || Ok(()),
-            ),
-        )
+        let (returned_early, rejection) = observe_rollback(&pool, async {
+            storage
+                .append_worker_deferral_with_credential(
+                    &delivery,
+                    ("node", "wrong-generation"),
+                    reason,
+                    2,
+                    (None, None, None),
+                    || Ok(()),
+                )
+                .await
+                .map(|recorded| recorded.map(|(event, _)| event))
+        })
         .await;
         if returned_early {
             early_rejections.push(("deferral", url.clone()));
@@ -8339,15 +8177,16 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         );
         assert_eq!(
             storage
-                .append_worker_delivery_deferral(
+                .append_worker_deferral_with_credential(
                     &delivery,
                     ("node", "original-generation"),
                     reason,
                     3,
-                    None,
-                    || Ok(()),
+                    (None, None, None),
+                    || Ok(())
                 )
                 .await
+                .map(|recorded| recorded.map(|(event, _)| event))
                 .unwrap(),
             Some("worker-delivery-deferral:delivery:assign".into())
         );
@@ -8367,8 +8206,9 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
             },
         );
         storage
-            .append_bound_member_report(&report, &binding, "Fixture result")
+            .append_member_report_with_notification(&report, &binding, "Fixture result", None)
             .await
+            .map(|(result, _)| result)
             .unwrap();
         let close = |command, task| {
             event(
@@ -8523,7 +8363,14 @@ async fn replays_a_version_one_end_with_tagged_actor() {
         },
     });
     storage
-        .append_seating_command(&[entry, seat], &actor, None, |_| true)
+        .append_seating_with_notice(
+            &[entry, seat],
+            &actor,
+            None,
+            None,
+            crate::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap();
     let end = v1::encode(&RunTransition::End).unwrap();

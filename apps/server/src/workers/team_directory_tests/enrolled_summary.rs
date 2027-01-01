@@ -97,13 +97,16 @@ async fn check(url: &str) {
             fixture
                 .transport
                 .lifecycle
-                .rename_team(
+                .rename_team_with_entry(
                     &operator,
-                    &selected,
-                    "rename-summary",
-                    2,
+                    &azami_application::RunCommand {
+                        run: &selected,
+                        command_id: "rename-summary",
+                        occurred_at: 2,
+                    },
                     &TeamName::parse("after").unwrap(),
                     || Ok(()),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -144,13 +147,15 @@ async fn check(url: &str) {
             fixture
                 .transport
                 .lifecycle
-                .end(
+                .end_with_entry(
                     &RunCommand {
                         run: &colliding,
                         command_id: "end-summary-collision",
                         occurred_at: 3,
                     },
                     &operator,
+                    None,
+                    None,
                 )
                 .await
                 .unwrap();

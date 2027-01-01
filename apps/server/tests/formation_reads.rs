@@ -42,7 +42,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         operator_id: "operator".into(),
     };
     lifecycle
-        .start_named_with_seating(
+        .start_named_with_admission(
             &SeatingCommand {
                 run: &run,
                 command_id: "start",
@@ -71,7 +71,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             },
             azami_formation::TeamName::parse("formation-read-fixture").unwrap(),
             None,
-            |_| true,
+            azami_storage::SeatingAdmission::new(|_| true),
         )
         .await
         .unwrap();
@@ -114,7 +114,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     let legacy = lifecycle
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 command_id: "legacy",
                 occurred_at: 2,
@@ -127,9 +127,10 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             "Fixture report",
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     lifecycle
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 command_id: "report",
                 occurred_at: i64::try_from(
@@ -148,6 +149,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             "Retained fixture body",
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
 
     let router = axum::Router::new()
@@ -393,7 +395,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     storage
-        .append_delivery_input_admission(
+        .append_delivery_input_with_credential(
             &delivery,
             &binding.node_id,
             azami_formation::DeliveryInputBinding {
@@ -402,17 +404,24 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 bind_event_id: &bind,
             },
             (500, 500),
-            || Ok(()),
+            None,
+            {
+                let confirm = || Ok(());
+                move |_| confirm()
+            },
         )
         .await
+        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
     let event_id = lifecycle
-        .record_delivery_receipt(
-            &binding.node_id,
+        .record_delivery_receipt_with_credential(
+            (&binding.node_id, None),
             &receipt_command("worker-received", 1_234),
             Some(1_005),
             DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -436,14 +445,16 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
     );
 
     lifecycle
-        .record_delivery_receipt(
-            &binding.node_id,
+        .record_delivery_receipt_with_credential(
+            (&binding.node_id, None),
             &receipt_command("hook-started", 1_400),
             None,
             DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
                 session_id: "native-session".into(),
                 ..hook
             }),
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -552,7 +563,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
             .unwrap();
         let result_id = format!("result-{}", id.0);
         lifecycle
-            .report_with_body(
+            .report_with_notification(
                 &RunCommand {
                     command_id: &result_id,
                     ..command
@@ -564,6 +575,7 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
                 "Fixture report",
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
         storage
             .append_run_command(&[NewLedgerEvent {
@@ -652,13 +664,15 @@ async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
         .await
         .unwrap();
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 command_id: "end",
                 occurred_at: 1_600,
                 ..create_task
             },
             &RunPrincipal::deployment_operator(),
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -736,14 +750,12 @@ async fn check_team_directory_node_names(database_url: &str) {
             .await
             .unwrap();
         lifecycle
-            .start_named_with_seating(
-                &SeatingCommand {
+            .start_named_with_admission(&SeatingCommand {
                     run: &RunId(team.into()),
                     command_id: team,
                     occurred_at: 0,
                     actor: &actor,
-                },
-                InitialSeating {
+                }, InitialSeating {
                     start: RunStart {
                         definition: FormationDefinition::from_toml(
                             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
@@ -767,11 +779,7 @@ async fn check_team_directory_node_names(database_url: &str) {
                             window_id: None,
                         },
                     }],
-                },
-                azami_formation::TeamName::parse(team).unwrap(),
-                None,
-                |_| true,
-            )
+                }, azami_formation::TeamName::parse(team).unwrap(), None, azami_storage::SeatingAdmission::new(|_| true))
             .await
             .unwrap();
     }

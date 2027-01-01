@@ -142,7 +142,7 @@ async fn measure(fixture: &Fixture, duration: Duration) {
 
     let cancel = async |assignment: &str| {
         lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &RunCommand {
                     run: &run,
                     command_id: &format!("cancel-{assignment}"),
@@ -151,6 +151,7 @@ async fn measure(fixture: &Fixture, duration: Duration) {
                 &principal,
                 TaskId(assignment.into()),
                 "Close the measured Task.".into(),
+                None,
             )
             .await
             .unwrap();
@@ -158,8 +159,8 @@ async fn measure(fixture: &Fixture, duration: Duration) {
     let receipt = async |offer: &Delivery, generation: &str| {
         let delivery = DeliveryId(offer.delivery_id.clone());
         lifecycle
-            .record_delivery_receipt(
-                NODE,
+            .record_delivery_receipt_with_credential(
+                (NODE, None),
                 &azami_application::DeliveryCommand {
                     delivery: &delivery,
                     command_id: &format!("receipt-{}", offer.delivery_id),
@@ -167,6 +168,8 @@ async fn measure(fixture: &Fixture, duration: Duration) {
                 },
                 None,
                 azami_application::DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();

@@ -115,7 +115,7 @@ async fn cancellation_notice_replay(url: &str) {
     }
     let cancel = async |index| {
         lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &RunCommand {
                     run: &run,
                     command_id: &format!("cancel-replay-{index}"),
@@ -124,6 +124,7 @@ async fn cancellation_notice_replay(url: &str) {
                 &principal,
                 TaskId(format!("task:replay-{index}")),
                 "Cancelled before conversation start".into(),
+                None,
             )
             .await
     };

@@ -1443,7 +1443,7 @@ async fn seed_native_deliveries(
     };
     for &(command_id, reference, admit, register_reference) in cases {
         lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: team,
                     command_id,
@@ -1457,6 +1457,7 @@ async fn seed_native_deliveries(
                     touching: vec![],
                     acceptance: vec!["Check one receipt".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Ok(("original-generation".into(), true)),
             )
             .await
@@ -1486,7 +1487,7 @@ async fn seed_native_deliveries(
             .unwrap();
         if admit {
             let admission = storage
-                .append_delivery_input_admission(
+                .append_delivery_input_with_credential(
                     &delivery,
                     &binding.node_id,
                     DeliveryInputBinding {
@@ -1495,15 +1496,20 @@ async fn seed_native_deliveries(
                         bind_event_id: &bind,
                     },
                     (500, 500),
-                    || Ok(()),
+                    None,
+                    {
+                        let confirm = || Ok(());
+                        move |_| confirm()
+                    },
                 )
                 .await
+                .map(|admission| admission.map(|admission| admission.event_id))
                 .unwrap()
                 .unwrap();
             if command_id == "retired-non-submission" {
                 lifecycle
-                    .defer_delivery(
-                        &binding.node_id,
+                    .defer_delivery_with_credential(
+                        (&binding.node_id, None),
                         &DeliveryCommand {
                             delivery: &delivery,
                             command_id,
@@ -1511,15 +1517,20 @@ async fn seed_native_deliveries(
                         },
                         "original-generation",
                         DeliveryDeferralReason::NoEligibleNativeRoute,
-                        Some(DeliveryNonSubmissionReport {
-                            admission_event_id: Some(&admission),
-                            details: DeliveryNonSubmission {
-                                route: DeliveryNativeRoute::SessionQueue,
-                                reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
-                            },
-                        }),
+                        (
+                            Some(DeliveryNonSubmissionReport {
+                                admission_event_id: Some(&admission),
+                                details: DeliveryNonSubmission {
+                                    route: DeliveryNativeRoute::SessionQueue,
+                                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                                },
+                            }),
+                            None,
+                        ),
+                        || Ok(()),
                     )
                     .await
+                    .map(|(event, _)| event)
                     .unwrap();
             }
         }
@@ -1897,7 +1908,7 @@ async fn verify_owned_delivery_receipt(
         );
     }
     let created_task = lifecycle
-        .create_task_with_fenced_delivery(
+        .create_task_with_fenced_delivery_ordered(
             &RunCommand {
                 run: &team,
                 command_id: created,
@@ -1921,6 +1932,7 @@ async fn verify_owned_delivery_receipt(
                 touching: vec![],
                 acceptance: vec!["Record the correlated turn start".into()],
             },
+            azami_storage::TaskOfferChecks::default(),
             |destination, previous| {
                 let reservation = transport
                     .connections

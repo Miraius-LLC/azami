@@ -1949,7 +1949,7 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
         ..replacement.clone()
     };
     storage
-        .rebind_member(
+        .rebind_member_with_delivery(
             crate::MemberRebind {
                 run: &run,
                 member: &replacement_member,
@@ -1975,7 +1975,14 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
                     record_outcome: &|_| {},
                 }),
             },
-            async |_| Ok(((), Ok(()))),
+            crate::RebindDelivery::Native,
+            {
+                let confirm = async |_| Ok(((), Ok(())));
+                async move |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                }
+            },
         )
         .await
         .unwrap();

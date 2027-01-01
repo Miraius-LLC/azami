@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use azami_application::{LoadRunError, RunLifecycle, SessionObservation};
+use azami_application::{LoadRunError, RunLifecycle};
 use azami_formation::{
     FormationDefinition, MemberId, ReplayError, RoleId, RunEvent, RunId, RunStart, RunTransition,
     SeatBinding,
@@ -120,9 +120,15 @@ fn event(run: &RunId, id: &str, transition: RunTransition) -> NewLedgerEvent {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObservedSeat {
+    binding: SeatBinding,
+    revision: String,
+}
+
 #[tokio::test]
 async fn replays_an_atomic_swap_and_retries_it_after_reopening_the_ledger() {
-    let observed = |pane: &str, session: &str| SessionObservation {
+    let observed = |pane: &str, session: &str| ObservedSeat {
         binding: SeatBinding {
             window_id: None,
             node_id: "test-node".into(),
@@ -165,10 +171,10 @@ async fn replays_an_atomic_swap_and_retries_it_after_reopening_the_ledger() {
 }
 
 async fn exercise_atomic_swap(
-    current: &[SessionObservation; 2],
-    provider_observation: impl Fn(&str, &str) -> Option<SessionObservation> + Sync,
+    current: &[ObservedSeat; 2],
+    provider_observation: impl Fn(&str, &str) -> Option<ObservedSeat> + Sync,
 ) -> Vec<LedgerEvent> {
-    use azami_application::{InitialSeating, SeatingCommand, observe_session};
+    use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{SeatingActor, SeatingChange, SeatingError};
     use azami_storage::LedgerError;
 
@@ -193,15 +199,16 @@ async fn exercise_atomic_swap(
         if pane == "worker-pane" && replaced.load(Ordering::Relaxed) {
             observation.revision = "new-worker-observation".into();
         }
-        Some(observation)
+        (observation.binding.node_id == node
+            && observation.binding.pane_id == pane
+            && !observation.binding.session_id.is_empty()
+            && !observation.revision.is_empty())
+        .then_some(observation)
     };
-    assert_eq!(
-        observe_session("test-node", "lead-pane", lookup),
-        Some(lead_seat.clone())
-    );
-    assert_eq!(observe_session("other-node", "lead-pane", lookup), None);
+    assert_eq!(lookup("test-node", "lead-pane"), Some(lead_seat.clone()));
+    assert_eq!(lookup("other-node", "lead-pane"), None);
     let verified = |binding: &SeatBinding| {
-        observe_session(&binding.node_id, &binding.pane_id, lookup)
+        lookup(&binding.node_id, &binding.pane_id)
             .is_some_and(|value| current.contains(&value) && value.binding == *binding)
     };
     let start = RunStart {
@@ -721,7 +728,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     };
     let result_id = ReportId("result".into());
     let result = lifecycle
-        .report_with_body(
+        .report_with_notification(
             &report,
             &reviewer_principal,
             &task.id,
@@ -730,6 +737,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
             "Fixture report",
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let end = RunCommand {
         run: &run,
@@ -737,7 +745,9 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
         occurred_at: 5,
     };
     assert!(matches!(
-        lifecycle.end(&end, &leader_principal).await,
+        lifecycle
+            .end_with_entry(&end, &leader_principal, None, None)
+            .await,
         Err(RunCommandError::Ledger(LedgerError::RunHasOpenTasks))
     ));
     let mut close = event(
@@ -756,7 +766,10 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
         .await
         .unwrap();
     let reader = storage.register_ledger_reader().await.unwrap();
-    let ended = lifecycle.end(&end, &leader_principal).await.unwrap();
+    let ended = lifecycle
+        .end_with_entry(&end, &leader_principal, None, None)
+        .await
+        .unwrap();
     assert!(ended.projection.is_ended());
     assert!(ended.projection.task(&task.id).unwrap().is_closed());
     let terminal_history = storage.read_run_events(&run).await.unwrap();
@@ -774,7 +787,7 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
     );
     assert_eq!(
         lifecycle
-            .report_with_body(
+            .report_with_notification(
                 &report,
                 &reviewer_principal,
                 &task.id,
@@ -783,10 +796,17 @@ async fn reopens_the_run_and_retries_commands_after_losing_the_assignment_reply(
                 "Fixture report"
             )
             .await
+            .map(|(result, _)| result)
             .unwrap(),
         result
     );
-    assert_eq!(lifecycle.end(&end, &leader_principal).await.unwrap(), ended);
+    assert_eq!(
+        lifecycle
+            .end_with_entry(&end, &leader_principal, None, None)
+            .await
+            .unwrap(),
+        ended
+    );
     assert_eq!(
         storage.read_run_events(&run).await.unwrap(),
         terminal_history

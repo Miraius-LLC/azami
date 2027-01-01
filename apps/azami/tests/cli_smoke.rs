@@ -9864,7 +9864,7 @@ mod worker_connection {
                     })
                     .collect();
                 lifecycle
-                    .start_named_with_seating(
+                    .start_named_with_admission(
                         &azami_application::SeatingCommand {
                             run: &team,
                             command_id: &start_id,
@@ -9880,13 +9880,13 @@ mod worker_connection {
                         },
                         azami_formation::TeamName::parse(&start_id).unwrap(),
                         None,
-                        |_| true,
+                        azami_storage::SeatingAdmission::new(|_| true),
                     )
                     .await
                     .unwrap();
                 if !keep_active {
                     lifecycle
-                        .end(
+                        .end_with_entry(
                             &azami_application::RunCommand {
                                 run: &team,
                                 command_id: &format!("close-fixture-{index}"),
@@ -9899,6 +9899,8 @@ mod worker_connection {
                                 binding: binding.clone(),
                                 placement_event: None,
                             },
+                            None,
+                            None,
                         )
                         .await
                         .unwrap();

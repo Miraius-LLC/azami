@@ -116,19 +116,6 @@ impl Storage {
         .map(str::to_owned)
     }
 
-    /// Rename an owned Team under the writer fence, or return its recorded result.
-    ///
-    /// # Errors
-    /// Returns an authorization, command conflict, name conflict, or storage failure.
-    pub async fn rename_team(
-        &self,
-        request: TeamRename<'_>,
-        confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
-    ) -> Result<TeamName, LedgerError> {
-        self.rename_team_with_admission(request, confirm_live, None)
-            .await
-    }
-
     /// Rename with the proof admitted under the Team name writer fence.
     ///
     /// # Errors
@@ -316,13 +303,27 @@ pub(super) async fn team_name_storage_contract(
     let a = start_team(&first, "start-names-first");
     let b = start_team(&second, "start-names-second");
     let create = storage
-        .append_seating_command(&a, &owner, None, |_| true)
+        .append_seating_with_notice(
+            &a,
+            &owner,
+            None,
+            None,
+            crate::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(create.projection.name(), Some(&old_name));
     assert!(matches!(
         storage
-            .append_seating_command(&b, &owner, None, |_| true)
+            .append_seating_with_notice(
+                &b,
+                &owner,
+                None,
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None
+            )
             .await,
         Err(LedgerError::TeamNameConflict)
     ));
@@ -362,10 +363,11 @@ pub(super) async fn team_name_storage_contract(
         session_id: Some("start-names-first".into()),
     };
     let live = storage
-        .append_task_delivery(
+        .append_task_fenced_delivery_ordered(
             &issue,
             create.projection.seat_binding(&task.member).unwrap(),
-            |_| Err(DeliveryDeferralReason::WorkerUnavailable),
+            crate::TaskOfferChecks::default(),
+            |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
         )
         .await
         .unwrap();
@@ -383,8 +385,10 @@ pub(super) async fn team_name_storage_contract(
     warm.0.current_writer_history(&first).await.unwrap();
     warm.finish(Ok(())).await.unwrap();
     for _ in 0..2 {
-        let (renamed, _, rows) =
-            member_discovery_tests::counted_rows(storage.rename_team(rename(), || Ok(()))).await;
+        let (renamed, _, rows) = member_discovery_tests::counted_rows(
+            storage.rename_team_with_admission(rename(), || Ok(()), None),
+        )
+        .await;
         assert_eq!(renamed.unwrap(), new_name);
         assert!(rows <= 1, "rename decoded {rows} history rows");
     }
@@ -409,7 +413,14 @@ pub(super) async fn team_name_storage_contract(
             .any(|team| team.id() == &first && team.name() == Some(&new_name))
     );
     storage
-        .append_seating_command(&b, &owner, None, |_| true)
+        .append_seating_with_notice(
+            &b,
+            &owner,
+            None,
+            None,
+            crate::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap();
 }
@@ -506,8 +517,22 @@ pub(super) async fn team_name_conflicts_and_replay(
     let a_events = batch(&a, "create-race-a", "names-race", &original);
     let b_conflict = batch(&b, "create-race-b", "names-race", &original);
     let (left, right) = tokio::join!(
-        storage.append_seating_command(&a_events, &owner, None, |_| true),
-        storage.append_seating_command(&b_conflict, &owner, None, |_| true),
+        storage.append_seating_with_notice(
+            &a_events,
+            &owner,
+            None,
+            None,
+            crate::SeatingAdmission::new(|_| true),
+            None
+        ),
+        storage.append_seating_with_notice(
+            &b_conflict,
+            &owner,
+            None,
+            None,
+            crate::SeatingAdmission::new(|_| true),
+            None
+        ),
     );
     let (first, second, second_id) = match (left, right) {
         (Ok(_), Err(LedgerError::TeamNameConflict)) => (&a, &b, "create-race-b"),
@@ -516,20 +541,24 @@ pub(super) async fn team_name_conflicts_and_replay(
     };
     assert!(storage.read_run_events(second).await.unwrap().is_empty());
     storage
-        .append_seating_command(
+        .append_seating_with_notice(
             &batch(second, second_id, "names-race", &second_name),
             &owner,
             None,
-            |_| true,
+            None,
+            crate::SeatingAdmission::new(|_| true),
+            None,
         )
         .await
         .unwrap();
     storage
-        .append_seating_command(
+        .append_seating_with_notice(
             &batch(&cross, "create-race-cross", "names-foreign", &original),
             &foreign,
             None,
-            |_| true,
+            None,
+            crate::SeatingAdmission::new(|_| true),
+            None,
         )
         .await
         .unwrap();
@@ -554,8 +583,16 @@ pub(super) async fn team_name_conflicts_and_replay(
         member: None,
     };
     let (left, right) = tokio::join!(
-        storage.rename_team(rename(first, "rename-race-first", &final_name), || Ok(())),
-        storage.rename_team(rename(second, "rename-race-second", &final_name), || Ok(())),
+        storage.rename_team_with_admission(
+            rename(first, "rename-race-first", &final_name),
+            || Ok(()),
+            None
+        ),
+        storage.rename_team_with_admission(
+            rename(second, "rename-race-second", &final_name),
+            || Ok(()),
+            None
+        ),
     );
     let (winner, loser, winning_id, losing_id) = match (left, right) {
         (Ok(_), Err(LedgerError::TeamNameConflict)) => {
@@ -569,7 +606,7 @@ pub(super) async fn team_name_conflicts_and_replay(
     assert_eq!(storage.read_run_events(loser).await.unwrap().len(), 3);
     assert_eq!(
         storage
-            .rename_team(rename(loser, winning_id, &replacement), || Ok(()))
+            .rename_team_with_admission(rename(loser, winning_id, &replacement), || Ok(()), None)
             .await,
         Err(LedgerError::CommandConflict)
     );
@@ -593,9 +630,10 @@ pub(super) async fn team_name_conflicts_and_replay(
     };
     assert_eq!(
         storage
-            .rename_team(
+            .rename_team_with_admission(
                 member_rename("rename-by-member", &replacement, &original_placement),
-                || Ok(())
+                || Ok(()),
+                None
             )
             .await
             .unwrap(),
@@ -603,9 +641,10 @@ pub(super) async fn team_name_conflicts_and_replay(
     );
     assert_eq!(
         storage
-            .rename_team(
+            .rename_team_with_admission(
                 member_rename("rename-by-member", &replacement, &original_placement),
-                || Ok(())
+                || Ok(()),
+                None
             )
             .await
             .unwrap(),
@@ -658,15 +697,23 @@ pub(super) async fn team_name_conflicts_and_replay(
             ),
         ];
         storage
-            .append_seating_command(&events, &owner, Some(&revision), |_| true)
+            .append_seating_with_notice(
+                &events,
+                &owner,
+                Some(&revision),
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None,
+            )
             .await
             .unwrap();
         if !back {
             assert_eq!(
                 storage
-                    .rename_team(
+                    .rename_team_with_admission(
                         member_rename("rename-by-member", &replacement, &original_placement),
-                        || Ok(())
+                        || Ok(()),
+                        None
                     )
                     .await,
                 Err(LedgerError::SeatBindingChanged)
@@ -680,18 +727,20 @@ pub(super) async fn team_name_conflicts_and_replay(
     assert_ne!(changed_placement, original_placement);
     assert_eq!(
         storage
-            .rename_team(
+            .rename_team_with_admission(
                 member_rename("stale-new-rename", &final_name, &original_placement),
-                || Ok(())
+                || Ok(()),
+                None
             )
             .await,
         Err(LedgerError::SeatBindingChanged)
     );
     assert_eq!(
         storage
-            .rename_team(
+            .rename_team_with_admission(
                 member_rename("rename-by-member", &replacement, &changed_placement),
-                || Ok(())
+                || Ok(()),
+                None
             )
             .await,
         Err(LedgerError::SeatBindingChanged)
@@ -700,9 +749,11 @@ pub(super) async fn team_name_conflicts_and_replay(
     assert_eq!(unchanged.name(), Some(&replacement));
     assert_eq!(unchanged.seat_binding(&lead), Some(&lead_binding));
     storage
-        .append_run_end(
+        .append_run_end_with_admission(
             &entry(winner, "close-names", "end", RunTransition::End),
             &owner,
+            None,
+            None,
             None,
         )
         .await
@@ -716,32 +767,34 @@ pub(super) async fn team_name_conflicts_and_replay(
     );
     assert_eq!(
         storage
-            .rename_team(rename(loser, losing_id, &replacement), || Ok(()))
+            .rename_team_with_admission(rename(loser, losing_id, &replacement), || Ok(()), None)
             .await
             .unwrap(),
         replacement
     );
     assert_eq!(
         storage
-            .rename_team(rename(winner, winning_id, &final_name), || Ok(()))
+            .rename_team_with_admission(rename(winner, winning_id, &final_name), || Ok(()), None)
             .await
             .unwrap(),
         final_name
     );
     assert_eq!(
         storage
-            .rename_team(
+            .rename_team_with_admission(
                 rename(winner, "uncommitted-rename-retry", &final_name),
-                || Ok(())
+                || Ok(()),
+                None
             )
             .await,
         Err(LedgerError::RunEnded)
     );
     assert_eq!(
         storage
-            .rename_team(
+            .rename_team_with_admission(
                 member_rename("rename-by-member", &replacement, &changed_placement),
-                || Ok(())
+                || Ok(()),
+                None
             )
             .await,
         Err(LedgerError::SeatBindingChanged)

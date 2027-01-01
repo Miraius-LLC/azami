@@ -1281,7 +1281,7 @@ mod tests {
                 });
             }
             lifecycle
-                .start_named_with_seating(
+                .start_named_with_admission(
                     &SeatingCommand {
                         run: &RunId(id.clone()),
                         command_id: &id,
@@ -1303,7 +1303,7 @@ mod tests {
                     },
                     name.clone(),
                     None,
-                    |_| true,
+                    azami_storage::SeatingAdmission::new(|_| true),
                 )
                 .await
                 .unwrap();
@@ -1384,7 +1384,7 @@ mod tests {
             .start_facts()
             .clone();
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &RunId("run:owned-tools-ambiguous".into()),
                     command_id: "start-owned-tools-ambiguous",
@@ -1411,7 +1411,7 @@ mod tests {
                 },
                 TeamName::parse("owned-tools-ambiguous").unwrap(),
                 None,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();
@@ -2400,7 +2400,7 @@ mod tests {
             .start_facts()
             .clone();
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &second,
                     command_id: &second.0,
@@ -2422,7 +2422,7 @@ mod tests {
                 },
                 name.clone(),
                 None,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();

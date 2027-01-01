@@ -217,7 +217,7 @@ async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_
         let run = RunId("a".into());
         transport
             .lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &RunCommand {
                     run: &run,
                     command_id: "cancel-in-other-window",
@@ -226,6 +226,7 @@ async fn cancellation_publication_does_not_wait_for_a_recovered_task_in_another_
                 &principal(&run),
                 TaskId("task:cancel-me".into()),
                 "Use the replacement Task.".into(),
+                None,
             )
             .await
             .unwrap();
@@ -363,7 +364,7 @@ async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: Capacity
         }
         transport
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: &run,
                     command_id: name,
@@ -377,6 +378,7 @@ async fn verify_capacity_after_observation_gap(fixture: &Fixture, wake: Capacity
                     touching: vec![],
                     acceptance: vec!["Receive one Task".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Err(DeliveryDeferralReason::WorkerAtCapacity),
             )
             .await
@@ -589,16 +591,11 @@ async fn cancellation_offer_order(offer: CancellationOffer) {
 
         transport
             .lifecycle
-            .cancel_task(
-                &RunCommand {
+            .cancel_task_with_entry(&RunCommand {
                     run: &run,
                     command_id: "cancel-before-next",
                     occurred_at: now_ms().unwrap(),
-                },
-                &principal(&run),
-                TaskId("task:before-cancel".into()),
-                "Use the newer Task instead.".into(),
-            )
+                }, &principal(&run), TaskId("task:before-cancel".into()), "Use the newer Task instead.".into(), None)
             .await
             .unwrap();
         let first = if pause_publication {
@@ -762,7 +759,7 @@ async fn first_check_and_retry_share_registration_order() {
         let create = async |name| {
             transport
                 .lifecycle
-                .create_task_with_fenced_delivery(
+                .create_task_with_fenced_delivery_ordered(
                     &RunCommand {
                         run: &run,
                         command_id: name,
@@ -776,6 +773,7 @@ async fn first_check_and_retry_share_registration_order() {
                         touching: vec![],
                         acceptance: vec!["One result".into()],
                     },
+                    azami_storage::TaskOfferChecks::default(),
                     |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
                 )
                 .await
@@ -881,7 +879,7 @@ fn cancelled_recovery_schedule() -> impl AsyncFnOnce(&mut Fixture) {
             let task = TaskId(format!("task:{command_id}"));
             transport
                 .lifecycle
-                .create_task_with_fenced_delivery(
+                .create_task_with_fenced_delivery_ordered(
                     &RunCommand {
                         run: &run,
                         command_id,
@@ -895,6 +893,7 @@ fn cancelled_recovery_schedule() -> impl AsyncFnOnce(&mut Fixture) {
                         touching: vec![],
                         acceptance: vec!["One result".into()],
                     },
+                    azami_storage::TaskOfferChecks::default(),
                     |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
                 )
                 .await
@@ -919,7 +918,7 @@ fn cancelled_recovery_schedule() -> impl AsyncFnOnce(&mut Fixture) {
             .await;
         transport
             .lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &RunCommand {
                     run: &run,
                     command_id: "cancel-before-first-check",
@@ -928,6 +927,7 @@ fn cancelled_recovery_schedule() -> impl AsyncFnOnce(&mut Fixture) {
                 &principal(&run),
                 task,
                 "The Task is no longer needed".into(),
+                None,
             )
             .await
             .unwrap();
@@ -1106,8 +1106,8 @@ async fn task_retry_reoffers_only_with_recovery(fixture: &Fixture, run: &RunId) 
     }
     transport
         .lifecycle
-        .record_delivery_receipt(
-            "node",
+        .record_delivery_receipt_with_credential(
+            ("node", None),
             &DeliveryCommand {
                 delivery: &delivery,
                 command_id: "h3-retry-received",
@@ -1115,6 +1115,8 @@ async fn task_retry_reoffers_only_with_recovery(fixture: &Fixture, run: &RunId) 
             },
             None,
             DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -1146,7 +1148,7 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
         let destination = principal(run);
         transport
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run,
                     command_id: command,
@@ -1160,6 +1162,7 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                     touching: vec![],
                     acceptance: vec!["One report".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, previous| {
                     assert!(previous.is_none());
                     Err(DeliveryDeferralReason::WorkerUnavailable)
@@ -1360,8 +1363,8 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
             );
             transport
                 .lifecycle
-                .record_delivery_receipt(
-                    "node",
+                .record_delivery_receipt_with_credential(
+                    ("node", None),
                     &DeliveryCommand {
                         delivery: &DeliveryId(offer.delivery_id),
                         command_id: "h3-ready-received",
@@ -1369,6 +1372,8 @@ async fn oversized_recovery_uses_the_live_check(fixture: &Fixture, run: &RunId) 
                     },
                     None,
                     DeliveryReceiptEvidence::PaneHandoff,
+                    None,
+                    || Ok(()),
                 )
                 .await
                 .unwrap();
@@ -1472,7 +1477,7 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
         }
         transport
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand { run: &run, command_id: "recovery", occurred_at: now_ms().unwrap() },
                 &source,
                 Task {
@@ -1482,6 +1487,7 @@ async fn task_recovery_after_returned_observation(restoration: Restoration) {
                     touching: vec![],
                     acceptance: vec!["One result".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 // Begin on the scheduled path. The first check supplies the
                 // observation refusal these tests are exercising.
                 |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
@@ -1754,7 +1760,7 @@ async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
             let command = format!("page-{index}");
             transport
                 .lifecycle
-                .create_task_with_fenced_delivery(
+                .create_task_with_fenced_delivery_ordered(
                     &RunCommand {
                         run,
                         command_id: &command,
@@ -1768,6 +1774,7 @@ async fn unrelated_observations_do_not_starve_the_next_recovery_page() {
                         touching: vec![],
                         acceptance: vec![],
                     },
+                    azami_storage::TaskOfferChecks::default(),
                     |_, _| Err(deferral),
                 )
                 .await
@@ -2031,7 +2038,7 @@ async fn verify_recovery_after_unanswered_check(fixture: &Fixture, restored_peer
         let binding = binding.clone();
         transport
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: &run,
                     command_id: command,
@@ -2045,6 +2052,7 @@ async fn verify_recovery_after_unanswered_check(fixture: &Fixture, restored_peer
                     touching: vec![],
                     acceptance: vec![],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Err(reason),
             )
             .await
@@ -2333,7 +2341,7 @@ async fn recovery_cursor_fixture(
             fixture
                 .transport
                 .lifecycle
-                .cancel_task(
+                .cancel_task_with_entry(
                     &RunCommand {
                         run: &run,
                         command_id: "cancel-before-observation-returns",
@@ -2342,6 +2350,7 @@ async fn recovery_cursor_fixture(
                     &actor,
                     TaskId(format!("task:{name}")),
                     "No longer needed".into(),
+                    None,
                 )
                 .await
                 .unwrap();
@@ -2648,7 +2657,7 @@ async fn verify_observation_order_wait(fixture: &Fixture, terminal_notices: bool
     issue(&run, "earlier").await;
     transport
         .lifecycle
-        .cancel_task(
+        .cancel_task_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: "close-earlier",
@@ -2657,6 +2666,7 @@ async fn verify_observation_order_wait(fixture: &Fixture, terminal_notices: bool
             &principal(&run),
             TaskId("task:earlier".into()),
             "Use the next Task.".into(),
+            None,
         )
         .await
         .unwrap();
@@ -2940,7 +2950,7 @@ async fn verify_pending_cancellations_pass_settled_history(fixture: &mut Fixture
         .unwrap();
         transport
             .lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &RunCommand {
                     run: &run,
                     command_id: &format!("cancel-{command}"),
@@ -2949,6 +2959,7 @@ async fn verify_pending_cancellations_pass_settled_history(fixture: &mut Fixture
                 &principal(&run),
                 TaskId(format!("task:{command}")),
                 "The Task was canceled.".into(),
+                None,
             )
             .await
             .unwrap();
@@ -2993,16 +3004,11 @@ async fn verify_pending_cancellations_pass_settled_history(fixture: &mut Fixture
             connections.finish_task_publication("node", generation, &delivery);
             transport
                 .lifecycle
-                .record_delivery_receipt(
-                    "node",
-                    &DeliveryCommand {
+                .record_delivery_receipt_with_credential(("node", None), &DeliveryCommand {
                         delivery: &delivery,
                         command_id: &format!("receipt:{command}"),
                         occurred_at: now_ms().unwrap(),
-                    },
-                    None,
-                    DeliveryReceiptEvidence::PaneHandoff,
-                )
+                    }, None, DeliveryReceiptEvidence::PaneHandoff, None, || Ok(()))
                 .await
                 .unwrap();
             eprintln!(
@@ -3239,7 +3245,7 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
     issue("before-revision").await;
     transport
         .lifecycle
-        .cancel_task(
+        .cancel_task_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: "cancel-before-revision",
@@ -3248,6 +3254,7 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
             &principal(&run),
             TaskId("task:before-revision".into()),
             "Use the later Task.".into(),
+            None,
         )
         .await
         .unwrap();
@@ -3385,8 +3392,8 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
     let record = async |delivery: &DeliveryId| {
         transport
             .lifecycle
-            .record_delivery_receipt(
-                "node",
+            .record_delivery_receipt_with_credential(
+                ("node", None),
                 &DeliveryCommand {
                     delivery,
                     command_id: &format!("receipt:{}", delivery.0),
@@ -3394,6 +3401,8 @@ async fn verify_cancellation_binding_race(fixture: &mut Fixture, race: Cancellat
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -3659,8 +3668,8 @@ async fn verify_task_recovery_binding_race(fixture: &mut Fixture, reoffer: bool)
     let delivery = DeliveryId(work.delivery_id);
     transport
         .lifecycle
-        .record_delivery_receipt(
-            "node",
+        .record_delivery_receipt_with_credential(
+            ("node", None),
             &DeliveryCommand {
                 delivery: &delivery,
                 command_id: "recovery-race-receipt",
@@ -3668,6 +3677,8 @@ async fn verify_task_recovery_binding_race(fixture: &mut Fixture, reoffer: bool)
             },
             None,
             DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -3792,19 +3803,10 @@ async fn verify_replacement_rediscovers_initial_observation_waits(url: &str) {
                     reached = timeout(NORMAL_WAIT, scanned.notified()) => reached.unwrap(),
                 }
                 let command = |command_id| RunCommand { run: &run, command_id, occurred_at: now_ms().unwrap() };
-                after.lifecycle.cancel_task(
-                    &command("cancel-after-scan"), &principal(&run),
-                    TaskId("task:first-3".into()), "No longer needed".into(),
-                ).await.unwrap();
+                after.lifecycle.cancel_task_with_entry(&command("cancel-after-scan"), &principal(&run), TaskId("task:first-3".into()), "No longer needed".into(), None).await.unwrap();
                 let finished = TaskId("task:first-4".into());
-                after.lifecycle.report_with_body(
-                    &command("report-after-scan"), &principal(&run), &finished,
-                    azami_formation::ReportId("report:after-scan".into()),
-                    azami_formation::ReportKind::Result, "Already complete",
-                ).await.unwrap();
-                after.lifecycle.close_task(
-                    &command("close-after-scan"), &principal(&run), &finished, |_, _, _, _| Ok(()),
-                ).await.unwrap();
+                after.lifecycle.report_with_notification(&command("report-after-scan"), &principal(&run), &finished, azami_formation::ReportId("report:after-scan".into()), azami_formation::ReportKind::Result, "Already complete").await.map(|(result, _)| result).unwrap();
+                after.lifecycle.close_task_with_entry(&command("close-after-scan"), &principal(&run), &finished, |_, _, _, _| Ok(()), None).await.unwrap();
                 fixture.observe_generation(replacement, 2, "a", true).await;
                 let newcomer = crate::run_commands::create_task_with_authority(
                     &after.lifecycle,
@@ -3844,16 +3846,11 @@ async fn verify_replacement_rediscovers_initial_observation_waits(url: &str) {
                 assert_eq!(work.action.as_known(), Some(DeliveryAction::FencedHandOff));
                 assert_eq!(work.assignment_id, assignment);
                 let delivery = DeliveryId(work.delivery_id);
-                after.lifecycle.record_delivery_receipt(
-                    "node",
-                    &DeliveryCommand {
+                after.lifecycle.record_delivery_receipt_with_credential(("node", None), &DeliveryCommand {
                         command_id: &format!("test-receipt:{}", delivery.0),
                         delivery: &delivery,
                         occurred_at: now_ms().unwrap(),
-                    },
-                    None,
-                    DeliveryReceiptEvidence::PaneHandoff,
-                ).await.unwrap();
+                    }, None, DeliveryReceiptEvidence::PaneHandoff, None, || Ok(())).await.unwrap();
                 assert_eq!(after.lifecycle.load_run(&run).await.unwrap().unwrap()
                     .delivery_receipts(&delivery).len(), 1);
             }
@@ -3906,7 +3903,7 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
             let command = format!("{pane}-{index}");
             transport
                 .lifecycle
-                .create_task_with_fenced_delivery(
+                .create_task_with_fenced_delivery_ordered(
                     &RunCommand {
                         run: &run,
                         command_id: &command,
@@ -3920,6 +3917,7 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
                         touching: vec![],
                         acceptance: vec!["One ordered offer".into()],
                     },
+                    azami_storage::TaskOfferChecks::default(),
                     |_, _| Err(DeliveryDeferralReason::ObservationUnavailable),
                 )
                 .await
@@ -4015,8 +4013,8 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
         let delivery = DeliveryId(work.delivery_id);
         transport
             .lifecycle
-            .record_delivery_receipt(
-                "node",
+            .record_delivery_receipt_with_credential(
+                ("node", None),
                 &DeliveryCommand {
                     delivery: &delivery,
                     command_id: &format!("receipt:{}", delivery.0),
@@ -4024,6 +4022,8 @@ async fn verify_resubscribe_preserves_order(fixture: &mut Fixture) {
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -4286,8 +4286,8 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool)
     let offered = DeliveryId(offer.delivery_id);
     transport
         .lifecycle
-        .record_delivery_receipt(
-            "node",
+        .record_delivery_receipt_with_credential(
+            ("node", None),
             &DeliveryCommand {
                 delivery: &offered,
                 command_id: "receipt:prior-observation-refusal",
@@ -4295,6 +4295,8 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool)
             },
             None,
             DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();

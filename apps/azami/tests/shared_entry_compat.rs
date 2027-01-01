@@ -2517,7 +2517,7 @@ async fn check_seated_lists(database: Option<&str>) {
     }
     successful_member(&fixture, binary, PANE, &["member", "list", TEAM], None).await;
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &overlapping,
                 command_id: "overlapping-list-end",
@@ -2526,6 +2526,8 @@ async fn check_seated_lists(database: Option<&str>) {
             &RunPrincipal::Operator {
                 operator_id: "operator".into(),
             },
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2616,7 +2618,7 @@ async fn check_seated_lists(database: Option<&str>) {
     denied("seat removed", proofs, "run_actor_required").await;
     let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, TEAM).await;
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &team,
                 command_id: "list-end",
@@ -2625,6 +2627,8 @@ async fn check_seated_lists(database: Option<&str>) {
             &RunPrincipal::Operator {
                 operator_id: "operator".into(),
             },
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -4779,7 +4783,7 @@ async fn check_team_write_references(database: Option<&str>) {
         operator_id: owner.into(),
     };
     lifecycle
-        .start_named_with_seating(
+        .start_named_with_admission(
             &SeatingCommand {
                 run: &duplicate_id,
                 command_id: "colliding-team-name",
@@ -4805,7 +4809,7 @@ async fn check_team_write_references(database: Option<&str>) {
             },
             TeamName::parse("colliding-team-name").unwrap(),
             None,
-            |_| true,
+            azami_storage::SeatingAdmission::new(|_| true),
         )
         .await
         .unwrap();
@@ -9343,7 +9347,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
     RunLifecycle::new(storage)
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 run: &team,
                 command_id: "report-without-wake",
@@ -9356,6 +9360,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
             REPORT,
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let output = timeout(Duration::from_secs(8), wait)
         .await
@@ -9577,7 +9582,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
         .collect::<Vec<_>>();
     let run = Run::replay(&events).unwrap();
     RunLifecycle::new(storage)
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 run: &team,
                 command_id: "expired-wait-body",
@@ -9596,6 +9601,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
             REPORT,
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let wait = ["task", "wait", "--team", TEAM, "--timeout", "3"];
     let expired = successful_member(&fixture, binary, PANE, &wait, None).await;
@@ -10913,7 +10919,7 @@ async fn seed_rebind_admission(
     let projection = lifecycle.load_run(&team).await.unwrap().unwrap();
     let binding = projection.seat_binding(&reviewer).unwrap();
     lifecycle
-        .create_task_with_fenced_delivery(
+        .create_task_with_fenced_delivery_ordered(
             &RunCommand {
                 run: &team,
                 command_id: id,
@@ -10933,6 +10939,7 @@ async fn seed_rebind_admission(
                 touching: vec![],
                 acceptance: vec!["Report the result".into()],
             },
+            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok(("fixture-offer".into(), true)),
         )
         .await
@@ -10945,21 +10952,24 @@ async fn seed_rebind_admission(
         occurred_at: 2,
     };
     let bound = lifecycle
-        .bind_delivery_session_for_offer(
-            &binding.node_id,
+        .bind_delivery_session_with_credential(
+            (&binding.node_id, None),
             &command,
-            DeliveryHookEvidence {
-                session_id: binding.session_id.clone(),
-                token_digest: [7; 32],
-            },
-            Some("old-native-session".into()),
+            azami_formation::DeliveryBindEvidence::native(
+                DeliveryHookEvidence {
+                    session_id: binding.session_id.clone(),
+                    token_digest: [7; 32],
+                },
+                Some("old-native-session".into()),
+            ),
+            false,
             Some("fixture-offer"),
             || Ok(()),
         )
         .await
         .unwrap();
     let admission = storage
-        .append_delivery_input_admission(
+        .append_delivery_input_with_credential(
             &delivery,
             &binding.node_id,
             DeliveryInputBinding {
@@ -10968,29 +10978,39 @@ async fn seed_rebind_admission(
                 bind_event_id: &bound,
             },
             (10_000, 0),
-            || Ok(()),
+            None,
+            {
+                let confirm = || Ok(());
+                move |_| confirm()
+            },
         )
         .await
+        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
     if !non_submission {
         return;
     }
     lifecycle
-        .defer_delivery(
-            &binding.node_id,
+        .defer_delivery_with_credential(
+            (&binding.node_id, None),
             &command,
             "fixture-offer",
             DeliveryDeferralReason::NoEligibleNativeRoute,
-            Some(DeliveryNonSubmissionReport {
-                admission_event_id: Some(&admission),
-                details: DeliveryNonSubmission {
-                    route: DeliveryNativeRoute::SessionQueue,
-                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
-                },
-            }),
+            (
+                Some(DeliveryNonSubmissionReport {
+                    admission_event_id: Some(&admission),
+                    details: DeliveryNonSubmission {
+                        route: DeliveryNativeRoute::SessionQueue,
+                        reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                    },
+                }),
+                None,
+            ),
+            || Ok(()),
         )
         .await
+        .map(|(event, _)| event)
         .unwrap();
 }
 

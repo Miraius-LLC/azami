@@ -862,7 +862,7 @@ mod tests {
             operator_id: "operator".into(),
         };
         let name = azami_formation::TeamName::parse("replay-pool-renamed").unwrap();
-        let mut write = Box::pin(storage.rename_team(
+        let mut write = Box::pin(storage.rename_team_with_admission(
             team_names::TeamRename {
                 run: &target,
                 command_id: "replay-pool-rename",
@@ -872,6 +872,7 @@ mod tests {
                 member: None,
             },
             || Ok(()),
+            None,
         ));
         assert_waiting(write.as_mut()).await;
 

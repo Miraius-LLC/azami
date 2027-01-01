@@ -326,12 +326,12 @@ impl Fixture {
                 .unwrap();
         } else if id != name {
             lifecycle
-                .start_named_with_seating(
+                .start_named_with_admission(
                     &command,
                     initial,
                     azami_formation::TeamName::parse(name).unwrap(),
                     None,
-                    |_| true,
+                    azami_storage::SeatingAdmission::new(|_| true),
                 )
                 .await
                 .unwrap();

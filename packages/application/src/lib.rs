@@ -51,31 +51,6 @@ pub struct RunLifecycle {
 
 pub use azami_storage::SeatingCommand;
 
-/// A current Worker observation and its opaque binding revision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionObservation {
-    pub binding: SeatBinding,
-    pub revision: String,
-}
-
-/// Reads a usable session binding for one authorized Node and pane.
-///
-/// The adapter supplies only observations that are current in its Worker
-/// projection. The result can be compared to a confirmed observation when
-/// the seating command rechecks the binding.
-pub fn observe_session(
-    node_id: &str,
-    pane_id: &str,
-    current_observation: impl FnOnce(&str, &str) -> Option<SessionObservation>,
-) -> Option<SessionObservation> {
-    current_observation(node_id, pane_id).filter(|observation| {
-        observation.binding.node_id == node_id
-            && observation.binding.pane_id == pane_id
-            && !observation.binding.session_id.is_empty()
-            && !observation.revision.is_empty()
-    })
-}
-
 /// Start facts and the initial seats to commit with the new Run.
 #[derive(Clone)]
 pub struct InitialSeating {
@@ -212,6 +187,7 @@ impl RunLifecycle {
     /// # Errors
     ///
     /// Returns the ledger error if the command cannot be committed.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn start_with_seating(
         &self,
         command: &SeatingCommand<'_>,
@@ -223,28 +199,6 @@ impl RunLifecycle {
             initial,
             None,
             None,
-            SeatingAdmission::new(binding_is_current),
-        )
-        .await
-    }
-
-    /// Creates a named Team and its initial seats in one ledger command.
-    ///
-    /// # Errors
-    /// Returns an error when the command, seats, or name reservation cannot commit.
-    pub async fn start_named_with_seating(
-        &self,
-        command: &SeatingCommand<'_>,
-        initial: InitialSeating,
-        name: azami_formation::TeamName,
-        placement_event: Option<&str>,
-        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        self.start_named_with_admission(
-            command,
-            initial,
-            name,
-            placement_event,
             SeatingAdmission::new(binding_is_current),
         )
         .await
@@ -321,33 +275,6 @@ impl RunLifecycle {
             && run.operator_id() == Some(operator_id.as_str())
             && run.name() == Some(name))
         .then_some((run, events)))
-    }
-
-    /// Rename using the original authenticated Team and placement.
-    ///
-    /// # Errors
-    /// Rejects authority changes, invalid intent, and occupied names.
-    pub async fn rename_team(
-        &self,
-        principal: &RunPrincipal,
-        run: &RunId,
-        command_id: &str,
-        occurred_at: i64,
-        name: &azami_formation::TeamName,
-        confirm_live: impl Fn() -> Result<(), LedgerError> + Send,
-    ) -> Result<azami_formation::TeamName, LedgerError> {
-        self.rename_team_with_entry(
-            principal,
-            &RunCommand {
-                run,
-                command_id,
-                occurred_at,
-            },
-            name,
-            confirm_live,
-            None,
-        )
-        .await
     }
 
     /// Rename with an optional prepared placement and its writer admission.
@@ -429,6 +356,7 @@ impl RunLifecycle {
     ///
     /// Returns the ledger error if the command cannot be committed, including
     /// a stale revision or an ineligible observed binding.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn apply_seating_plan(
         &self,
         command: &SeatingCommand<'_>,

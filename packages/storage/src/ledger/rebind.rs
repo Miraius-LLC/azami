@@ -545,27 +545,6 @@ impl Storage {
         tx.finish(result).await
     }
 
-    /// Replace the confirmed placement while retaining the Member's work.
-    /// # Errors
-    /// Rejects changed placements, ineligible observations, and conflicting commands.
-    pub async fn rebind_member<G: Send + 'static>(
-        &self,
-        request: MemberRebind<'_>,
-        authority: RebindAuthority<'_>,
-        confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
-    ) -> Result<RebindOutcome, LedgerError> {
-        self.rebind_member_with_delivery(
-            request,
-            authority,
-            RebindDelivery::Native,
-            async |binding, _| {
-                let (guard, checked) = confirm(binding).await?;
-                Ok((guard, checked.map(|()| None)))
-            },
-        )
-        .await
-    }
-
     /// Apply the observed move and record its Command ID.
     /// # Errors
     /// Rejects changed placements and ineligible observations.

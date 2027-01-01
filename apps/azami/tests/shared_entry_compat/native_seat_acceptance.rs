@@ -537,7 +537,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
     let message_delivery = format!("delivery:{}", sent.receipt.id);
 
     storage
-        .append_task_fenced_delivery(
+        .append_task_fenced_delivery_ordered(
             &NewLedgerEvent {
                 event_id: TASK_COMMAND.into(),
                 occurred_at: now,
@@ -566,6 +566,7 @@ async fn worker_delivers_pending_work_to_a_stored_claude_binding() {
                 },
             },
             &binding,
+            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok(("previous-worker".into(), true)),
         )
         .await

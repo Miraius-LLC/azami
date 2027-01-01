@@ -300,18 +300,6 @@ impl RunLifecycle {
         self.storage.worker_display_names(nodes).await
     }
 
-    /// Authorize and read current status from a single ledger snapshot.
-    ///
-    /// # Errors
-    /// Returns an error if the Run cannot be read or accessed by the principal.
-    pub async fn read_status(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-    ) -> Result<RunStatus, ReadRunError> {
-        self.read_status_with_entry(principal, id, None).await
-    }
-
     /// Read status with optional current shared-entry scope verification.
     ///
     /// # Errors
@@ -559,24 +547,6 @@ impl RunLifecycle {
         })
     }
 
-    /// Read the authenticated Member's recorded Task notices.
-    ///
-    /// The cursor is exclusive. Unrelated events neither consume a page slot
-    /// nor advance the cursor. A committed notice establishes no Delivery stage.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid cursor or a Run that cannot be read or accessed.
-    pub async fn read_inbox(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-        recipient: &MemberId,
-        cursor: Option<&str>,
-    ) -> Result<InboxPage, ReadRunError> {
-        self.read_inbox_with_entry(principal, id, recipient, cursor, false, None)
-            .await
-    }
-
     /// Read an inbox with optional current shared-entry scope verification.
     ///
     /// # Errors
@@ -704,24 +674,6 @@ impl RunLifecycle {
             next_after,
             cursor_scope,
         })
-    }
-
-    /// Read one Task's reports in ascending Event order after the cursor.
-    ///
-    /// The owning Operator, current coordinator, and current assignee can read
-    /// the page while the Run is active. Legacy and expired text is absent.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid cursor, failed authorization, or a ledger read failure.
-    pub async fn read_task_reports(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-        task: &TaskId,
-        after: i64,
-    ) -> Result<TaskReportPage, ReadRunError> {
-        self.read_task_reports_with_entry(principal, id, task, after, 0, None)
-            .await
     }
 
     /// Apply the same report policy with a current placement check at each read.

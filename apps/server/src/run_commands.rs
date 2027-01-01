@@ -3242,7 +3242,7 @@ id = 'lead'
         let current = lifecycle.load_run(&run).await.unwrap().unwrap();
         let revision = current.seating_revision(std::slice::from_ref(&recorded_add));
         lifecycle
-            .seat(
+            .seat_with_admission(
                 &RunCommand {
                     run: &run,
                     command_id: &replay_add.command_id,
@@ -3261,7 +3261,7 @@ id = 'lead'
                 &revision,
                 &[recorded_add],
                 Some(seating_intent_digest(&intent).unwrap()),
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();
@@ -3329,7 +3329,7 @@ id = 'lead'
             .unwrap()
             .seating_revision(&additions);
         lifecycle
-            .seat(
+            .seat_with_admission(
                 &RunCommand {
                     run: &run,
                     command_id: picker_command,
@@ -3339,7 +3339,7 @@ id = 'lead'
                 &revision,
                 &additions,
                 Some(seating_intent_digest(&original).unwrap()),
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();

@@ -215,7 +215,7 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
             .all(|entry| entry.coordinator_node_id.as_deref() == Some("node-a"))
     );
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: "end-c",
@@ -224,6 +224,8 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
             &RunPrincipal::Operator {
                 operator_id: "alice".into(),
             },
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -232,7 +234,7 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
     assert_ne!(after.context, ended.context);
     let source = RunId("a".into());
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &source,
                 command_id: "end-a",
@@ -241,6 +243,8 @@ async fn directory_context_set_changes_and_ended_teams_are_removed() {
             &RunPrincipal::Operator {
                 operator_id: "alice".into(),
             },
+            None,
+            None,
         )
         .await
         .unwrap();

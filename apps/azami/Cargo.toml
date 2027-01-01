@@ -79,7 +79,7 @@ rcgen = "0.14"
 connectrpc = { version = "0.10", default-features = false }
 serde_json = "1"
 tokio = { workspace = true, features = ["test-util"] }
-azami-application.workspace = true
+azami-application = { workspace = true, features = ["test-fixtures"] }
 azami-storage = { workspace = true, features = ["test-fixtures"] }
 tempfile = "3"
 url = "2"

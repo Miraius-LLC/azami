@@ -458,8 +458,8 @@ async fn capacity_burst(
             assert_ne!(handoff.delivery_id, offer.delivery_id);
             transport
                 .lifecycle
-                .record_delivery_receipt(
-                    node,
+                .record_delivery_receipt_with_credential(
+                    (node, None),
                     &DeliveryCommand {
                         delivery: &DeliveryId(handoff.delivery_id),
                         command_id: &format!("gap-task-received-{index}"),
@@ -467,6 +467,8 @@ async fn capacity_burst(
                     },
                     None,
                     DeliveryReceiptEvidence::PaneHandoff,
+                    None,
+                    || Ok(()),
                 )
                 .await
                 .unwrap();
@@ -504,8 +506,8 @@ async fn capacity_burst(
             let offer = subscription.next().await.unwrap().unwrap();
             transport
                 .lifecycle
-                .record_delivery_receipt(
-                    node,
+                .record_delivery_receipt_with_credential(
+                    (node, None),
                     &DeliveryCommand {
                         delivery: &DeliveryId(offer.delivery_id),
                         command_id: &format!("earlier-handoff-{index}"),
@@ -513,6 +515,8 @@ async fn capacity_burst(
                     },
                     None,
                     DeliveryReceiptEvidence::PaneHandoff,
+                    None,
+                    || Ok(()),
                 )
                 .await
                 .unwrap();
@@ -530,8 +534,8 @@ async fn capacity_burst(
         let delivery = DeliveryId(earlier.delivery_id);
         transport
             .lifecycle
-            .defer_delivery(
-                node,
+            .defer_delivery_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery: &delivery,
                     command_id: "older-worker-capacity",
@@ -539,9 +543,11 @@ async fn capacity_burst(
                 },
                 generation,
                 DeliveryDeferralReason::WorkerAtCapacity,
-                None,
+                (None, None),
+                || Ok(()),
             )
             .await
+            .map(|(event, _)| event)
             .unwrap();
         let sequence = storage
             .delivery_registration_sequence(&delivery)
@@ -634,8 +640,8 @@ async fn capacity_burst(
                     let delivery = DeliveryId(offer.delivery_id);
                     transport
                         .lifecycle
-                        .defer_delivery(
-                            node,
+                        .defer_delivery_with_credential(
+                            (node, None),
                             &DeliveryCommand {
                                 delivery: &delivery,
                                 command_id: &format!("defer-{role}"),
@@ -643,9 +649,11 @@ async fn capacity_burst(
                             },
                             generation,
                             DeliveryDeferralReason::WorkerAtCapacity,
-                            None,
+                            (None, None),
+                            || Ok(()),
                         )
                         .await
+                        .map(|(event, _)| event)
                         .unwrap();
                     connections.delivery_capacity_progress(node, generation, &delivery, true);
                 }
@@ -828,8 +836,8 @@ async fn capacity_burst(
         let delivery = DeliveryId(offer.delivery_id);
         transport
             .lifecycle
-            .record_delivery_receipt(
-                node,
+            .record_delivery_receipt_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery: &delivery,
                     command_id: &format!("capacity-burst-received-{index}"),
@@ -837,6 +845,8 @@ async fn capacity_burst(
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -1093,7 +1103,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                              generation: &str| {
         transport
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run,
                     command_id: command,
@@ -1113,6 +1123,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                     touching: vec![],
                     acceptance: vec!["Deliver once".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, previous| {
                     assert_eq!(previous, prior);
                     Ok((generation.into(), true))
@@ -1192,8 +1203,8 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
     let record_handoff = async |command: &str| {
         transport
             .lifecycle
-            .record_delivery_receipt(
-                node,
+            .record_delivery_receipt_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery: &DeliveryId(format!("delivery:{command}")),
                     command_id: &format!("received-{command}"),
@@ -1201,6 +1212,8 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();

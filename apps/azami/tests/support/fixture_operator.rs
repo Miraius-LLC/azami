@@ -149,7 +149,7 @@ pub async fn seed_retained_team_for_operator(
         .collect();
     let operator_id = operator_id.to_owned();
     RunLifecycle::new(std::sync::Arc::new(storage))
-        .start_named_with_seating(
+        .start_named_with_admission(
             &SeatingCommand {
                 run: &run,
                 command_id: &request.command_id,
@@ -167,7 +167,7 @@ pub async fn seed_retained_team_for_operator(
             },
             TeamName::parse(&request.team_name).unwrap(),
             None,
-            |_| true,
+            azami_storage::SeatingAdmission::new(|_| true),
         )
         .await
         .unwrap();

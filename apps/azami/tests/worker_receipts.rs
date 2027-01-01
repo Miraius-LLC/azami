@@ -496,11 +496,12 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     assert_eq!(receive_notice(&mut subscription).await, "Closed closing");
     send(12, WorkerObservationReport::Snapshot(snapshot), false).await;
     let status = lifecycle
-        .read_status(
+        .read_status_with_entry(
             &RunPrincipal::Operator {
                 operator_id: owner.into(),
             },
             &run,
+            None,
         )
         .await
         .unwrap();
@@ -522,11 +523,12 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     withdrawn.sort_unstable();
     assert_eq!(withdrawn, ["lead", "new-pane"]);
     let status = lifecycle
-        .read_status(
+        .read_status_with_entry(
             &RunPrincipal::Operator {
                 operator_id: owner.into(),
             },
             &run,
+            None,
         )
         .await
         .unwrap();
@@ -678,7 +680,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     };
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     lifecycle
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 run: &run,
                 command_id: "cutover-result",
@@ -691,9 +693,10 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             "Completed before the cutover.",
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let closed = lifecycle
-        .close_task(
+        .close_task_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: "cutover-close",
@@ -702,6 +705,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             &principal,
             &task,
             |_, _, _, _| panic!("an unused reservation must not require input lease confirmation"),
+            None,
         )
         .await
         .unwrap();
@@ -1650,7 +1654,7 @@ printf '%s\n' '{"id":2,"result":{}}'
         if reject_hook {
             assert!(receipts.is_empty(), "queue insertion is not a Receipt");
             let status = lifecycle
-                .read_status(&RunPrincipal::deployment_operator(), &run)
+                .read_status_with_entry(&RunPrincipal::deployment_operator(), &run, None)
                 .await
                 .unwrap();
             let current = status
@@ -3755,7 +3759,7 @@ async fn admit_fixture_hook_input(
         .unwrap();
     let bind = worker.bind_delivery_session(request).await.unwrap();
     storage
-        .append_delivery_input_admission(
+        .append_delivery_input_with_credential(
             &delivery,
             worker.node_id(),
             azami_formation::DeliveryInputBinding {
@@ -3764,9 +3768,14 @@ async fn admit_fixture_hook_input(
                 bind_event_id: &bind,
             },
             (500, 500),
-            || Ok(()),
+            None,
+            {
+                let confirm = || Ok(());
+                move |_| confirm()
+            },
         )
         .await
+        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
 }

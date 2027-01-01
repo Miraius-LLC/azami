@@ -3862,9 +3862,7 @@ async fn exercise_observed_rebind(url: &str) {
     let native_member = MemberId("leader".into());
     for pane in ["unverified", "ambiguous"] {
         let run = RunId(pane.into());
-        transport.lifecycle.create_task_with_fenced_delivery(
-            &RunCommand { run: &run, command_id: &format!("task-before-clear-{pane}"), occurred_at: 2 },
-            &RunPrincipal::Member {
+        transport.lifecycle.create_task_with_fenced_delivery_ordered(&RunCommand { run: &run, command_id: &format!("task-before-clear-{pane}"), occurred_at: 2 }, &RunPrincipal::Member {
                 placement_event: None,
                 run: run.clone(),
                 role: RoleId("lead".into()),
@@ -3872,16 +3870,13 @@ async fn exercise_observed_rebind(url: &str) {
                 binding: SeatBinding {
                     node_id: "node".into(), pane_id: pane.into(), session_id: plain.into(), window_id: None,
                 },
-            },
-            Task {
+            }, Task {
                 id: TaskId(format!("task:before-clear-{pane}")),
                 member: native_member.clone(),
                 summary: "Finish after the conversation is verified".into(),
                 touching: vec![],
                 acceptance: vec!["Return a result".into()],
-            },
-            |_, _| Ok(("generation".into(), true)),
-        ).await.unwrap();
+            }, azami_storage::TaskOfferChecks::default(), |_, _| Ok(("generation".into(), true))).await.unwrap();
     }
     let native_message = write_window_message(
         fixture, &native_team, &native_member, ("plain", plain), "A late native receipt",
@@ -3925,8 +3920,7 @@ async fn exercise_observed_rebind(url: &str) {
         window_id: None,
     };
     store
-        .append_task_fenced_delivery(
-            &azami_storage::NewLedgerEvent {
+        .append_task_fenced_delivery_ordered(&azami_storage::NewLedgerEvent {
                 event_id: "task-before-window-collision".into(),
                 occurred_at: super::now_ms().unwrap(),
                 source_at: None,
@@ -3952,10 +3946,7 @@ async fn exercise_observed_rebind(url: &str) {
                         },
                     },
                 },
-            },
-            &blocked_binding,
-            |_, _| Ok(("generation".into(), true)),
-        )
+            }, &blocked_binding, azami_storage::TaskOfferChecks::default(), |_, _| Ok(("generation".into(), true)))
         .await
         .unwrap();
     let old = fixture
@@ -4028,8 +4019,7 @@ async fn exercise_observed_rebind(url: &str) {
     }
     let task = TaskId("task:task-before-window-change".into());
     store
-        .append_task_fenced_delivery(
-            &azami_storage::NewLedgerEvent {
+        .append_task_fenced_delivery_ordered(&azami_storage::NewLedgerEvent {
                 event_id: "task-before-window-change".into(),
                 occurred_at: super::now_ms().unwrap(),
                 source_at: None,
@@ -4055,10 +4045,7 @@ async fn exercise_observed_rebind(url: &str) {
                         },
                     },
                 },
-            },
-            &blocked_binding,
-            |_, _| Ok(("generation".into(), true)),
-        )
+            }, &blocked_binding, azami_storage::TaskOfferChecks::default(), |_, _| Ok(("generation".into(), true)))
         .await
         .unwrap();
     let mut next_panes = vec![
@@ -4671,7 +4658,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
             placement_event: None,
         };
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &run,
                     command_id: "start-window-loss-fixture",
@@ -4693,7 +4680,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
                 },
                 azami_formation::TeamName::parse("window-loss-fixture").unwrap(),
                 None,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();
@@ -5384,7 +5371,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
         let report_id = azami_formation::ReportId("window-loss-author-progress".into());
         let body = "The author's progress is available in Task history";
         let written = lifecycle
-            .report_with_body(
+            .report_with_notification(
                 &RunCommand {
                     run: &run,
                     command_id: "window-loss-author-progress",
@@ -5397,11 +5384,12 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
                 body,
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
         observe("replacement", 423, snapshot(panes.clone())).await;
         observe("replacement", 424, snapshot(panes)).await;
         let history = lifecycle
-            .read_task_reports(&author, &run, &task, 0)
+            .read_task_reports_with_entry(&author, &run, &task, 0, 0, None)
             .await
             .unwrap();
         assert_eq!(history.entries.len(), 1);
@@ -5410,13 +5398,17 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
         assert_eq!(history.entries[0].sequence, written.sequences[0]);
         assert_eq!(history.entries[0].body.as_deref(), Some(body));
 
-        let coordinator = lifecycle.read_status(&principal, &run).await.unwrap();
+        let coordinator = lifecycle
+            .read_status_with_entry(&principal, &run, None)
+            .await
+            .unwrap();
         let operator = lifecycle
-            .read_status(
+            .read_status_with_entry(
                 &RunPrincipal::Operator {
                     operator_id: "operator".into(),
                 },
                 &run,
+                None,
             )
             .await
             .unwrap();
@@ -5662,7 +5654,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
         "node", "lost-window", std::future::ready(Some(())), render,
     ).await.unwrap().recipients.is_empty());
     let pending = lifecycle
-        .read_status(&operator, &run)
+        .read_status_with_entry(&operator, &run, None)
         .await
         .unwrap()
         .window_notices;
@@ -5705,7 +5697,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     assert_eq!(delivery.message.body, "Ordinary Message");
     assert_eq!(
         lifecycle
-            .read_status(&operator, &run)
+            .read_status_with_entry(&operator, &run, None)
             .await
             .unwrap()
             .window_notices,
@@ -5754,7 +5746,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
             reject_pending_window_notice(&transport.storage, true).await.unwrap();
             first_failure.await
         };
-        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        assert_eq!(lifecycle.read_status_with_entry(&operator, &run, None).await.unwrap().window_notices, pending);
         let second = tokio::time::timeout_at(deadline, second).await.unwrap().unwrap();
         let third = pause_attempt();
         second.resume.send(()).unwrap();
@@ -5764,7 +5756,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 
         let third = tokio::time::timeout_at(deadline, third).await.unwrap().unwrap();
         assert_eq!(dispatch.node_dispatches.load(Relaxed), ordinary_dispatches);
-        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        assert_eq!(lifecycle.read_status_with_entry(&operator, &run, None).await.unwrap().window_notices, pending);
         reject_pending_window_notice(&transport.storage, false).await.unwrap();
         third.resume.send(()).unwrap();
         let (third_start, succeeded) = tokio::time::timeout_at(deadline, third.finished).await.unwrap().unwrap();
@@ -5797,7 +5789,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     );
     observe("replacement", 3, vec![pane("other"), pane("lead")]).await;
     let addressed = lifecycle
-        .read_status(&operator, &run)
+        .read_status_with_entry(&operator, &run, None)
         .await
         .unwrap()
         .window_notices;
@@ -6239,7 +6231,11 @@ async fn exercise(url: &str, arrival: Arrival) {
                     azami_storage::test_fixtures::expire_fixture_message(store, &first.delivery_id)
                         .await
                         .unwrap();
-                    let ((_, expired), wakes) = store.sweep_messages_with_notices().await.unwrap();
+                    let mut wakes = Vec::new();
+                    let (_, expired) = store
+                        .sweep_messages_dispatching(|batch| wakes.extend(batch))
+                        .await
+                        .unwrap();
                     assert_eq!(expired, 1);
                     assert!(
                         wakes.contains(&recipient),
@@ -6250,14 +6246,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                         member: MemberId("lead-member".into()),
                     };
                     assert_eq!(wakes.iter().filter(|wake| **wake == sender).count(), 1);
-                    assert!(
-                        store
-                            .sweep_messages_with_notices()
-                            .await
-                            .unwrap()
-                            .1
-                            .is_empty()
-                    );
+                    store
+                        .sweep_messages_dispatching(|batch| assert!(batch.is_empty()))
+                        .await
+                        .unwrap();
                     for wake in &wakes {
                         fixture.transport.push_direct_to(wake).await;
                     }
@@ -6547,7 +6539,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     );
                 }
                 lifecycle
-                    .end(
+                    .end_with_entry(
                         &RunCommand {
                             run: &run,
                             command_id: "close-first-team",
@@ -6556,6 +6548,8 @@ async fn exercise(url: &str, arrival: Arrival) {
                         &RunPrincipal::Operator {
                             operator_id: "operator".into(),
                         },
+                        None,
+                        None,
                     )
                     .await
                     .unwrap();
@@ -9040,7 +9034,7 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
         fixture
             .transport
             .storage
-            .append_task_fenced_delivery(
+            .append_task_fenced_delivery_ordered(
                 &azami_storage::NewLedgerEvent {
                     event_id: command.into(),
                     command_id: Some(command.into()),
@@ -9069,6 +9063,7 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
                     },
                 },
                 &source,
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Ok(("generation".into(), true)),
             )
             .await
@@ -9089,8 +9084,8 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
     fixture
         .transport
         .lifecycle
-        .record_delivery_receipt(
-            &source.node_id,
+        .record_delivery_receipt_with_credential(
+            (&source.node_id, None),
             &DeliveryCommand {
                 delivery: &handed_off,
                 command_id: "handed-off-receipt",
@@ -9098,6 +9093,8 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
             },
             None,
             DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -9105,7 +9102,7 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
     fixture
         .transport
         .lifecycle
-        .cancel_task(
+        .cancel_task_with_entry(
             &RunCommand {
                 run: &team,
                 command_id: "cancel-before-move",
@@ -9116,6 +9113,7 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
             },
             TaskId("task:cancelled-move-task".into()),
             "Cancel the other Task before moving.".into(),
+            None,
         )
         .await
         .unwrap();
@@ -9448,16 +9446,14 @@ async fn concurrent_continuation_during_initial_snapshot(url: &str, ambiguous: b
         let recipient = MemberId("recipient".into());
         transport
             .lifecycle
-            .start_named_with_seating(
-                &SeatingCommand {
+            .start_named_with_admission(&SeatingCommand {
                     run: &run,
                     command_id: "start",
                     occurred_at: 1,
                     actor: &SeatingActor::Operator {
                         operator_id: "owner".into(),
                     },
-                },
-                InitialSeating {
+                }, InitialSeating {
                     start: RunStart {
                         definition: FormationDefinition::from_toml(
                             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n",
@@ -9482,11 +9478,7 @@ async fn concurrent_continuation_during_initial_snapshot(url: &str, ambiguous: b
                             binding: anchor.clone(),
                         },
                     ],
-                },
-                azami_formation::TeamName::parse("continuation-snapshot").unwrap(),
-                None,
-                |_| true,
-            )
+                }, azami_formation::TeamName::parse("continuation-snapshot").unwrap(), None, azami_storage::SeatingAdmission::new(|_| true))
             .await
             .unwrap();
         for seat in [&anchor, &sender_binding] {

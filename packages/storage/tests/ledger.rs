@@ -133,7 +133,14 @@ impl Fixture {
         ];
         fixture
             .storage
-            .append_seating_command(&initial, &fixture.operator, None, |_| true)
+            .append_seating_with_notice(
+                &initial,
+                &fixture.operator,
+                None,
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None,
+            )
             .await
             .unwrap();
         fixture
@@ -294,7 +301,12 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         // Replaying a successful create must never register another notice.
         for _ in 0..2 {
             f.storage
-                .append_task_fenced_delivery(&entry, &f.lead_binding, |_, _| Err(reason))
+                .append_task_fenced_delivery_ordered(
+                    &entry,
+                    &f.lead_binding,
+                    azami_storage::TaskOfferChecks::default(),
+                    |_, _| Err(reason),
+                )
                 .await
                 .unwrap();
         }
@@ -375,7 +387,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         },
     );
     f.storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
         .await
         .unwrap();
     assert!(claim(cancelled).await.is_none());
@@ -432,7 +444,14 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
     receipt.node_id = Some(node.clone());
     receipt.occurred_at = 2;
     f.storage
-        .append_worker_delivery_evidence(&receipt, || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            None,
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     assert!(claim(recovered).await.is_none());
@@ -508,7 +527,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         .unwrap()
         .seating_revision(std::slice::from_ref(&change));
     f.storage
-        .append_seating_command(
+        .append_seating_with_notice(
             &[
                 f.event(
                     "next-lead",
@@ -525,7 +544,9 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             ],
             &f.operator,
             Some(&revision),
-            |_| true,
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
         )
         .await
         .unwrap();
@@ -628,9 +649,12 @@ async fn task_deferral_notice(fixture: Fixture) {
     for _ in 0..2 {
         let created = fixture
             .storage
-            .append_task_fenced_delivery(&entry, &fixture.lead_binding, |_, _| {
-                Err(DeliveryDeferralReason::BindingChanged)
-            })
+            .append_task_fenced_delivery_ordered(
+                &entry,
+                &fixture.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| Err(DeliveryDeferralReason::BindingChanged),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -717,7 +741,7 @@ async fn task_deferral_notice(fixture: Fixture) {
     };
     let outcome = fixture
         .storage
-        .rebind_member(
+        .rebind_member_with_delivery(
             azami_storage::MemberRebind {
                 run: &fixture.run,
                 member: &fixture.lead,
@@ -728,7 +752,14 @@ async fn task_deferral_notice(fixture: Fixture) {
                 occurred_at: entry.occurred_at + 1,
             },
             authority,
-            |_| async { Ok(((), Ok(()))) },
+            azami_storage::RebindDelivery::Native,
+            {
+                let confirm = |_| async { Ok(((), Ok(()))) };
+                async move |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                }
+            },
         )
         .await
         .unwrap();
@@ -811,7 +842,14 @@ async fn task_deferral_notice(fixture: Fixture) {
     receipt.node_id = Some(destination.node_id.clone());
     fixture
         .storage
-        .append_worker_delivery_evidence(&receipt, || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            None,
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     assert!(claim("current-window", &destination).await.is_none());
@@ -901,19 +939,27 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
         ),
     ];
     f.storage
-        .append_seating_command(
+        .append_seating_with_notice(
             &entries,
             &f.operator,
             Some(&assigned.projection.seating_revision(&changes)),
-            |_| true,
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
         )
         .await
         .unwrap();
     let transferred = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, "fixture report")
-            .await,
+            .append_member_report_with_notification(
+                &report,
+                &f.worker_binding,
+                "fixture report",
+                None
+            )
+            .await
+            .map(|(result, _)| result),
         Err(LedgerError::SeatBindingChanged),
     );
     assert_eq!(
@@ -935,8 +981,14 @@ async fn rejects_stale_member_bindings_for_new_assign_and_report_writes() {
         },
     );
     f.storage
-        .append_bound_member_report(&successor_report, &replacement_binding, "fixture report")
+        .append_member_report_with_notification(
+            &successor_report,
+            &replacement_binding,
+            "fixture report",
+            None,
+        )
         .await
+        .map(|(result, _)| result)
         .unwrap();
 }
 
@@ -958,7 +1010,9 @@ async fn end_requires_the_run_owner_or_current_coordinator() {
         (&assignee, Some(&f.worker_binding)),
     ] {
         assert_eq!(
-            f.storage.append_run_end(&end, actor, binding).await,
+            f.storage
+                .append_run_end_with_admission(&end, actor, binding, None, None)
+                .await,
             Err(LedgerError::RunActorRequired),
         );
         assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
@@ -966,7 +1020,7 @@ async fn end_requires_the_run_owner_or_current_coordinator() {
 
     let ended = f
         .storage
-        .append_run_end(&end, &f.operator, None)
+        .append_run_end_with_admission(&end, &f.operator, None, None, None)
         .await
         .unwrap();
     assert!(ended.projection.is_ended());
@@ -978,7 +1032,7 @@ async fn end_requires_the_run_owner_or_current_coordinator() {
     );
     assert_eq!(
         f.storage
-            .append_run_end(&another_end, &f.operator, None)
+            .append_run_end_with_admission(&another_end, &f.operator, None, None, None)
             .await,
         Err(LedgerError::RunEnded),
     );
@@ -1001,14 +1055,14 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_run_end(&end, &actor, Some(&wrong_pane))
+            .append_run_end_with_admission(&end, &actor, Some(&wrong_pane), None, None)
             .await,
         Err(LedgerError::SeatBindingChanged),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
     let ended = f
         .storage
-        .append_run_end(&end, &actor, Some(&f.lead_binding))
+        .append_run_end_with_admission(&end, &actor, Some(&f.lead_binding), None, None)
         .await
         .unwrap();
     assert!(ended.projection.is_ended());
@@ -1019,7 +1073,7 @@ async fn ends_once_with_tagged_provenance_and_preserves_the_command_result() {
     assert_eq!(records.len(), before.len() + 1);
     assert_eq!(
         f.storage
-            .append_run_end(&end, &actor, Some(&f.lead_binding))
+            .append_run_end_with_admission(&end, &actor, Some(&f.lead_binding), None, None)
             .await
             .unwrap(),
         ended
@@ -1044,10 +1098,15 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
     let task = f.create_task();
     let issued = f
         .storage
-        .append_task_fenced_delivery(&task, &f.lead_binding, |_, previous| {
-            assert_eq!(previous, None);
-            Ok(("original".into(), true))
-        })
+        .append_task_fenced_delivery_ordered(
+            &task,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, previous| {
+                assert_eq!(previous, None);
+                Ok(("original".into(), true))
+            },
+        )
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1081,7 +1140,14 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
     );
     bind.node_id = Some("node".into());
     f.storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("original"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("original"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let cancel = f.event(
@@ -1094,14 +1160,14 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         },
     );
     f.storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
         .await
         .unwrap();
     let canceled = f.storage.read_run_events(&f.run).await.unwrap();
 
     assert_eq!(
         f.storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -1110,9 +1176,14 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
                     bind_event_id: "bind",
                 },
                 (60_000, 0),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                }
             )
-            .await,
+            .await
+            .map(|admission| admission.map(|admission| admission.event_id)),
         Err(LedgerError::DeliveryTransition(TransitionError::TaskClosed))
     );
 
@@ -1139,9 +1210,12 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
     );
     let replay = f
         .storage
-        .append_task_fenced_delivery(&task, &f.lead_binding, |_, _| {
-            panic!("a canceled Assignment must not reserve a replacement offer")
-        })
+        .append_task_fenced_delivery_ordered(
+            &task,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| panic!("a canceled Assignment must not reserve a replacement offer"),
+        )
         .await
         .unwrap();
     assert_eq!(replay.sequences, issued.sequences);
@@ -1167,7 +1241,7 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
             .await,
         Err(LedgerError::EventKindUnavailable),
     );
@@ -1184,7 +1258,7 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
     let _reader = f.storage.register_ledger_reader().await.unwrap();
     let result = f
         .storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
         .await
         .unwrap();
     let events = f.storage.read_run_events(&f.run).await.unwrap();
@@ -1195,7 +1269,7 @@ async fn cancellation_waits_for_compatible_readers_and_records_the_verified_acto
     assert_eq!(recorded.entry.event, cancel.event);
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
             .await
             .unwrap(),
         result,
@@ -1213,7 +1287,9 @@ async fn operator_cannot_end_while_an_assignment_is_open() {
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     assert_eq!(
-        f.storage.append_run_end(&end, &f.operator, None).await,
+        f.storage
+            .append_run_end_with_admission(&end, &f.operator, None, None, None)
+            .await,
         Err(LedgerError::RunHasOpenTasks),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
@@ -1228,7 +1304,8 @@ async fn assignment_creation_and_operator_termination_cannot_both_commit() {
     let (assigned, ended) = tokio::join!(
         f.storage
             .append_bound_member_command(&create_task, &f.lead_binding),
-        f.storage.append_run_end(&end, &f.operator, None),
+        f.storage
+            .append_run_end_with_admission(&end, &f.operator, None, None, None),
     );
     let recorded = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(recorded.len(), initial.len() + 1);
@@ -1341,8 +1418,14 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     };
     let expired = f
         .storage
-        .append_bound_member_report(&make_report("expired"), &f.worker_binding, "Expired text")
+        .append_member_report_with_notification(
+            &make_report("expired"),
+            &f.worker_binding,
+            "Expired text",
+            None,
+        )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     connection
         .execute(
@@ -1362,23 +1445,36 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     let oversized = "é".repeat(32 * 1024 + 1);
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, &oversized)
-            .await,
+            .append_member_report_with_notification(&report, &f.worker_binding, &oversized, None)
+            .await
+            .map(|(result, _)| result),
         Err(LedgerError::ReportBodyTooLarge),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
     let rejected_body = ["Bearer", "example-credential1234"].join(" ");
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, &rejected_body)
-            .await,
+            .append_member_report_with_notification(
+                &report,
+                &f.worker_binding,
+                &rejected_body,
+                None
+            )
+            .await
+            .map(|(result, _)| result),
         Err(LedgerError::ContainsSecret),
     );
 
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, "invalid\0body")
-            .await,
+            .append_member_report_with_notification(
+                &report,
+                &f.worker_binding,
+                "invalid\0body",
+                None
+            )
+            .await
+            .map(|(result, _)| result),
         Err(LedgerError::InvalidCommand),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
@@ -1395,8 +1491,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .await;
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, "valid body")
-            .await,
+            .append_member_report_with_notification(&report, &f.worker_binding, "valid body", None)
+            .await
+            .map(|(result, _)| result),
         Err(LedgerError::Write),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
@@ -1420,8 +1517,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         .await;
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, "valid body")
-            .await,
+            .append_member_report_with_notification(&report, &f.worker_binding, "valid body", None)
+            .await
+            .map(|(result, _)| result),
         Err(LedgerError::Write),
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
@@ -1436,8 +1534,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     let body = "é".repeat(32 * 1024);
     let result = f
         .storage
-        .append_bound_member_report(&report, &f.worker_binding, &body)
+        .append_member_report_with_notification(&report, &f.worker_binding, &body, None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let events = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(events[events.len() - 2].schema_version, 2);
@@ -1451,8 +1550,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     assert_eq!(bodies[&result.sequences[0]], body);
     let retry = f
         .storage
-        .append_bound_member_report(&report, &f.worker_binding, &body)
+        .append_member_report_with_notification(&report, &f.worker_binding, &body, None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     assert_eq!(retry.sequences, result.sequences);
     let waiting = f
@@ -1465,8 +1565,14 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
 
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, "changed body")
-            .await,
+            .append_member_report_with_notification(
+                &report,
+                &f.worker_binding,
+                "changed body",
+                None
+            )
+            .await
+            .map(|(result, _)| result),
         Err(LedgerError::CommandConflict),
     );
     assert_eq!(
@@ -1499,8 +1605,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     );
     assert_eq!(
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, &body)
+            .append_member_report_with_notification(&report, &f.worker_binding, &body, None)
             .await
+            .map(|(result, _)| result)
             .unwrap(),
         result
     );
@@ -1546,15 +1653,27 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
         assert_eq!(bodies[&sequence], legacy_body);
         assert_eq!(
             f.storage
-                .append_bound_member_report(&report, &f.worker_binding, legacy_body)
+                .append_member_report_with_notification(
+                    &report,
+                    &f.worker_binding,
+                    legacy_body,
+                    None
+                )
                 .await
+                .map(|(result, _)| result)
                 .unwrap(),
             result
         );
         assert_eq!(
             f.storage
-                .append_bound_member_report(&report, &f.worker_binding, "different\0report")
-                .await,
+                .append_member_report_with_notification(
+                    &report,
+                    &f.worker_binding,
+                    "different\0report",
+                    None
+                )
+                .await
+                .map(|(result, _)| result),
             Err(LedgerError::CommandConflict),
         );
     }
@@ -1564,8 +1683,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     expired.occurred_at = report.occurred_at - 31 * DAY_MS;
     let expired_result = f
         .storage
-        .append_bound_member_report(&expired, &f.worker_binding, "expired body")
+        .append_member_report_with_notification(&expired, &f.worker_binding, "expired body", None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let mut retained = make_report("retained-content");
     if let RunTransition::RecordReport { report, .. } = &mut retained.event.transition {
@@ -1574,8 +1694,9 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     retained.occurred_at = report.occurred_at - 29 * DAY_MS;
     let retained_result = f
         .storage
-        .append_bound_member_report(&retained, &f.worker_binding, "retained body")
+        .append_member_report_with_notification(&retained, &f.worker_binding, "retained body", None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let sequences = [expired_result.sequences[0], retained_result.sequences[0]];
     assert!(
@@ -1608,8 +1729,14 @@ async fn report_content_contract(f: Fixture, mut connection: ReportContractConne
     );
     assert_eq!(
         f.storage
-            .append_bound_member_report(&expired, &f.worker_binding, "expired body")
+            .append_member_report_with_notification(
+                &expired,
+                &f.worker_binding,
+                "expired body",
+                None
+            )
             .await
+            .map(|(result, _)| result)
             .unwrap(),
         expired_result
     );
@@ -1629,10 +1756,12 @@ async fn reservation_waits_for_the_reader_to_support_capacity_deferral() {
     let f = Fixture::with_reader_support(Some(&[("delivery_fenced_offer_reserved", 2)])).await;
     let task = f.create_task();
     let reserve = || {
-        f.storage
-            .append_task_fenced_delivery(&task, &f.lead_binding, |_, _| {
-                Ok(("active-worker".into(), true))
-            })
+        f.storage.append_task_fenced_delivery_ordered(
+            &task,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Ok(("active-worker".into(), true)),
+        )
     };
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(reserve().await, Err(LedgerError::EventKindUnavailable));
@@ -1682,9 +1811,17 @@ async fn capacity_outcome_from_reservation_rolls_back_while_an_old_reader_is_liv
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_task_delivery(&task, &f.lead_binding, |_| Err(
-                DeliveryDeferralReason::WorkerAtCapacity
-            ),)
+            .append_task_fenced_delivery_ordered(
+                &task,
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, previous| {
+                    if previous.is_some() {
+                        return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                    }
+                    Err(DeliveryDeferralReason::WorkerAtCapacity)
+                }
+            )
             .await,
         Err(LedgerError::EventKindUnavailable)
     );
@@ -1701,9 +1838,17 @@ async fn capacity_outcome_from_reservation_rolls_back_while_an_old_reader_is_liv
     let _reader = f.storage.register_ledger_reader().await.unwrap();
     let outcome = f
         .storage
-        .append_task_delivery(&task, &f.lead_binding, |_| {
-            Err(DeliveryDeferralReason::WorkerAtCapacity)
-        })
+        .append_task_fenced_delivery_ordered(
+            &task,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, previous| {
+                if previous.is_some() {
+                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                }
+                Err(DeliveryDeferralReason::WorkerAtCapacity)
+            },
+        )
         .await
         .unwrap();
     assert!(
@@ -1730,9 +1875,17 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
 
     let f = Fixture::new().await;
     f.storage
-        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
-            Ok("generation".into())
-        })
+        .append_task_fenced_delivery_ordered(
+            &f.create_task(),
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, previous| {
+                if previous.is_some() {
+                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                }
+                Ok(("generation".into(), false))
+            },
+        )
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1766,7 +1919,7 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
 
     assert!(matches!(
         f.storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -1775,9 +1928,14 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
                     bind_event_id: "bind",
                 },
                 (60_000, 0),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                }
             )
-            .await,
+            .await
+            .map(|admission| admission.map(|admission| admission.event_id)),
         Err(LedgerError::DeliveryTransition(
             TransitionError::InvalidReceiptEvidence
         ))
@@ -1805,7 +1963,14 @@ async fn legacy_bind_replays_but_cannot_admit_input_or_authorize_a_new_hook_rece
     receipt.node_id = Some("node".into());
     assert!(matches!(
         f.storage
-            .append_worker_delivery_evidence(&receipt, || Ok(()))
+            .append_worker_delivery_evidence_with_reference(
+                &receipt,
+                None,
+                None,
+                false,
+                (false, None, None),
+                || Ok(())
+            )
             .await,
         Err(LedgerError::DeliveryTransition(
             TransitionError::InvalidReceiptEvidence
@@ -1836,9 +2001,17 @@ async fn native_bind_v2_waits_for_all_readers_to_support_the_new_version() {
 
     let f = Fixture::with_reader_support(Some(&[("delivery_capacity_deferred", 1)])).await;
     f.storage
-        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
-            Ok("generation".into())
-        })
+        .append_task_fenced_delivery_ordered(
+            &f.create_task(),
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, previous| {
+                if previous.is_some() {
+                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                }
+                Ok(("generation".into(), false))
+            },
+        )
         .await
         .unwrap();
     let mut bind = f.event(
@@ -1892,9 +2065,17 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
 
     let f = Fixture::new().await;
     f.storage
-        .append_task_delivery(&f.create_task(), &f.lead_binding, |_| {
-            Ok("generation".into())
-        })
+        .append_task_fenced_delivery_ordered(
+            &f.create_task(),
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, previous| {
+                if previous.is_some() {
+                    return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                }
+                Ok(("generation".into(), false))
+            },
+        )
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -1957,20 +2138,28 @@ async fn generation_expiring_while_waiting_for_the_writer_cannot_save_delivery_e
             match evidence {
                 Some(entry) => f
                     .storage
-                    .append_worker_delivery_evidence(entry, confirm)
+                    .append_worker_delivery_evidence_with_reference(
+                        entry,
+                        None,
+                        None,
+                        false,
+                        (false, None, None),
+                        confirm,
+                    )
                     .await
                     .map(|_| ()),
                 None => f
                     .storage
-                    .append_worker_delivery_deferral(
+                    .append_worker_deferral_with_credential(
                         &delivery,
                         ("node", "generation"),
                         DeliveryDeferralReason::WorkerAtCapacity,
                         3,
-                        None,
+                        (None, None, None),
                         confirm,
                     )
                     .await
+                    .map(|recorded| recorded.map(|(event, _)| event))
                     .map(|_| ()),
             }
         };
@@ -1997,9 +2186,12 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
     let f = Fixture::new().await;
     let assigned = f
         .storage
-        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-            Ok(("generation".into(), true))
-        })
+        .append_task_fenced_delivery_ordered(
+            &f.create_task(),
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -2018,7 +2210,14 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
     );
     bind.node_id = Some("node".into());
     f.storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
 
@@ -2065,7 +2264,14 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
         ];
         projection = f
             .storage
-            .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+            .append_seating_with_notice(
+                &entries,
+                &f.operator,
+                Some(&revision),
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None,
+            )
             .await
             .unwrap()
             .projection;
@@ -2076,7 +2282,7 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let result = f
         .storage
-        .append_delivery_input_admission(
+        .append_delivery_input_with_credential(
             &delivery,
             "node",
             DeliveryInputBinding {
@@ -2085,9 +2291,14 @@ async fn reassigned_delivery_cannot_admit_input_at_the_original_destination() {
                 bind_event_id: "bind",
             },
             (60_000, 10),
-            || Ok(()),
+            None,
+            {
+                let confirm = || Ok(());
+                move |_| confirm()
+            },
         )
-        .await;
+        .await
+        .map(|admission| admission.map(|admission| admission.event_id));
     assert_eq!(
         result,
         Err(LedgerError::DeliveryTransition(
@@ -2107,9 +2318,12 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     let mut f = Fixture::new().await;
     let task = f.create_task();
     f.storage
-        .append_task_fenced_delivery(&task, &f.lead_binding, |_, _| {
-            Ok(("generation".into(), true))
-        })
+        .append_task_fenced_delivery_ordered(
+            &task,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     let delivery = DeliveryId("delivery:assign".into());
@@ -2128,21 +2342,32 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     );
     bind.node_id = Some("node".into());
     f.storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("generation"), || Ok(()))
-        .await
-        .unwrap();
-    let begin = || {
-        f.storage.append_delivery_input_admission(
-            &delivery,
-            "node",
-            DeliveryInputBinding {
-                generation: "generation",
-                expected_session_id: &f.worker_binding.session_id,
-                bind_event_id: "bind",
-            },
-            (60_000, 0),
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("generation"),
+            None,
+            false,
+            (false, None, None),
             || Ok(()),
         )
+        .await
+        .unwrap();
+    let begin = async || {
+        f.storage
+            .append_delivery_input_with_credential(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "generation",
+                    expected_session_id: &f.worker_binding.session_id,
+                    bind_event_id: "bind",
+                },
+                (60_000, 0),
+                None,
+                |_| Ok(()),
+            )
+            .await
+            .map(|admission| admission.map(|admission| admission.event_id))
     };
     let mut sqlite = SqliteConnection::connect(&format!(
         "sqlite://{}",
@@ -2218,7 +2443,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), before);
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     assert_eq!(
-        f.storage.append_run_end(&end, &f.operator, None).await,
+        f.storage
+            .append_run_end_with_admission(&end, &f.operator, None, None, None)
+            .await,
         Err(LedgerError::DeliveryTransition(
             TransitionError::DeliveryInputUnresolved {
                 delivery: delivery.clone()
@@ -2256,14 +2483,21 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         ),
     ];
     assert!(matches!(
-        f.storage.append_seating_command(&entries, &f.operator, Some(&revision), |_| true).await,
+        f.storage.append_seating_with_notice(&entries, &f.operator, Some(&revision), None, azami_storage::SeatingAdmission::new(|_| true), None).await,
         Err(LedgerError::InvalidSeatingPlan(error))
             if error.reason == azami_formation::SeatingError::OpenTasks
     ));
     entries[0].command_id = None;
     assert_eq!(
         f.storage
-            .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+            .append_seating_with_notice(
+                &entries,
+                &f.operator,
+                Some(&revision),
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None
+            )
             .await,
         Err(LedgerError::InvalidCommand),
     );
@@ -2323,7 +2557,14 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     ];
     let rejected = f
         .storage
-        .append_seating_command(&transfer, &f.operator, Some(&revision), |_| true)
+        .append_seating_with_notice(
+            &transfer,
+            &f.operator,
+            Some(&revision),
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await;
     assert!(
         matches!(rejected, Err(LedgerError::InvalidSeatingPlan(error))
@@ -2346,8 +2587,9 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
         },
     );
     f.storage
-        .append_bound_member_report(&result, &f.worker_binding, "fixture result")
+        .append_member_report_with_notification(&result, &f.worker_binding, "fixture result", None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     // The coordinator uses the same bound-member write as Task close.
     let close = f.event(
@@ -2514,21 +2756,26 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     ] {
         let outcome = f
             .storage
-            .append_worker_delivery_deferral(
+            .append_worker_deferral_with_credential(
                 &delivery,
                 ("node", "generation"),
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 4,
-                Some(DeliveryNonSubmissionReport {
-                    admission_event_id: Some(permit),
-                    details: DeliveryNonSubmission {
-                        route: DeliveryNativeRoute::SessionQueue,
-                        reason: DeliveryNonSubmissionReason::DeadlineExpired,
-                    },
-                }),
+                (
+                    Some(DeliveryNonSubmissionReport {
+                        admission_event_id: Some(permit),
+                        details: DeliveryNonSubmission {
+                            route: DeliveryNativeRoute::SessionQueue,
+                            reason: DeliveryNonSubmissionReason::DeadlineExpired,
+                        },
+                    }),
+                    None,
+                    None,
+                ),
                 || Ok(()),
             )
-            .await;
+            .await
+            .map(|recorded| recorded.map(|(event, _)| event));
         assert_eq!(outcome, Err(LedgerError::DeliveryTransition(expected)));
     }
     let closed = f
@@ -2549,7 +2796,7 @@ async fn input_admission_requires_the_specialized_writer_and_expires_durably() {
     );
     let ended = f
         .storage
-        .append_run_end(&end, &f.operator, None)
+        .append_run_end_with_admission(&end, &f.operator, None, None, None)
         .await
         .unwrap();
     assert!(!ended.projection.delivery_is_pending(&delivery));
@@ -2591,12 +2838,13 @@ async fn seating_intent_replays_only_the_recorded_actor_run_and_selection() {
         ];
         let written = f
             .storage
-            .append_seating_command_with_intent(
+            .append_seating_with_notice(
                 &entries,
                 &f.operator,
                 Some(&revision),
                 digest,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None,
             )
             .await;
         if legacy_reader {
@@ -2616,12 +2864,13 @@ async fn seating_intent_replays_only_the_recorded_actor_run_and_selection() {
         assert_eq!(replay, Ok(digest.map(|_| written.projection.clone())));
         assert_eq!(
             f.storage
-                .append_seating_command_with_intent(
+                .append_seating_with_notice(
                     &entries,
                     &f.operator,
                     Some(&[]),
                     Some([1; 32]),
-                    |_| unreachable!()
+                    azami_storage::SeatingAdmission::new(|_| unreachable!()),
+                    None
                 )
                 .await,
             Ok(written.clone()),
@@ -2648,12 +2897,13 @@ async fn seating_intent_replays_only_the_recorded_actor_run_and_selection() {
             for changed in [None, Some([2; 32])] {
                 assert_eq!(
                     f.storage
-                        .append_seating_command_with_intent(
+                        .append_seating_with_notice(
                             &entries,
                             &f.operator,
                             Some(&[]),
                             changed,
-                            |_| unreachable!()
+                            azami_storage::SeatingAdmission::new(|_| unreachable!()),
+                            None
                         )
                         .await,
                     Err(LedgerError::CommandConflict),
@@ -2770,27 +3020,46 @@ async fn stale_coordinator_commands(f: Fixture) {
         ),
     ];
     f.storage
-        .append_seating_command(&replacement, &f.operator, Some(&transfer_revision), |_| {
-            true
-        })
+        .append_seating_with_notice(
+            &replacement,
+            &f.operator,
+            Some(&transfer_revision),
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_seating_command(&plan, &actor, Some(&revision), |_| true)
+            .append_seating_with_notice(
+                &plan,
+                &actor,
+                Some(&revision),
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None
+            )
             .await,
         Err(LedgerError::RunActorRequired)
     );
     assert_eq!(
         f.storage
-            .append_run_end(&end, &actor, Some(&f.lead_binding))
+            .append_run_end_with_admission(&end, &actor, Some(&f.lead_binding), None, None)
             .await,
         Err(LedgerError::SeatBindingChanged)
     );
     assert_eq!(
         f.storage
-            .append_seating_command(&[follow_on], &actor, None, |_| true)
+            .append_seating_with_notice(
+                &[follow_on],
+                &actor,
+                None,
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None
+            )
             .await,
         Err(LedgerError::RunActorRequired)
     );
@@ -2813,9 +3082,12 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     }
     let original = f
         .storage
-        .append_task_fenced_delivery(&legacy, &f.lead_binding, |_, _| {
-            Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
-        })
+        .append_task_fenced_delivery_ordered(
+            &legacy,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable),
+        )
         .await
         .unwrap();
     let before = f.storage.read_run_events(&f.run).await.unwrap();
@@ -2826,9 +3098,12 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     for _ in 0..2 {
         let recovered = f
             .storage
-            .append_task_fenced_delivery(&current, &f.lead_binding, |_, _| {
-                panic!("a deferred creation retry must not submit new input")
-            })
+            .append_task_fenced_delivery_ordered(
+                &current,
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| panic!("a deferred creation retry must not submit new input"),
+            )
             .await
             .unwrap();
         assert_eq!(recovered, original);
@@ -2839,13 +3114,23 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     }
     assert_eq!(
         f.storage
-            .append_task_fenced_delivery(&conflict, &f.lead_binding, |_, _| unreachable!())
+            .append_task_fenced_delivery_ordered(
+                &conflict,
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| unreachable!()
+            )
             .await,
         Err(LedgerError::CommandConflict)
     );
     assert_eq!(
         f.storage
-            .append_task_fenced_delivery(&current, &f.worker_binding, |_, _| unreachable!())
+            .append_task_fenced_delivery_ordered(
+                &current,
+                &f.worker_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| unreachable!()
+            )
             .await,
         Err(LedgerError::CommandConflict)
     );
@@ -2854,7 +3139,12 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     other_actor.actor = member_actor(&f.worker, "worker", &f.worker_binding);
     assert_eq!(
         f.storage
-            .append_task_fenced_delivery(&other_actor, &f.worker_binding, |_, _| unreachable!())
+            .append_task_fenced_delivery_ordered(
+                &other_actor,
+                &f.worker_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| unreachable!()
+            )
             .await,
         Err(LedgerError::CommandConflict)
     );
@@ -2862,7 +3152,12 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     other_session.actor.session_id = Some("another-session".into());
     assert_eq!(
         f.storage
-            .append_task_fenced_delivery(&other_session, &f.lead_binding, |_, _| unreachable!())
+            .append_task_fenced_delivery_ordered(
+                &other_session,
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| unreachable!()
+            )
             .await,
         Err(LedgerError::CommandConflict)
     );
@@ -2873,14 +3168,18 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
         task.id = TaskId("task:fresh".into());
     }
     let (one, two) = tokio::join!(
-        f.storage
-            .append_task_fenced_delivery(&fresh, &f.lead_binding, |_, _| Err(
-                azami_formation::DeliveryDeferralReason::WorkerUnavailable
-            )),
-        f.storage
-            .append_task_fenced_delivery(&fresh, &f.lead_binding, |_, _| Err(
-                azami_formation::DeliveryDeferralReason::WorkerUnavailable
-            ))
+        f.storage.append_task_fenced_delivery_ordered(
+            &fresh,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
+        ),
+        f.storage.append_task_fenced_delivery_ordered(
+            &fresh,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
+        )
     );
     assert_eq!(one.unwrap(), two.unwrap());
     let mut rollback = fresh.clone();
@@ -2889,7 +3188,12 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     }
     assert_eq!(
         f.storage
-            .append_task_fenced_delivery(&rollback, &f.lead_binding, |_, _| unreachable!())
+            .append_task_fenced_delivery_ordered(
+                &rollback,
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| unreachable!()
+            )
             .await,
         Err(LedgerError::CommandConflict)
     );
@@ -2907,19 +3211,24 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
             },
         );
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
             .await
             .unwrap();
     }
     let end = f.event("end", "end", LedgerActor::default(), RunTransition::End);
     f.storage
-        .append_run_end(&end, &f.operator, None)
+        .append_run_end_with_admission(&end, &f.operator, None, None, None)
         .await
         .unwrap();
     let ended = f.storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
         f.storage
-            .append_task_fenced_delivery(&current, &f.lead_binding, |_, _| unreachable!())
+            .append_task_fenced_delivery_ordered(
+                &current,
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| unreachable!()
+            )
             .await
             .unwrap(),
         original
@@ -2931,7 +3240,12 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     ] {
         assert_eq!(
             f.storage
-                .append_task_fenced_delivery(request, binding, |_, _| unreachable!())
+                .append_task_fenced_delivery_ordered(
+                    request,
+                    binding,
+                    azami_storage::TaskOfferChecks::default(),
+                    |_, _| unreachable!()
+                )
                 .await,
             Err(LedgerError::CommandConflict)
         );
@@ -2944,7 +3258,12 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
     }
     assert_eq!(
         f.storage
-            .append_task_fenced_delivery(&new_after_end, &f.lead_binding, |_, _| unreachable!())
+            .append_task_fenced_delivery_ordered(
+                &new_after_end,
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| unreachable!()
+            )
             .await,
         Err(LedgerError::RunEnded)
     );
@@ -2982,7 +3301,7 @@ async fn ends_after_replaying_a_v1_cancellation_for_a_window_seat() {
     );
     fixture
         .storage
-        .append_task_cancellation(&cancel, &fixture.operator, None)
+        .append_task_cancellation_with_admission(&cancel, &fixture.operator, None, None)
         .await
         .unwrap();
     let events = fixture.storage.read_run_events(&fixture.run).await.unwrap();
@@ -3008,7 +3327,7 @@ async fn ends_after_replaying_a_v1_cancellation_for_a_window_seat() {
     let reopened = Storage::connect(&url).await.unwrap();
     let end = fixture.event("end", "end", LedgerActor::default(), RunTransition::End);
     let ended = reopened
-        .append_run_end(&end, &fixture.operator, None)
+        .append_run_end_with_admission(&end, &fixture.operator, None, None, None)
         .await
         .unwrap();
     assert!(ended.projection.is_ended());
@@ -3118,12 +3437,16 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
             },
         },
     );
-    let submit_result = || {
-        f.storage.append_bound_member_report(
-            &report,
-            destination,
-            "Result at the cancellation boundary",
-        )
+    let submit_result = async || {
+        f.storage
+            .append_member_report_with_notification(
+                &report,
+                destination,
+                "Result at the cancellation boundary",
+                None,
+            )
+            .await
+            .map(|(result, _)| result)
     };
     let result_first = seating.is_some_and(|(operation, admit)| operation == "move" && admit);
     if result_first {
@@ -3131,13 +3454,13 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
     }
     let first = f
         .storage
-        .append_task_cancellation(&cancel, &f.operator, None)
+        .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
         .await
         .unwrap();
     assert_eq!(first.sequences.len(), 2);
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
             .await
             .unwrap(),
         first
@@ -3263,12 +3586,19 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
     );
     bind.node_id = Some("node".into());
     restarted
-        .append_worker_delivery_evidence_for_offer(&bind, Some("g2"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("g2"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let admit = async |generation, session| {
         restarted
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -3277,9 +3607,14 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
                     bind_event_id: "bind-notice",
                 },
                 (60_000, 0),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                },
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
     };
     let session = destination.session_id.as_str();
     for (generation, session) in [("g1", session), ("g2", "other-conversation")] {
@@ -3316,14 +3651,29 @@ async fn cancellation_notice_dispatch(f: &Fixture, url: &str, seating: Option<(&
             seat("plan", RunTransition::SeatingPlanApplied { entries: 1 }),
             seat("seat", RunTransition::ChangeSeat(change)),
         ];
-        let seat =
-            || restarted.append_seating_command(&plan, &f.operator, Some(&revision), |_| true);
+        let seat = || {
+            restarted.append_seating_with_notice(
+                &plan,
+                &f.operator,
+                Some(&revision),
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None,
+            )
+        };
         if admit_first {
             let _ = admit("g2", session).await.unwrap();
             let before = restarted.read_run_events(&f.run).await.unwrap();
             assert_eq!(
                 restarted
-                    .append_seating_command(&plan, &f.operator, Some(&prior_revision), |_| true)
+                    .append_seating_with_notice(
+                        &plan,
+                        &f.operator,
+                        Some(&prior_revision),
+                        None,
+                        azami_storage::SeatingAdmission::new(|_| true),
+                        None
+                    )
                     .await,
                 Err(LedgerError::SeatingPlanStale {
                     current_revision: revision.clone()
@@ -3380,7 +3730,7 @@ async fn assert_cancellation_reader_rollback(f: &Fixture) {
     );
     assert_eq!(
         f.storage
-            .append_task_cancellation(&cancel, &f.operator, None)
+            .append_task_cancellation_with_admission(&cancel, &f.operator, None, None)
             .await,
         Err(LedgerError::EventKindUnavailable)
     );
@@ -3402,9 +3752,12 @@ async fn a_route_deadline_is_recorded_before_admission() {
         // The old reader case starts with a historical reservation, not a
         // downgrade of a current fenced offer.
         f.storage
-            .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-                Ok(("generation".into(), !old_reader))
-            })
+            .append_task_fenced_delivery_ordered(
+                &f.create_task(),
+                &f.lead_binding,
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| Ok(("generation".into(), !old_reader)),
+            )
             .await
             .unwrap();
         let delivery = DeliveryId("delivery:assign".into());
@@ -3413,18 +3766,25 @@ async fn a_route_deadline_is_recorded_before_admission() {
             route: DeliveryNativeRoute::SessionQueue,
             reason: DeliveryNonSubmissionReason::DeadlineExpired,
         };
-        let record_deadline = || {
-            f.storage.append_worker_delivery_deferral(
-                &delivery,
-                worker,
-                DeliveryDeferralReason::NoEligibleNativeRoute,
-                4,
-                Some(DeliveryNonSubmissionReport {
-                    admission_event_id: None,
-                    details,
-                }),
-                || Ok(()),
-            )
+        let record_deadline = async || {
+            f.storage
+                .append_worker_deferral_with_credential(
+                    &delivery,
+                    worker,
+                    DeliveryDeferralReason::NoEligibleNativeRoute,
+                    4,
+                    (
+                        Some(DeliveryNonSubmissionReport {
+                            admission_event_id: None,
+                            details,
+                        }),
+                        None,
+                        None,
+                    ),
+                    || Ok(()),
+                )
+                .await
+                .map(|recorded| recorded.map(|(event, _)| event))
         };
         let before = f.storage.read_run_events(&f.run).await.unwrap();
         if old_reader {
@@ -3480,9 +3840,12 @@ async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activa
     // Seed a historical reservation recorded before fenced offers were active.
     let first = f
         .storage
-        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-            Ok(("retiring".into(), false))
-        })
+        .append_task_fenced_delivery_ordered(
+            &f.create_task(),
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Ok(("retiring".into(), false)),
+        )
         .await
         .unwrap();
     assert!(
@@ -3523,7 +3886,12 @@ async fn worker_retirement_rejects_unfenced_reservations_even_after_event_activa
     }
     let second = f
         .storage
-        .append_task_fenced_delivery(&next, &f.lead_binding, |_, _| Ok(("fenced".into(), true)))
+        .append_task_fenced_delivery_ordered(
+            &next,
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Ok(("fenced".into(), true)),
+        )
         .await
         .unwrap();
     assert!(
@@ -3596,9 +3964,12 @@ async fn verify_closed_task_retirement(f: Fixture, fenced: bool) {
     let task = TaskId("assignment".into());
     let assigned = f
         .storage
-        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-            Ok(("retiring".into(), fenced))
-        })
+        .append_task_fenced_delivery_ordered(
+            &f.create_task(),
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Ok(("retiring".into(), fenced)),
+        )
         .await
         .unwrap();
     assert!(assigned.projection.delivery_is_pending(&delivery));
@@ -3628,8 +3999,9 @@ async fn verify_closed_task_retirement(f: Fixture, fenced: bool) {
         },
     );
     f.storage
-        .append_bound_member_report(&report, &f.worker_binding, "Finished")
+        .append_member_report_with_notification(&report, &f.worker_binding, "Finished", None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let close = f.event(
         "close",
@@ -3727,9 +4099,12 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
     let delivery = DeliveryId("delivery:assign".into());
     let assigned = f
         .storage
-        .append_task_fenced_delivery(&f.create_task(), &f.lead_binding, |_, _| {
-            Ok(("generation".into(), true))
-        })
+        .append_task_fenced_delivery_ordered(
+            &f.create_task(),
+            &f.lead_binding,
+            azami_storage::TaskOfferChecks::default(),
+            |_, _| Ok(("generation".into(), true)),
+        )
         .await
         .unwrap();
     if case != ReceiptlessClose::NoResult {
@@ -3753,8 +4128,14 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
             .try_into()
             .unwrap();
         f.storage
-            .append_bound_member_report(&report, &f.worker_binding, "Observed Result")
+            .append_member_report_with_notification(
+                &report,
+                &f.worker_binding,
+                "Observed Result",
+                None,
+            )
             .await
+            .map(|(result, _)| result)
             .unwrap();
     }
     if case == ReceiptlessClose::Reassigned {
@@ -3792,7 +4173,14 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
             .collect::<Vec<_>>();
         let transferred = f
             .storage
-            .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+            .append_seating_with_notice(
+                &entries,
+                &f.operator,
+                Some(&revision),
+                None,
+                azami_storage::SeatingAdmission::new(|_| true),
+                None,
+            )
             .await
             .unwrap();
         let state = transferred.projection.task(&task).unwrap();
@@ -3814,7 +4202,14 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
         );
         bind.node_id = Some(f.worker_binding.node_id.clone());
         f.storage
-            .append_worker_delivery_evidence_for_offer(&bind, Some("generation"), || Ok(()))
+            .append_worker_delivery_evidence_with_reference(
+                &bind,
+                Some("generation"),
+                None,
+                false,
+                (false, None, None),
+                || Ok(()),
+            )
             .await
             .unwrap();
         let lease = if case == ReceiptlessClose::Active {
@@ -3823,7 +4218,7 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
             1
         };
         f.storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 &f.worker_binding.node_id,
                 DeliveryInputBinding {
@@ -3832,9 +4227,14 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
                     bind_event_id: "bind",
                 },
                 (lease, 1),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                },
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
             .unwrap()
             .unwrap();
         if case != ReceiptlessClose::Active {
@@ -3852,20 +4252,29 @@ async fn check_receiptless_close(f: Fixture, case: ReceiptlessClose) {
     );
     let before = f.storage.read_run_events(&f.run).await.unwrap();
     let close_with = |entry| {
-        f.storage
-            .append_task_close(entry, &f.lead_binding, |_, _, _, _| Ok(()))
+        f.storage.append_task_close_with_admission(
+            entry,
+            &f.lead_binding,
+            |_, _, _, _| Ok(()),
+            None,
+        )
     };
     match case {
         ReceiptlessClose::Expired => {
             assert!(matches!(
                 f.storage
-                    .append_task_close(&close, &f.lead_binding, |_, _, deadline, _| {
-                        Err(LedgerError::DeliveryTransition(
-                            TransitionError::DeliveryInputLeaseActive {
-                                abandon_after_ms: deadline,
-                            },
-                        ))
-                    })
+                    .append_task_close_with_admission(
+                        &close,
+                        &f.lead_binding,
+                        |_, _, deadline, _| {
+                            Err(LedgerError::DeliveryTransition(
+                                TransitionError::DeliveryInputLeaseActive {
+                                    abandon_after_ms: deadline,
+                                },
+                            ))
+                        },
+                        None
+                    )
                     .await,
                 Err(LedgerError::DeliveryTransition(
                     TransitionError::DeliveryInputLeaseActive { .. }
@@ -4655,8 +5064,14 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
     event.occurred_at = timestamp;
     let initial = f
         .storage
-        .append_bound_member_report(&event, &f.worker_binding, "report for the coordinator")
+        .append_member_report_with_notification(
+            &event,
+            &f.worker_binding,
+            "report for the coordinator",
+            None,
+        )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     for (id, time) in [
         ("handover-expired", timestamp - 31 * 24 * 60 * 60 * 1_000),
@@ -4676,15 +5091,17 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             },
         );
         f.storage
-            .append_bound_member_report(
+            .append_member_report_with_notification(
                 &NewLedgerEvent {
                     occurred_at: time,
                     ..extra
                 },
                 &f.worker_binding,
                 "history",
+                None,
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
     }
     const REMOVE_BODY: &str = "DELETE FROM azami_report_content WHERE event_sequence = (
@@ -4798,7 +5215,14 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
     }));
     let moved = f
         .storage
-        .append_seating_command(&entries, &f.operator, Some(&revision), |_| true)
+        .append_seating_with_notice(
+            &entries,
+            &f.operator,
+            Some(&revision),
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(moved.projection.occupant(&coordinator), Some(&successor));
@@ -4899,7 +5323,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         .await
         .unwrap();
     f.storage
-        .rebind_member(
+        .rebind_member_with_delivery(
             azami_storage::MemberRebind {
                 run: &f.run,
                 member: &successor,
@@ -4910,7 +5334,14 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 occurred_at: timestamp,
             },
             authority,
-            |_| async { Ok(((), Ok(()))) },
+            azami_storage::RebindDelivery::Native,
+            {
+                let confirm = |_| async { Ok(((), Ok(()))) };
+                async move |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                }
+            },
         )
         .await
         .unwrap();
@@ -4972,8 +5403,14 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         )
     };
     f.storage
-        .append_bound_member_report(&pending, &f.worker_binding, "Report not yet offered")
+        .append_member_report_with_notification(
+            &pending,
+            &f.worker_binding,
+            "Report not yet offered",
+            None,
+        )
         .await
+        .map(|(result, _)| result)
         .unwrap();
 
     let next = MemberId("next-coordinator".into());
@@ -4993,7 +5430,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
     let projection = Run::replay(&events).unwrap();
     let revision = projection.seating_revision(std::slice::from_ref(&change));
     f.storage
-        .append_seating_command(
+        .append_seating_with_notice(
             &[
                 f.event(
                     "new-lead",
@@ -5010,7 +5447,9 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             ],
             &f.operator,
             Some(&revision),
-            |_| true,
+            None,
+            azami_storage::SeatingAdmission::new(|_| true),
+            None,
         )
         .await
         .unwrap();
@@ -5043,8 +5482,9 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         )
     };
     f.storage
-        .append_bound_member_report(&healthy, &f.worker_binding, "healthy Report")
+        .append_member_report_with_notification(&healthy, &f.worker_binding, "healthy Report", None)
         .await
+        .map(|(result, _)| result)
         .unwrap();
     const CORRUPT_REPORT: &str = "UPDATE azami_ledger_events SET transition = '{}'
                                   WHERE event_id = 'handover-pending'";
