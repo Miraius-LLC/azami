@@ -15,6 +15,8 @@ use crate::windows_registration::LaunchRegistry;
 const TESTS: &str = "windows_claude::launcher::tests";
 const DIRECTORY: &str = "FIXTURE_CLAUDE_DIRECTORY";
 const WORKER: &str = "FIXTURE_CLAUDE_WORKER";
+const SEARCH_PATH: &str = "FIXTURE_CLAUDE_SEARCH_PATH";
+const CONVERSATION_VARIABLES: [&str; 2] = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"];
 const DEADLINE: Duration = Duration::from_secs(30);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -56,6 +58,11 @@ async fn stand_in_claude() {
         return;
     };
     let directory = PathBuf::from(std::env::var_os(DIRECTORY).unwrap());
+    assert!(
+        CONVERSATION_VARIABLES
+            .iter()
+            .all(|name| std::env::var_os(name).is_none())
+    );
     let value = |name: &str| {
         let position = arguments.iter().position(|argument| argument == name);
         arguments[position.unwrap() + 1].clone()
@@ -155,9 +162,11 @@ async fn stand_in_server() {
 async fn stand_in_launcher() {
     if entry_arguments().is_some() {
         let worker = PathBuf::from(std::env::var_os(WORKER).unwrap());
-        launch(&std::env::current_exe().unwrap(), &worker)
-            .await
-            .unwrap();
+        let claude = match std::env::var_os(SEARCH_PATH) {
+            Some(search_path) => claude_executable(&search_path).unwrap(),
+            None => std::env::current_exe().unwrap(),
+        };
+        assert!(launch(&claude, &worker).await.unwrap().success());
     }
 }
 
@@ -235,12 +244,22 @@ struct Fixture {
 
 impl Fixture {
     async fn start(worker: &Worker) -> Self {
+        Self::start_from(worker, None).await
+    }
+
+    /// Start the Claude Code found on `search_path`, or the stand-in directly.
+    async fn start_from(worker: &Worker, search_path: Option<&Path>) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let launcher = Command::new(std::env::current_exe().unwrap())
+        let mut launcher = Command::new(std::env::current_exe().unwrap());
+        if let Some(search_path) = search_path {
+            launcher.env(SEARCH_PATH, search_path);
+        }
+        let launcher = launcher
             .args(entry("stand_in_launcher"))
             .arg("launch")
             .env(DIRECTORY, directory.path())
             .env(WORKER, &worker.path)
+            .envs(CONVERSATION_VARIABLES.map(|name| (name, "outer")))
             .stdin(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
@@ -274,10 +293,11 @@ impl Fixture {
     }
 
     async fn launcher_exits(&mut self) {
-        timeout(DEADLINE, self.launcher.wait())
+        let status = timeout(DEADLINE, self.launcher.wait())
             .await
             .expect("the launcher outlived Claude Code")
             .unwrap();
+        assert!(status.success(), "the launcher or the stand-in failed");
     }
 
     async fn exit(mut self) {
@@ -316,7 +336,7 @@ async fn a_neighboring_window_is_refused_and_the_right_hook_still_registers() {
     let fixture = Fixture::start(&worker).await;
     // This test process knows the pipe and the conversation but is not Claude's child.
     let azami = image(&std::env::current_exe().unwrap()).unwrap();
-    let neighbor = connect(&fixture.claude.pipe, azami).unwrap();
+    let neighbor = connect(&fixture.claude.pipe, azami).await.unwrap();
     let report = start_hook_input(&fixture.claude.conversation);
     assert!(report_conversation(neighbor, &report).await.is_err());
     assert_eq!(worker.registered(), 0);
@@ -332,7 +352,7 @@ async fn claude_exiting_without_a_report_ends_the_wait() {
     fixture.launcher_exits().await;
     assert_eq!(worker.registered(), 0);
     let azami = image(&std::env::current_exe().unwrap()).unwrap();
-    assert!(connect(&fixture.claude.pipe, azami).is_err());
+    assert!(connect(&fixture.claude.pipe, azami).await.is_err());
 }
 
 #[tokio::test]
@@ -417,10 +437,25 @@ async fn a_reused_process_id_is_not_the_launched_claude() {
 async fn a_failed_start_registers_nothing() {
     let worker = Worker::start();
     let directory = tempfile::tempdir().unwrap();
-    assert!(
-        launch(&directory.path().join("claude.exe"), &worker.path)
-            .await
-            .is_err()
-    );
+    let claude = directory.path().join("claude.exe");
+    assert!(launch(&claude, &worker.path).await.is_err());
+    // This file can be opened and identified, so the failure comes from starting it.
+    fs::write(&claude, "not an executable").unwrap();
+    assert!(launch(&claude, &worker.path).await.is_err());
     assert_eq!(worker.registered(), 0);
+}
+
+#[tokio::test]
+async fn an_npm_installation_on_the_search_path_is_launched_and_registered() {
+    let worker = Worker::start();
+    let npm = tempfile::tempdir().unwrap();
+    let executable = npm.path().join(NPM_EXECUTABLE);
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+    fs::write(npm.path().join("claude.cmd"), "@ECHO off").unwrap();
+    let fixture = Fixture::start_from(&worker, Some(npm.path())).await;
+    let claude = Process::open(fixture.claude.pid).unwrap();
+    assert_eq!(claude.image().unwrap(), image(&executable).unwrap());
+    fixture.confirm(&worker, 1).await;
+    fixture.exit().await;
 }

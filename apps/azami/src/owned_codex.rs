@@ -3124,7 +3124,7 @@ mod tests {
         let executable = image(&std::env::current_exe().unwrap()).unwrap();
         let (owner, worker) = timeout(Duration::from_secs(5), async {
             tokio::join!(
-                async { connect(&pipe, executable).unwrap() },
+                async { connect(&pipe, executable).await.unwrap() },
                 listener.accept()
             )
         })

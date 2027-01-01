@@ -450,7 +450,8 @@ mod local {
         let mut stream = crate::windows_launch::connect(
             path,
             crate::owned_worker::windows::image(&std::env::current_exe()?)?,
-        )?;
+        )
+        .await?;
         let mut frame = zeroize::Zeroizing::new(serde_json::to_vec(&hello)?);
         let len = u16::try_from(frame.len()).map_err(|_| io::ErrorKind::InvalidData)?;
         stream.write_u16(len).await?;

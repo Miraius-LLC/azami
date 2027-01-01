@@ -228,8 +228,10 @@ mod tests {
             let azami = image(&executable).unwrap();
             let path = PathBuf::from(format!(r"\\.\pipe\azami-registration-{}", Uuid::new_v4()));
             let listener = listen(&path).unwrap();
-            let (client, launcher) =
-                tokio::join!(async { connect(&path, azami).unwrap() }, listener.accept());
+            let (client, launcher) = tokio::join!(
+                async { connect(&path, azami).await.unwrap() },
+                listener.accept()
+            );
             Self {
                 registry: LaunchRegistry::new(azami),
                 executable,
@@ -330,6 +332,38 @@ mod tests {
         ));
         stop(agent);
         fixture.accepts_a_valid_claim();
+    }
+
+    #[tokio::test]
+    async fn a_launcher_other_than_azami_is_refused() {
+        let fixture = Fixture::new().await;
+        let agent = start_agent(&fixture.executable);
+        let mut other = image(&fixture.executable).unwrap();
+        other.1 ^= 1;
+        let registry = LaunchRegistry::new(other);
+        assert!(matches!(
+            registry.register(&fixture.launcher, &fixture.claim(agent.id())),
+            Err(RegistrationError::Image)
+        ));
+        assert!(registry.launches().borrow().is_empty());
+        stop(agent);
+    }
+
+    #[tokio::test]
+    async fn an_agent_updated_before_its_registration_is_accepted() {
+        let fixture = Fixture::new().await;
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("claude.exe");
+        std::fs::copy(&fixture.executable, &executable).unwrap();
+        // The launcher reads the image before it starts the agent.
+        let started = image(&executable).unwrap();
+        let agent = start_agent(&executable);
+        std::fs::rename(&executable, directory.path().join("claude.old")).unwrap();
+        std::fs::write(&executable, b"updated").unwrap();
+        let mut claim = fixture.claim(agent.id());
+        claim.agent.image = started;
+        assert!(fixture.registry.register(&fixture.launcher, &claim).is_ok());
+        stop(agent);
     }
 
     #[tokio::test]

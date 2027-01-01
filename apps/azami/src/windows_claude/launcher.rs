@@ -41,6 +41,9 @@ async fn run(programs: Programs<'_>, worker: &Path) -> Result<ExitStatus, Launch
     let mut command = Command::new(programs.claude);
     remove_inherited_identity(&mut command);
     command
+        // A launch from inside Claude Code is a separate conversation.
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_SESSION_ID")
         .args(programs.claude_arguments)
         .args(launch_arguments(
             conversation,
@@ -95,7 +98,7 @@ async fn hold_registration(
     .await?;
     drop(starts);
 
-    let mut registration = connect(worker, azami_image)?;
+    let mut registration = connect(worker, azami_image).await?;
     let claim = LaunchClaim {
         id: *Uuid::new_v4().as_bytes(),
         agent,
@@ -120,7 +123,7 @@ fn started_by(claude: &Process, hook: &LocalPipe) -> io::Result<bool> {
 async fn report_start(pipe: &Path) -> io::Result<()> {
     let mut input = Vec::new();
     io::stdin().lock().take(16_385).read_to_end(&mut input)?;
-    let launcher = connect(pipe, image(&std::env::current_exe()?)?)?;
+    let launcher = connect(pipe, image(&std::env::current_exe()?)?).await?;
     report_conversation(launcher, &input).await
 }
 
