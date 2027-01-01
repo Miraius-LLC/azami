@@ -412,6 +412,7 @@ impl WorkerHost for HerdrWorkerHost {
             crate::observation::native_sessions_at(
                 &self.socket_path(),
                 target,
+                self.codex_thread,
                 self.foreground_session,
                 self.claude_session,
             )
@@ -432,6 +433,7 @@ impl WorkerHost for HerdrWorkerHost {
             let sessions = crate::observation::native_sessions_at(
                 &socket,
                 &identity.target,
+                self.codex_thread,
                 self.foreground_session,
                 self.claude_session,
             )

@@ -1945,14 +1945,37 @@ pub(crate) async fn native_sessions(
 pub(crate) async fn native_sessions_at(
     socket: &Path,
     target: &TargetId,
+    codex_thread: Option<CodexThreadProbe>,
     foreground_session: Option<ForegroundSessionProbe>,
     claude_session: Option<ClaudeSessionProbe>,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
-    if let Some(mut pane) = panes.remove(&target.0) {
+    let other_agent = |pane: &PaneObservation| {
+        let session = pane.session.as_ref()?;
+        let agent_label = session
+            .agent_label
+            .clone()
+            .filter(|agent| agent != "claude-code")?;
+        Some(
+            serde_json::from_str::<[String; 3]>(&session.id.0)
+                .map(|[_, _, id]| {
+                    vec![NativeSessionIdentity {
+                        target: pane.target.clone(),
+                        binding: session.id.clone(),
+                        agent_label,
+                        id,
+                    }]
+                })
+                .map_err(|_| HostUnavailable),
+        )
+    };
+    let mut pane = snapshot(socket)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0);
+    if let Some(pane) = &mut pane {
         if let Err(WindowProofFailure::Changed) = reconcile_window_session(
             WindowRead::live(socket),
-            &mut pane,
+            pane,
             None,
             Instant::now() + Duration::from_millis(150),
             foreground_session,
@@ -1961,32 +1984,35 @@ pub(crate) async fn native_sessions_at(
         {
             return Ok(Vec::new());
         }
-        if let Some(session) = pane.session
-            && session
-                .agent_label
-                .as_deref()
-                .is_some_and(|agent| agent != "claude-code")
-        {
-            let binding = session.id;
-            let [_, _, id] =
-                serde_json::from_str::<[String; 3]>(&binding.0).map_err(|_| HostUnavailable)?;
-            return Ok(vec![NativeSessionIdentity {
-                target: pane.target,
-                binding,
-                agent_label: session.agent_label.unwrap_or_default(),
-                id,
-            }]);
+        if let Some(found) = other_agent(pane) {
+            return found;
         }
     }
-    Ok(
-        crate::worker::resolve_claude(socket, target, claude_session)
-            .await
-            .ok()
-            .filter(|observed| !observed.continuity_only)
-            .map(|observed| observed.identity)
+    if let Ok(observed) = crate::worker::resolve_claude(socket, target, claude_session).await {
+        return Ok((!observed.continuity_only)
+            .then_some(observed.identity)
             .into_iter()
-            .collect(),
-    )
+            .collect());
+    }
+    let Some(mut pane) = pane else {
+        return Ok(Vec::new());
+    };
+    // Herdr can still report the Claude Code that ended in this window. Look for the
+    // agent in front of it in the same order as the published observation.
+    pane.session = None;
+    let deadline = Instant::now() + Duration::from_millis(150);
+    if !qualify_dedicated_codex(socket, &mut pane, codex_thread, deadline).await {
+        // Without this proof the pane stays unidentified.
+        let _ = reconcile_window_session(
+            WindowRead::live(socket),
+            &mut pane,
+            None,
+            deadline,
+            foreground_session,
+        )
+        .await;
+    }
+    other_agent(&pane).unwrap_or_else(|| Ok(Vec::new()))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4646,12 +4672,105 @@ mod tests {
                     session_binding("herdr:codex", "codex", FOREGROUND)
                 );
                 assert_eq!(observed.window_rebind_verified, !has_report);
-                let native = native_sessions_at(&socket, &target, Some(probe), None)
+                let native = native_sessions_at(&socket, &target, None, Some(probe), None)
                     .await
                     .unwrap();
                 assert_eq!(native.len(), 1);
                 assert_eq!(native[0].id, FOREGROUND);
                 assert_eq!(native[0].binding, observed.id);
+            }
+        };
+        tokio::select! {
+            check = timeout(Duration::from_secs(3), check) => check.unwrap(),
+            () = serve => unreachable!(),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn native_delivery_finds_the_codex_that_follows_an_ended_claude_conversation() {
+        const PID: u32 = i32::MAX as u32 + 1;
+        const FOREGROUND: &str = "00000000-0000-0000-0000-000000000001";
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let window = window_identity(&window_namespace(&socket).unwrap(), "terminal");
+        let launch = codex_launch_directory(&window).unwrap();
+        let target = TargetId("pane".into());
+        let endpoint = azami_plugin::worker::NativeSocket {
+            path: launch.join("app.sock"),
+            process_id: std::process::id(),
+            process_generation: NonZeroU64::MIN,
+            #[cfg(target_os = "macos")]
+            identity: NativeSessionIdentity {
+                target: target.clone(),
+                binding: SessionId(String::new()),
+                agent_label: "codex".into(),
+                id: String::new(),
+            },
+        };
+        let serve = async {
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                match request["method"].as_str() {
+                    // Herdr keeps the ended Claude Code until the new agent reports itself.
+                    Some("session.snapshot") => reply_snapshot(
+                        &mut wire,
+                        &request,
+                        vec![json!({
+                            "pane_id":"pane", "terminal_id":"terminal",
+                            "agent_session":{"agent":"claude", "source":"herdr:claude", "kind":"id", "value":"ended"}
+                        })],
+                    ).await,
+                    Some("pane.process_info") => send(&mut wire, json!({
+                        "id": request["id"],
+                        "result": {"type":"pane_process_info", "process_info":{
+                            "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":PID}]
+                        }}
+                    })).await,
+                    _ => panic!("unexpected request: {request}"),
+                }
+            }
+        };
+        let check = async {
+            for dedicated in [false, true] {
+                if dedicated {
+                    std::fs::create_dir(&launch).unwrap();
+                }
+                let found = native_sessions_at(
+                    &socket,
+                    &target,
+                    Some(|_, _| Box::pin(async { Some(FOREGROUND.to_owned()) })),
+                    // A dedicated launch answers only through its own App Server.
+                    Some(if dedicated {
+                        |_, _, _| None
+                    } else {
+                        |_, _, _| Some(FOREGROUND.to_owned())
+                    }),
+                    Some(|read| {
+                        Box::pin(async move {
+                            read().await?;
+                            Err(NativeRouteRejection::ForegroundIdentityMismatch)
+                        })
+                    }),
+                );
+                let found = DEDICATED_TEST_DISCOVERY
+                    .scope(
+                        std::cell::RefCell::new(VecDeque::from([
+                            Some((endpoint.clone(), None)),
+                            Some((endpoint.clone(), None)),
+                        ])),
+                        found,
+                    )
+                    .await
+                    .unwrap();
+                let _ = std::fs::remove_dir(&launch);
+                assert_eq!(
+                    found.iter().map(|found| &found.binding).collect::<Vec<_>>(),
+                    [&session_binding("herdr:codex", "codex", FOREGROUND)],
+                    "dedicated={dedicated}"
+                );
             }
         };
         tokio::select! {
