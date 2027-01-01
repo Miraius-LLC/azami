@@ -648,39 +648,60 @@ impl ReadinessReason {
     }
 }
 
+/// Transport failures while probing the local readiness listener.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadinessTransportError {
+    #[error("the readiness probe exceeded its {0:?} deadline")]
+    TimedOut(Duration),
+    #[error(transparent)]
+    Connect(#[from] io::Error),
+    #[error(transparent)]
+    Http(#[from] hyper::Error),
+}
+
 /// Failures while probing the server's local readiness endpoint.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadinessError {
-    #[error("Could not prepare the health client")]
-    ClientSetup(#[source] reqwest::Error),
     #[error("The readiness listener is unavailable")]
-    Transport(#[source] reqwest::Error),
+    Transport(#[from] ReadinessTransportError),
     #[error("The server is not ready")]
     UnexpectedStatus(StatusCode),
     #[error("The server is not ready ({})", .0.code())]
     Reported(ReadinessReason),
 }
 
+const READINESS_PROBE_BUDGET: Duration = Duration::from_secs(2);
+
 /// Check readiness through the same effective loopback endpoint as the service.
 pub async fn check_ready(config: &Config) -> Result<ReadinessStatus, ReadinessError> {
-    let builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(2));
-    probe_readiness(config.health_address(), builder).await
+    probe_readiness(config.health_address(), READINESS_PROBE_BUDGET).await
 }
 
 async fn probe_readiness(
     address: SocketAddr,
-    builder: reqwest::ClientBuilder,
+    budget: Duration,
 ) -> Result<ReadinessStatus, ReadinessError> {
-    let response = builder
-        .build()
-        .map_err(ReadinessError::ClientSetup)?
-        .get(format!("http://{address}/readyz"))
-        .send()
-        .await
-        .map_err(ReadinessError::Transport)?;
+    let response = timeout(budget, async {
+        let stream = tokio::net::TcpStream::connect(address).await?;
+        let (mut sender, connection) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await?;
+        let driver = tokio::spawn(connection);
+        let mut request = axum::http::Request::new(axum::body::Body::empty());
+        *request.uri_mut() = axum::http::Uri::from_static("/readyz");
+        if let Ok(host) = axum::http::HeaderValue::from_str(&address.to_string()) {
+            request.headers_mut().insert(header::HOST, host);
+        }
+        request.headers_mut().insert(
+            header::CONNECTION,
+            axum::http::HeaderValue::from_static("close"),
+        );
+        let response = sender.send_request(request).await;
+        drop(sender);
+        driver.abort();
+        Ok::<_, ReadinessTransportError>(response?)
+    })
+    .await
+    .map_err(|_| ReadinessTransportError::TimedOut(budget))??;
     match response.status() {
         StatusCode::OK => Ok(ReadinessStatus::Ready),
         StatusCode::SERVICE_UNAVAILABLE
@@ -1343,31 +1364,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readiness_retains_the_client_setup_cause() {
-        let builder = reqwest::Client::builder().user_agent("\n");
-        let Err(error) = probe_readiness("127.0.0.1:0".parse().unwrap(), builder).await else {
-            panic!("invalid client settings must fail the readiness probe");
-        };
-        assert!(matches!(error, ReadinessError::ClientSetup(_)));
-        assert_eq!(error.to_string(), "Could not prepare the health client");
-        assert!(
-            std::error::Error::source(&error).is_some_and(|cause| cause.is::<reqwest::Error>())
-        );
-    }
-
-    #[tokio::test]
     async fn readiness_retains_the_transport_cause() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let builder = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_millis(100));
-        let Err(error) = probe_readiness(listener.local_addr().unwrap(), builder).await else {
+        let Err(error) =
+            probe_readiness(listener.local_addr().unwrap(), Duration::from_millis(100)).await
+        else {
             panic!("an unanswered readiness request must fail the probe");
         };
-        assert!(matches!(error, ReadinessError::Transport(_)));
+        assert!(matches!(
+            error,
+            ReadinessError::Transport(ReadinessTransportError::TimedOut(_))
+        ));
         assert_eq!(error.to_string(), "The readiness listener is unavailable");
         assert!(
-            std::error::Error::source(&error).is_some_and(|cause| cause.is::<reqwest::Error>())
+            std::error::Error::source(&error)
+                .is_some_and(|cause| cause.is::<ReadinessTransportError>())
         );
     }
 
@@ -1378,10 +1389,7 @@ mod tests {
         let router =
             Router::new().route("/readyz", get(|| async { StatusCode::SERVICE_UNAVAILABLE }));
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
-        let builder = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2));
-        let result = probe_readiness(address, builder).await;
+        let result = probe_readiness(address, READINESS_PROBE_BUDGET).await;
         server.abort();
 
         let Err(error) = result else {
@@ -1392,6 +1400,131 @@ mod tests {
             ReadinessError::UnexpectedStatus(StatusCode::SERVICE_UNAVAILABLE)
         ));
         assert_eq!(error.to_string(), "The server is not ready");
+    }
+
+    #[tokio::test]
+    async fn check_ready_classifies_ready_starting_reasons_and_redirects() {
+        let state = Arc::new(std::sync::Mutex::new(StatusCode::OK.into_response()));
+        let responder = Arc::clone(&state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().route(
+            "/readyz",
+            get(move || {
+                let responder = Arc::clone(&responder);
+                async move {
+                    std::mem::replace(
+                        &mut *responder.lock().unwrap(),
+                        StatusCode::OK.into_response(),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let config = Config::resolve(
+            azami_config::ServerFileConfig {
+                health_port: Some(address.port()),
+                ..Default::default()
+            },
+            None,
+            None,
+            |_| Ok(None),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            check_ready(&config).await,
+            Ok(ReadinessStatus::Ready)
+        ));
+
+        *state.lock().unwrap() = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(READINESS_PHASE_HEADER, STARTING_PHASE)],
+        )
+            .into_response();
+        assert!(matches!(
+            check_ready(&config).await,
+            Ok(ReadinessStatus::Starting)
+        ));
+
+        for reason in [
+            ReadinessReason::LeaseExpired,
+            ReadinessReason::ProbeTimeout,
+            ReadinessReason::ProbeFailed,
+            ReadinessReason::Draining,
+        ] {
+            *state.lock().unwrap() = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(READINESS_REASON_HEADER, reason.code())],
+            )
+                .into_response();
+            let error = check_ready(&config).await.err().unwrap();
+            assert!(matches!(error, ReadinessError::Reported(actual) if actual == reason));
+            assert_eq!(
+                error.to_string(),
+                format!("The server is not ready ({})", reason.code())
+            );
+        }
+
+        *state.lock().unwrap() = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(READINESS_REASON_HEADER, "unlisted_reason")],
+        )
+            .into_response();
+        let error = check_ready(&config).await.err().unwrap();
+        assert!(matches!(
+            error,
+            ReadinessError::UnexpectedStatus(StatusCode::SERVICE_UNAVAILABLE)
+        ));
+        assert_eq!(error.to_string(), "The server is not ready");
+
+        *state.lock().unwrap() =
+            (StatusCode::FOUND, [(header::LOCATION, "/readyz")]).into_response();
+        let error = check_ready(&config).await.err().unwrap();
+        assert!(matches!(
+            error,
+            ReadinessError::UnexpectedStatus(StatusCode::FOUND)
+        ));
+        assert_eq!(error.to_string(), "The server is not ready");
+
+        for unexpected in [StatusCode::NO_CONTENT, StatusCode::INTERNAL_SERVER_ERROR] {
+            *state.lock().unwrap() = unexpected.into_response();
+            let error = check_ready(&config).await.err().unwrap();
+            assert!(matches!(
+                error,
+                ReadinessError::UnexpectedStatus(actual) if actual == unexpected
+            ));
+        }
+
+        server.abort();
+        let _ = server.await;
+        let closed = check_ready(&config).await.err().unwrap();
+        assert!(matches!(
+            closed,
+            ReadinessError::Transport(ReadinessTransportError::Connect(_))
+        ));
+        assert_eq!(closed.to_string(), "The readiness listener is unavailable");
+
+        let malformed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let malformed_addr = malformed_listener.local_addr().unwrap();
+        let malformed_server = tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt as _;
+            let (mut socket, _) = malformed_listener.accept().await.unwrap();
+            socket.write_all(b"not-http\r\n\r\n").await.unwrap();
+        });
+        let malformed = probe_readiness(malformed_addr, READINESS_PROBE_BUDGET)
+            .await
+            .err()
+            .unwrap();
+        malformed_server.await.unwrap();
+        assert!(matches!(
+            malformed,
+            ReadinessError::Transport(ReadinessTransportError::Http(_))
+        ));
+        assert_eq!(
+            malformed.to_string(),
+            "The readiness listener is unavailable"
+        );
     }
 
     #[tokio::test]

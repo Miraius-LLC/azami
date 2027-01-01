@@ -4604,7 +4604,7 @@ fn log_readiness_failure(error: &ReadinessError, retry_command: String) -> Failu
     let cause = match error {
         ReadinessError::Reported(reason) => Some(reason.code()),
         ReadinessError::Transport(_) => Some("listener_unreachable"),
-        ReadinessError::ClientSetup(_) | ReadinessError::UnexpectedStatus(_) => None,
+        ReadinessError::UnexpectedStatus(_) => None,
     };
     let failure = Failure::ReadinessCheckFailed {
         cause,

@@ -22,8 +22,9 @@ futures-util = "0.3"
 getrandom = "0.4"
 hex.workspace = true
 hmac = "0.13.0"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 prometheus-client.workspace = true
-reqwest.workspace = true
 secrecy.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -38,6 +39,7 @@ nix = { version = "0.32", features = ["user"] }
 
 [dev-dependencies]
 azami-storage = { workspace = true, features = ["test-fixtures"] }
+reqwest.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
