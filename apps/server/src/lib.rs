@@ -764,7 +764,7 @@ async fn startup_configuration(
                 .any(|address| address.port() == config.health_address().port())
         })
     {
-        return Err(ListenerConfigError::PortConflict.into());
+        return Err(ListenerConfigError::PortConflict(config.health_address().port()).into());
     }
     let tls = match &config.tls {
         Some((cert, key)) => match RustlsConfig::from_pem_file(cert, key).await {

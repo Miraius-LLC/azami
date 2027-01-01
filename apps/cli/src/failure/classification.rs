@@ -294,9 +294,13 @@ impl Failure {
             Self::ServerPortInUse { next_command, .. } => {
                 ("listener_address_in_use", false, next_command.as_str(), 1)
             }
-            Self::ServerFailed | Self::ServerListener { .. } => {
-                ("server_failed", false, "azami server --help", 1)
+            Self::ServerPortInvalid { check_command, .. } => {
+                ("invalid_port", false, check_command.as_str(), 78)
             }
+            Self::ServerPortConflict { check_command, .. } => {
+                ("port_conflict", false, check_command.as_str(), 78)
+            }
+            Self::ServerFailed => ("server_failed", false, "azami server --help", 1),
             Self::LedgerUnavailable {
                 retry_safe,
                 retry_command,

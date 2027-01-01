@@ -292,8 +292,15 @@ pub enum Failure {
         retry_safe: bool,
         retry_command: Option<String>,
     },
-    ServerListener {
-        log_code: &'static str,
+    /// A Server port setting is not a usable port number.
+    ServerPortInvalid {
+        setting: &'static str,
+        check_command: String,
+    },
+    /// The API and health checks are configured with the same port.
+    ServerPortConflict {
+        port: u16,
+        check_command: String,
     },
     ServerMigrationRequired {
         migration_command: Option<String>,
@@ -525,15 +532,6 @@ pub struct FailureReport<'a> {
     terminal_message: Option<String>,
     #[serde(skip)]
     terminal_details: bool,
-    #[serde(skip)]
-    log_code: &'static str,
-}
-
-impl FailureReport<'_> {
-    /// Specific server log classification, with the command code as the default.
-    pub fn log_code(&self) -> &'static str {
-        self.log_code
-    }
 }
 
 impl Failure {
@@ -683,10 +681,6 @@ impl Failure {
         let retry_after_seconds = input_lease_deadline
             .and_then(|deadline| input_lease_remaining_seconds(deadline, SystemTime::now()));
         let code = task_code(code);
-        let log_code = match self {
-            Self::ServerListener { log_code } => *log_code,
-            _ => code,
-        };
         let observation_stage = match self.member_binding_stage() {
             Some(MemberBindingFailure::ObservationUnavailable(Some(stage))) => Some(stage.as_str()),
             _ => None,
@@ -782,7 +776,6 @@ impl Failure {
             next_cursor: None,
             failed_task_id: None,
             code,
-            log_code,
             message,
             cause: match self {
                 Self::LedgerUnavailable { cause, .. }
@@ -1396,6 +1389,20 @@ impl Failure {
         }
         if let Self::Skills(error) = self {
             return error.message(language);
+        }
+        if let Self::ServerPortInvalid { setting, .. } = self {
+            return crate::diagnostics::render(
+                language,
+                "cli-error-invalid-port",
+                &[("setting", MessageValue::Text(setting))],
+            );
+        }
+        if let Self::ServerPortConflict { port, .. } = self {
+            return crate::diagnostics::render(
+                language,
+                "cli-error-port-conflict",
+                &[("port", MessageValue::Text(&port.to_string()))],
+            );
         }
         if let Self::ServerPortInUse { listener, port, .. } = self {
             return server_port_message(*listener, *port, language);

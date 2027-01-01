@@ -4697,9 +4697,20 @@ fn log_server_failure(
         Failure::LedgerReaderIncompatible
     } else {
         match cause.and_then(|cause| cause.downcast_ref::<ListenerConfigError>()) {
-            Some(listener) => Failure::ServerListener {
-                log_code: listener.code(),
-            },
+            Some(listener) => {
+                let check_command = configuration_command
+                    .unwrap_or_else(|| "azami server show config --help".to_owned());
+                match *listener {
+                    ListenerConfigError::InvalidPort(setting) => Failure::ServerPortInvalid {
+                        setting,
+                        check_command,
+                    },
+                    ListenerConfigError::PortConflict(port) => Failure::ServerPortConflict {
+                        port,
+                        check_command,
+                    },
+                }
+            }
             None => Failure::ServerFailed,
         }
     };
@@ -4713,7 +4724,7 @@ fn log_server_failure(
         _ => failure,
     };
     let report = failure.report();
-    let code = report.log_code();
+    let code = report.code;
     if let Some(cause) = report.cause {
         tracing::error!(%code, %cause, %error, retryable = report.retry_safe, next = report.next_commands[0]);
     } else {
@@ -4773,19 +4784,17 @@ mod config_environment_tests {
     use super::*;
 
     #[test]
-    fn listener_failures_keep_their_specific_log_codes() {
-        for error in [
-            ListenerConfigError::InvalidPort,
-            ListenerConfigError::PortConflict,
+    fn listener_settings_without_a_check_command_point_to_its_help() {
+        for (error, code) in [
+            (ListenerConfigError::InvalidPort("PORT"), "invalid_port"),
+            (ListenerConfigError::PortConflict(7420), "port_conflict"),
         ] {
-            let code = error.code();
             let failure = log_server_failure(io::Error::from(error), None, None, None);
             let report = failure.report();
-            assert_eq!(report.log_code(), code);
-            assert_eq!(report.code, "server_failed");
+            assert_eq!(report.code, code);
             assert!(!report.retry_safe);
-            assert_eq!(report.next_commands, ["azami server --help"]);
-            assert_eq!(report.exit_code, 1);
+            assert_eq!(report.next_commands, ["azami server show config --help"]);
+            assert_eq!(report.exit_code, 78);
         }
     }
 
@@ -4886,7 +4895,6 @@ mod config_environment_tests {
                 _ => None,
             };
             for report in [&english, &japanese] {
-                assert_eq!(report.log_code(), kind.code());
                 assert_eq!(report.code, kind.code());
                 assert_eq!(report.recovery_action, Some(action));
                 assert_eq!(report.retry_safe, retry_safe);
@@ -4956,7 +4964,6 @@ mod config_environment_tests {
             };
             let report = failure.report();
             assert_eq!(report.code, "ledger_reader_registration_timeout");
-            assert_eq!(report.log_code(), report.code);
             assert_eq!(report.exit_code, 124);
             assert_eq!(report.retry_safe, retry_command.is_some());
             assert_eq!(

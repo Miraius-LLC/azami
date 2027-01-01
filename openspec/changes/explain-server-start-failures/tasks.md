@@ -14,3 +14,8 @@
 
 - [x] 3.1 Start the executable on a Ledger awaiting a reset, with a bootstrap digest that differs from the reset, and with a retired digest. Verify the cause, next command, exit status, both languages, and that no digest or database URL reaches the output or log.
 - [x] 3.2 Document the causes in the Server guide.
+
+## 4. Identify unusable port settings
+
+- [x] 4.1 Start the executable with a malformed API port, a zero health port, a zero `PORT`, and equal API and health ports. Verify the code, setting, next command, exit status, both languages, and that no rejected value is shown.
+- [x] 4.2 Document the codes in the CLI conventions.

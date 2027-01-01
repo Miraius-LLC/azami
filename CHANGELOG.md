@@ -169,7 +169,7 @@
   `server_configuration_invalid` and exits with status 78.
 - **See which port is taken when the Server cannot start.** The message names
   the API or health check port and how to change it, and says when another
-  Server is already running.
+  Server is already running. Unusable port settings are named too.
 - **Correct refused enrollment settings.** Startup says whether the
   enrollment reset is unfinished, the bootstrap digest differs from the one
   used for the reset, or the digest was used before.

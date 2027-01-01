@@ -9,6 +9,7 @@ A Server that cannot start reports the generic `server_failed` for a missing or 
 - Name the configuration file, and where available the line and the setting, under the existing `server_configuration_invalid` code.
 - Name the occupied port and its listener as `listener_address_in_use`, a code that only the Server log carried before. Say so when another Server already runs there.
 - Report refused enrollment settings as `server_configuration_invalid` with a cause for each correction.
+- Report an unusable port setting as `invalid_port` and equal API and health ports as `port_conflict`, codes that only the Server log carried before.
 
 ## Capabilities
 
@@ -23,4 +24,4 @@ None.
 
 ## Impact
 
-Failure classification, its English and Japanese messages, and the failure documentation change. A rejected configuration file or refused enrollment setting now exits with status 78 instead of 1. An occupied port keeps status 1. The change adds no command, and accepted configurations start as before.
+Failure classification, its English and Japanese messages, and the failure documentation change. A rejected configuration file, port setting, or enrollment setting now exits with status 78 instead of 1. An occupied port keeps status 1. The change adds no command, and accepted configurations start as before.

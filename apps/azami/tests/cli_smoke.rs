@@ -1782,6 +1782,43 @@ fn server_start_identifies_the_port_that_is_in_use() {
     );
 }
 
+#[test]
+fn server_start_names_the_port_setting_to_correct() {
+    let fixture = ServerConfigFixture::new("explain-port-setting");
+    for (file, source, code, english, japanese) in [
+        (
+            "listen.toml",
+            "listen = '127.0.0.1:private-value'\n",
+            "invalid_port",
+            &["listen", "from 1 to 65535"][..],
+            &["listen", "1 から 65535"][..],
+        ),
+        (
+            "health.toml",
+            "health_port = 0\n",
+            "invalid_port",
+            &["health_port", "from 1 to 65535"],
+            &["health_port", "1 から 65535"],
+        ),
+        (
+            "same.toml",
+            "listen = '127.0.0.1:7999'\nhealth_port = 7999\n",
+            "port_conflict",
+            &["both use port 7999", "AZAMI_HEALTH_PORT"],
+            &["同じポート 7999", "AZAMI_HEALTH_PORT"],
+        ),
+    ] {
+        fixture.write(file, source);
+        assert_start_refused(
+            &fixture,
+            &["--config", file],
+            (code, 78),
+            &format!("azami server show config --config '{file}'"),
+            (english, japanese),
+        );
+    }
+}
+
 fn postgres_failure_fixture_url(
     database: &azami_storage::PostgresDatabase,
     replaced_options: &[&str],
@@ -1869,15 +1906,15 @@ fn rejects_api_and_health_port_conflict_before_binding() {
         .env("AZAMI_HEALTH_PORT", &port)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(78));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("\"code\":\"port_conflict\""), "{stdout}");
     assert!(!stdout.contains("Server listening"), "{stdout}");
     assert_failure(
         &output.stderr,
-        "server_failed",
+        "port_conflict",
         false,
-        "azami server --help",
+        "azami server show config --listen '127.0.0.1:7420'",
     );
 }
 
@@ -2329,14 +2366,14 @@ fn readiness_with_invalid_port_is_a_configuration_failure() {
         .env("PORT", "0")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(78));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains(r#""code":"invalid_port""#), "{stdout}");
     assert_failure(
         &output.stderr,
-        "server_failed",
+        "invalid_port",
         false,
-        "azami server --help",
+        "azami server show config",
     );
 }
 
@@ -2754,14 +2791,14 @@ fn versioned_and_legacy_user_files_preserve_the_health_port() {
             .env("AZAMI_TLS_KEY", fixture.0.join("missing-key.pem"))
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.status.code(), Some(78));
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(stdout.contains(r#""code":"port_conflict""#), "{stdout}");
         assert_failure(
             &output.stderr,
-            "server_failed",
+            "port_conflict",
             false,
-            "azami server --help",
+            "azami server show config --listen '127.0.0.1:7420'",
         );
     }
 }

@@ -95,31 +95,13 @@ pub(crate) struct EnrollmentAdmin {
 #[error("Could not generate the enrollment code key")]
 struct EnrollmentKeyGeneration;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ListenerConfigError {
-    InvalidPort,
-    PortConflict,
+    #[error("Configure {0} with a port from 1 to 65535")]
+    InvalidPort(&'static str),
+    #[error("The API and health checks both use port {0}")]
+    PortConflict(u16),
 }
-
-impl ListenerConfigError {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::InvalidPort => "invalid_port",
-            Self::PortConflict => "port_conflict",
-        }
-    }
-}
-
-impl std::fmt::Display for ListenerConfigError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::InvalidPort => "Configure a port from 1 to 65535",
-            Self::PortConflict => "The API and health ports must differ",
-        })
-    }
-}
-
-impl std::error::Error for ListenerConfigError {}
 
 impl From<ListenerConfigError> for io::Error {
     fn from(error: ListenerConfigError) -> Self {
@@ -156,10 +138,10 @@ fn env_value(name: &'static str) -> io::Result<Option<String>> {
     }
 }
 
-fn parse_port(value: &str) -> io::Result<NonZeroU16> {
+fn parse_port(setting: &'static str, value: &str) -> io::Result<NonZeroU16> {
     value
         .parse()
-        .map_err(|_| ListenerConfigError::InvalidPort.into())
+        .map_err(|_| ListenerConfigError::InvalidPort(setting).into())
 }
 
 impl Config {
@@ -292,20 +274,23 @@ impl Config {
     ) -> io::Result<Self> {
         use ConfigurationIssue as Issue;
 
-        let port = env("PORT")?.as_deref().map(parse_port).transpose()?;
+        let port = env("PORT")?
+            .as_deref()
+            .map(|value| parse_port("PORT", value))
+            .transpose()?;
         let listen = listen
             .or(env("AZAMI_LISTEN")?)
             .or(file.listen)
             .unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
         let health_port = env("AZAMI_HEALTH_PORT")?
             .as_deref()
-            .map(parse_port)
+            .map(|value| parse_port("AZAMI_HEALTH_PORT", value))
             .transpose()?
             .map(NonZeroU16::get)
             .or(file.health_port)
             .unwrap_or(DEFAULT_HEALTH_PORT);
         if health_port == 0 {
-            return Err(ListenerConfigError::InvalidPort.into());
+            return Err(ListenerConfigError::InvalidPort("health_port").into());
         }
         let cert = env("AZAMI_TLS_CERT")?.map(PathBuf::from).or(file.tls_cert);
         let key = env("AZAMI_TLS_KEY")?.map(PathBuf::from).or(file.tls_key);
@@ -434,7 +419,7 @@ impl Config {
             .ok_or_else(|| invalid("Configure the API listener with an address and port"))?;
         let port = match self.port {
             Some(port) => port.get(),
-            None => parse_port(configured_port)?.get(),
+            None => parse_port("listen", configured_port)?.get(),
         };
         if let Some(ip) = self.bind_address {
             return Ok(vec![SocketAddr::new(ip, port)]);
@@ -688,11 +673,11 @@ mod tests {
     fn invalid_runtime_ports_are_rejected() {
         for value in ["0", "65536", "invalid"] {
             assert_eq!(
-                parse_port(value)
+                parse_port("PORT", value)
                     .unwrap_err()
                     .get_ref()
                     .and_then(|error| error.downcast_ref::<ListenerConfigError>()),
-                Some(&ListenerConfigError::InvalidPort)
+                Some(&ListenerConfigError::InvalidPort("PORT"))
             );
         }
     }
