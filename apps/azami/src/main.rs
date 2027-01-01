@@ -3045,7 +3045,7 @@ impl MemberConfiguration {
                     );
                 }
                 // Another agent is nearer, so its own evidence decides the seat.
-                Some(SharedCaller::OtherAgent { .. }) => {}
+                Some(SharedCaller::OtherAgent) => {}
                 // A shared daemon can inherit the first receiver's terminal metadata.
                 Some(_) => return Err(no_member_pane_context()),
                 None if conversation.is_some() => return Err(no_member_pane_context()),
@@ -3063,9 +3063,6 @@ impl MemberConfiguration {
                 claude_session,
             );
         }
-        // Native resolution below never reads inherited pane metadata.
-        #[cfg(all(unix, not(feature = "bundled-herdr")))]
-        let _ = inside_shared;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             let pane = claude_session

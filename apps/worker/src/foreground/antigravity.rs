@@ -212,9 +212,7 @@ enum CallerAncestor {
     Receiver(shared::Process),
     Daemon(shared::Process),
     /// Another agent is nearer to the command than any shared-runtime process.
-    OtherAgent {
-        inside_shared: bool,
-    },
+    OtherAgent,
     Unverified,
 }
 
@@ -232,9 +230,7 @@ fn caller_ancestor(mut pid: u32, uid: u32) -> Option<CallerAncestor> {
             // The nearest agent ran the command. Its seat is never the one of
             // the shared-runtime window that started it.
             Some(_) if other_agent => {
-                return Some(CallerAncestor::OtherAgent {
-                    inside_shared: true,
-                });
+                return Some(CallerAncestor::OtherAgent);
             }
             Some(false) if foreground(pid, uid) => {
                 return Some(CallerAncestor::Receiver(shared::Process {
@@ -257,9 +253,7 @@ fn caller_ancestor(mut pid: u32, uid: u32) -> Option<CallerAncestor> {
             }
         }
     }
-    other_agent.then_some(CallerAncestor::OtherAgent {
-        inside_shared: false,
-    })
+    other_agent.then_some(CallerAncestor::OtherAgent)
 }
 
 #[cfg(not(test))]
@@ -471,9 +465,7 @@ pub(crate) fn conversation(pid: u32) -> Option<String> {
 pub enum SharedCaller {
     Receiver(SharedReceiver),
     /// The command belongs to another agent, which must prove its own seat.
-    OtherAgent {
-        inside_shared: bool,
-    },
+    OtherAgent,
     Unverified,
 }
 
@@ -481,8 +473,8 @@ pub enum SharedCaller {
 pub fn caller(conversation: Option<&std::ffi::OsStr>) -> Option<SharedCaller> {
     let uid = worker_effective_uid()?;
     let ancestor = caller_ancestor(std::process::id(), uid)?;
-    if let CallerAncestor::OtherAgent { inside_shared } = ancestor {
-        return Some(SharedCaller::OtherAgent { inside_shared });
+    if matches!(ancestor, CallerAncestor::OtherAgent) {
+        return Some(SharedCaller::OtherAgent);
     }
     let verified = scope().and_then(|directory| match ancestor {
         CallerAncestor::Receiver(receiver) => {
@@ -491,7 +483,7 @@ pub fn caller(conversation: Option<&std::ffi::OsStr>) -> Option<SharedCaller> {
         CallerAncestor::Daemon(daemon) => {
             daemon_receiver(daemon, &directory, uid, conversation?.to_str()?)
         }
-        CallerAncestor::OtherAgent { .. } | CallerAncestor::Unverified => None,
+        CallerAncestor::OtherAgent | CallerAncestor::Unverified => None,
     });
     Some(verified.map_or(SharedCaller::Unverified, SharedCaller::Receiver))
 }
