@@ -165,6 +165,9 @@ Ask these three questions in every review of a failure or refusal path:
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
+| `invalid_port` | 78 | No | Set a port from 1 to 65535 in the named setting, then run the supplied `azami server show config` command. |
+| `port_conflict` | 78 | No | Give the API and health checks different ports, then run the supplied `azami server show config` command. |
+| `listener_address_in_use` | 1 | No | The message names the occupied API or health check port. Stop the program that uses it, or choose another port, then start the Server again. If another Server is already running, check it with the supplied `azami server show` command. |
 | `ledger_migration_required` | 1 | No | Back up the Ledger, then follow the suggested Server startup command with the original settings. See the [startup migration procedure](../operations/server.md#startup-migrations). |
 | `ledger_migration_timeout` | 1 | When the original command is supplied | For `startup_deadline_exceeded`, check availability and wait for competing Ledger operations. For `startup_budget_insufficient`, the plan's upper time bound exceeded the remaining startup time. Repeat the original command with the same server settings. |
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |
@@ -181,7 +184,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
 | `reserved_member_id` | 2 | No | Choose a different ID for a new Member. See `azami team create --help` or the membership command's help. Existing seats and Role names keep their IDs. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
-| `server_configuration_invalid` | 78 | No | Correct the reported settings and run `azami server show config` with the candidate executable and the same startup settings. |
+| `server_configuration_invalid` | 78 | No | Correct the reported file, line, or settings. Values are never printed. Then run `azami server show config` with the candidate executable and the same startup settings. |
 | `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server show` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
 | `hook_settings_conflict` | 1 | No | Wait for a held settings lock or review settings changed during the edit. Use the supplied hook command help. A diagnostic may report that the other provider was already updated. |

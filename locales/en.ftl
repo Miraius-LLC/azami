@@ -208,6 +208,11 @@ cli-error-invalid-task-list-cursor = Use a Task list cursor from this seat with 
 cli-error-invalid-task-report-page-token = Cannot continue reading reports. The page token is invalid for this Task. Use the command below to read the first page.
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-enrollment-admin-busy = Another Server is already running. Check it with azami server show before starting another one.
+cli-server-running-health-port = It uses health check port { $port }.
+cli-error-invalid-port = Set a port from 1 to 65535 in { $setting }.
+cli-error-port-conflict = The API and health checks both use port { $port }. Change the API port with PORT, --listen, or listen in the configuration file, or the health check port with AZAMI_HEALTH_PORT or health_port.
+cli-error-server-api-port-in-use = API port { $port } is already in use. Stop the program that uses it, or choose another port with PORT, --listen, or listen in the configuration file.
+cli-error-server-health-port-in-use = Health check port { $port } is already in use. Stop the program that uses it, or choose another port with AZAMI_HEALTH_PORT or health_port in the configuration file.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
 -cli-server-check-ready-location = Have the Operator run azami server show where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.
@@ -246,6 +251,14 @@ cli-error-readiness-listener-unreachable = The readiness listener could not be r
 cli-service-readiness-ready = Server ready.
 cli-service-server-configuration-valid = Server configuration is valid.
 cli-error-server-configuration-invalid = Fix the Server configuration before starting it.
+cli-server-config-file-missing = { $path } does not exist. Check the path given with --config or AZAMI_CONFIG.
+cli-server-config-file-unreadable = Cannot read { $path }. Check that it is a UTF-8 text file and that the account running the Server can read it.
+cli-server-config-file-setting = Line { $line } of { $path } has an unknown setting or an invalid value: { $setting }. Check its name and value.
+cli-server-config-file-syntax = Correct the TOML on line { $line } of { $path }.
+cli-server-config-file-version = Set version = 1 in { $path }.
+cli-error-enrollment-reset-required = This Ledger is waiting for an enrollment reset. Start the Server with enrollment_recovery_required = true and a new enrollment_admin.bootstrap_sha256, then run azami server node delete --all to revoke every registration. Remove enrollment_recovery_required and start the Server again.
+cli-error-enrollment-reset-bootstrap-mismatch = enrollment_admin.bootstrap_sha256 is not the one used for the last enrollment reset. Restore the value used for that reset.
+cli-error-enrollment-bootstrap-reused = enrollment_admin.bootstrap_sha256 was already used with this Ledger. Restore the current value, or set the digest of a new bootstrap credential.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-server-restart-unavailable = The running Server could not start the executable at its original location and is still serving. Restore an executable at that location or use the service manager or container runtime.

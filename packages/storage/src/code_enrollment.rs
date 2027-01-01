@@ -352,10 +352,10 @@ impl Storage {
         authority: Option<&Digest>,
         code_key: Option<&Digest>,
         recovery: bool,
-    ) -> Result<(), LedgerError> {
+    ) -> Result<(), RegistryConfigurationError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = db::configure(&mut tx, authority, code_key, recovery).await;
-        tx.finish(result).await
+        Ok(tx.finish(result).await??)
     }
 
     pub async fn reset_enrollment_registry(&self, authority: &Digest) -> Result<bool, LedgerError> {
@@ -380,6 +380,25 @@ impl Storage {
     ) -> Result<bool, LedgerError> {
         Ok(self.enrolled_client_id(origin, digest).await?.is_some())
     }
+}
+
+/// Settings that a registry refuses before changing any enrollment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RegistryRefusal {
+    #[error("The enrollment registry is waiting for a reset")]
+    AwaitingReset,
+    #[error("The bootstrap authority differs from the one used for the enrollment reset")]
+    ResetAuthorityMismatch,
+    #[error("The bootstrap authority was already used with this Ledger")]
+    AuthorityReused,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RegistryConfigurationError {
+    #[error(transparent)]
+    Refused(#[from] RegistryRefusal),
+    #[error(transparent)]
+    Ledger(#[from] LedgerError),
 }
 
 struct Operation<'a, 'b> {

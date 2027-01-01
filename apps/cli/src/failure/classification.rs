@@ -272,21 +272,35 @@ impl Failure {
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config show", 78)
             }
-            Self::ServerConfiguration { check_command, .. } => (
+            Self::ServerConfiguration { check_command, .. }
+            | Self::ServerConfigurationFile { check_command, .. } => (
                 "server_configuration_invalid",
                 false,
                 check_command.as_str(),
                 78,
             ),
-            Self::ServerEnrollmentAdminBusy => (
+            Self::ServerEnrollmentRefused { start_command, .. } => (
+                "server_configuration_invalid",
+                false,
+                start_command.as_str(),
+                78,
+            ),
+            Self::ServerEnrollmentAdminBusy { show_command } => (
                 "server_enrollment_admin_busy",
                 false,
-                "azami server show",
+                show_command.as_str(),
                 1,
             ),
-            Self::ServerFailed | Self::ServerListener { .. } => {
-                ("server_failed", false, "azami server --help", 1)
+            Self::ServerPortInUse { next_command, .. } => {
+                ("listener_address_in_use", false, next_command.as_str(), 1)
             }
+            Self::ServerPortInvalid { check_command, .. } => {
+                ("invalid_port", false, check_command.as_str(), 78)
+            }
+            Self::ServerPortConflict { check_command, .. } => {
+                ("port_conflict", false, check_command.as_str(), 78)
+            }
+            Self::ServerFailed => ("server_failed", false, "azami server --help", 1),
             Self::LedgerUnavailable {
                 retry_safe,
                 retry_command,
