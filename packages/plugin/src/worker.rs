@@ -905,6 +905,9 @@ impl WindowFollow {
     }
 
     /// Seed tracking with a window whose process may still be running.
+    ///
+    /// If its agent exits before this Worker sees it, a shell left open keeps the record, even
+    /// after someone moves the seat by hand. Closing that shell or moving the seat again helps.
     pub fn from_recorded_source(source: EndedWindow, process: (u32, std::num::NonZeroU64)) -> Self {
         Self(source, Some(process), None, true)
     }
