@@ -1156,6 +1156,7 @@ mod tests {
         let path = private.path().join("start.sock");
         let reports = UnixListener::bind(&path).unwrap();
         let (socket, mut worker) = UnixStream::pair().unwrap();
+        let answers = socket.as_fd().try_clone_to_owned().unwrap();
         let mut managed = Some(ManagedTerminal {
             stream: Mutex::new(Some(socket)),
             pane: azami_plugin::TargetId("fixture".into()),
@@ -1215,6 +1216,10 @@ mod tests {
                         ..Default::default()
                     };
                     write_frame(&mut worker, &response).await.unwrap();
+                }
+                // An exit seen before the last answer would hide the registration.
+                while rustix::io::ioctl_fionread(&answers).unwrap() > 0 {
+                    tokio::task::yield_now().await;
                 }
             }
             drop(stdin);
