@@ -3184,10 +3184,28 @@ fn worker_start_rejects_invalid_timing_before_using_credentials() {
     }
 }
 
+/// Start a command that may reconnect forever, and stop it with its caller.
+/// A blocking wait would keep a failed test from ending.
+#[cfg(unix)]
+fn output_until_dropped(
+    command: Command,
+) -> std::pin::Pin<Box<impl Future<Output = std::process::Output>>> {
+    use std::process::Stdio;
+
+    let child = tokio::process::Command::from(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    Box::pin(async { child.wait_with_output().await.unwrap() })
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn client_entries_send_the_resolved_origin_and_unary_budget() {
-    use std::{process::Stdio, time::Duration};
+    use std::time::Duration;
 
     use tokio::{
         io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -3224,8 +3242,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         } else {
             command.args(["worker", "start"]);
         }
-        let mut child =
-            tokio::task::spawn_blocking(move || command.stdin(Stdio::null()).output().unwrap());
+        let mut child = output_until_dropped(command);
 
         let exchange = timeout(Duration::from_secs(5), async {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -3265,11 +3282,13 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         tokio::select! {
             biased;
             result = exchange => result.expect("the client should contact the configured endpoint"),
-            output = &mut child => panic!("the client exited before the fixture reply: {:?}", output.unwrap()),
+            output = &mut child => panic!("the client exited before the fixture reply: {output:?}"),
         }
 
         drop(listener);
-        let output = child.await.unwrap();
+        let output = timeout(Duration::from_secs(30), child)
+            .await
+            .expect("the client should stop after the rejection");
         assert!(
             !output.status.success(),
             "expected the fixture's authentication rejection"
@@ -3280,8 +3299,6 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
 #[cfg(unix)]
 #[tokio::test]
 async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
-    use std::process::Stdio;
-
     use azami_protocol::azami::v1::{
         HandshakeRejection, HandshakeResponse, PeerCompatibility, handshake_rejection,
         handshake_response::Outcome,
@@ -3354,8 +3371,7 @@ async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
             } else {
                 command.args(["node", "add", &origin]);
             }
-            let mut child =
-                tokio::task::spawn_blocking(move || command.stdin(Stdio::null()).output().unwrap());
+            let mut child = output_until_dropped(command);
             let reply = connectrpc::codec::encode_proto(&HandshakeResponse {
                 peer: PeerCompatibility {
                     minimum_supported_version: range.0,
@@ -3393,9 +3409,11 @@ async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
             tokio::select! {
                 biased;
                 result = exchange => result.expect("the process should reach the handshake"),
-                output = &mut child => panic!("process exited before the handshake: {:?}", output.unwrap()),
+                output = &mut child => panic!("process exited before the handshake: {output:?}"),
             }
-            let output = child.await.unwrap();
+            let output = timeout(std::time::Duration::from_secs(30), child)
+                .await
+                .expect("the process should stop after the rejection");
             let stderr = String::from_utf8(output.stderr).unwrap();
             assert_eq!(output.status.code(), Some(13), "{case}: {stderr}");
             assert!(
