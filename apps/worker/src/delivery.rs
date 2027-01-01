@@ -3532,6 +3532,49 @@ pub mod native_input {
         conversation
     }
 
+    /// Whether this App Server has the conversation open, or `None` if it did not say.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn codex_has_loaded(
+        socket: &NativeSocket,
+        conversation: &str,
+    ) -> Option<bool> {
+        let mut connection =
+            CodexConnection::connect_socket_with_window(&socket.path, Some(socket))
+                .await
+                .ok()?;
+        connection.initialize().await?;
+        let mut request_id = 19_u64;
+        let mut cursor = serde_json::Value::Null;
+        // The caller bounds the pages by time.
+        loop {
+            request_id += 1;
+            connection
+                .send(
+                    &serde_json::json!({
+                        "id":request_id, "method":"thread/loaded/list", "params":{"cursor":cursor}
+                    })
+                    .to_string(),
+                )
+                .await?;
+            let mut response = connection
+                .read_matching(usize::MAX, |frame| frame["id"] == request_id)
+                .await
+                .ok()?;
+            let result = response.get_mut("result")?;
+            if result["data"]
+                .as_array()?
+                .iter()
+                .any(|id| id == conversation)
+            {
+                return Some(true);
+            }
+            cursor = result["nextCursor"].take();
+            if cursor.is_null() {
+                return Some(false);
+            }
+        }
+    }
+
     async fn selectable_codex_conversation(
         connection: &mut CodexConnection,
         expected: Option<&str>,
@@ -8845,6 +8888,84 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             })
             .await
             .unwrap();
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn a_codex_window_names_every_conversation_it_has_open() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::json;
+            use std::os::unix::fs::PermissionsExt as _;
+            use tokio_tungstenite::tungstenite::Message;
+
+            // A side conversation is on a later page than the conversation it started from.
+            let side = "a0000000-0000-0000-0000-000000000000";
+            let pages = [
+                json!({"result":{"data":[SESSION],"nextCursor":"more"}}),
+                json!({"result":{"data":[side],"nextCursor":null}}),
+            ];
+            let other = "b0000000-0000-0000-0000-000000000000";
+            let refused = [json!({"error":{"code":-32600,"message":"unknown method"}})];
+            for (asked, replies, expected) in [
+                (SESSION, &pages[..1], Some(true)),
+                (side, &pages[..], Some(true)),
+                (other, &pages[..], Some(false)),
+                (other, &refused[..], None),
+            ] {
+                let directory = tempfile::tempdir_in("/tmp").unwrap();
+                std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let listener =
+                    tokio::net::UnixListener::bind(directory.path().join("app.sock")).unwrap();
+                let process_id = std::process::id();
+                let uid = rustix::process::geteuid().as_raw();
+                let window = NativeSocket {
+                    path: listener.local_addr().unwrap().as_pathname().unwrap().into(),
+                    process_id,
+                    process_generation: azami_plugin::claude_process::process_stamp(
+                        process_id, uid,
+                    )
+                    .unwrap()
+                    .0,
+                    #[cfg(target_os = "macos")]
+                    identity: NativeSessionIdentity {
+                        target: TargetId(String::new()),
+                        binding: SessionId(String::new()),
+                        id: String::new(),
+                        agent_label: "codex".into(),
+                    },
+                };
+                let serve = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut wire = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut replies = replies.iter();
+                    let mut cursor = serde_json::Value::Null;
+                    while let Some(Ok(Message::Text(text))) = wire.next().await {
+                        let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        let mut reply = match request["method"].as_str().unwrap() {
+                            "initialized" => continue,
+                            "initialize" => json!({"result":{}}),
+                            method => {
+                                assert_eq!(method, "thread/loaded/list");
+                                assert_eq!(request["params"]["cursor"], cursor);
+                                let reply = replies.next().unwrap().clone();
+                                cursor = reply["result"]["nextCursor"].clone();
+                                reply
+                            }
+                        };
+                        reply["id"] = request["id"].clone();
+                        wire.send(Message::Text(reply.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                };
+                let (answer, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(codex_has_loaded(&window, asked), serve)
+                })
+                .await
+                .unwrap();
+                assert_eq!(answer, expected, "{asked}");
+            }
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]

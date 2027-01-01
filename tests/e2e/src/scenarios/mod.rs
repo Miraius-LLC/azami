@@ -52,6 +52,10 @@ pub async fn departures(
             "K2d resume in a new terminal",
             member::show::resume_in_new_window
         ),
+        "member/reject-nested-agent" => run!(
+            "run commands from another agent inside the seated window",
+            member::show::reject_nested_agent
+        ),
         "member/reject-other-conversation" => {
             run!("E20 close the terminal", member::show::close_window)
         }

@@ -327,6 +327,63 @@ async fn verify(
     checked.and(stopped)
 }
 
+/// Start another Codex inside the seated Codex window and run its commands.
+pub(crate) async fn reject_nested_agent(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    let (world, [mut lead, mut reviewer, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
+    let task = crate::scenarios::task::create::issue(
+        &mut lead,
+        &format!("id={}", team.reviewer_id),
+        "Work that only the seated conversation may report.",
+    )
+    .await?;
+    let other = uuid::Uuid::new_v4().to_string();
+    let report = |body: &str, env: serde_json::Value| {
+        serde_json::json!({
+            "args": ["task", "write", task, "-k", "progress"],
+            "stdin": body, "through": "codex", "env": env,
+        })
+    };
+
+    // A child agent has its own thread in the session of the seated conversation.
+    let child = reviewer
+        .invoke_inside(report(
+            "From a child.",
+            serde_json::json!({"CODEX_THREAD_ID": other}),
+        ))
+        .await?;
+    assert_eq!(child["status"], 0, "a child agent lost the seat: {child}");
+    let unnamed = reviewer
+        .invoke_inside(report(
+            "From an older Codex.",
+            serde_json::json!({"CODEX_SESSION_ID": ""}),
+        ))
+        .await?;
+    assert_eq!(
+        unnamed["status"], 0,
+        "an unnamed session lost the seat: {unnamed}"
+    );
+
+    let nested = reviewer
+        .invoke_inside(report(
+            "From another agent.",
+            serde_json::json!({"CODEX_THREAD_ID": other, "CODEX_SESSION_ID": other}),
+        ))
+        .await?;
+    assert_ne!(nested["status"], 0, "another agent used the seat: {nested}");
+    let refusal = format!("{}{}", nested["stdout"], nested["stderr"]);
+    assert!(
+        refusal.contains("member_caller_session_mismatch"),
+        "{nested}"
+    );
+    verify(world, [lead, reviewer, verifier], team).await
+}
+
 /// Qualify the live native launch independently of closed-window resumes.
 pub(in crate::scenarios) async fn codex_lifecycle(
     binary: &Path,

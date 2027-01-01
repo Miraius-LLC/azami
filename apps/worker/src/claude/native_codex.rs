@@ -236,6 +236,41 @@ pub(super) fn caller(root: Option<&Path>, pid: u32) -> Option<Option<Route>> {
     })
 }
 
+/// The App Server of the managed Codex window that `pid` runs in.
+fn caller_socket(pid: u32) -> Option<NativeSocket> {
+    let (args, child) = caller_guardian(pid)?;
+    let directory = Path::new(args.get(2)?);
+    let (launch, _) = read_launch(directory)?;
+    (launch.server == child || launch.tui == child).then(|| NativeSocket {
+        path: directory.join("app.sock"),
+        process_id: launch.server,
+        process_generation: launch.server_start,
+        #[cfg(target_os = "macos")]
+        identity: NativeSessionIdentity {
+            target: TargetId(String::new()),
+            binding: SessionId(String::new()),
+            agent_label: "codex".into(),
+            id: String::new(),
+        },
+    })
+}
+
+/// Whether the managed Codex window that `pid` runs in says that `session` is not its own.
+///
+/// A window that cannot answer leaves the seat to the other checks.
+pub(super) async fn is_foreign_session(pid: u32, session: &str) -> bool {
+    let ask = async {
+        let socket = tokio::task::spawn_blocking(move || caller_socket(pid))
+            .await
+            .ok()??;
+        crate::native_input::codex_has_loaded(&socket, session).await
+    };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_millis(150), ask).await,
+        Ok(Some(false))
+    )
+}
+
 fn managed_directory(directory: &Path) -> bool {
     is_launch(directory)
         || directory.parent() == Some(Path::new("/tmp"))

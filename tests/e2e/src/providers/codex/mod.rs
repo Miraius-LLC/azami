@@ -147,7 +147,10 @@ pub(super) fn configure_child_process(command: &mut Command) {
     // Codex starts tools and hooks in their own process groups.
     command.process_group(0);
     if let Some(thread) = env::var_os("AZAMI_E2E_THREAD") {
-        command.env("CODEX_THREAD_ID", thread);
+        // A child agent has its own thread, but shares the session of its root.
+        command
+            .env("CODEX_THREAD_ID", &thread)
+            .env("CODEX_SESSION_ID", thread);
     }
 }
 

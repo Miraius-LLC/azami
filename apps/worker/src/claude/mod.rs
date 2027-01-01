@@ -124,6 +124,19 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         .map(SessionId)
 }
 
+/// Whether another Codex, started inside a managed Codex window, runs this command.
+///
+/// Codex gives its commands the root session, which child agents share. Only a session
+/// other than the seated conversation needs an answer from the window's App Server.
+pub async fn nested_codex_caller(seated: &SessionId) -> bool {
+    match std::env::var("CODEX_SESSION_ID") {
+        Ok(session) if !session.is_empty() && session != seated.0 => {
+            native_codex::is_foreign_session(std::process::id(), &session).await
+        }
+        _ => false,
+    }
+}
+
 /// Verify a process is the foreground owner of an ordinary terminal.
 pub fn native_foreground(pid: u32) -> Option<(TargetId, azami_plugin::worker::TerminalForeground)> {
     let window = terminal::TerminalWindow::foreground(

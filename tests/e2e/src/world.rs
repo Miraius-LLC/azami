@@ -1502,6 +1502,15 @@ impl Member {
         }
     }
 
+    /// Run a command from inside this window with the process and environment of `request`.
+    pub(crate) async fn invoke_inside(&mut self, request: Value) -> Result<Value> {
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(io::Error::other("only a substitute runs a chosen command").into());
+        };
+        let deadline = self.deadline.at();
+        exchange_with_peer(&mut window.cli, deadline, request, &[]).await
+    }
+
     pub async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
         let output = self.cli_response(args, stdin).await?;
         self.classify_cli_result(args, output).await

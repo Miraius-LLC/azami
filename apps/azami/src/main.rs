@@ -3445,6 +3445,17 @@ async fn observe_member_connection(
     let session = session.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
         MemberBindingFailure::ObservationMissing,
     )))?;
+    // The window is the caller's own evidence only for these two callers.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if matches!(
+        configuration.caller,
+        MemberCaller::Native | MemberCaller::Adapter { adopted: false }
+    ) && azami_worker::claude::nested_codex_caller(&session).await
+    {
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::CallerSessionMismatch,
+        )));
+    }
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url
