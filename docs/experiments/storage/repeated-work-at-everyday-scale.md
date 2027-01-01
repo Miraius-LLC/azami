@@ -24,9 +24,9 @@ date = "2027-01-01"
 topic = "storage"
 trial_kind = "latency"
 title = "File syncs while saving a Claude window pin"
-status = "On hold"
-reason = "One changed window took 11.7 ms in the first run and 22.7 ms in the second, almost all of it in two file syncs."
-revisit_when = "Prototype the save without the directory sync and check restart, interrupted-write, and publication-order tests."
+status = "Declined"
+reason = "The sync costs 12 to 23 ms only when a window changes. Removing the directory sync would save about 7 ms and weaken what a power failure leaves behind."
+revisit_when = "Window pins change during ordinary delivery, or a save blocks a person or an agent for 50 ms or more with one changed window."
 anchor = "window-pin-save"
 
 [[trials]]
@@ -397,9 +397,25 @@ The file counts, statements, rows, and passes do not depend on the machine.
 The times do. The two PostgreSQL-only candidates depend on the round trip
 to the database, and the pin save depends on the drive and the platform.
 
-An independent reviewer has not yet checked the method behind the declined
-rows. The [decision procedure](../README.md#record-decisions) requires that
-check before this record ships.
+The coordinator, who took no part in the implementation or the measurement,
+checked the method behind the declined rows. They recalculated the medians
+from the samples, read what the probes time, and matched the checksums. All
+agreed. Load from other work makes the times longer, so it does not weaken
+a decision to decline.
+
+### Decisions after review
+
+Recorded on 2027-01-01, after the trial.
+
+- **Window pin save: declined.** It runs only when a window changes. Saving
+  about 7 ms there does not justify changing what survives a power failure.
+- **Changed-window seat reads and moved-window queries: on hold.** Both pass
+  the threshold only through the round trip to PostgreSQL. With the database
+  on the same machine they are expected to stay below it. This is a
+  hypothesis and was not measured.
+- **Antigravity lookup: on hold.** Related work on the same code lands first.
+- **Shared-window order, first input candidates, and rebind replay.** They
+  continue in [Repeated history work in the writer](repeated-history-work-in-writer.md).
 
 ## Revisit conditions
 
@@ -407,6 +423,9 @@ check before this record ships.
   named in the front matter: 50,000 Events in one Team, about 300 waiting
   Messages in one Ledger, more than 20 listed rows, or a different directory
   limit. Apply the same 5 ms median.
+- **Transcript directory limit.** The three machines checked hold 13 to 23
+  project directories. Report a skipped directory, or remove the limit, before
+  anyone approaches 512, because the lookup misses the rest silently.
 - **Candidates.** Register a separate A/B trial for each proposal with the
   same fixture, both databases where SQL is involved, and a test for every
   behavior in the last column. Reject a proposal that changes one of them.
