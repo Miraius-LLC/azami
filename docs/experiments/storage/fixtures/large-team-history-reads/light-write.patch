@@ -1,0 +1,349 @@
+diff --git a/packages/storage/src/ledger.rs b/packages/storage/src/ledger.rs
+index 3770ebe94..f71979943 100644
+--- a/packages/storage/src/ledger.rs
++++ b/packages/storage/src/ledger.rs
+@@ -8399,6 +8399,8 @@ mod delivery_scan_tests;
+ #[cfg(test)]
+ mod kept_history_tests;
+ #[cfg(test)]
++mod large_team_probe;
++#[cfg(test)]
+ mod member_discovery_tests;
+ 
+ /// Command metadata supplied by the server after authenticating the caller
+diff --git a/packages/storage/src/ledger/large_team_probe.rs b/packages/storage/src/ledger/large_team_probe.rs
+new file mode 100644
+index 000000000..26c4c9c04
+--- /dev/null
++++ b/packages/storage/src/ledger/large_team_probe.rs
+@@ -0,0 +1,307 @@
++//! Temporary probe. Samples go to standard output.
++use std::{sync::Arc, time::{Duration, Instant}};
++
++use super::{delivery_scan_tests::{append_events, scan_storage}, member_discovery_tests::counted_rows, *};
++use super::member_discovery_tests::directory_trial::counted_streamed_rows;
++use crate::{MemberEntryQuery, writer_diagnostics::TEST_WRITER_HOLD};
++
++const ORIGIN: &str = "https://ledger.example";
++const CREDENTIAL: [u8; 32] = [7; 32];
++
++fn member(index: usize) -> MemberId { MemberId(if index == 0 { "leader".into() } else { format!("member-{index}") }) }
++fn binding(pane: &str) -> SeatBinding { SeatBinding { node_id: "node".into(), pane_id: pane.into(), session_id: format!("session-{pane}"), window_id: None } }
++fn waiting(pane: &str) -> SeatBinding { SeatBinding { session_id: String::new(), window_id: Some(format!("{pane}-window")), ..binding(pane) } }
++fn entry(run: &RunId, id: String, command: Option<&str>, transition: RunTransition, now: i64) -> NewLedgerEvent {
++    NewLedgerEvent { event_id: id, occurred_at: now, source_at: None, actor: LedgerActor::default(), node_id: Some("node".into()),
++        command_id: command.map(Into::into), causation_id: None, event: RunEvent { run: run.clone(), transition } }
++}
++
++async fn team(storage: &Storage, id: &str, seats: usize, events: usize) -> RunId {
++    use azami_formation::{DeliveryDeferralReason, DeliveryHookEvidence, DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage, FormationDefinition, Report, ReportId, ReportKind, RunStart};
++    let run = RunId(id.into());
++    let role = |index| if index == 0 { "lead".to_owned() } else { format!("role-{index}") };
++    let seat = |index| if index == 0 { binding("lead") } else if index == seats - 1 { waiting(&format!("{id}-pane-{index}")) } else { binding(&format!("{id}-pane-{index}")) };
++    let roles: String = (0..seats).map(|index| format!("[[roles]]\nid = '{}'\n", role(index))).collect();
++    let actor = SeatingActor::Operator { operator_id: "operator".into() };
++    let start = RunStart { definition: FormationDefinition::from_toml(&format!("version = 1\nid = 'team'\ncoordinator = 'lead'\n{roles}")).unwrap(),
++        definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create: None };
++    let mut tx = ledger_write!(storage).await.unwrap();
++    let now = database_time_ms(&mut tx).await.unwrap();
++    let mut rows = vec![RunTransition::StartWithSeating { name: Some(TeamName::parse(id).unwrap()), start: Box::new(start), operator_id: "operator".into(), communication_tag: None, source_run: None, seats }];
++    rows.extend((0..seats).map(|index| RunTransition::ChangeSeat(SeatingChange::Add { role: RoleId(role(index)), member: member(index), binding: seat(index) })));
++    for (index, transition) in rows.into_iter().enumerate() {
++        append(tx.connection(), &entry(&run, format!("{id}-{index}"), Some(id), transition, now), Some(&actor), None, None).await.unwrap();
++    }
++    tx.finish(Ok(())).await.unwrap();
++    let cycles = events * 6 / 10 / 9;
++    let mut batch = Vec::new();
++    for index in 0..cycles {
++        let assignee = 1 + index % (seats - 2);
++        let destination = seat(assignee);
++        let key = format!("{id}-{index}");
++        let (session, task, delivery) = (destination.session_id.clone(), TaskId(format!("task:{key}")), DeliveryId(format!("delivery:{key}")));
++        let mut push = |id: String, transition| batch.push(entry(&run, id, None, transition, now));
++        push(format!("issue:{key}"), RunTransition::IssueTask { by: member(0), task: Task { id: task.clone(), member: member(assignee),
++            summary: "Check the recorded behavior and report what the command returned".into(), touching: vec![], acceptance: vec!["The Report names the command".into()] } });
++        push(delivery.0.clone(), RunTransition::RegisterDelivery { delivery: delivery.clone(), task: task.clone(), destination });
++        push(format!("offer:{key}"), RunTransition::ReserveFencedDeliveryOffer { delivery: delivery.clone(), generation: "generation".into(), previous_generation: None });
++        let token = [9; 32];
++        push(format!("bind:{key}"), RunTransition::BindDeliverySession { delivery: delivery.clone(), evidence: azami_formation::DeliveryBindEvidence::NativeHook { session_id: session.clone(), native_session_id: Some(session.clone()), token_digest: token } });
++        for (stage, source, name) in [(DeliveryReceiptStage::Received, DeliveryReceiptSource::Worker, "received"), (DeliveryReceiptStage::TurnStarted, DeliveryReceiptSource::AgentHook, "started")] {
++            let id = format!("receipt:{name}:{key}");
++            push(id.clone(), RunTransition::RecordDeliveryReceipt { delivery: delivery.clone(), receipt: DeliveryReceiptRecord { event_id: id, occurred_at: now, source_at: None, stage, source, after_run_end: false },
++                hook_evidence: (source == DeliveryReceiptSource::AgentHook).then(|| DeliveryHookEvidence { session_id: session.clone(), token_digest: token }), owned_evidence: None });
++        }
++        for (kind, name) in [(ReportKind::Progress, "progress"), (ReportKind::Result, "result")] {
++            push(format!("{name}:{key}"), RunTransition::RecordReport { task: task.clone(), report: Report { id: ReportId(format!("{name}:{key}")), kind, by: member(assignee) } });
++        }
++        push(format!("close:{key}"), RunTransition::CloseTask { by: member(0), task });
++    }
++    for chunk in batch.chunks(20_000) { crate::test_fixtures::seed_unkeyed_operator_history(storage, "operator", chunk).await.unwrap(); }
++    crate::test_fixtures::seed_message_history(storage, &run, &member(0), i64::try_from(events - cycles * 9).unwrap()).await.unwrap();
++    // One failed Task and one recorded command near the end of the history.
++    let task = |name: &str| TaskId(format!("task:{id}-{name}"));
++    let issue = |name: &str| RunTransition::IssueTask { by: member(0), task: Task { id: task(name), member: member(0), summary: "Check the result".into(), touching: vec![], acceptance: vec!["Report once".into()] } };
++    let failed = DeliveryId(format!("delivery:{id}-failed"));
++    append_events(storage, id, &binding("lead"), [
++        (format!("{id}-issue-failed"), issue("failed")),
++        (failed.0.clone(), RunTransition::RegisterDelivery { delivery: failed.clone(), task: task("failed"), destination: binding("lead") }),
++        (format!("{id}-defer"), RunTransition::DeferDelivery { delivery: failed.clone(), generation: None, reason: DeliveryDeferralReason::BindingChanged }),
++        (format!("{id}-issue-closed"), issue("closed")),
++        (format!("{id}-result"), RunTransition::RecordReport { task: task("closed"), report: Report { id: ReportId(format!("{id}-report")), kind: ReportKind::Result, by: member(0) } }),
++    ]).await;
++    let mut tx = ledger_write!(storage).await.unwrap();
++    let history = tx.0.current_writer_history(&run).await.unwrap();
++    let projection = history.projection().unwrap();
++    messages::direct::register_task_failure(&mut tx, projection, &failed, false).await.unwrap().unwrap();
++    let mut close = entry(&run, format!("{id}-close"), Some(&format!("{id}-command")), RunTransition::CloseTask { by: member(0), task: task("closed") }, now);
++    close.actor = LedgerActor { member: Some(member(0)), role: Some(RoleId("lead".into())), session_id: Some("session-lead".into()), ..LedgerActor::default() };
++    let sequence = append(tx.connection(), &close, None, None, None).await.unwrap();
++    record_command_range(tx.connection(), &format!("{id}-command"), &run, &[sequence]).await.unwrap();
++    tx.finish(Ok(())).await.unwrap();
++    run
++}
++
++async fn exec(storage: &Storage, sql: &'static str) {
++    let mut tx = ledger_write!(storage).await.unwrap();
++    match tx.connection() {
++        LedgerConnection::Sqlite(conn) => { sqlx::query(sql).execute(conn).await.unwrap(); }
++        LedgerConnection::Postgres(conn) => { sqlx::query(sql).execute(conn).await.unwrap(); }
++    }
++    tx.finish(Ok(())).await.unwrap();
++}
++
++/// Run one operation and return its wall time and the writer hold.
++async fn timed<T>(work: impl Future<Output = T>) -> (T, Duration, Duration) {
++    TEST_WRITER_HOLD.scope(std::cell::Cell::new(Duration::ZERO), async {
++        let begin = Instant::now();
++        let value = work.await;
++        (value, begin.elapsed(), TEST_WRITER_HOLD.with(std::cell::Cell::get))
++    }).await
++}
++
++async fn claim(storage: &Storage, team: &RunId) {
++    let id = format!("non-delivery:task-notice:task:{}-failed", team.0);
++    storage.claim_direct_offer(&id, "node", "lead-window", "session-lead", &member(0), "probe").await.unwrap().expect("the notice is waiting");
++}
++async fn unclaim(storage: &Storage) {
++    exec(storage, "UPDATE azami_direct_deliveries SET offer_route = NULL, input_unknown = 0").await;
++    exec(storage, "DELETE FROM azami_delivery_references").await;
++}
++async fn light(storage: &Storage) -> Duration {
++    let begin = Instant::now();
++    storage.record_direct_unavailable("delivery:message:none", "node", "lead", "lead-window", (true, || None), "No current offer").await.unwrap();
++    begin.elapsed()
++}
++
++async fn probe(db: &'static str, url: String, large: bool) {
++    let storage = Arc::new(scan_storage(&url).await);
++    let _reader = storage.register_ledger_reader().await.unwrap();
++    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL).await.unwrap();
++    let shape: &[&str] = if large { &["large"] } else { &["first", "second", "third"] };
++    let (seats, events) = if large { (44, 85_000) } else { (8, 30_000) };
++    let point = if large { "large" } else { "everyday" };
++    for name in shape { team(&storage, name, seats, events).await; }
++    exec(&storage, "UPDATE azami_ledger_events SET occurred_at = (SELECT MAX(occurred_at) FROM azami_ledger_events) WHERE event_id LIKE '%-issue-failed'").await;
++    storage.remember_direct_window("node", "lead", "session-lead", "lead-window").await.unwrap();
++    let run = RunId(shape[0].into());
++    let name = TeamName::parse(shape[0]).unwrap();
++    let lead = binding("lead");
++    let sample = |path: &str, index: i32, kind: &str, value: Duration| println!("SAMPLE\t{path}\t{db}\t{point}\t{index}\t{kind}\t{}", value.as_nanos());
++    let query = |team_name| MemberEntryQuery { binding: &lead, team: None, team_name, authorize: None, allow_ended_coordinator: false, infer_task: false };
++    for name in shape { storage.with_run_history(&RunId((*name).into()), |_, _| ()).await.unwrap(); }
++    for (path, selected) in [("entry-name", Some(&name)), ("entry-seat", None)] {
++        for index in -2..10 {
++            let (found, wall, hold) = timed(storage.with_member_entry(query(selected), (ORIGIN, &CREDENTIAL), Ok)).await;
++            assert!(!found.unwrap().is_empty());
++            if index >= 0 { sample(path, index, "wall", wall); sample(path, index, "hold", hold); }
++        }
++        let ((_, _, decoded), streamed) = counted_streamed_rows(counted_rows(storage.with_member_entry(query(selected), (ORIGIN, &CREDENTIAL), Ok))).await;
++        println!("COUNT\t{path}\t{db}\t{point}\trows={}", decoded.max(streamed));
++    }
++    let command = format!("{}-command", run.0);
++    let recorded = || storage.with_member_command_reconciliation(query(None), (ORIGIN, &CREDENTIAL), &command, None, Ok);
++    for index in -2..10 {
++        let (found, wall, hold) = timed(recorded()).await;
++        assert!(found.unwrap().is_some());
++        if index >= 0 { sample("command", index, "wall", wall); sample("command", index, "hold", hold); }
++    }
++    println!("COUNT\tcommand\t{db}\t{point}\trows={}", counted_rows(recorded()).await.2);
++    for index in -2..10 {
++        let ((), wall, hold) = timed(claim(&storage, &run)).await;
++        unclaim(&storage).await;
++        if index >= 0 { sample("failure-notice", index, "wall", wall); sample("failure-notice", index, "hold", hold); }
++    }
++    println!("COUNT\tfailure-notice\t{db}\t{point}\trows={}", counted_rows(claim(&storage, &run)).await.2);
++    unclaim(&storage).await;
++
++    for busy in [false, true] {
++        let stop = Arc::new(std::sync::atomic::AtomicBool::new(!busy));
++        let (reader, stopped, team) = (storage.clone(), stop.clone(), run.clone());
++        let reads = tokio::spawn(async move {
++            while !stopped.load(std::sync::atomic::Ordering::Relaxed) { claim(&reader, &team).await; unclaim(&reader).await; }
++        });
++        for index in 0..100 {
++            tokio::time::sleep(Duration::from_millis(50)).await;
++            sample(if busy { "light-busy" } else { "light-idle" }, index, "wall", light(&storage).await);
++        }
++        stop.store(true, std::sync::atomic::Ordering::Relaxed);
++        reads.await.unwrap();
++    }
++
++    let seat = waiting(&format!("{}-pane-{}", run.0, seats - 1));
++    let attach = || storage.attach_window_session(&seat, "attached", (ORIGIN, &CREDENTIAL), true, async { Some(()) }, |_| None::<(String, bool, ())>);
++    attach().await.unwrap();
++    for (kind, cold) in [("attach-cold", true), ("attach-warm", false)] {
++        for index in -2..5 {
++            if cold { storage.writer_histories.forget_fixture_prefixes(); }
++            let other = storage.clone();
++            let second = tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(5)).await; light(&other).await });
++            let (done, wall, hold) = timed(attach()).await;
++            done.unwrap();
++            let wait = second.await.unwrap();
++            if index >= 0 { sample(kind, index, "wall", wall); sample(kind, index, "hold", hold); sample(kind, index, "second-writer", wait); }
++        }
++    }
++}
++
++async fn both(db: &'static str, fresh: impl AsyncFn() -> String) {
++    for large in [true, false] { tokio::spawn(probe(db, fresh().await, large)).await.unwrap(); }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "measurement"]
++async fn sqlite_probe() {
++    let fixtures = std::cell::RefCell::new(Vec::new());
++    both("sqlite", async || {
++        let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
++        let url = fixture.url().to_owned();
++        fixtures.borrow_mut().push(fixture);
++        url
++    }).await;
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "measurement"]
++async fn postgres_probe() {
++    let databases = std::cell::RefCell::new(Vec::new());
++    both("postgres", async || {
++        let database = crate::PostgresDatabase::create().await.unwrap();
++        let url = database.url().to_owned();
++        databases.borrow_mut().push(database);
++        url
++    }).await;
++}
++
++async fn rebind_probe(db: &'static str, url: String, large: bool) {
++    let storage = Arc::new(scan_storage(&url).await);
++    let _reader = storage.register_ledger_reader().await.unwrap();
++    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL).await.unwrap();
++    let shape: &[&str] = if large { &["large"] } else { &["first", "second", "third"] };
++    let (seats, events) = if large { (44, 85_000) } else { (8, 30_000) };
++    let point = if large { "large" } else { "everyday" };
++    for name in shape { team(&storage, name, seats, events).await; }
++    let seat = binding(&format!("{}-pane-1", shape[0]));
++    storage.remember_direct_window("node", &seat.pane_id, &seat.session_id, "moving-window").await.unwrap();
++    let mut moves = 0;
++    for (kind, cold) in [("rebind-cold", true), ("rebind-warm", false)] {
++        for index in -2..5 {
++            if cold { storage.writer_histories.forget_fixture_prefixes(); }
++            moves += 1;
++            let destination = SeatBinding { session_id: format!("moved-{moves}"), ..seat.clone() };
++            let source = crate::ObservedRebindSource::Native { continues: Some(|_, _| true), current_windows: None, checked_snapshot: true };
++            let other = storage.clone();
++            let second = tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(5)).await; light(&other).await });
++            crate::writer_diagnostics::TEST_HOLDS.lock().unwrap().clear();
++            let (moved, wall, _) = timed(storage.rebind_observed_window(&destination, (Some("moving-window"), &destination.session_id, source), (ORIGIN, &CREDENTIAL), |_| async { Some(()) })).await;
++            assert_eq!(moved.unwrap().retired_placements.len(), 1);
++            let hold: Duration = crate::writer_diagnostics::TEST_HOLDS.lock().unwrap().iter().filter(|(entry, _)| entry.contains("rebind_observed_window")).map(|(_, held)| *held).sum();
++            assert!(!hold.is_zero());
++            let wait = second.await.unwrap();
++            if index >= 0 { for (what, value) in [("wall", wall), ("hold", hold), ("second-writer", wait)] {
++                println!("SAMPLE\t{kind}\t{db}\t{point}\t{index}\t{what}\t{}", value.as_nanos());
++            } }
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "measurement"]
++async fn sqlite_rebind_probe() {
++    for large in [true, false] {
++        let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
++        tokio::spawn(rebind_probe("sqlite", fixture.url().to_owned(), large)).await.unwrap();
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "measurement"]
++async fn postgres_rebind_probe() {
++    for large in [true, false] {
++        let database = crate::PostgresDatabase::create().await.unwrap();
++        tokio::spawn(rebind_probe("postgres", database.url().to_owned(), large)).await.unwrap();
++    }
++}
++
++async fn light_probe(url: String, large: bool) {
++    let storage = Arc::new(scan_storage(&url).await);
++    let _reader = storage.register_ledger_reader().await.unwrap();
++    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL).await.unwrap();
++    let shape: &[&str] = if large { &["large"] } else { &["first", "second", "third"] };
++    let (seats, events) = if large { (44, 85_000) } else { (8, 30_000) };
++    let (point, period) = if large { ("large", 410) } else { ("everyday", 135) };
++    for name in shape { team(&storage, name, seats, events).await; }
++    exec(&storage, "UPDATE azami_ledger_events SET occurred_at = (SELECT MAX(occurred_at) FROM azami_ledger_events) WHERE event_id LIKE '%-issue-failed'").await;
++    storage.remember_direct_window("node", "lead", "session-lead", "lead-window").await.unwrap();
++    for name in shape { storage.with_run_history(&RunId((*name).into()), |_, _| ()).await.unwrap(); }
++    for load in ["alone", "back-to-back", "spaced", "other-writes"] {
++        let stop = Arc::new(std::sync::atomic::AtomicBool::new(load == "alone"));
++        let (other, stopped, run) = (storage.clone(), stop.clone(), RunId(shape[0].into()));
++        let background = tokio::spawn(async move {
++            let mut loops = 0_u32;
++            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
++                let begin = Instant::now();
++                if load != "other-writes" { claim(&other, &run).await; }
++                unclaim(&other).await;
++                loops += 1;
++                if load == "spaced" { tokio::time::sleep(Duration::from_millis(period).saturating_sub(begin.elapsed())).await; }
++            }
++            loops
++        });
++        for index in 0..100 {
++            tokio::time::sleep(Duration::from_millis(50)).await;
++            println!("SAMPLE\t{load}\tsqlite\t{point}\t{index}\twall\t{}", light(&storage).await.as_nanos());
++        }
++        stop.store(true, std::sync::atomic::Ordering::Relaxed);
++        println!("LOOPS\t{load}\t{point}\t{}", background.await.unwrap());
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++#[ignore = "measurement"]
++async fn sqlite_light_probe() {
++    for large in [true, false] {
++        let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
++        tokio::spawn(light_probe(fixture.url().to_owned(), large)).await.unwrap();
++    }
++}
+diff --git a/packages/storage/src/writer_diagnostics.rs b/packages/storage/src/writer_diagnostics.rs
+index 9758deffd..b74fb63af 100644
+--- a/packages/storage/src/writer_diagnostics.rs
++++ b/packages/storage/src/writer_diagnostics.rs
+@@ -86,6 +86,9 @@ tokio::task_local! {
+     pub(crate) static TEST_WRITER_ACQUIRING: std::sync::Arc<tokio::sync::Notify>;
+ }
+ 
++#[cfg(test)]
++pub(crate) static TEST_HOLDS: std::sync::Mutex<Vec<(&'static str, Duration)>> = std::sync::Mutex::new(Vec::new());
++
+ pub(super) struct WriterHold(Timer);
+ 
+ impl WriterHold {
+@@ -102,6 +105,8 @@ impl WriterHold {
+         };
+         let ended = Instant::now();
+         #[cfg(test)]
++        TEST_HOLDS.lock().unwrap().push((self.0.entry, ended.duration_since(self.0.started_at)));
++        #[cfg(test)]
+         let _ = TEST_WRITER_HOLD.try_with(|sample| {
+             sample.set(sample.get() + ended.duration_since(self.0.started_at));
+         });
