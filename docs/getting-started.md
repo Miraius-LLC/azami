@@ -224,8 +224,8 @@ directory. Check `azami node show` before starting.
 Use a disposable HTTPS origin and a fresh local profile to keep existing
 Client, Worker, and pending enrollment state separate. On Linux or macOS,
 open a shell outside any Git checkout. Pick a free localhost API port that
-you have never used for Azami in this OS account. Credentials in an OS
-keyring are keyed by origin, including the port. Choose a separate free
+you have never used for Azami in this OS account. Stored credentials are
+keyed by origin, including the port. Choose a separate free
 port for the local health check and set both ports in the Server terminal.
 For example, if 8443 and 8444 are free:
 

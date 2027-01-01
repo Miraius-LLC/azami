@@ -22,9 +22,7 @@ use azami_client::{
         EnrollmentScope, State,
     },
 };
-use azami_config::{
-    CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, KeyringError,
-};
+use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_protocol::{
     CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
@@ -202,17 +200,6 @@ async fn system_roots_authenticate_handshake_and_enrollment() {
     server.abort();
 }
 
-pub(super) struct FileOnly;
-impl CredentialKeyring for FileOnly {
-    fn read(&self, _: &CredentialTarget) -> Result<Option<secrecy::SecretString>, KeyringError> {
-        Err(KeyringError::Unavailable)
-    }
-
-    fn write(&self, _: &CredentialTarget, _: &secrecy::SecretString) -> Result<(), KeyringError> {
-        Err(KeyringError::Unavailable)
-    }
-}
-
 #[tokio::test]
 async fn only_an_enrolled_worker_can_exchange_member_credentials_over_private_tls() {
     let scratch = tempfile::tempdir().unwrap();
@@ -221,7 +208,7 @@ async fn only_an_enrolled_worker_can_exchange_member_credentials_over_private_tl
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
-    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
+    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring);
     let cli = || {
         let mut command = azami(&home);
         command.env("AZAMI_SERVER_URL", origin).stdin(Stdio::null());
@@ -246,8 +233,10 @@ async fn only_an_enrolled_worker_can_exchange_member_credentials_over_private_tl
     )
     .await
     .unwrap();
-    store.save_client(origin, candidate.into()).unwrap();
     let target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
+    store
+        .save_enrollment(&target, Ok(candidate.into()))
+        .unwrap();
     assert_eq!(
         store.resolve(&target).unwrap().unwrap().source,
         azami_config::CredentialSource::ProtectedFile
@@ -418,7 +407,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
         &[(EnrollmentScope::Worker, bearer)],
     )
     .await;
-    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
+    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring);
     let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
     store.save_enrollment(&worker, Ok(bearer.into())).unwrap();
     for _ in 0..2 {
@@ -737,16 +726,16 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem()}});
     import(&home, &bundle, origin);
 
-    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
+    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring);
     let stale = "fixture-worker-bearer-from-the-previous-ledger";
     let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
     let other = CredentialTarget::new("https://127.0.0.1:1", CredentialScope::Worker).unwrap();
     store.save_enrollment(&worker, Ok(stale.into())).unwrap();
     store.save_enrollment(&other, Ok(stale.into())).unwrap();
-    store
-        .save_client(origin, "fixture-client-bearer".into())
-        .unwrap();
     let client_target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
+    store
+        .save_enrollment(&client_target, Ok("fixture-client-bearer".into()))
+        .unwrap();
     let saved_origin = home.join("config/azami/worker-origin");
     azami_config::save_worker_origin(&saved_origin, origin).unwrap();
 
@@ -900,7 +889,8 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
                 .to_owned()
         };
         let code = value("Approval code ");
-        let store = CredentialStore::new(Some(fresh_home.join("data/azami/credentials")), FileOnly);
+        let store =
+            CredentialStore::new(Some(fresh_home.join("data/azami/credentials")), OsKeyring);
         let target = CredentialTarget::new(&fresh_origin, CredentialScope::Worker).unwrap();
         assert_eq!(
             store

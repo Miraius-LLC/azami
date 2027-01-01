@@ -2549,17 +2549,8 @@ fn codex_disabled_skill_is_unavailable_in_setup_plan() {
 #[cfg(unix)]
 fn saved_client_and_retired_pending_do_not_change_setup_guidance() {
     use azami_config::{
-        CredentialKeyring, CredentialStore, CredentialTarget, KeyringError, SecretString,
+        CredentialScope, CredentialStore, CredentialTarget, OsKeyring, SecretString,
     };
-    struct FileOnly;
-    impl CredentialKeyring for FileOnly {
-        fn read(&self, _: &CredentialTarget) -> Result<Option<SecretString>, KeyringError> {
-            Err(KeyringError::Unavailable)
-        }
-        fn write(&self, _: &CredentialTarget, _: &SecretString) -> Result<(), KeyringError> {
-            Err(KeyringError::Unavailable)
-        }
-    }
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let origin = "https://127.0.0.1:9";
@@ -2570,9 +2561,10 @@ fn saved_client_and_retired_pending_do_not_change_setup_guidance() {
         format!("version = 1\nserver_url = '{origin}'\n"),
     )
     .unwrap();
-    let store = CredentialStore::new(Some(root.path().join("data/azami/credentials")), FileOnly);
+    let store = CredentialStore::new(Some(root.path().join("data/azami/credentials")), OsKeyring);
+    let client = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
     store
-        .save_client(origin, SecretString::from("fixture-client"))
+        .save_enrollment(&client, Ok(SecretString::from("fixture-client")))
         .unwrap();
     let record = SecretString::from(
         serde_json::json!({

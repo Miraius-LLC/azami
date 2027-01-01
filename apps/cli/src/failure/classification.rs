@@ -449,9 +449,6 @@ impl Failure {
                     CredentialError::InvalidToken => {
                         ("node_credential_invalid", "azami setup --help", 2)
                     }
-                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => {
-                        ("node_credential_save_unconfirmed", "azami config show", 78)
-                    }
                     CredentialError::Keyring(KeyringError::WriteUnconfirmed) => {
                         ("node_credential_save_unconfirmed", "azami node show", 78)
                     }

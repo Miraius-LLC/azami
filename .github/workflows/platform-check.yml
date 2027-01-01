@@ -104,9 +104,6 @@ jobs:
             throw "Could not locate Git for Windows utilities at $gitUtilities"
           }
           Add-Content -Path $env:GITHUB_PATH -Value $gitUtilities
-      - name: Check the native macOS Keychain
-        if: runner.os == 'macOS'
-        run: sh .config/release/check-native-keyring.sh
       - name: Install the external OpenSpec CLI
         shell: bash
         run: npm install --global "@fission-ai/openspec@$(cat .config/openspec-version)"

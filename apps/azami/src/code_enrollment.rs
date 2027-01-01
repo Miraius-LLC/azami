@@ -66,9 +66,7 @@ impl From<CredentialError> for Error {
         match error {
             CredentialError::ProtectedStorageUnsupported => Self::ProtectedStorageUnsupported,
             CredentialError::EnrollmentBusy => LocalError::Busy.into(),
-            CredentialError::Keyring(
-                KeyringError::MacWrite { .. } | KeyringError::WriteUnconfirmed,
-            ) => Self::CredentialSave(error),
+            CredentialError::Keyring(KeyringError::WriteUnconfirmed) => Self::CredentialSave(error),
             _ => LocalError::Store.into(),
         }
     }

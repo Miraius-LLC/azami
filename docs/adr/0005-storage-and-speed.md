@@ -148,7 +148,7 @@ such as `jdx/usage` during CLI implementation.
 | `toml` | Parse TOML configuration. |
 | `serde_spanned` | Keep source spans for configuration validation errors. |
 | `thiserror` | Define typed errors that map to stable error codes. |
-| `keyring` 4.2.0 | Use the `v1` adapter with `apple-native-keyring-store` on macOS. On Linux, Azami selects `zbus-secret-service-keyring-store` 2.x directly and passes its store to the `v1` adapter. Both use `keyring-core` 1.1. The Linux graph excludes the optional kernel keyutils store. |
+| `keyring-core` 1.1 | Access Windows Credential Manager through `windows-native-keyring-store` 1.1. macOS and Linux store enrolled credentials in owner-only files instead of an OS keyring. |
 | `cargo-deny` | Check dependency licenses and security advisories. |
 | `cargo-dist` | Build release archives and checksums. See the [release guide](../release.md). |
 

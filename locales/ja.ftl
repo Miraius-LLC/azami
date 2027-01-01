@@ -1027,24 +1027,6 @@ cli-error-node-credential-invalid = 空白や制御文字を含まないトー�
 cli-error-node-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
 cli-error-node-credential-save-failed = Node の資格情報を保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
 
-cli-error-macos-keychain-save =
-    Node の資格情報を保存できませんでした。{ $stage ->
-        [open] 既定のキーリングを開く
-        [find] 項目を検索する
-        [add] 項目を追加する
-       *[update] 項目を更新する
-    }段階で失敗しました（OSStatus { $status }）。{ $cause ->
-        [interaction_denied] macOS が対話を許可しませんでした。既定のキーチェーンのロックを確認し、macOS にログインしている端末からやり直してください。
-        [missing_default] 普段の macOS アカウントと通常の HOME、既定のキーチェーンが使える端末で実行してください。
-        [authentication_failed] キーチェーンの認証に失敗しました。既定のキーチェーンのロック状態と、macOS の認証要求を確認してください。
-        [permission_denied] macOS がアクセスを拒否しました。この Azami プロセスにキーチェーンとその項目へのアクセス権限があるか確認してください。
-        [cancelled] キーチェーンの要求がキャンセルされました。端末でやり直し、macOS の確認画面に応答してください。
-       *[other] このセッションからキーリングを利用できるか確認してください。
-    } { $registration ->
-        [true] その後、同じコマンドで登録を再開してください。
-       *[false] 再試行する前に azami config show で選ばれる資格情報を確認してください。
-    }
-
 worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
 worker-continuation-conflict = 使用中の Claude の会話ブランチには別のメンバーがいるため、Azami は { $address } の席を維持しました。
 cli-message-notice-retrying-codex-thread-missing = 再試行待ちです。Worker の Codex の保存先に窓のセッションが見つかりません。

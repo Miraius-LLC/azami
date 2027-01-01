@@ -33,10 +33,9 @@ use std::{
 };
 
 pub use credentials::{
-    CLIENT_TOKEN_ENV, ClientCredentialSave, CredentialError, CredentialKeyring, CredentialScope,
-    CredentialSource, CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret,
-    KeyringError, MacKeychainDiagnostic, MacKeychainReason, MacKeychainStage, OsKeyring,
-    PendingEnrollmentSlot, RemovalStatus, ResolvedCredential, SecretString, credential_directory,
+    CLIENT_TOKEN_ENV, CredentialError, CredentialKeyring, CredentialScope, CredentialSource,
+    CredentialStore, CredentialTarget, EnrollmentRejected, ExposeSecret, KeyringError, OsKeyring,
+    PendingEnrollmentSlot, ResolvedCredential, SecretString, credential_directory,
     require_protected_storage,
 };
 pub use explain::{

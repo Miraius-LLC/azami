@@ -250,7 +250,7 @@ the daily schedule do not start project workflows.
 
 For a release, dispatch [platform check](../.github/workflows/platform-check.yml)
 once for the exact candidate commit. macOS and Windows each run
-`cargo xtask check`. macOS also checks a disposable Keychain. Linux runs
+`cargo xtask check`. Linux runs
 `cargo xtask check --postgres` with a disposable PostgreSQL 19 service. The Linux job also checks documentation,
 Git history for secrets, dependency advisories, workflow generation and
 syntax, and plugin API compatibility. A run with `package_version` also checks third-party notices and builds the Windows

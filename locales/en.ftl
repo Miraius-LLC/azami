@@ -1027,24 +1027,6 @@ cli-error-node-credential-invalid = Enter a token without whitespace or control 
 cli-error-node-credential-save-unconfirmed = The keyring did not confirm the save. Check the keyring before trying again.
 cli-error-node-credential-save-failed = The Node credential could not be saved. Check keyring access and the permissions of the local credential directory.
 
-cli-error-macos-keychain-save =
-    Could not save the Node credentials. Keychain failed while { $stage ->
-        [open] opening the default keychain
-        [find] looking up the entry
-        [add] creating the entry
-       *[update] updating the entry
-    } (OSStatus { $status }). { $cause ->
-        [interaction_denied] macOS did not allow user interaction. Check that the default Keychain is unlocked, then retry from a terminal in your macOS login session.
-        [missing_default] Use your usual macOS account with its normal HOME and a default Keychain.
-        [authentication_failed] Keychain authentication failed. Check the default Keychain's lock state and any macOS authentication prompt.
-        [permission_denied] macOS denied access. Check that this Azami process has permission to access the Keychain and its entry.
-        [cancelled] The Keychain request was cancelled. Retry from a terminal and respond to the macOS prompt.
-       *[other] Check Keychain access in this session.
-    } { $registration ->
-        [true] Then repeat the registration command to resume.
-       *[false] Check the selected credential with azami config show before retrying.
-    }
-
 worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
 worker-continuation-conflict = Azami kept the seat for { $address } in place because another Member occupies the Claude conversation branch in use.
 cli-message-notice-retrying-codex-thread-missing = Held for retry. The Worker could not find the thread in its Codex store.
