@@ -80,6 +80,8 @@ mod windows_claude;
 mod windows_formation_cli;
 #[cfg(windows)]
 mod windows_launch;
+#[cfg(all(test, windows))]
+mod windows_registration;
 #[cfg(windows)]
 mod windows_worker_service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

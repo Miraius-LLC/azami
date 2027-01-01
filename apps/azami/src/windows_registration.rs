@@ -3,11 +3,15 @@
 //! A launcher names the processes it started. The Worker opens each one itself and
 //! requires it to descend from the launcher at the other end of the pipe.
 
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, time::Duration};
 
 use azami_plugin::windows_process::{LocalPipe, Process};
 use tokio::sync::watch;
 use uuid::Uuid;
+
+use crate::windows_launch::parent_processes;
+
+const EXIT_CHECK: Duration = Duration::from_secs(1);
 
 /// A launch ID chosen once by its launcher.
 pub(crate) type LaunchId = [u8; 16];
@@ -84,8 +88,41 @@ impl LaunchRegistry {
         launcher: &LocalPipe,
         claim: &LaunchClaim,
     ) -> Result<Registration<'_>, RegistrationError> {
-        let _ = (launcher, claim);
-        Err(io::Error::from(io::ErrorKind::Unsupported).into())
+        let launcher = Process::peer(launcher)?;
+        let agent = Process::open(claim.agent.pid)?;
+        if launcher.image()? != self.azami_image || agent.image()? != claim.agent.image {
+            return Err(RegistrationError::Image);
+        }
+        // Read the process list only after both processes are held open.
+        let parents = parent_processes()?;
+        if !agent.descends_from(&launcher, |pid| parents.get(&pid).copied()) {
+            return Err(RegistrationError::Ancestry);
+        }
+        let launch = RegisteredLaunch {
+            agent: (agent.pid, agent.birth),
+            provider: match claim.provider {
+                ProviderClaim::Claude {
+                    startup_conversation,
+                } => RegisteredProvider::Claude {
+                    startup_conversation,
+                },
+            },
+        };
+        if !self.launches.send_if_modified(|launches| {
+            if launches.contains_key(&claim.id) {
+                return false;
+            }
+            launches.insert(claim.id, launch);
+            true
+        }) {
+            return Err(RegistrationError::Duplicate);
+        }
+        Ok(Registration {
+            registry: self,
+            id: claim.id,
+            launcher,
+            agent,
+        })
     }
 
     /// Follow the registered launches.
@@ -105,6 +142,193 @@ pub(crate) struct Registration<'a> {
 impl Registration<'_> {
     /// Wait until the launcher, the agent or another required process exits.
     pub(crate) async fn ended(&self) {
-        std::future::pending().await
+        // The launcher closes its pipe as soon as the agent exits. This check covers a
+        // launcher that stops without closing it.
+        while self.launcher.running() && self.agent.running() {
+            tokio::time::sleep(EXIT_CHECK).await;
+        }
+    }
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.registry.launches.send_modify(|launches| {
+            launches.remove(&self.id);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows_launch::{connect, listen};
+    use azami_plugin::windows_process::image;
+    use std::{
+        path::{Path, PathBuf},
+        process::{Child, Command, Stdio},
+    };
+    use tokio::time::timeout;
+
+    /// The body of a stand-in agent. It exits when its input closes.
+    #[test]
+    fn stand_in_agent() {
+        if std::env::var_os("AZAMI_TEST_STAND_IN").is_some() {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        }
+    }
+
+    fn start_agent(executable: &Path) -> Child {
+        Command::new(executable)
+            .args(["--exact", "windows_registration::tests::stand_in_agent"])
+            .env("AZAMI_TEST_STAND_IN", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    fn stop(mut agent: Child) {
+        drop(agent.stdin.take());
+        agent.wait().unwrap();
+    }
+
+    struct Fixture {
+        registry: LaunchRegistry,
+        executable: PathBuf,
+        /// The Worker's end. This test process is the launcher at the other end.
+        launcher: LocalPipe,
+        _client: LocalPipe,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let executable = std::env::current_exe().unwrap();
+            let azami = image(&executable).unwrap();
+            let path = PathBuf::from(format!(r"\\.\pipe\azami-registration-{}", Uuid::new_v4()));
+            let listener = listen(&path).unwrap();
+            let (client, launcher) =
+                tokio::join!(async { connect(&path, azami).unwrap() }, listener.accept());
+            Self {
+                registry: LaunchRegistry::new(azami),
+                executable,
+                launcher: launcher.unwrap(),
+                _client: client,
+            }
+        }
+
+        fn claim(&self, pid: u32) -> LaunchClaim {
+            LaunchClaim {
+                id: *Uuid::new_v4().as_bytes(),
+                agent: NamedProcess {
+                    pid,
+                    image: image(&self.executable).unwrap(),
+                },
+                provider: ProviderClaim::Claude {
+                    startup_conversation: Uuid::new_v4(),
+                },
+            }
+        }
+
+        fn registered(&self) -> usize {
+            self.registry.launches().borrow().len()
+        }
+
+        /// Prove that the refusal left the registry able to accept a valid claim.
+        fn accepts_a_valid_claim(&self) {
+            assert_eq!(self.registered(), 0);
+            let agent = start_agent(&self.executable);
+            let registration = self
+                .registry
+                .register(&self.launcher, &self.claim(agent.id()));
+            assert!(registration.is_ok());
+            assert_eq!(self.registered(), 1);
+            drop(registration);
+            stop(agent);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_launch_is_registered_until_its_agent_exits() {
+        let fixture = Fixture::new().await;
+        let (first, second) = (
+            start_agent(&fixture.executable),
+            start_agent(&fixture.executable),
+        );
+        let claim = fixture.claim(first.id());
+        let first_registration = fixture
+            .registry
+            .register(&fixture.launcher, &claim)
+            .unwrap();
+        let second_registration = fixture
+            .registry
+            .register(&fixture.launcher, &fixture.claim(second.id()))
+            .unwrap();
+        assert_eq!(fixture.registered(), 2);
+        assert!(matches!(
+            fixture.registry.register(&fixture.launcher, &claim),
+            Err(RegistrationError::Duplicate)
+        ));
+
+        stop(first);
+        timeout(Duration::from_secs(5), first_registration.ended())
+            .await
+            .unwrap();
+        drop(first_registration);
+        assert_eq!(fixture.registered(), 1);
+        assert!(
+            timeout(EXIT_CHECK * 2, second_registration.ended())
+                .await
+                .is_err()
+        );
+        stop(second);
+    }
+
+    #[tokio::test]
+    async fn a_process_the_launcher_did_not_start_is_refused() {
+        let fixture = Fixture::new().await;
+        let parent = parent_processes().unwrap()[&std::process::id()];
+        let mut claim = fixture.claim(parent);
+        claim.agent.image = Process::open(parent).unwrap().image().unwrap();
+        assert!(matches!(
+            fixture.registry.register(&fixture.launcher, &claim),
+            Err(RegistrationError::Ancestry)
+        ));
+        fixture.accepts_a_valid_claim();
+    }
+
+    #[tokio::test]
+    async fn a_different_executable_is_refused() {
+        let fixture = Fixture::new().await;
+        let agent = start_agent(&fixture.executable);
+        let mut claim = fixture.claim(agent.id());
+        claim.agent.image.1 ^= 1;
+        assert!(matches!(
+            fixture.registry.register(&fixture.launcher, &claim),
+            Err(RegistrationError::Image)
+        ));
+        stop(agent);
+        fixture.accepts_a_valid_claim();
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_updates_its_own_executable_stays_registered() {
+        let fixture = Fixture::new().await;
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("claude.exe");
+        std::fs::copy(&fixture.executable, &executable).unwrap();
+        let agent = start_agent(&executable);
+        let mut claim = fixture.claim(agent.id());
+        claim.agent.image = image(&executable).unwrap();
+        let registration = fixture
+            .registry
+            .register(&fixture.launcher, &claim)
+            .unwrap();
+
+        std::fs::rename(&executable, directory.path().join("claude.old")).unwrap();
+        std::fs::write(&executable, b"updated").unwrap();
+        assert!(timeout(EXIT_CHECK * 2, registration.ended()).await.is_err());
+        assert_eq!(fixture.registered(), 1);
+        drop(registration);
+        stop(agent);
     }
 }

@@ -1,6 +1,6 @@
 //! Local pipes and process jobs shared by native Windows launches.
 
-use std::{io, path::Path, time::Duration};
+use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
 use azami_plugin::windows_process::{LocalPipe, connect_peer, current_logon, local_pipe};
 use interprocess::os::windows::{
@@ -10,6 +10,7 @@ use interprocess::os::windows::{
 use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
 use tokio::{process::Command, time::timeout};
 use widestring::U16CString;
+use winsafe::{HPROCESSLIST, co};
 
 pub(crate) type Listener = PipeListener<Bytes, Bytes>;
 
@@ -41,6 +42,17 @@ pub(crate) fn listen(path: &Path) -> io::Result<Listener> {
 /// Connect to Azami's local rendezvous and verify its server image.
 pub(crate) fn connect(path: &Path, expected_image: (u64, u64)) -> io::Result<LocalPipe> {
     connect_peer(path, expected_image).map(|(pipe, _)| pipe)
+}
+
+/// Read the parent of every process. Open the processes to compare first.
+pub(crate) fn parent_processes() -> io::Result<BTreeMap<u32, u32>> {
+    let mut snapshot = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
+        .map_err(|_| io::ErrorKind::PermissionDenied)?;
+    snapshot
+        .iter_processes()
+        .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
+        .collect::<Result<_, _>>()
+        .map_err(|_| io::ErrorKind::PermissionDenied.into())
 }
 
 /// Keep the launcher's Azami and terminal identity out of the agent it starts.
