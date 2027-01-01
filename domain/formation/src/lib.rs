@@ -29,6 +29,12 @@ pub use run::{
     SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError, TaskState,
     TransitionError, WindowTaskOrder, WindowTaskProbe, WindowTaskProbeKind,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+pub use run::{
+    begin_cancellation_summary_projection_count, count_cancellation_summary_projections,
+    take_cancellation_summary_projection_count,
+};
 pub use team_name::{TeamName, TeamNameError};
 
 /// Maximum UTF-8 byte length of a Report body.

@@ -28,6 +28,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | Latency | Assemble only the canceled Task's notice | Adopted | A cancellation response assembles one notice instead of every notice in the Team. With 65 to 89 notices, the median lookup fell from about 53 to 1.6 microseconds. Command latency did not change measurably. | [Record](../server/cancellation-response-notice.md) |
 | 2026-12-31 | Diagnosis | Measure the Task recovery cursor after observations return | Adopted | Both layouts resume four offers at the observation wake with four registration-page SELECTs on SQLite and PostgreSQL 19. | [Record](../server/observation-recovery-cursor.md) |
 | 2026-12-31 | Latency | Exercise Task recovery and cancellation for ten minutes | Adopted | The final candidate completed both ten-minute runs without a late, missing, or duplicate Task offer. | [Record](../server/observation-recovery-soak.md) |
 | 2026-12-31 | Wall | Overlap a snapshot backup with Server replacement | Adopted | The pinned no-migration pair recovered a new backup after snapshot loss and rolled back on the current Ledger with all four writes preserved. | [Record](../server/server-replacement-snapshot-backup.md) |

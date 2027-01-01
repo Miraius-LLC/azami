@@ -8,6 +8,11 @@ use crate::{FormationDefinition, MemberId, Role, RoleId, Task, TaskId};
 mod cancellation;
 use cancellation::CancellationNotice;
 pub use cancellation::CancellationNoticeSummary;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use cancellation::{
+    begin_cancellation_summary_projection_count, count_cancellation_summary_projections,
+    take_cancellation_summary_projection_count,
+};
 mod recovery;
 mod seating;
 pub use recovery::{

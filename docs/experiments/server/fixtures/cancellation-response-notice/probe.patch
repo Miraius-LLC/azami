@@ -1,0 +1,237 @@
+--- a/apps/server/src/run_commands.rs
++++ b/apps/server/src/run_commands.rs
+@@ -3616,6 +3616,234 @@
+         let database = azami_storage::PostgresDatabase::create().await.unwrap();
+         let storage = Arc::new(Storage::connect(database.url()).await.unwrap());
+         assert_cancel_task_projects_only_selected_notice(storage).await;
++    }
++
++    #[tokio::test]
++    async fn j28_cancel_task_probe_sample() {
++        use azami_formation::{
++            DeliveryDeferralReason, Task, begin_cancellation_summary_projection_count,
++            take_cancellation_summary_projection_count,
++        };
++        use azami_storage::{MemberEntryQuery, MemberWriteAdmission};
++        use std::io::Write as _;
++
++        let Some(out_path) = std::env::var_os("AZAMI_J28_PROBE_OUT") else {
++            return;
++        };
++        let mode = std::env::var("AZAMI_J28_MODE").unwrap();
++        let db_url = std::env::var("AZAMI_J28_DB_URL").unwrap();
++        let storage = Arc::new(Storage::connect(&db_url).await.unwrap());
++        let lifecycle = RunLifecycle::new(Arc::clone(&storage));
++        let workers = WorkerConnections::new(std::time::Duration::from_secs(30));
++        let origin = "http://127.0.0.1:8000";
++        let worker_digest: [u8; 32] = Sha256::digest("cancel-bench-worker").into();
++        let run = RunId("run:j28-cancel-bench".into());
++        let lead = MemberId("lead-member".into());
++        let worker = MemberId("worker-member".into());
++        let lead_binding = SeatBinding {
++            window_id: None,
++            node_id: "node".into(),
++            pane_id: "lead".into(),
++            session_id: "lead-session".into(),
++        };
++        let worker_binding = SeatBinding {
++            window_id: None,
++            node_id: "node".into(),
++            pane_id: "worker".into(),
++            session_id: "worker-session".into(),
++        };
++        let principal = RunPrincipal::Member {
++            run: run.clone(),
++            member: lead.clone(),
++            role: RoleId("lead".into()),
++            binding: lead_binding.clone(),
++            placement_event: None,
++        };
++
++        if mode == "seed" {
++            storage.migrate(MigrationMode::Explicit).await.unwrap();
++            let _reader = storage.register_ledger_reader().await.unwrap();
++            azami_storage::test_fixtures::seed_enrolled_worker(
++                &storage,
++                "node",
++                origin,
++                &worker_digest,
++            )
++            .await
++            .unwrap();
++            lifecycle
++                .start_with_seating(
++                    &SeatingCommand {
++                        run: &run,
++                        command_id: "start",
++                        occurred_at: 1,
++                        actor: &SeatingActor::Operator {
++                            operator_id: "operator".into(),
++                        },
++                    },
++                    InitialSeating {
++                        start: RunStart {
++                            definition: FormationDefinition::from_toml(
++                                "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'work'\n",
++                            )
++                            .unwrap(),
++                            definition_digest: "fixture-digest".into(),
++                            azami_version: "0.0.3".into(),
++                            policy_version: "1".into(),
++                            enrolled_create: None,
++                        },
++                        operator_id: "operator".into(),
++                        communication_tag: None,
++                        source_run: None,
++                        seats: vec![
++                            SeatingChange::Add {
++                                role: RoleId("lead".into()),
++                                member: lead,
++                                binding: lead_binding,
++                            },
++                            SeatingChange::Add {
++                                role: RoleId("work".into()),
++                                member: worker.clone(),
++                                binding: worker_binding,
++                            },
++                        ],
++                    },
++                    |_| true,
++                )
++                .await
++                .unwrap();
++
++            // Pre-populate 64 cancelled Tasks + 140 open Tasks ready to cancel.
++            for index in 0..204usize {
++                let task_id = TaskId(format!("task:bench-{index}"));
++                lifecycle
++                    .create_task_with_delivery(
++                        &RunCommand {
++                            run: &run,
++                            command_id: &format!("issue-{index}"),
++                            occurred_at: i64::try_from(10 + index).unwrap(),
++                        },
++                        &principal,
++                        Task {
++                            id: task_id.clone(),
++                            member: worker.clone(),
++                            summary: "Bounded work".into(),
++                            touching: vec![],
++                            acceptance: vec!["Check cancellation".into()],
++                        },
++                        |_| Err(DeliveryDeferralReason::WorkerUnavailable),
++                    )
++                    .await
++                    .unwrap();
++                if index < 64 {
++                    lifecycle
++                        .cancel_task_with_entry(
++                            &RunCommand {
++                                run: &run,
++                                command_id: &format!("cancel-{index}"),
++                                occurred_at: i64::try_from(500 + index).unwrap(),
++                            },
++                            &principal,
++                            task_id,
++                            "Historical cancellation".into(),
++                            None,
++                        )
++                        .await
++                        .unwrap();
++                }
++            }
++            return;
++        }
++
++        let _reader = storage.register_ledger_reader().await.unwrap();
++        let target_index: usize = std::env::var("AZAMI_J28_TARGET_INDEX")
++            .unwrap()
++            .parse()
++            .unwrap();
++        let _ = lifecycle.read_status(&principal, &run).await.unwrap();
++
++        let consume = |placements: &[azami_storage::MemberPlacement]| {
++            if placements.len() == 1 {
++                Ok(())
++            } else {
++                Err(LedgerError::SeatBindingChanged)
++            }
++        };
++        let confirm_live = || Ok(());
++        let record_outcome = |_: azami_storage::MemberWriteOutcome| {};
++        let make_admission = || MemberWriteAdmission {
++            query: MemberEntryQuery {
++                binding: &lead_binding,
++                team: Some(&run),
++                team_name: None,
++                authorize: None,
++                allow_ended_coordinator: false,
++                infer_task: false,
++            },
++            credential: (origin, &worker_digest),
++            consume: &consume,
++            confirm_live: &confirm_live,
++            commit_gate: None,
++            record_outcome: &record_outcome,
++        };
++
++        let target_task = format!("task:bench-{target_index}");
++        let target_cmd = format!("cancel-bench-{target_index}");
++        begin_cancellation_summary_projection_count();
++        let started = std::time::Instant::now();
++        let response = cancel_task_with_authority(
++            &lifecycle,
++            &workers,
++            principal,
++            CancelAssignmentRequest {
++                run_id: run.0.clone(),
++                assignment_id: target_task.clone(),
++                command_id: target_cmd.clone(),
++                reason: "Timed cancellation".into(),
++                ..Default::default()
++            },
++            make_admission(),
++        )
++        .await
++        .unwrap()
++        .body;
++        let command_elapsed_ns = started.elapsed().as_nanos();
++        let projected = take_cancellation_summary_projection_count();
++        let notice = response.notice.into_option().unwrap();
++        assert_eq!(notice.task_id, target_task);
++        assert_eq!(notice.delivery_id, format!("delivery:cancel:{target_cmd}"));
++
++        // Also time 50 isolated notice projections on the loaded Run from this database.
++        let loaded = lifecycle.load_run(&run).await.unwrap().unwrap();
++        let lookup_task = TaskId(target_task);
++        let batch = 50usize;
++        begin_cancellation_summary_projection_count();
++        let lookup_started = std::time::Instant::now();
++        for _ in 0..batch {
++            let found = cancellation_response_notice(&loaded, &lookup_task);
++            assert_eq!(
++                found.unwrap().delivery_id,
++                format!("delivery:cancel:{target_cmd}")
++            );
++        }
++        let lookup_batch_ns = lookup_started.elapsed().as_nanos();
++        let lookup_projected = take_cancellation_summary_projection_count() / batch;
++
++        let backend = std::env::var("AZAMI_J28_BACKEND").unwrap();
++        let cohort = std::env::var("AZAMI_J28_COHORT").unwrap();
++        let pair = std::env::var("AZAMI_J28_PAIR").unwrap();
++        let order = std::env::var("AZAMI_J28_ORDER").unwrap();
++        let arm = std::env::var("AZAMI_J28_ARM").unwrap();
++        let mut file = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(out_path)
++            .unwrap();
++        writeln!(
++            file,
++            "{backend}\t{cohort}\t{pair}\t{order}\t{arm}\t1\t{command_elapsed_ns}\t{projected}\t{batch}\t{lookup_batch_ns}\t{lookup_projected}"
++        )
++        .unwrap();
+     }
+ }
+ 

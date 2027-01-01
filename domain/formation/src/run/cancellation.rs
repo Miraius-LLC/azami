@@ -19,6 +19,40 @@ pub struct CancellationNoticeSummary {
     pub state: String,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+std::thread_local! {
+    static CANCELLATION_SUMMARY_PROJECTIONS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn begin_cancellation_summary_projection_count() {
+    CANCELLATION_SUMMARY_PROJECTIONS.with(|count| count.set(Some(0)));
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn take_cancellation_summary_projection_count() -> usize {
+    CANCELLATION_SUMMARY_PROJECTIONS
+        .with(|count| count.take())
+        .unwrap_or(0)
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn count_cancellation_summary_projections<T>(operation: impl FnOnce() -> T) -> (T, usize) {
+    begin_cancellation_summary_projection_count();
+    let output = operation();
+    (output, take_cancellation_summary_projection_count())
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+fn record_cancellation_summary_projection() {
+    CANCELLATION_SUMMARY_PROJECTIONS.with(|count| {
+        if let Some(current) = count.get() {
+            count.set(Some(current + 1));
+        }
+    });
+}
+
 impl Run {
     pub fn is_cancellation_delivery(&self, delivery: &DeliveryId) -> bool {
         self.cancellation_notices.contains_key(delivery)
@@ -34,43 +68,59 @@ impl Run {
             .map(|notice| (&notice.task, &notice.member))
     }
 
+    fn summarize_cancellation_notice(
+        &self,
+        id: &DeliveryId,
+        notice: &CancellationNotice,
+    ) -> CancellationNoticeSummary {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        record_cancellation_summary_projection();
+        let state = match self.deliveries.get(id) {
+            Some(state)
+                if state
+                    .receipts
+                    .iter()
+                    .any(|r| r.stage == DeliveryReceiptStage::TurnStarted) =>
+            {
+                "turn_started"
+            }
+            Some(state) if !state.receipts.is_empty() => "received",
+            Some(state) if state.input_abandoned => "abandoned",
+            Some(state) if state.input_unresolved() => "input_unknown",
+            _ if notice.withdrawn => "binding_changed",
+            _ if notice.destination.is_none() => "no_destination",
+            Some(state)
+                if state.deferred
+                    == Some(DeliveryDeferralReason::WorkerCancellationUnsupported) =>
+            {
+                "worker_cancellation_unsupported"
+            }
+            Some(state) if state.deferred.is_some() => "deferred",
+            _ if self.ended => "run_ended_not_sent",
+            _ => "pending",
+        };
+        CancellationNoticeSummary {
+            task_id: notice.task.0.clone(),
+            member_id: notice.member.0.clone(),
+            delivery_id: id.0.clone(),
+            message_id: format!("message:{}", id.0),
+            state: state.into(),
+        }
+    }
+
+    /// Return the summary for one Task's recorded cancellation notice, if any.
+    pub fn cancellation_notice_summary(&self, task: &TaskId) -> Option<CancellationNoticeSummary> {
+        self.cancellation_notices
+            .iter()
+            .find(|(_, notice)| &notice.task == task)
+            .map(|(id, notice)| self.summarize_cancellation_notice(id, notice))
+    }
+
     pub fn cancellation_notice_summaries(&self) -> Vec<CancellationNoticeSummary> {
         let mut result: Vec<_> = self
             .cancellation_notices
             .iter()
-            .map(|(id, notice)| {
-                let state = match self.deliveries.get(id) {
-                    Some(state)
-                        if state
-                            .receipts
-                            .iter()
-                            .any(|r| r.stage == DeliveryReceiptStage::TurnStarted) =>
-                    {
-                        "turn_started"
-                    }
-                    Some(state) if !state.receipts.is_empty() => "received",
-                    Some(state) if state.input_abandoned => "abandoned",
-                    Some(state) if state.input_unresolved() => "input_unknown",
-                    _ if notice.withdrawn => "binding_changed",
-                    _ if notice.destination.is_none() => "no_destination",
-                    Some(state)
-                        if state.deferred
-                            == Some(DeliveryDeferralReason::WorkerCancellationUnsupported) =>
-                    {
-                        "worker_cancellation_unsupported"
-                    }
-                    Some(state) if state.deferred.is_some() => "deferred",
-                    _ if self.ended => "run_ended_not_sent",
-                    _ => "pending",
-                };
-                CancellationNoticeSummary {
-                    task_id: notice.task.0.clone(),
-                    member_id: notice.member.0.clone(),
-                    delivery_id: id.0.clone(),
-                    message_id: format!("message:{}", id.0),
-                    state: state.into(),
-                }
-            })
+            .map(|(id, notice)| self.summarize_cancellation_notice(id, notice))
             .collect();
         result.sort_by(|a, b| a.delivery_id.cmp(&b.delivery_id));
         result
@@ -639,5 +689,117 @@ mod tests {
         run.apply_seating_plan(&[changes(&binding).remove(0)])
             .unwrap();
         assert_eq!(run.delivery_receipts(&id).len(), 1);
+    }
+
+    #[test]
+    fn single_cancellation_notice_lookup_matches_sorted_summaries_with_one_projection() {
+        let (mut run, _, binding) = fixture();
+        for index in 0..31usize {
+            let task = TaskId(format!("task-{index}"));
+            let notice = DeliveryId(format!("delivery:cancel:{index:02}"));
+            apply(
+                &mut run,
+                RunTransition::IssueTask {
+                    by: MemberId("lead".into()),
+                    task: Task {
+                        id: task.clone(),
+                        member: MemberId("worker".into()),
+                        summary: "work".into(),
+                        touching: vec![],
+                        acceptance: vec!["done".into()],
+                    },
+                },
+            )
+            .unwrap();
+            apply(
+                &mut run,
+                RunTransition::CancelTask {
+                    task: task.clone(),
+                    reason: format!("reason-{index}"),
+                },
+            )
+            .unwrap();
+            apply(
+                &mut run,
+                RunTransition::RegisterCancellationNotice {
+                    delivery: notice.clone(),
+                    task,
+                    member: MemberId("worker".into()),
+                    destination: Some(binding.clone()),
+                },
+            )
+            .unwrap();
+            match index % 4 {
+                1 => {
+                    reserve(&mut run, &notice);
+                    apply(
+                        &mut run,
+                        RunTransition::DeferDelivery {
+                            delivery: notice,
+                            generation: Some("g".into()),
+                            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
+                        },
+                    )
+                    .unwrap();
+                }
+                2 => {
+                    reserve(&mut run, &notice);
+                    apply(
+                        &mut run,
+                        RunTransition::DeferDelivery {
+                            delivery: notice,
+                            generation: Some("g".into()),
+                            reason: DeliveryDeferralReason::WorkerUnavailable,
+                        },
+                    )
+                    .unwrap();
+                }
+                3 => {
+                    reserve(&mut run, &notice);
+                    bind(&mut run, &notice);
+                    admit(&mut run, &notice).unwrap();
+                    apply(
+                        &mut run,
+                        RunTransition::RecordDeliveryReceipt {
+                            delivery: notice,
+                            receipt: DeliveryReceiptRecord {
+                                event_id: format!("receipt-{index}"),
+                                occurred_at: 1,
+                                source_at: None,
+                                stage: DeliveryReceiptStage::TurnStarted,
+                                source: DeliveryReceiptSource::AgentHook,
+                                after_run_end: false,
+                            },
+                            owned_evidence: None,
+                            hook_evidence: Some(DeliveryHookEvidence {
+                                session_id: "native".into(),
+                                token_digest: [7; 32],
+                            }),
+                        },
+                    )
+                    .unwrap();
+                }
+                _ => {}
+            }
+        }
+
+        let (all, all_count) =
+            count_cancellation_summary_projections(|| run.cancellation_notice_summaries());
+        assert_eq!(all.len(), 32);
+        assert_eq!(all_count, 32);
+
+        for expected in &all {
+            let task = TaskId(expected.task_id.clone());
+            let (found, count) =
+                count_cancellation_summary_projections(|| run.cancellation_notice_summary(&task));
+            assert_eq!(found.as_ref(), Some(expected));
+            assert_eq!(count, 1);
+        }
+
+        let (missing, missing_count) = count_cancellation_summary_projections(|| {
+            run.cancellation_notice_summary(&TaskId("unknown-task".into()))
+        });
+        assert!(missing.is_none());
+        assert_eq!(missing_count, 0);
     }
 }
