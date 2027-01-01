@@ -3,6 +3,8 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod brand_logo;
 mod build_identity;
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
+mod claude_start;
 mod code_enrollment;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod codex_stdio;
@@ -76,10 +78,14 @@ mod owned_codex;
 mod owned_mcp;
 #[cfg(windows)]
 mod owned_worker;
+#[cfg(test)]
+mod windows_claude;
 #[cfg(all(test, windows))]
 mod windows_formation_cli;
 #[cfg(windows)]
 mod windows_launch;
+#[cfg(all(test, windows))]
+mod windows_registration;
 #[cfg(windows)]
 mod windows_worker_service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

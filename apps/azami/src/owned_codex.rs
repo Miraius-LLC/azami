@@ -689,11 +689,12 @@ async fn relay_worker_delivery(
 ) -> io::Result<()> {
     use crate::owned_worker::{
         OwnedDeliveryOutcome as WireOutcome, OwnedDeliveryReply as Reply,
-        OwnedDeliveryRequest as Request, read_delivery_frame, write_delivery_frame,
+        OwnedDeliveryRequest as Request,
     };
+    use crate::windows_launch::{read_frame, write_frame};
 
     loop {
-        let response = match read_delivery_frame::<Request>(&mut stream).await? {
+        let response = match read_frame::<Request>(&mut stream).await? {
             Request::CheckMessage { reference } => {
                 let (reply, received) = oneshot::channel();
                 offers
@@ -790,7 +791,7 @@ async fn relay_worker_delivery(
                 outcome: WireOutcome::TurnStarted { .. }
             }
         );
-        write_delivery_frame(&mut stream, &response).await?;
+        write_frame(&mut stream, &response).await?;
         if started && stream.read_u8().await? > 1 {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -3123,7 +3124,7 @@ mod tests {
         let executable = image(&std::env::current_exe().unwrap()).unwrap();
         let (owner, worker) = timeout(Duration::from_secs(5), async {
             tokio::join!(
-                async { connect(&pipe, executable).unwrap() },
+                async { connect(&pipe, executable).await.unwrap() },
                 listener.accept()
             )
         })

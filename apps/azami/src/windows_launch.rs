@@ -1,6 +1,6 @@
 //! Local pipes and process jobs shared by native Windows launches.
 
-use std::{io, path::Path, time::Duration};
+use std::{collections::BTreeMap, io, path::Path, time::Duration};
 
 use azami_plugin::windows_process::{LocalPipe, connect_peer, current_logon, local_pipe};
 use interprocess::os::windows::{
@@ -10,12 +10,20 @@ use interprocess::os::windows::{
 #[cfg(test)]
 use process_wrap::tokio::CreationFlags;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
-use tokio::{process::Command, time::timeout};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    process::Command,
+    time::{Instant, sleep, timeout},
+};
 use widestring::U16CString;
+use winsafe::{HPROCESSLIST, co};
 
 pub(crate) type Listener = PipeListener<Bytes, Bytes>;
 
 const SHUTDOWN: Duration = Duration::from_secs(2);
+const FRAME_LIMIT: u16 = 1024;
+const CONNECT_LIMIT: Duration = Duration::from_secs(2);
+const ERROR_PIPE_BUSY: i32 = 231;
 
 /// Select the local rendezvous for this Windows logon.
 pub(crate) fn rendezvous() -> io::Result<std::path::PathBuf> {
@@ -41,8 +49,59 @@ pub(crate) fn listen(path: &Path) -> io::Result<Listener> {
 }
 
 /// Connect to Azami's local rendezvous and verify its server image.
-pub(crate) fn connect(path: &Path, expected_image: (u64, u64)) -> io::Result<LocalPipe> {
-    connect_peer(path, expected_image).map(|(pipe, _)| pipe)
+///
+/// A listener creates its next pipe instance only after it accepts a client. Another client
+/// that arrives in between finds every instance busy, so it waits for the next one.
+pub(crate) async fn connect(path: &Path, expected_image: (u64, u64)) -> io::Result<LocalPipe> {
+    let deadline = Instant::now() + CONNECT_LIMIT;
+    loop {
+        match connect_peer(path, expected_image) {
+            Err(error)
+                if error.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline =>
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+            connected => return connected.map(|(pipe, _)| pipe),
+        }
+    }
+}
+
+/// Write one bounded JSON value between Azami processes.
+pub(crate) async fn write_frame(
+    socket: &mut LocalPipe,
+    value: &impl serde::Serialize,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    let length = u16::try_from(bytes.len())
+        .ok()
+        .filter(|size| *size <= FRAME_LIMIT)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    socket.write_u16(length).await?;
+    socket.write_all(&bytes).await
+}
+
+/// Read one bounded JSON value from another Azami process.
+pub(crate) async fn read_frame<T: serde::de::DeserializeOwned>(
+    socket: &mut LocalPipe,
+) -> io::Result<T> {
+    let length = socket.read_u16().await?;
+    if length == 0 || length > FRAME_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = vec![0; usize::from(length)];
+    socket.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+/// Read the parent of every process. Open the processes to compare first.
+pub(crate) fn parent_processes() -> io::Result<BTreeMap<u32, u32>> {
+    let mut snapshot = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
+        .map_err(|_| io::ErrorKind::PermissionDenied)?;
+    snapshot
+        .iter_processes()
+        .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
+        .collect::<Result<_, _>>()
+        .map_err(|_| io::ErrorKind::PermissionDenied.into())
 }
 
 /// Connect to an agent's local socket without a readiness driver for that socket type.
@@ -118,7 +177,7 @@ mod tests {
         timeout(Duration::from_secs(5), async {
             let reject = async {
                 assert_eq!(
-                    connect(&path, (0, 0)).unwrap_err().kind(),
+                    connect(&path, (0, 0)).await.unwrap_err().kind(),
                     io::ErrorKind::PermissionDenied
                 );
             };
@@ -129,7 +188,7 @@ mod tests {
         .unwrap();
         let (client, server) = timeout(Duration::from_secs(5), async {
             tokio::join!(
-                async { connect(&path, expected).unwrap() },
+                async { connect(&path, expected).await.unwrap() },
                 listener.accept()
             )
         })
@@ -142,6 +201,29 @@ mod tests {
         assert_eq!(client.pid, server.pid);
         assert_eq!(client.birth, server.birth);
         assert_eq!(client.image().unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_second_client_waits_for_the_next_pipe_instance() {
+        let path = PathBuf::from(format!(r"\\.\pipe\azami-busy-{}", std::process::id()));
+        let listener = listen(&path).unwrap();
+        let expected = image(&std::env::current_exe().unwrap()).unwrap();
+        let _first = connect(&path, expected).await.unwrap();
+        // The second client finds the only instance taken before the listener accepts.
+        let (second, accepted) = tokio::join!(connect(&path, expected), listener.accept());
+        second.unwrap();
+        accepted.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_never_accepts_does_not_hold_a_client() {
+        let path = PathBuf::from(format!(r"\\.\pipe\azami-full-{}", std::process::id()));
+        let _listener = listen(&path).unwrap();
+        let expected = image(&std::env::current_exe().unwrap()).unwrap();
+        let _first = connect(&path, expected).await.unwrap();
+        let second = timeout(CONNECT_LIMIT * 2, connect(&path, expected));
+        let error = second.await.unwrap().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_PIPE_BUSY));
     }
 
     #[test]
