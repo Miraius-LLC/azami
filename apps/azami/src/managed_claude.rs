@@ -29,7 +29,7 @@ use tokio::{
     process::{Child, Command},
     sync::Mutex,
     task::JoinSet,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, timeout},
 };
 use uuid::Uuid;
 
@@ -266,21 +266,20 @@ impl Launch {
     }
 }
 
+/// Wait for the launched conversation to report its start.
+///
+/// Claude holds back every hook until the user trusts a new folder, so the caller
+/// ends this wait when the child exits. The Server expires a claimed restart itself.
 async fn startup_verified(reports: &UnixListener, process: Option<Process>, uuid: Uuid) -> bool {
     let Some(process) = process else {
         return false;
     };
-    let deadline = Instant::now() + STARTUP_BUDGET;
-    timeout_at(deadline, async {
-        while let Ok((stream, _)) = reports.accept().await {
-            if verify_report(stream, process, uuid).await {
-                return true;
-            }
+    while let Ok((stream, _)) = reports.accept().await {
+        if verify_report(stream, process, uuid).await {
+            return true;
         }
-        false
-    })
-    .await
-    .unwrap_or(false)
+    }
+    false
 }
 
 async fn verify_report(stream: UnixStream, child: Process, uuid: Uuid) -> bool {
@@ -1138,6 +1137,136 @@ mod tests {
     async fn receive_report(peer: &mut UnixStream) -> ReportManagedClaudeRequest {
         peer.read_u32().await.unwrap();
         read_frame(peer).await.unwrap()
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum LateReport {
+        Current,
+        OtherConversation,
+        None,
+    }
+
+    /// Supervise a launch whose first report arrives after the startup budget.
+    /// Returns what was registered and whether the start socket is gone.
+    async fn supervise_late_report(
+        late: LateReport,
+        claim: Option<Claim>,
+    ) -> (SupervisedLaunch, Uuid, bool) {
+        let private = tempfile::tempdir_in("/tmp").unwrap();
+        let path = private.path().join("start.sock");
+        let reports = UnixListener::bind(&path).unwrap();
+        let (socket, mut worker) = UnixStream::pair().unwrap();
+        let mut managed = Some(ManagedTerminal {
+            stream: Mutex::new(Some(socket)),
+            pane: azami_plugin::TargetId("fixture".into()),
+            parent_id: Uuid::new_v4().to_string(),
+        });
+        let mut child = Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let group = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap();
+        let session = claim
+            .as_ref()
+            .map_or_else(Uuid::new_v4, |claim| claim.successor);
+        let command = claim.as_ref().map(|claim| claim.command.clone());
+        // The test process sends the report, so it stands in for the hook.
+        let process = process_at(i32::try_from(std::process::id()).unwrap()).ok();
+        let verify = async move {
+            let verified = startup_verified(&reports, process, session).await;
+            drop(reports);
+            drop(private);
+            verified
+        };
+        let conversation = async {
+            tokio::time::pause();
+            tokio::time::advance(STARTUP_BUDGET * 4).await;
+            tokio::time::resume();
+            // Let an expired launcher drop its socket before the report arrives.
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            let report = match late {
+                LateReport::Current => Some(session),
+                LateReport::OtherConversation => Some(Uuid::new_v4()),
+                LateReport::None => None,
+            };
+            if let Some(report) = report
+                && let Ok(mut hook) = UnixStream::connect(&path).await
+            {
+                hook.write_all(report.to_string().as_bytes()).await.unwrap();
+                hook.shutdown().await.unwrap();
+                // The launcher closes the stream after it has read the report.
+                let _ = hook.read(&mut [0]).await;
+                let accepted = command
+                    .is_some()
+                    .then_some((ManagedClaudePhase::Started, "seated"))
+                    .into_iter()
+                    .chain([(ManagedClaudePhase::Running, "running")])
+                    .filter(|_| late == LateReport::Current);
+                for (expected, answer) in accepted {
+                    let report = receive_report(&mut worker).await;
+                    assert_eq!(report.phase.as_known(), Some(expected));
+                    assert_eq!(report.session_id, session.to_string());
+                    let response = ManagedRestartStatus {
+                        phase: answer.into(),
+                        ..Default::default()
+                    };
+                    write_frame(&mut worker, &response).await.unwrap();
+                }
+            }
+            drop(stdin);
+        };
+        let launch = supervise_launched_claude(
+            (child, group),
+            &mut managed,
+            claim.as_ref(),
+            session,
+            None,
+            verify,
+            || Ok(()),
+        );
+        // Allow ten seconds beyond the clock advance above.
+        let (launched, ()) = timeout(STARTUP_BUDGET * 4 + Duration::from_secs(10), async {
+            tokio::join!(launch, conversation)
+        })
+        .await
+        .expect("the launcher kept waiting after Claude exited");
+        (launched.unwrap(), session, !path.exists())
+    }
+
+    async fn assert_late_report_registers(claim: Option<Claim>) {
+        let (launched, session, socket_removed) =
+            supervise_late_report(LateReport::Current, claim).await;
+        assert!(launched.verified);
+        assert_eq!(launched.registered, Some(session));
+        assert!(socket_removed);
+    }
+
+    #[tokio::test]
+    async fn a_start_report_after_folder_trust_still_registers_the_launch() {
+        assert_late_report_registers(None).await;
+    }
+
+    #[tokio::test]
+    async fn a_late_start_report_still_seats_a_claimed_restart() {
+        assert_late_report_registers(Some(Claim {
+            successor: Uuid::new_v4(),
+            command: Uuid::new_v4().to_string(),
+        }))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_start_report_ends_with_the_child() {
+        for late in [LateReport::OtherConversation, LateReport::None] {
+            let (launched, _, socket_removed) = supervise_late_report(late, None).await;
+            assert!(!launched.verified);
+            assert_eq!(launched.registered, None);
+            assert!(socket_removed);
+        }
     }
 
     #[tokio::test]
