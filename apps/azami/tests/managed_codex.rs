@@ -228,7 +228,7 @@ fn default_codex_passes_terminal_input_to_the_tui_and_restores_termios() {
 
 #[test]
 fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
-    for stop in ["group", "cooperative", "tui"] {
+    for stop in ["group", "guardian-first", "cooperative", "tui"] {
         let directory = FixtureDirectory::new();
         let mut terminal = pairing_terminal::Terminal::new();
         let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", stop, "en");
@@ -622,6 +622,7 @@ async fn codex_fixture_supervisor() {
     println!("Codex PTY fixture stop: {stop}");
     match stop.as_str() {
         "group" => kill_process_group(codex, Signal::STOP).unwrap(),
+        "guardian-first" => stop_guardian_before_tui(codex, tui),
         "cooperative" => fs::write("stop", b"").unwrap(),
         "tui" => kill_process(tui, Signal::STOP).unwrap(),
         _ => unreachable!("unknown fixture stop"),
@@ -629,6 +630,9 @@ async fn codex_fixture_supervisor() {
     job.wait_stopped(&mut child_changes, "Codex foreground stop")
         .await;
     assert_eq!(tcgetpgrp(&tty).unwrap(), job.launcher);
+    if stop == "guardian-first" {
+        resume_guardian_before_tui(job.launcher, codex, tui);
+    }
     set_foreground(job.launcher, shell);
     assert_eq!(modes(), original);
     kill_process(job.launcher, Signal::CONT).unwrap();
@@ -751,6 +755,50 @@ fn fail_app_server() -> ! {
     let stage = std::env::var("FIXTURE_FAILURE").unwrap();
     eprintln!("{FIXTURE_SECRET} ({stage})");
     std::process::exit(43)
+}
+
+fn stopped(pid: Pid) -> bool {
+    let output = Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.as_raw_pid().to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .starts_with('T')
+}
+
+/// Stop the guardian first, so it can read the stop of its TUI only after it resumes.
+fn stop_guardian_before_tui(guardian: Pid, tui: Pid) {
+    kill_process(guardian, Signal::STOP).unwrap();
+    wait_for("the guardian to stop", || stopped(guardian).then_some(()));
+    kill_process_group(guardian, Signal::STOP).unwrap();
+    wait_for("the TUI to stop", || stopped(tui).then_some(()));
+}
+
+/// Continue the group in the order that once made the guardian suspend it again:
+/// the guardian runs while the TUI still looks stopped. The launcher stays stopped.
+fn resume_guardian_before_tui(launcher: Pid, guardian: Pid, tui: Pid) {
+    set_foreground(launcher, guardian);
+    wait_for("the TUI to resume right after the guardian", || {
+        let resumed = Instant::now();
+        kill_process(guardian, Signal::CONT).unwrap();
+        thread::sleep(Duration::from_millis(3));
+        // A signal to the whole group would hide a second stop.
+        kill_process(tui, Signal::CONT).unwrap();
+        // The guardian waits 10 ms. A busy machine can stretch this gap past that.
+        if resumed.elapsed() < Duration::from_millis(8) {
+            return Some(());
+        }
+        stop_guardian_before_tui(guardian, tui);
+        None
+    });
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        !stopped(guardian) && !stopped(tui),
+        "the guardian suspended a resumed group"
+    );
+    stop_guardian_before_tui(guardian, tui);
+    set_foreground(guardian, launcher);
 }
 
 fn set_foreground(previous: Pid, next: Pid) {

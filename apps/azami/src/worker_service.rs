@@ -1575,6 +1575,10 @@ fn check_install_overrides(
 }
 
 async fn service_codex(paths: &Paths, plan: &Plan) -> Option<PathBuf> {
+    service_codex_until(paths, plan, Instant::now() + Duration::from_secs(2)).await
+}
+
+async fn service_codex_until(paths: &Paths, plan: &Plan, deadline: Instant) -> Option<PathBuf> {
     let mut environment = plan.environment.clone();
     environment.insert(
         "AZAMI_WORKER_SERVICE_STATE".into(),
@@ -1583,7 +1587,7 @@ async fn service_codex(paths: &Paths, plan: &Plan) -> Option<PathBuf> {
     azami_worker::native_input::codex_executable_in_environment(
         &environment,
         &plan.working_directory,
-        Instant::now() + Duration::from_secs(2),
+        deadline,
     )
     .await
 }
