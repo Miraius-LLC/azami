@@ -58,8 +58,9 @@ Save a verified start through the existing durable local Receipt intake.
 Its original identity survives a Worker stopping before the Server records it,
 even when the provider produces no later invocation.
 Uncertain injection retains start-unconfirmed status. Close and reap
-the sender after definite acceptance or refusal, or at its deadline when the
-result remains unknown. Reconcile possible input without replay.
+the sender after definite acceptance or refusal, or at its deadline when no
+hook has taken the body. Whoever withdraws the body closes the sender, so a
+turn that already has its body is never cut short. Reconcile possible input without replay.
 
 The provider does not expose an atomic check and submit for the receiving
 TUI. A switch detected before submission stops it. A switch in that gap can

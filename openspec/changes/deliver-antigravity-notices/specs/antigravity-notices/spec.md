@@ -126,6 +126,7 @@ command ID, belongs in the matching hook response.
 
 - **WHEN** another item is recorded for a conversation whose earlier notice is outstanding or whose receiver is not verified idle
 - **THEN** Azami keeps the new item waiting without launching another notice sender for that conversation
+- **AND** the sender sees a Message as waiting with no delivery problem, and receives no failure notice for it
 - **WHEN** the outstanding notice is resolved and the current receiver is verified idle
 - **THEN** Azami can admit the next eligible notice
 
@@ -134,6 +135,60 @@ command ID, belongs in the matching hook response.
 - **WHEN** after the deadline a fresh observation shows that the same conversation is idle in the verified receiving window, including when it has moved to another window, and start is still unconfirmed
 - **THEN** Azami leaves its start unconfirmed and invalidates its hook response before admitting another notice, including when the original history is missing or was replaced
 - **AND** a late hook cannot retrieve the expired body or create new start evidence
+
+#### Scenario: A Task notice expires before its body is taken
+
+- **WHEN** the deadline passes and the Worker confirms that no hook took the admitted Task's body
+- **THEN** Azami records that the Task was not submitted and keeps it waiting
+- **AND** offers the Task again when the receiver is next verified idle, within the limit on untaken notices
+- **AND** a late hook for the expired notice receives no body
+
+#### Scenario: No hook ever takes a Task's body
+
+- **WHEN** three notices for the same Task and seat have each passed their deadline without any hook taking the body, including when the Worker was replaced between them
+- **THEN** Azami records the third as not submitted, sends no further notice for that Task to that seat, and shows the delivery as blocked in the Task list and the Team view
+- **AND** notifies the coordinator that the Task has not reached the assignee and what to do next, once for each seat where it stops, even if an earlier notice about the Task was offered or delivered
+- **AND** an attempt that ended before its notice was sent, such as a refusal from a busy receiver or a deadline that passed first, does not count
+- **AND** a Task created again by the coordinator, or a seat that moved to another window, starts a new count and can start once
+
+#### Scenario: The connection changes before a Task notice expires
+
+- **WHEN** the Worker reconnects or the server restarts while an admitted Task's body is untaken, and the same Worker process confirms at the deadline that no hook took it
+- **THEN** the Worker reports the original admission and its connection generation on the current connection
+- **AND** Azami accepts the report only when the authenticated Node, Delivery, admission and admitting generation all match, and no other outcome is recorded
+- **AND** offers the Task again when the receiver is next verified idle, within the limit on untaken notices
+- **AND** if the report does not succeed within one further delivery deadline, the Worker stops trying and records a diagnostic
+
+#### Scenario: The Worker stops in order before a Task notice expires
+
+- **WHEN** the Worker is asked to stop, as `azami worker restart` does, while it holds an admitted Task's untaken body
+- **THEN** the Worker finishes the delivery in flight, withdraws the body so that no later hook receives it, and reports the original admission before its connection closes
+- **AND** the replacement Worker offers the Task again when the receiver is next verified idle, within the limit on untaken notices
+- **AND** a body that a hook already took keeps its own outcome
+- **AND** the Worker spends at most two seconds on the report and none after seven seconds from the stop request, and an unfinished report leaves the input unconfirmed
+
+#### Scenario: The window closes while a Task notice is untaken
+
+- **WHEN** the conversation opens in another window before the notice's deadline
+- **THEN** the Worker reports the untaken Task as not submitted when it releases the old window's notice
+- **AND** the Task waits for its seat and starts once in the window the coordinator moves that seat to
+
+#### Scenario: A notice's sender is still starting at the deadline
+
+- **WHEN** a notice's deadline passes before its sender submits it, and no hook took the body
+- **THEN** the Worker ends the sender before it reports a Task as not submitted, so the expired notice cannot arrive beside a later one
+- **AND** a sender whose notice had its body taken before the deadline is left to finish
+
+#### Scenario: The Worker process ends abruptly before a Task notice expires
+
+- **WHEN** the Worker process that held an admitted Task's body ends without withdrawing it, before anyone confirms whether a hook took it
+- **THEN** Azami keeps the Task's input unconfirmed after its lease and does not offer it again
+
+#### Scenario: No status callback follows an expired notice
+
+- **WHEN** the receiver still reports the same conversation as idle one further delivery deadline after the notice expired, and no newer status callback has arrived
+- **THEN** the expired notice stops holding new work for that conversation
+- **AND** its start stays unconfirmed
 
 #### Scenario: The hook result is lost
 

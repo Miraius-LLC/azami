@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -18,6 +18,7 @@ use tokio::{io::AsyncWriteExt as _, net::UnixStream, sync::watch};
 use super::{
     SharedReceiver, for_window, observation_time, process_info, role, shared, worker_effective_uid,
 };
+use crate::native_input::NoticeSender;
 
 struct PendingNotice {
     receiver: SharedReceiver,
@@ -25,17 +26,35 @@ struct PendingNotice {
     response: Mutex<Option<serde_json::Value>>,
     deadline: Instant,
     observed_deadline: Option<Duration>,
+    /// A missed status callback cannot hold the reservation beyond this time.
+    release_after: Instant,
     cancelled: watch::Receiver<bool>,
     reference: String,
     history: PathBuf,
     history_cursor: Option<HistoryCursor>,
     previous_status: u64,
     worker: Mutex<Option<azami_client::ConnectedWorker>>,
+    admission: Option<NoticeAdmission>,
+    sender: Mutex<Option<NoticeSender>>,
     releasable_invocation: AtomicU64,
+    held_delivery: AtomicBool,
+}
+
+/// The exact Task input this notice was admitted for.
+#[derive(Clone)]
+struct NoticeAdmission {
+    node: String,
+    generation: String,
+    delivery_id: String,
+    event_id: String,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Arc<PendingNotice>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The live Server connection. An expired notice may outlive the one that admitted it.
+static CONNECTED: LazyLock<watch::Sender<Option<azami_client::ConnectedWorker>>> =
+    LazyLock::new(|| watch::channel(None).0);
 
 pub(crate) struct NoticeReservation(Arc<PendingNotice>);
 
@@ -44,9 +63,61 @@ pub(crate) enum NoticeReservationError {
     ReceiverBusy,
 }
 
+/// A body no hook took, with the process that could still submit its notice.
+struct UntakenNotice {
+    /// Messages keep their outcome, so only a Task names its admission.
+    admission: Option<NoticeAdmission>,
+    sender: Option<NoticeSender>,
+    release_after: Instant,
+}
+
+impl PendingNotice {
+    /// Take the body only if no hook has. A sender whose notice already started
+    /// its turn is left to finish.
+    fn withdraw(&self) -> Option<UntakenNotice> {
+        self.response
+            .lock()
+            .expect("pending notice reply")
+            .take()
+            .map(|_| UntakenNotice {
+                admission: self.admission.clone(),
+                sender: self.take_sender(),
+                release_after: self.release_after,
+            })
+    }
+
+    /// Take only a Task body admitted on this Node. Messages are left alone.
+    fn withdraw_task(&self, node: &str) -> Option<UntakenNotice> {
+        self.admission
+            .as_ref()
+            .filter(|admission| admission.node == node)?;
+        self.withdraw()
+    }
+
+    fn take_sender(&self) -> Option<NoticeSender> {
+        self.sender.lock().expect("pending notice sender").take()
+    }
+}
+
+impl UntakenNotice {
+    /// Stop the notice before reporting that its Task was not submitted.
+    async fn settle(self) {
+        if let Some(sender) = self.sender {
+            sender.close().await;
+        }
+        if let Some(admission) = self.admission {
+            report_unclaimed(admission, self.release_after).await;
+        }
+    }
+}
+
 impl NoticeReservation {
     pub(crate) fn notice(&self) -> &str {
         &self.0.notice
+    }
+
+    pub(crate) fn sent_by(self, sender: NoticeSender) {
+        *self.0.sender.lock().expect("pending notice sender") = Some(sender);
     }
 
     pub(crate) fn abort(self) {
@@ -105,25 +176,13 @@ fn notice_response(
     response
 }
 
-pub(crate) fn reserve_notice(
-    receiver: SharedReceiver,
-    notice: String,
-    (body, guidance, identity): (&str, &str, Option<&str>),
-    reference: &str,
-    deadline: Instant,
-    cancelled: watch::Receiver<bool>,
-    worker: &azami_client::ConnectedWorker,
-) -> Result<NoticeReservation, NoticeReservationError> {
-    use NoticeReservationError::{ReceiverBusy, Unavailable};
-
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
-    let conversation = receiver.conversation.clone().ok_or(Unavailable)?;
-    let history = history_path(&conversation).ok_or(Unavailable)?;
-    let response = notice_response(body, guidance, identity, reference);
-    let uid = worker_effective_uid().ok_or(Unavailable)?;
-    let status_directory = super::scope().ok_or(Unavailable)?;
-    prune_notices(&PENDING, |id, pending| {
+fn prune_pending_notices(
+    status_directory: &Path,
+    uid: u32,
+    receiver: &SharedReceiver,
+    conversation: &str,
+) {
+    let released = prune_notices(&PENDING, |id, pending| {
         let previous = &pending.receiver;
         let daemon_live = previous.connection.as_ref().is_some_and(|connection| {
             shared::Process::read(connection.daemon.pid, uid) == Some(connection.daemon)
@@ -146,7 +205,7 @@ pub(crate) fn reserve_notice(
         };
         if expired
             && receiver.receiver != previous.receiver
-            && super::read_status(&status_directory, receiver.receiver, uid).is_some_and(|status| {
+            && super::read_status(status_directory, receiver.receiver, uid).is_some_and(|status| {
                 status.idle
                     && status.conversation_id.as_deref() == Some(id)
                     && idle_after_expiry(&status)
@@ -156,14 +215,20 @@ pub(crate) fn reserve_notice(
             // reservation without granting its old hook a body or a Receipt.
             return false;
         }
-        let idle = super::read_status(&status_directory, previous.receiver, uid).filter(|status| {
-            status.idle
-                && status.callback_started.get() > invocation.max(pending.previous_status)
-                && status.conversation_id.as_deref() == Some(id)
-        });
+        let idle = super::read_status(status_directory, previous.receiver, uid)
+            .filter(|status| status.idle && status.conversation_id.as_deref() == Some(id));
         let Some(idle) = idle else {
             return true;
         };
+        if pending.release_after <= Instant::now() {
+            // The receiver reads as idle, but no callback followed this notice.
+            // Waiting for one would hold new work forever. The expired body
+            // stays unavailable to a late hook.
+            return false;
+        }
+        if idle.callback_started.get() <= invocation.max(pending.previous_status) {
+            return true;
+        }
         if invocation != 0 {
             return false;
         }
@@ -177,6 +242,75 @@ pub(crate) fn reserve_notice(
                 inspect_history(&history, &pending.notice, &pending.reference, None).finished
             })
     });
+    // Dropping a reservation also ends the timer that reports its untaken body.
+    for pending in released {
+        if let Some(untaken) = pending.withdraw() {
+            tokio::spawn(crate::diagnostics::inherit_sink(untaken.settle()));
+        }
+    }
+}
+
+pub(super) fn blocks_observation(
+    status_directory: &Path,
+    receiver: &SharedReceiver,
+    uid: u32,
+) -> bool {
+    let Some(conversation) = receiver.conversation.as_deref() else {
+        return false;
+    };
+    if !PENDING
+        .lock()
+        .expect("pending notice")
+        .contains_key(conversation)
+    {
+        return false;
+    }
+    prune_pending_notices(status_directory, uid, receiver, conversation);
+    PENDING
+        .lock()
+        .expect("pending notice")
+        .get(conversation)
+        .is_some_and(|pending| {
+            pending.releasable_invocation.load(Ordering::Acquire) != 0
+                || pending.held_delivery.load(Ordering::Acquire)
+        })
+}
+
+/// Keep the receiver reported as busy until the reservation that refused new
+/// work ends, so its release reaches the Server as an idle observation.
+pub(super) fn held_by_reservation(receiver: &SharedReceiver) -> bool {
+    let Some(conversation) = receiver.conversation.as_deref() else {
+        return false;
+    };
+    PENDING
+        .lock()
+        .expect("pending notice")
+        .get(conversation)
+        .is_some_and(|pending| {
+            pending.held_delivery.store(true, Ordering::Release);
+            true
+        })
+}
+
+pub(crate) fn reserve_notice(
+    receiver: SharedReceiver,
+    notice: String,
+    (body, guidance, identity): (&str, &str, Option<&str>),
+    reference: &str,
+    deadline: Instant,
+    cancelled: watch::Receiver<bool>,
+    (worker, unclaimed_deferral): (&azami_client::ConnectedWorker, Option<(String, String)>),
+) -> Result<NoticeReservation, NoticeReservationError> {
+    use NoticeReservationError::{ReceiverBusy, Unavailable};
+
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let observed_deadline = observation_time().and_then(|now| now.checked_add(remaining));
+    let conversation = receiver.conversation.clone().ok_or(Unavailable)?;
+    let history = history_path(&conversation).ok_or(Unavailable)?;
+    let response = notice_response(body, guidance, identity, reference);
+    let uid = worker_effective_uid().ok_or(Unavailable)?;
+    let status_directory = super::scope().ok_or(Unavailable)?;
+    prune_pending_notices(&status_directory, uid, &receiver, &conversation);
     let history_cursor = open_history(&history)
         .and_then(|file| file.metadata().ok())
         .map(|info| HistoryCursor {
@@ -201,36 +335,186 @@ pub(crate) fn reserve_notice(
         response: Mutex::new(Some(response)),
         deadline,
         observed_deadline,
+        // One more lease lets a late callback release the notice first, so two
+        // queued notices do not share a turn.
+        release_after: deadline + remaining,
         cancelled,
         reference: reference.to_owned(),
         history,
         history_cursor,
         previous_status,
         worker: Mutex::new(Some(worker.clone())),
+        admission: unclaimed_deferral.map(|(delivery_id, event_id)| NoticeAdmission {
+            node: worker.node_id().to_owned(),
+            generation: worker.generation().to_owned(),
+            delivery_id,
+            event_id,
+        }),
+        sender: Mutex::new(None),
         releasable_invocation: AtomicU64::new(0),
+        held_delivery: AtomicBool::new(false),
     });
     let mut notices = PENDING.lock().expect("pending notice");
-    let Entry::Vacant(entry) = notices.entry(conversation) else {
-        return Err(Unavailable);
-    };
-    entry.insert(Arc::clone(&pending));
+    match notices.entry(conversation) {
+        Entry::Occupied(existing) => {
+            existing.get().held_delivery.store(true, Ordering::Release);
+            return Err(ReceiverBusy);
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(Arc::clone(&pending));
+        }
+    }
     drop(notices);
     let expires = Arc::downgrade(&pending);
-    tokio::spawn(async move {
+    tokio::spawn(crate::diagnostics::inherit_sink(async move {
         tokio::time::sleep_until(deadline.into()).await;
-        if let Some(pending) = expires.upgrade() {
-            pending
-                .response
-                .lock()
-                .expect("pending notice reply")
-                .take();
+        if let Some(pending) = expires.upgrade()
+            && let Some(untaken) = pending.withdraw()
+        {
+            if untaken.admission.is_some() {
+                pending.held_delivery.store(true, Ordering::Release);
+            }
+            drop(pending);
+            untaken.settle().await;
         }
-    });
+    }));
     Ok(NoticeReservation(pending))
+}
+
+/// Report an untaken Task body on whichever connection is live. The body's
+/// owner is this process, so a new connection does not change the fact. Waits
+/// double between attempts and end one lease after the notice expired.
+async fn report_unclaimed(admission: NoticeAdmission, until: Instant) {
+    let NoticeAdmission {
+        node,
+        generation,
+        delivery_id,
+        event_id,
+    } = admission;
+    let mut connected = CONNECTED.subscribe();
+    let mut delay = Duration::from_millis(250);
+    let mut failure = None;
+    let report = async {
+        loop {
+            let worker = connected
+                .wait_for(|worker| {
+                    worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.node_id() == node)
+                })
+                .await
+                .ok()
+                .and_then(|worker| worker.clone());
+            let Some(worker) = worker else { return };
+            let sent = crate::delivery::spawn_unclaimed_shared_notice_report(
+                worker,
+                delivery_id.clone(),
+                event_id.clone(),
+                generation.clone(),
+            );
+            // A half-open connection can hold its reply for the whole report
+            // time. The event ID is fixed, so a later connection can repeat it.
+            let outcome = tokio::select! {
+                outcome = sent => outcome,
+                _ = connected.changed() => continue,
+            };
+            match outcome {
+                Ok(Some(_)) => return,
+                Ok(None) => {
+                    emit_unreported(&delivery_id, "the Server refused it");
+                    return;
+                }
+                Err(error) => failure = Some(error),
+            }
+            tokio::time::sleep(delay).await;
+            delay = delay.saturating_mul(2).min(Duration::from_secs(8));
+        }
+    };
+    if tokio::time::timeout_at(until.into(), report).await.is_err() {
+        let reason = failure.map_or("no Server connection", |error| error.code());
+        emit_unreported(&delivery_id, reason);
+    }
+}
+
+/// Withdraw untaken Task bodies before this process stops, and report them on
+/// the connection that is still open. Taking a body excludes its hook, so a
+/// hook that already took one keeps its outcome. Messages are left alone.
+pub(crate) async fn withdraw_unclaimed_notices(
+    worker: &azami_client::ConnectedWorker,
+    stopped: Instant,
+) {
+    let Some(until) = stop_report_deadline(stopped, Instant::now()) else {
+        return;
+    };
+    let withdrawn: Vec<_> = PENDING
+        .lock()
+        .expect("pending notice")
+        .values()
+        .filter_map(|pending| pending.withdraw_task(worker.node_id()))
+        .collect();
+    report_withdrawn(worker, withdrawn, until).await;
+}
+
+/// Managed Workers have eight seconds to stop. Report for at most two of them,
+/// and leave the last one for the process to exit.
+fn stop_report_deadline(stopped: Instant, now: Instant) -> Option<Instant> {
+    let until = (now + Duration::from_secs(2)).min(stopped + Duration::from_secs(7));
+    (until > now).then_some(until)
+}
+
+async fn report_withdrawn(
+    worker: &azami_client::ConnectedWorker,
+    withdrawn: Vec<UntakenNotice>,
+    until: Instant,
+) {
+    futures_util::future::join_all(withdrawn.into_iter().map(async |untaken| {
+        let Some(admission) = untaken.admission else {
+            return;
+        };
+        let report = async {
+            if let Some(sender) = untaken.sender {
+                sender.close().await;
+            }
+            crate::delivery::report_unclaimed_shared_notice(
+                worker,
+                &admission.delivery_id,
+                &admission.event_id,
+                &admission.generation,
+            )
+            .await
+        };
+        let reason = match tokio::time::timeout_at(until.into(), report).await {
+            Ok(Ok(Some(_))) => return,
+            Ok(Ok(None)) => "the Server refused it",
+            Ok(Err(error)) => error.code(),
+            Err(_) => "the Worker had to stop",
+        };
+        emit_unreported(&admission.delivery_id, reason);
+    }))
+    .await;
+}
+
+fn emit_unreported(delivery_id: &str, reason: &str) {
+    crate::diagnostics::emit(
+        crate::diagnostics::Priority::Routine,
+        format_args!("Could not report that Delivery {delivery_id} was not submitted: {reason}"),
+    );
+}
+
+/// Let expired notices report on a newly verified Server connection.
+pub(crate) fn connect_notice_worker(worker: &azami_client::ConnectedWorker) {
+    CONNECTED.send_replace(Some(worker.clone()));
 }
 
 /// Stop confirmations that can no longer write on this connection generation.
 pub(crate) fn retire_notice_worker(worker: &azami_client::ConnectedWorker) {
+    CONNECTED.send_if_modified(|current| {
+        current
+            .take_if(|current| {
+                current.node_id() == worker.node_id() && current.generation() == worker.generation()
+            })
+            .is_some()
+    });
     let notices = PENDING.lock().expect("pending notice");
     for pending in notices.values() {
         let mut owner = pending.worker.lock().expect("pending notice Worker");
@@ -246,7 +530,11 @@ fn notice_live(deadline: Instant, cancelled: bool) -> bool {
     deadline > Instant::now() && !cancelled
 }
 
-fn prune_notices<T>(notices: &Mutex<HashMap<String, Arc<T>>>, keep: impl Fn(&str, &T) -> bool) {
+/// Remove the notices that no longer hold their conversation, and return them.
+fn prune_notices<T>(
+    notices: &Mutex<HashMap<String, Arc<T>>>,
+    keep: impl Fn(&str, &T) -> bool,
+) -> Vec<Arc<T>> {
     let mut observed: Vec<_> = notices
         .lock()
         .expect("pending notice")
@@ -255,13 +543,13 @@ fn prune_notices<T>(notices: &Mutex<HashMap<String, Arc<T>>>, keep: impl Fn(&str
         .collect();
     observed.retain(|(id, pending)| !keep(id, pending));
     let mut notices = notices.lock().expect("pending notice");
-    for (id, pending) in observed {
-        if let Entry::Occupied(entry) = notices.entry(id)
-            && Arc::ptr_eq(entry.get(), &pending)
-        {
-            entry.remove();
-        }
-    }
+    observed.retain(|(id, pending)| {
+        notices
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, pending))
+            && notices.remove(id).is_some()
+    });
+    observed.into_iter().map(|(_, pending)| pending).collect()
 }
 
 /// Return the already offered body to the authenticated daemon hook at most once.
@@ -746,18 +1034,226 @@ fn matches_body(observed: &str, expected: &str) -> bool {
             .is_some_and(|middle| middle.len() == bytes && bytes > 0)
 }
 
+/// Hold an admitted Task body that no hook has taken.
+#[cfg(test)]
+pub(crate) fn hold_untaken_task(generation: &str, delivery_id: &str) {
+    let pending = untaken_notice(Some(NoticeAdmission {
+        node: "node".into(),
+        generation: generation.to_owned(),
+        delivery_id: delivery_id.to_owned(),
+        event_id: "event:admission".into(),
+    }));
+    PENDING
+        .lock()
+        .expect("pending notice")
+        .insert("conversation".into(), Arc::new(pending));
+}
+
+#[cfg(test)]
+fn untaken_notice(admission: Option<NoticeAdmission>) -> PendingNotice {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let receiver = SharedReceiver {
+        target: azami_plugin::TargetId("window".into()),
+        conversation: Some("conversation".into()),
+        receiver: shared::Process {
+            pid: std::process::id(),
+            generation: std::num::NonZeroU64::MIN,
+        },
+        connection: None,
+        fresh_window: false,
+    };
+    PendingNotice {
+        receiver,
+        notice: String::new(),
+        response: Mutex::new(Some(serde_json::json!({}))),
+        deadline,
+        observed_deadline: None,
+        release_after: deadline,
+        cancelled: watch::channel(false).1,
+        reference: String::new(),
+        history: PathBuf::new(),
+        history_cursor: None,
+        previous_status: 0,
+        worker: Mutex::new(None),
+        admission,
+        sender: Mutex::new(None),
+        releasable_invocation: AtomicU64::new(0),
+        held_delivery: AtomicBool::new(false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{HistoryCursor, inspect_history, tail};
+    use super::{
+        HistoryCursor, NoticeAdmission, PendingNotice, UntakenNotice, inspect_history,
+        report_withdrawn, stop_report_deadline, tail, take_live_response, untaken_notice,
+    };
     use serde_json::json;
-    use std::{io::Write as _, os::unix::fs::MetadataExt as _};
+    use std::{
+        io::Write as _,
+        os::unix::fs::MetadataExt as _,
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+    use tokio::sync::watch;
+
+    #[test]
+    fn stopping_withdraws_only_an_untaken_task_body() {
+        let admission = NoticeAdmission {
+            node: "node".into(),
+            generation: "generation".into(),
+            delivery_id: "delivery:task".into(),
+            event_id: "event:admission".into(),
+        };
+        let (_cancel, cancelled) = watch::channel(false);
+        let taken_by_hook = |notice: &PendingNotice| {
+            take_live_response(
+                &notice.response,
+                Instant::now() + Duration::from_secs(8),
+                &cancelled,
+                azami_client::suspend_aware_now().unwrap()
+                    + crate::hook_receipts::HOOK_RECEIPT_BUDGET,
+            )
+        };
+
+        let task = untaken_notice(Some(admission.clone()));
+        let withdrawn = task.withdraw_task("node").unwrap();
+        assert_eq!(withdrawn.admission.unwrap().delivery_id, "delivery:task");
+        assert!(taken_by_hook(&task).is_none(), "a late hook got the body");
+        assert!(task.withdraw_task("node").is_none());
+
+        let started = untaken_notice(Some(admission.clone()));
+        assert!(taken_by_hook(&started).is_some());
+        assert!(started.withdraw_task("node").is_none());
+
+        let message = untaken_notice(None);
+        assert!(message.withdraw_task("node").is_none());
+        let other_node = untaken_notice(Some(admission));
+        assert!(other_node.withdraw_task("other").is_none());
+        for notice in [message, other_node] {
+            assert!(taken_by_hook(&notice).is_some());
+        }
+    }
+
+    #[test]
+    fn a_stop_report_ends_within_the_time_allowed_to_stop() {
+        let stopped = Instant::now();
+        let after = |millis| stopped + Duration::from_millis(millis);
+        for (delivery_ended, until) in [
+            (0, Some(2_000)),
+            (5_000, Some(7_000)),
+            (6_500, Some(7_000)),
+            (7_000, None),
+            (20_000, None),
+        ] {
+            assert_eq!(
+                stop_report_deadline(stopped, after(delivery_ended)),
+                until.map(after),
+                "delivery ended {delivery_ended} ms after the stop request"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_answers_cannot_delay_the_stop() {
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_reply_gate(
+            vec![(
+                "/azami.v1.WorkerService/ReportDeliveryDeferral",
+                "200 OK",
+                "application/proto",
+                Vec::new(),
+            )],
+            crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+            |_| Duration::ZERO,
+            "generation",
+            |index| async move {
+                if index > 0 {
+                    std::future::pending::<()>().await;
+                }
+            },
+            20_000,
+        )
+        .await;
+        let admission = NoticeAdmission {
+            node: "node".into(),
+            generation: "generation".into(),
+            delivery_id: "delivery:task".into(),
+            event_id: "event:admission".into(),
+        };
+        let started = Instant::now();
+        report_withdrawn(
+            &worker,
+            vec![UntakenNotice {
+                admission: Some(admission),
+                sender: None,
+                release_after: started,
+            }],
+            started + Duration::from_millis(200),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(200) && elapsed < Duration::from_secs(2),
+            "the report held the stop for {elapsed:?}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_new_connection_reports_what_a_silent_one_holds() {
+        let path = "/azami.v1.WorkerService/ReportDeliveryDeferral";
+        let asked = std::sync::Arc::new(tokio::sync::Notify::new());
+        let connect = async |generation, silent: bool| {
+            let asked = asked.clone();
+            crate::delivery::tests::connect_fixture_worker_with_reply_gate(
+                vec![(
+                    path,
+                    "200 OK",
+                    "application/proto",
+                    b"\x0a\x08deferred".to_vec(),
+                )],
+                crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES,
+                |_| Duration::ZERO,
+                generation,
+                move |index| {
+                    let asked = asked.clone();
+                    async move {
+                        if silent && index > 0 {
+                            asked.notify_one();
+                            std::future::pending::<()>().await;
+                        }
+                    }
+                },
+                20_000,
+            )
+            .await
+        };
+        let (silent, held) = connect("first", true).await;
+        let (live, answered) = connect("second", false).await;
+        let admission = NoticeAdmission {
+            node: "node".into(),
+            generation: "first".into(),
+            delivery_id: "delivery:task".into(),
+            event_id: "event:admission".into(),
+        };
+        super::connect_notice_worker(&silent);
+        let until = Instant::now() + Duration::from_secs(5);
+        let report = tokio::spawn(super::report_unclaimed(admission, until));
+        tokio::time::timeout_at(until.into(), asked.notified())
+            .await
+            .expect("the silent connection gets the first report");
+        super::connect_notice_worker(&live);
+        let bodies = tokio::time::timeout_at(until.into(), answered)
+            .await
+            .expect("the new connection gets the report")
+            .unwrap();
+        assert!(bodies[0].windows(13).any(|part| part == b"delivery:task"));
+        report.await.unwrap();
+        held.abort();
+    }
 
     #[test]
     fn a_late_hook_cannot_take_an_expired_or_cancelled_response() {
-        use std::{sync::Mutex, time::Instant};
-
-        use tokio::sync::watch;
-
         let body = json!({"injectSteps": [{"userMessage": "Reserved body"}]});
         let response = Mutex::new(Some(body.clone()));
         let (control, cancelled) = watch::channel(false);
@@ -793,7 +1289,7 @@ mod tests {
             ("replaced".to_owned(), original.clone()),
             ("expired".to_owned(), original),
         ]));
-        super::prune_notices(&notices, |id, pending| {
+        let removed = super::prune_notices(&notices, |id, pending| {
             assert_eq!(*pending, 1);
             let mut current = notices.try_lock().expect("notice checks hold no map lock");
             if id == "replaced" {
@@ -801,6 +1297,7 @@ mod tests {
             }
             false
         });
+        assert_eq!(removed.len(), 1, "only the unchanged reservation ended");
         let current = notices.into_inner().unwrap();
         assert!(!current.contains_key("expired"));
         assert!(std::sync::Arc::ptr_eq(&current["replaced"], &replacement));

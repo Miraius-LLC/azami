@@ -5039,9 +5039,26 @@ async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
     exercise_direct_reports(url, DirectReportCase::Handover).await;
 }
 
+#[tokio::test]
+async fn a_report_waits_for_a_busy_receiver_without_a_failure_notice() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::BusyReceiver).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_a_report_waits_for_a_busy_receiver_without_a_failure_notice() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_direct_reports(database.url(), DirectReportCase::BusyReceiver).await;
+}
+
 #[derive(Clone, Copy)]
 enum DirectReportCase<'a> {
     Handover,
+    BusyReceiver,
     ChangedWindow(&'a str),
     CodexPickup,
     ClaudeSocketStart,
@@ -5404,6 +5421,46 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             format!("delivery:report:{command}")
         };
         window_notice::check(fixture, snapshot, subscription, &delivery, body, case).await;
+        return;
+    }
+    if matches!(case, DirectReportCase::BusyReceiver) {
+        use futures_util::FutureExt as _;
+
+        submit(command, body).await.unwrap().error_for_status().unwrap();
+        let id = format!("delivery:report:{command}");
+        let mut references = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let offer = next_for(&mut subscription, &id).await;
+            assert!(references.insert(offer.direct_offer_reference.clone()));
+            fixture.rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: "reports".into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                    reason: azami_formation::message::DIRECT_RECEIVER_BUSY.into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                }).unwrap())
+                .send().await.unwrap().error_for_status().unwrap();
+        }
+        assert_eq!(
+            azami_storage::test_fixtures::fixture_direct_message_notice_count(&transport.storage, &id)
+                .await
+                .unwrap(),
+            0,
+            "waiting for a busy recipient is not a failure"
+        );
+
+        // The second refusal parks the Report until a heartbeat releases it.
+        transport.push_direct_node("node", None).await;
+        assert!(subscription.next().now_or_never().is_none());
+        transport.maintain_direct_offers("node", "reports").await;
+        let resumed = next_for(&mut subscription, &id).await;
+        assert!(references.insert(resumed.direct_offer_reference.clone()));
+        assert!(resumed.message.body.ends_with(body));
+        assert!(!resumed.retransmission);
         return;
     }
     if matches!(case, DirectReportCase::NoticeAfterHistory) {
@@ -8216,13 +8273,18 @@ async fn postgres_a_new_task_does_not_overtake_the_second_agent_refusal() {
 }
 
 async fn assert_task_waits_behind_message(postgres: bool) {
-    assert_eq!(
-        recover_message_backlog_on(BacklogRetry::SecondRefusalThenTask, postgres)
-            .await
-            .0,
-        Vec::<String>::new(),
-        "a Task must wait behind the Message that holds its window",
-    );
+    for reason in [
+        azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+        azami_formation::message::DIRECT_RECEIVER_BUSY,
+    ] {
+        assert_eq!(
+            recover_message_backlog_on(BacklogRetry::SecondRefusalThenTask(reason), postgres)
+                .await
+                .0,
+            Vec::<String>::new(),
+            "a Task must wait behind the Message that holds its window: {reason}",
+        );
+    }
 }
 
 #[tokio::test]
@@ -8241,7 +8303,7 @@ enum BacklogRetry {
     Heartbeat,
     Initial,
     SecondRefusal,
-    SecondRefusalThenTask,
+    SecondRefusalThenTask(&'static str),
     Deadline,
 }
 
@@ -8273,7 +8335,7 @@ async fn recover_message_backlog_on(
             WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
             azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
         ];
-        if mode == BacklogRetry::SecondRefusalThenTask {
+        if matches!(mode, BacklogRetry::SecondRefusalThenTask(_)) {
             capabilities.extend([
                 azami_protocol::WORKER_DELIVERY_INPUT_CAPABILITY.into(),
                 azami_protocol::WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
@@ -8328,6 +8390,10 @@ async fn recover_message_backlog_on(
             }
             format!("delivery:{}", recorded.receipt.id)
         };
+        let reason = match mode {
+            BacklogRetry::SecondRefusalThenTask(reason) => reason,
+            _ => azami_formation::message::DIRECT_AGENT_UNAVAILABLE,
+        };
         let refuse = async |offer: &Delivery| {
             fixture
                 .rpc(
@@ -8341,7 +8407,7 @@ async fn recover_message_backlog_on(
                         window_id: offer.window_id.clone(),
                         direct_offer_reference: offer.direct_offer_reference.clone(),
                         outcome: DirectDeliveryOutcome::NotHandedOff.into(),
-                        reason: azami_formation::message::DIRECT_AGENT_UNAVAILABLE.into(),
+                        reason: reason.into(),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -8440,13 +8506,13 @@ async fn recover_message_backlog_on(
             refuse(&older_first).await;
             if matches!(
                 mode,
-                BacklogRetry::SecondRefusal | BacklogRetry::SecondRefusalThenTask
+                BacklogRetry::SecondRefusal | BacklogRetry::SecondRefusalThenTask(_)
             ) {
                 freeze_retry_clock(&older, 250).await;
                 transport.push_direct_node("node", None).await;
                 refuse(&next_for(&mut stream, &older).await).await;
             }
-            if mode == BacklogRetry::SecondRefusalThenTask {
+            if matches!(mode, BacklogRetry::SecondRefusalThenTask(_)) {
                 use azami_protocol::azami::v1::CreateAssignmentRequest;
 
                 // Hold for the test independently of HTTP or database scheduling.
@@ -10449,4 +10515,225 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     })
     .await
     .expect("the subscription retry runner must stop once all window notices are addressed");
+}
+
+#[tokio::test]
+async fn missed_shared_receiver_idle_recovers_once_on_heartbeat() {
+    Fixture::sqlite(async |fixture| {
+        use azami_formation::message::MessageRoute;
+        use azami_protocol::azami::v1::DirectDeliveryRoute;
+        use azami_storage::messages::MessageScope;
+        use futures_util::FutureExt as _;
+        use sha2::{Digest as _, Sha256};
+
+        let sender = RunId("sender-team".into());
+        let receiver = RunId("receiver-team".into());
+        fixture.seed(&sender.0, "owner").await;
+        fixture.seed(&receiver.0, "owner").await;
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let generation = "agy-missed-idle-heartbeat";
+        transport.connections.connect(
+            "node",
+            generation,
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                azami_protocol::WORKER_DIRECT_FINAL_REFUSAL_CAPABILITY.into(),
+                azami_protocol::WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+            ],
+        );
+        let mut stream = transport.connections.subscribe("node", generation).unwrap();
+        let window = format!("{}:window", receiver.0);
+        transport
+            .connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: receiver.0.clone(),
+                                window_id: Some(window.clone()),
+                                session: ObservedSession {
+                                    session_id: receiver.0.clone(),
+                                    agent_runtime_id: Some("agy".into()),
+                                    activity: Some("idle".into()),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let retry = transport
+            .connections
+            .direct_retry("node", generation)
+            .unwrap();
+        retry.lock().unwrap().running = true;
+
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &sender,
+            member: &MemberId("leader".into()),
+            binding: &SeatBinding {
+                node_id: "node".into(),
+                pane_id: sender.0.clone(),
+                session_id: sender.0.clone(),
+                window_id: None,
+            },
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let body = "Recover once on heartbeat when idle observation diff was missed.";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(receiver.clone()),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let recorded = storage
+            .submit_direct_message(scope, &prepared.command_id, body.as_bytes(), || Ok(()))
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", recorded.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+
+        let next_for = async |stream: &mut ServiceStream<Delivery>| {
+            loop {
+                let offer = tokio::time::timeout(Duration::from_secs(2), stream.next())
+                    .await
+                    .expect("expected direct offer")
+                    .unwrap()
+                    .unwrap();
+                if offer.delivery_id == delivery {
+                    return offer;
+                }
+            }
+        };
+        let refuse_busy = async |offer: &Delivery| {
+            fixture
+                .rpc(
+                    "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                    "directory-worker",
+                )
+                .body(
+                    encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                        connection_generation: generation.into(),
+                        delivery_id: offer.delivery_id.clone(),
+                        window_id: offer.window_id.clone(),
+                        direct_offer_reference: offer.direct_offer_reference.clone(),
+                        route: DirectDeliveryRoute::SessionSocket.into(),
+                        outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                        reason: azami_formation::message::DIRECT_RECEIVER_BUSY.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+
+        let pass_short_hold = async || {
+            let rows = storage
+                .waiting_direct_messages_for_window("node", None, None)
+                .await
+                .unwrap();
+            let refused_ms = rows
+                .ready
+                .iter()
+                .find(|row| row.delivery_id == delivery)
+                .and_then(|row| row.agent_unavailable_ms)
+                .expect("a busy refusal holds the Message for a short retry");
+            *transport
+                .direct_dispatch
+                .agent_retry_as_of_ms
+                .lock()
+                .unwrap() = Some(refused_ms + 250);
+        };
+
+        // Two busy refusals park the offer in AwaitingAvailableAgent
+        // without notifying the sender of failure.
+        let first_attempt = next_for(&mut stream).await;
+        refuse_busy(&first_attempt).await;
+        pass_short_hold().await;
+        transport.push_direct_node("node", None).await;
+        let second_attempt = next_for(&mut stream).await;
+        refuse_busy(&second_attempt).await;
+        pass_short_hold().await;
+
+        let row = storage
+            .sent_messages(scope, false)
+            .await
+            .unwrap()
+            .messages
+            .into_iter()
+            .find(|row| row.message_id == recorded.receipt.id)
+            .unwrap();
+        assert_eq!(
+            (row.stage.as_str(), row.reason),
+            ("waiting", None),
+            "waiting for a busy recipient is not a delivery problem"
+        );
+        assert_eq!(
+            azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, &delivery)
+                .await
+                .unwrap(),
+            0
+        );
+
+        // Without any ReportObservations("idle") diff, a normal push stays parked,
+        // and WorkerHeartbeat (maintain_direct_offers) releases it once.
+        transport.push_direct_node("node", None).await;
+        assert!(stream.next().now_or_never().is_none());
+
+        transport.maintain_direct_offers("node", generation).await;
+        transport.push_direct_node("node", None).await;
+        let recovered = next_for(&mut stream).await;
+        assert!(!recovered.retransmission);
+
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    connection_generation: generation.into(),
+                    delivery_id: recovered.delivery_id,
+                    window_id: recovered.window_id,
+                    direct_offer_reference: recovered.direct_offer_reference,
+                    route: DirectDeliveryRoute::SessionSocket.into(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        transport.maintain_direct_offers("node", generation).await;
+        transport.push_direct_node("node", None).await;
+        assert!(stream.next().now_or_never().is_none());
+        retry.lock().unwrap().running = false;
+    })
+    .await;
 }

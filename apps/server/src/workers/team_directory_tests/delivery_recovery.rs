@@ -4484,3 +4484,830 @@ async fn verify_resubscribe_keeps_previous_due(fixture: &Fixture, visible: bool)
     );
     assert_recovery_parked(connections, &mut replacement).await;
 }
+
+#[tokio::test]
+async fn not_sent_agy_task_wakes_immediately_on_idle_across_historical_pages() {
+    Fixture::sqlite(async |fixture| {
+        verify_not_sent_agy_task_wakes_immediately_on_idle(fixture).await;
+    })
+    .await;
+}
+
+async fn verify_not_sent_agy_task_wakes_immediately_on_idle(fixture: &Fixture) {
+    use azami_protocol::azami::v1::{
+        BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
+        BindDeliverySessionResponse, DeliveryDeferralReason, DeliveryNativeRoute,
+        DeliveryNonSubmission, DeliveryNonSubmissionReason, ReportDeliveryDeferralRequest,
+    };
+
+    // Seed 128 completed registrations (4 pages of 32 rows) before the target
+    // Team so a crawl from sequence 0 cannot reach the tail in one tick.
+    seed_completed_registrations(fixture, 0, 128).await;
+    let window = "agy-shared-window";
+    fixture
+        .seed_team("a", "owner", "a", "node", Some(window), None)
+        .await;
+    let run = RunId("a".into());
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let caps = [azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+    let credential = digest("directory-worker");
+    let generation = "agy-not-sent-wake";
+    connect(fixture, generation, &caps).await;
+
+    let observe_agy = |sequence: u64, activity: &str| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some(window.into()),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    agent_runtime_id: Some("agy".into()),
+                                    activity: Some(activity.into()),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    observe_agy(2, "working");
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, credential),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+
+    let mut caller = principal(&run);
+    caller.binding.window_id = Some(window.into());
+
+    // Follow the exact production sequence: busy -> deferred(observation_unavailable)
+    // -> idle -> CheckRecovery(Ready) -> FencedHandOff -> admitted -> not_sent(unavailable)
+    // while busy -> idle must immediately wake CheckRecovery without advancing the clock.
+    let created = crate::run_commands::create_task_with_authority(
+        &transport.lifecycle,
+        connections,
+        caller,
+        CreateAssignmentRequest {
+            run_id: run.0.clone(),
+            command_id: "agy-not-sent-target".into(),
+            member_id: "leader".into(),
+            summary: "Wake immediately on idle after not_sent".into(),
+            ..Default::default()
+        },
+        None,
+        Some(transport),
+    )
+    .await
+    .unwrap()
+    .body;
+    assert_eq!(
+        created.delivery_status.as_known(),
+        Some(TaskCreateDeliveryStatus::Deferred)
+    );
+    observe_agy(3, "idle");
+    let first_check = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_check.action.as_known(),
+        Some(DeliveryAction::CheckRecovery)
+    );
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (
+                generation,
+                &first_check.recovery_check_id,
+                &first_check.delivery_id,
+            ),
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            (&fixture.origin, &credential),
+        )
+        .await
+        .unwrap();
+    let successor = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        successor.action.as_known(),
+        Some(DeliveryAction::FencedHandOff)
+    );
+
+    let bound_bytes = fixture
+        .rpc("WorkerService/BindDeliverySession", "directory-worker")
+        .body(
+            encode_proto(&BindDeliverySessionRequest {
+                connection_generation: generation.into(),
+                command_id: format!("worker-bind:{}:{generation}", successor.delivery_id),
+                delivery_id: successor.delivery_id.clone(),
+                session_id: "a".into(),
+                native_session_id: Some("a".into()),
+                token_digest: vec![7; 32],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let bound: BindDeliverySessionResponse = decode_proto(&bound_bytes).unwrap();
+    let admitted_bytes = fixture
+        .rpc("WorkerService/BeginDeliveryInput", "directory-worker")
+        .body(
+            encode_proto(&BeginDeliveryInputRequest {
+                connection_generation: generation.into(),
+                delivery_id: successor.delivery_id.clone(),
+                expected_session_id: "a".into(),
+                bind_event_id: bound.event_id,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let admitted: BeginDeliveryInputResponse = decode_proto(&admitted_bytes).unwrap();
+
+    let clock = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(clock);
+    observe_agy(4, "working");
+    fixture
+        .rpc("WorkerService/ReportDeliveryDeferral", "directory-worker")
+        .body(
+            encode_proto(&ReportDeliveryDeferralRequest {
+                connection_generation: generation.into(),
+                command_id: format!("worker-deferred:{}", successor.delivery_id),
+                delivery_id: successor.delivery_id.clone(),
+                reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+                admission_event_id: admitted.admission_event_id,
+                non_submission: DeliveryNonSubmission {
+                    route: DeliveryNativeRoute::SessionSocket.into(),
+                    reason: DeliveryNonSubmissionReason::Unavailable.into(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    timeout(Duration::from_millis(800), async {
+        while connections
+            .recovery_next_retry(&successor.delivery_id)
+            .is_none()
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect(
+        "waiting not_sent successor must expose next_retry_at_unix_ms without crawling all pages",
+    );
+
+    let reads_before_idle = connections
+        .deferred_page_reads
+        .load(std::sync::atomic::Ordering::Relaxed);
+    observe_agy(5, "idle");
+    let woke_check = timeout(Duration::from_millis(600), stream.next())
+        .await
+        .expect("idle observation must wake a not_sent Antigravity Task without waiting for the retry timer")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        woke_check.action.as_known(),
+        Some(DeliveryAction::CheckRecovery)
+    );
+    assert_eq!(woke_check.delivery_id, successor.delivery_id);
+    assert!(
+        connections
+            .deferred_page_reads
+            .load(std::sync::atomic::Ordering::Relaxed)
+            - reads_before_idle
+            <= 2,
+        "idle wake after not_sent must jump directly to the candidate page"
+    );
+    connections
+        .complete_recovery_check(
+            &transport.storage,
+            "node",
+            (
+                generation,
+                &woke_check.recovery_check_id,
+                &woke_check.delivery_id,
+            ),
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            (&fixture.origin, &credential),
+        )
+        .await
+        .unwrap();
+    let final_offer = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        final_offer.action.as_known(),
+        Some(DeliveryAction::FencedHandOff)
+    );
+    assert_eq!(final_offer.assignment_id, "task:agy-not-sent-target");
+    let final_id = DeliveryId(final_offer.delivery_id);
+    transport
+        .lifecycle
+        .record_delivery_receipt_with_credential(
+            ("node", None),
+            &DeliveryCommand {
+                delivery: &final_id,
+                command_id: "receipt:agy-not-sent-target",
+                occurred_at: now_ms().unwrap(),
+            },
+            None,
+            DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_millis(500), stream.next())
+            .await
+            .is_err()
+    );
+    *connections.recovery_clock.lock().unwrap() = None;
+    assert_recovery_parked(connections, &mut stream).await;
+}
+
+#[tokio::test]
+async fn entry_refused_agy_task_retries_when_idle_observation_is_missed() {
+    Fixture::sqlite(async |fixture| {
+        seed_completed_registrations(fixture, 0, 128).await;
+        let window = "agy-missed-idle-window";
+        fixture
+            .seed_team("a", "owner", "a", "node", Some(window), None)
+            .await;
+        let run = RunId("a".into());
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        let caps = [azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY];
+        let credential = digest("directory-worker");
+        let generation = "agy-missed-idle";
+        connect(fixture, generation, &caps).await;
+
+        let observe_agy = |sequence: u64, activity: &str| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![ObservedPane {
+                                    pane_id: "a".into(),
+                                    window_id: Some(window.into()),
+                                    session: ObservedSession {
+                                        session_id: "a".into(),
+                                        agent_runtime_id: Some("agy".into()),
+                                        activity: Some(activity.into()),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        let clock = Instant::now();
+        *connections.recovery_clock.lock().unwrap() = Some(clock);
+        observe_agy(2, "working");
+        let mut stream = transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, credential),
+                NORMAL_WAIT,
+            )
+            .unwrap();
+
+        let mut caller = principal(&run);
+        caller.binding.window_id = Some(window.into());
+        let created = crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            connections,
+            caller,
+            CreateAssignmentRequest {
+                run_id: run.0.clone(),
+                command_id: "agy-entry-refused-missed-idle".into(),
+                member_id: "leader".into(),
+                summary: "Retry directly when an idle observation diff is missed".into(),
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap()
+        .body;
+        assert_eq!(
+            created.delivery_status.as_known(),
+            Some(TaskCreateDeliveryStatus::Deferred)
+        );
+
+        // Published view becomes idle while the Worker's local check still sees an
+        // outstanding turn and refuses with ObservationUnavailable. No further
+        // working -> idle observation diff will arrive when the turn finishes.
+        observe_agy(3, "idle");
+        let first_check = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            first_check.action.as_known(),
+            Some(DeliveryAction::CheckRecovery)
+        );
+        connections
+            .complete_recovery_check(
+                &transport.storage,
+                "node",
+                (
+                    generation,
+                    &first_check.recovery_check_id,
+                    &first_check.delivery_id,
+                ),
+                azami_formation::DeliveryRecoveryOutcome::ObservationUnavailable,
+                (&fixture.origin, &credential),
+            )
+            .await
+            .unwrap();
+
+        timeout(Duration::from_millis(800), async {
+            while connections
+                .recovery_next_retry(&first_check.delivery_id)
+                .is_none()
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("scheduled retry timestamp must remain visible after ObservationUnavailable");
+
+        let reads_before_timer = connections
+            .deferred_page_reads
+            .load(std::sync::atomic::Ordering::Relaxed);
+        *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(2));
+        connections.wake_delivery_recovery("node", Some(generation));
+        let retry_check = timeout(Duration::from_millis(800), stream.next())
+            .await
+            .expect("scheduled retry must jump directly to the deferred Task without an idle diff")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            retry_check.action.as_known(),
+            Some(DeliveryAction::CheckRecovery)
+        );
+        assert_eq!(retry_check.delivery_id, first_check.delivery_id);
+        assert!(
+            connections
+                .deferred_page_reads
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - reads_before_timer
+                <= 2,
+            "scheduled retry after missed idle must jump directly to the candidate page"
+        );
+        connections
+            .complete_recovery_check(
+                &transport.storage,
+                "node",
+                (
+                    generation,
+                    &retry_check.recovery_check_id,
+                    &retry_check.delivery_id,
+                ),
+                azami_formation::DeliveryRecoveryOutcome::Ready,
+                (&fixture.origin, &credential),
+            )
+            .await
+            .unwrap();
+        let final_offer = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            final_offer.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(
+            final_offer.assignment_id,
+            "task:agy-entry-refused-missed-idle"
+        );
+        let final_id = DeliveryId(final_offer.delivery_id);
+        transport
+            .lifecycle
+            .record_delivery_receipt_with_credential(
+                ("node", None),
+                &DeliveryCommand {
+                    delivery: &final_id,
+                    command_id: "receipt:agy-entry-refused-missed-idle",
+                    occurred_at: now_ms().unwrap(),
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        *connections.recovery_clock.lock().unwrap() = None;
+        assert_recovery_parked(connections, &mut stream).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn refused_agy_tasks_slow_down_while_the_window_still_reads_idle() {
+    use azami_protocol::azami::v1::{DeliveryNativeRoute, DeliveryNonSubmissionReason};
+    Fixture::sqlite(async |fixture| {
+        verify_refused_tasks_slow_down(
+            fixture,
+            "agy",
+            DeliveryNativeRoute::SessionSocket,
+            DeliveryNonSubmissionReason::Unavailable,
+        )
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn refused_codex_tasks_slow_down_while_the_window_still_reads_idle() {
+    use azami_protocol::azami::v1::{DeliveryNativeRoute, DeliveryNonSubmissionReason};
+    Fixture::sqlite(async |fixture| {
+        verify_refused_tasks_slow_down(
+            fixture,
+            "codex",
+            DeliveryNativeRoute::SessionQueue,
+            DeliveryNonSubmissionReason::RejectedBeforeInput,
+        )
+        .await;
+    })
+    .await;
+}
+
+async fn verify_refused_tasks_slow_down(
+    fixture: &Fixture,
+    agent: &str,
+    route: azami_protocol::azami::v1::DeliveryNativeRoute,
+    reason: azami_protocol::azami::v1::DeliveryNonSubmissionReason,
+) {
+    let window = "refusing-window";
+    fixture
+        .seed_team("a", "owner", "a", "node", Some(window), None)
+        .await;
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let credential = digest("directory-worker");
+    let generation = "repeated-refusal";
+    connect(
+        fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let observe = |sequence: u64, activity: &str| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some(window.into()),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    agent_runtime_id: Some(agent.into()),
+                                    activity: Some(activity.into()),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    let mut now = Instant::now();
+    let set_clock = |now| *connections.recovery_clock.lock().unwrap() = Some(now);
+    set_clock(now);
+    observe(2, "idle");
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, credential),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+    let mut caller = principal(&RunId("a".into()));
+    caller.binding.window_id = Some(window.into());
+    let created = crate::run_commands::create_task_with_authority(
+        &transport.lifecycle,
+        connections,
+        caller,
+        CreateAssignmentRequest {
+            run_id: "a".into(),
+            command_id: "repeatedly-refused".into(),
+            member_id: "leader".into(),
+            summary: "Do not retry this every second".into(),
+            ..Default::default()
+        },
+        None,
+        Some(transport),
+    )
+    .await
+    .unwrap()
+    .body;
+    assert_eq!(
+        created.delivery_status.as_known(),
+        Some(TaskCreateDeliveryStatus::Queued)
+    );
+
+    let mut next = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    for (refusals, seconds) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+        let refused = refuse_task(fixture, generation, &mut stream, next, (route, reason)).await;
+        await_scheduled(connections, &mut stream, &refused).await;
+        set_clock(now + Duration::from_secs(seconds) - Duration::from_millis(1));
+        connections.wake_delivery_recovery("node", Some(generation));
+        assert!(
+            timeout(Duration::from_millis(100), stream.next())
+                .await
+                .is_err(),
+            "refusal {} was retried before {seconds} seconds",
+            refusals + 1
+        );
+        now += Duration::from_secs(seconds);
+        set_clock(now);
+        connections.wake_delivery_recovery("node", Some(generation));
+        next = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap_or_else(|_| panic!("refusal {} was not retried", refusals + 1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    }
+
+    if agent != "agy" {
+        // A working Codex still takes Tasks, so the end of a turn adds no chance.
+        return;
+    }
+    // Finished work wakes the Task once without waiting for the minute.
+    let refused = refuse_task(fixture, generation, &mut stream, next, (route, reason)).await;
+    await_scheduled(connections, &mut stream, &refused).await;
+    observe(3, "working");
+    observe(4, "idle");
+    let woken = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .expect("an idle transition wakes the waiting Task")
+        .unwrap()
+        .unwrap();
+    refuse_task(fixture, generation, &mut stream, woken, (route, reason)).await;
+    set_clock(now + Duration::from_secs(59));
+    connections.wake_delivery_recovery("node", Some(generation));
+    assert!(
+        timeout(Duration::from_millis(300), stream.next())
+            .await
+            .is_err(),
+        "an idle transition shortened the next delay"
+    );
+    now += Duration::from_secs(60);
+    set_clock(now);
+    connections.wake_delivery_recovery("node", Some(generation));
+    let scheduled = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .expect("the scheduled attempt follows the idle transition")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        scheduled.action.as_known(),
+        Some(DeliveryAction::CheckRecovery)
+    );
+
+    // A window that is still busy at the scheduled time has no next time to show.
+    let refused = refuse_task(fixture, generation, &mut stream, scheduled, (route, reason)).await;
+    await_scheduled(connections, &mut stream, &refused).await;
+    observe(5, "working");
+    set_clock(now + Duration::from_secs(60));
+    connections.wake_delivery_recovery("node", Some(generation));
+    assert!(
+        timeout(Duration::from_millis(300), stream.next())
+            .await
+            .is_err(),
+        "a busy window was offered the Task"
+    );
+    assert_eq!(connections.recovery_next_retry(&refused.delivery_id), None);
+    observe(6, "idle");
+    timeout(NORMAL_WAIT, stream.next())
+        .await
+        .expect("the overdue attempt follows the next idle observation")
+        .unwrap()
+        .unwrap();
+}
+
+/// Wait for the scan that records when a refused Task is next tried.
+/// Only reading the stream drives that scan.
+async fn await_scheduled(
+    connections: &WorkerConnections,
+    stream: &mut ServiceStream<Delivery>,
+    refused: &Delivery,
+) {
+    timeout(NORMAL_WAIT, async {
+        while connections
+            .recovery_next_retry(&refused.delivery_id)
+            .is_none()
+        {
+            assert!(
+                timeout(Duration::from_millis(5), stream.next())
+                    .await
+                    .is_err(),
+                "a refused Task was retried at once"
+            );
+        }
+    })
+    .await
+    .expect("a refused Task publishes its next attempt");
+    // The wait itself must not keep reading the Ledger.
+    let reads = &connections.deferred_page_reads;
+    let before = reads.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        timeout(Duration::from_millis(300), stream.next())
+            .await
+            .is_err()
+    );
+    let waiting_reads = reads.load(std::sync::atomic::Ordering::Relaxed) - before;
+    // Only the timed scans, which run about once a second, may still read.
+    assert!(
+        waiting_reads < 10,
+        "read {waiting_reads} pages while waiting"
+    );
+}
+
+/// Refuse a Task before input, after answering its recovery check if it has one.
+/// Return the refused offer, which the next check names.
+async fn refuse_task(
+    fixture: &Fixture,
+    generation: &str,
+    stream: &mut ServiceStream<Delivery>,
+    next: Delivery,
+    (route, reason): (
+        azami_protocol::azami::v1::DeliveryNativeRoute,
+        azami_protocol::azami::v1::DeliveryNonSubmissionReason,
+    ),
+) -> Delivery {
+    use azami_protocol::azami::v1::{
+        BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
+        BindDeliverySessionResponse, DeliveryDeferralReason, DeliveryNonSubmission,
+        ReportDeliveryDeferralRequest,
+    };
+    let offer = if next.action.as_known() == Some(DeliveryAction::CheckRecovery) {
+        fixture
+            .transport
+            .connections
+            .complete_recovery_check(
+                &fixture.transport.storage,
+                "node",
+                (generation, &next.recovery_check_id, &next.delivery_id),
+                azami_formation::DeliveryRecoveryOutcome::Ready,
+                (&fixture.origin, &digest("directory-worker")),
+            )
+            .await
+            .unwrap();
+        let offer = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        offer
+    } else {
+        assert_eq!(next.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        next
+    };
+    let call = async |method: &str, body: axum::body::Bytes| {
+        fixture
+            .rpc(&format!("WorkerService/{method}"), "directory-worker")
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+    };
+    let bound: BindDeliverySessionResponse = decode_proto(
+        &call(
+            "BindDeliverySession",
+            encode_proto(&BindDeliverySessionRequest {
+                connection_generation: generation.into(),
+                command_id: format!("worker-bind:{}:{generation}", offer.delivery_id),
+                delivery_id: offer.delivery_id.clone(),
+                session_id: "a".into(),
+                native_session_id: Some("a".into()),
+                token_digest: vec![7; 32],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .await,
+    )
+    .unwrap();
+    let admitted: BeginDeliveryInputResponse = decode_proto(
+        &call(
+            "BeginDeliveryInput",
+            encode_proto(&BeginDeliveryInputRequest {
+                connection_generation: generation.into(),
+                delivery_id: offer.delivery_id.clone(),
+                expected_session_id: "a".into(),
+                bind_event_id: bound.event_id,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .await,
+    )
+    .unwrap();
+    call(
+        "ReportDeliveryDeferral",
+        encode_proto(&ReportDeliveryDeferralRequest {
+            connection_generation: generation.into(),
+            command_id: format!("worker-deferred:{}", offer.delivery_id),
+            delivery_id: offer.delivery_id.clone(),
+            reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+            admission_event_id: admitted.admission_event_id,
+            non_submission: DeliveryNonSubmission {
+                route: route.into(),
+                reason: reason.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await;
+    offer
+}

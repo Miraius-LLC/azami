@@ -74,6 +74,12 @@ mod shared;
 pub(crate) use shared::Server;
 
 const SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
+/// Makes the next startup notice reach the daemon only after this delay.
+pub(crate) const SLOW_NOTICE: &str = "agy-slow-notice";
+pub(crate) const SLOW_NOTICE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
+/// Keeps the next delivered notice's sender open, then records that it finished.
+pub(crate) const LINGERING_SENDER: &str = "agy-lingering-sender";
+pub(crate) const SENDER_FINISHED: &str = "agy-sender-finished";
 pub(crate) const STARTUP_ATTEMPTS: &str = "agy-startup-attempts.jsonl";
 pub(crate) const FOREIGN_NOTICE: &str = "agy-foreign-notice.json";
 const FOREIGN_DAEMON: &str = "agy-foreign.sock";
@@ -246,6 +252,26 @@ pub(crate) async fn emit_daemon_hook(world: &crate::World, session: &str) -> cra
     .await?)
 }
 
+pub(crate) async fn daemon_cli_command(
+    world: &crate::World,
+    session: &str,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> crate::Result<Value> {
+    Ok(shared::request(
+        &world.root().join(shared::SOCKET).with_extension("hk"),
+        json!({
+            "conversationId": session,
+            "rootConversationId": session,
+            "cliProbe": {
+                "args": args,
+                "stdin": stdin,
+            },
+        }),
+    )
+    .await?)
+}
+
 pub(crate) async fn daemon_task_commands(
     world: &crate::World,
     foreign: bool,
@@ -381,6 +407,9 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
                     json!({"notice":body, "hook":reply}).to_string(),
                 );
             }
+            if fs::remove_file(root.join(SLOW_NOTICE)).is_ok() {
+                tokio::time::sleep(SLOW_NOTICE_DELAY).await;
+            }
             let status = shared::request(
                 &socket,
                 json!({"action":"input","conversation":session,"body":body}),
@@ -388,6 +417,11 @@ async fn terminal(args: &[OsString]) -> io::Result<()> {
             .await?;
             if status["queued_inputs"].as_u64().unwrap_or_default() > 0 {
                 println!("{status}");
+            }
+            if fs::remove_file(root.join(LINGERING_SENDER)).is_ok() {
+                // Outlast the scene's four-second deadline, as a long turn does.
+                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                fs::write(root.join(SENDER_FINISHED), [])?;
             }
             Ok(())
         }

@@ -582,7 +582,9 @@ async fn run_connections(
                     };
                     let ready = tokio::select! {
                         biased;
-                        () = &mut shutdown => return Ok(()),
+                        () = &mut shutdown => {
+                            return withdraw_after(&worker, std::future::ready(Ok(()))).await;
+                        }
                         result = initialize => result.inspect_err(|error| prior_reason = Some(error.code())),
                     };
                     if let Err(error) = ready {
@@ -612,6 +614,8 @@ async fn run_connections(
                 });
                 connected_once = true;
                 on_connected(&worker);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                crate::antigravity::connect_notice_worker(&worker);
                 #[cfg(unix)]
                 let replay_directory = if let Some(control) = &control {
                     ReceiptStore::replay_directory(
@@ -804,7 +808,9 @@ async fn serve_connection(
     };
     let replay = tokio::select! {
         biased;
-        () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
+        () = &mut shutdown => {
+            return ConnectionEnd::Stopped(withdraw_after(worker, std::future::ready(Ok(()))).await);
+        }
         result = replay_receipt => result,
     };
     if let Err(error) = replay
@@ -1070,6 +1076,7 @@ async fn serve_connection(
                             })
                             .and(capacity)
                     };
+                    let finish_delivery = withdraw_after(worker, finish_delivery);
                     return finish_delivery_interruption(
                         Ok(()),
                         None,
@@ -1092,7 +1099,7 @@ async fn serve_connection(
             Ok(()),
             None,
             drain_connection(
-                settle_capacity_report(&mut capacity_report),
+                withdraw_after(worker, settle_capacity_report(&mut capacity_report)),
                 receipts,
                 renew,
             ),
@@ -1496,6 +1503,24 @@ async fn forward_receipts(
             .expect("hook Receipt queue")
             .remove(index);
         receipts.settled.notify_one();
+    }
+}
+
+/// Finish the delivery in flight, then report the Task bodies nobody took while
+/// this generation is still valid.
+fn withdraw_after(
+    worker: &ConnectedWorker,
+    delivery: impl Future<Output = Result<(), ClientError>>,
+) -> impl Future<Output = Result<(), ClientError>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let stopped = std::time::Instant::now();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = worker;
+    async move {
+        let result = delivery.await;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        crate::antigravity::withdraw_unclaimed_notices(worker, stopped).await;
+        result
     }
 }
 

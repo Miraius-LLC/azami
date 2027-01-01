@@ -98,7 +98,13 @@ for migration and readiness checks.
   server can register a linked successor for the same Task and original Message
   only after durable non-submission evidence and a fresh native readiness check.
   Ordinary deferral proves non-submission only before admission; admitted input
-  requires the separately validated definitive non-submission report. Missing
+  requires the separately validated definitive non-submission report. A Worker
+  process that still holds an untaken notice body can make that report on a
+  later connection by naming the original admission and its generation, and
+  withdraws and reports such bodies before an orderly stop. Every notice can
+  cost the receiver a turn, so the third such report for one seat stops further
+  offers there and notifies the coordinator. The Task stays recorded as not
+  submitted, which lets a moved seat receive it. Missing
   Receipts, disconnects, timeouts and abandonment never qualify. Successor
   registration and admission are serialized against the intent head and current
   Task/seat. Recovery checks record only changed classifications; counters and

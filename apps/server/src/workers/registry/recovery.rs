@@ -39,6 +39,11 @@ struct CheckSchedule {
     observation_after_retry: Option<i64>,
 }
 
+/// Double the wait from one second to one minute.
+fn retry_seconds(attempts: u32) -> u64 {
+    (1_u64 << attempts.min(6)).min(60)
+}
+
 impl DeferredRecovery {
     pub(super) fn next_first_check(&self) -> Option<Instant> {
         self.next_first_check
@@ -198,11 +203,17 @@ impl WorkerConnections {
             if outcome == DeliveryRecoveryOutcome::ObservationUnavailable {
                 return self.confirm_delivery_generation(node, generation);
             }
-            if self
-                .recovery_binding(&check.candidate.destination, generation)
-                .as_ref()
-                == Some(&check.revision)
-            {
+            let expected = if outcome == DeliveryRecoveryOutcome::Ready {
+                self.input_binding(
+                    &check.candidate.destination,
+                    generation,
+                    super::InputBinding::TaskOffer { window: None },
+                )
+                .ok()
+            } else {
+                self.recovery_binding(&check.candidate.destination, generation)
+            };
+            if expected.as_ref() == Some(&check.revision) {
                 return Ok(());
             }
             self.confirm_delivery_generation(node, generation)?;
@@ -434,6 +445,30 @@ impl DeliveryRecovery {
                 {
                     connection.finish_capacity_check(true);
                 }
+            } else if check.capacity_destination.is_none()
+                && let Some(due) = self.deferred.due.get_mut(&check.candidate.delivery)
+            {
+                let after = check.candidate.registration_sequence.saturating_sub(1);
+                due.observation_after_retry = Some(after);
+                let next = self.deferred.next_observation_retry;
+                self.deferred.next_observation_retry =
+                    Some(next.map_or(due.at, |retry| retry.min(due.at)));
+                if let Ok(as_of) = now_ms() {
+                    let mut schedule = self.connections.recovery_schedule.lock().unwrap();
+                    schedule.retain(|_, retry| *retry >= as_of.saturating_sub(120_000));
+                    schedule.insert(
+                        check.candidate.delivery.clone(),
+                        as_of.saturating_add(
+                            i64::try_from(due.at.saturating_duration_since(now).as_millis())
+                                .unwrap_or(i64::MAX),
+                        ),
+                    );
+                }
+                self.connections.remember_task_turn_wait(
+                    &check.candidate.destination,
+                    check.candidate.registration_sequence,
+                    &self.generation,
+                );
             }
             self.connections.release_capacity_offer(
                 &self.node,
@@ -735,6 +770,16 @@ impl DeliveryRecovery {
             if subscription_full && !subscription_has_room {
                 continue;
             }
+            let recoverable_observation_wait = !is_capacity_wait
+                && matches!(
+                    candidate.deferral,
+                    Some(
+                        DeliveryDeferralReason::ObservationUnavailable
+                            | DeliveryDeferralReason::NoEligibleNativeRoute
+                            | DeliveryDeferralReason::NativeSocketMissing
+                            | DeliveryDeferralReason::CodexThreadMissing
+                    )
+                );
             let had_due = self.deferred.due.contains_key(&candidate.delivery);
             let first_observed_retry = candidate.last_outcome
                 == Some(DeliveryRecoveryOutcome::ObservationUnavailable)
@@ -753,7 +798,9 @@ impl DeliveryRecovery {
                         now + Duration::from_secs(if candidate.last_outcome.is_some() {
                             60
                         } else {
-                            1
+                            // A refused offer gets a new successor. Continue its
+                            // predecessors' delay.
+                            retry_seconds(candidate.prior_attempts)
                         })
                     },
                     attempts: 0,
@@ -783,9 +830,50 @@ impl DeliveryRecovery {
                 && !candidate.has_fenced_offer
                 && candidate.deferral == Some(DeliveryDeferralReason::ObservationUnavailable);
             let before_retry = !capacity_triggered && now < due.at;
+            if !had_due
+                && before_retry
+                && recoverable_observation_wait
+                && !initial_observation_wait
+                && !first_observed_retry
+                && !waits_for_order
+            {
+                match self.connections.input_binding(
+                    &candidate.destination,
+                    &self.generation,
+                    super::InputBinding::TaskOffer {
+                        window: candidate.destination.window_id.as_deref(),
+                    },
+                ) {
+                    Ok(current_revision) => {
+                        due.early_revision = Some(current_revision);
+                    }
+                    Err(LedgerError::DeliveryWorkerMaintenance) => {
+                        self.deferred.due.remove(&candidate.delivery);
+                        self.connections
+                            .recovery_schedule
+                            .lock()
+                            .unwrap()
+                            .remove(&candidate.delivery);
+                        self.restore_paused_observation_scans();
+                        return Ok(None);
+                    }
+                    Err(_) => {
+                        due.require_original_window = true;
+                    }
+                }
+            }
+            if current(&mut self.connections.nodes(), &self.node, &self.generation)?
+                .finished_turn_positions
+                .remove(&after)
+                && before_retry
+                && due.early_revision.take().is_some()
+            {
+                // Spend the one early opportunity before the scheduled check.
+                due.require_original_window = true;
+            }
             let early = before_retry && !initial_observation_wait;
             let watch_observation = initial_observation_wait || due.require_original_window;
-            if watch_observation
+            if (watch_observation || recoverable_observation_wait)
                 && waits_for_order
                 && let Some(revision) = order_revision
             {
@@ -811,8 +899,9 @@ impl DeliveryRecovery {
                     || first_observed_retry
                     || (early
                         && due.early_revision.is_some()
-                        && candidate.last_outcome
-                            == Some(DeliveryRecoveryOutcome::ObservationUnavailable))
+                        && (recoverable_observation_wait
+                            || candidate.last_outcome
+                                == Some(DeliveryRecoveryOutcome::ObservationUnavailable)))
             });
             let revision = if waits_for_order
                 || (early && window.is_none() && !first_observed_retry)
@@ -844,23 +933,39 @@ impl DeliveryRecovery {
                 }
             };
             let Some(revision) = revision else {
-                if candidate.last_outcome.is_some()
-                    && before_retry
-                    && matches!(scan, DeferredScan::Observation(_))
-                    && self.deferred.observation_scan_positions.contains(&after)
+                if before_retry
+                    && (recoverable_observation_wait
+                        || (candidate.last_outcome.is_some()
+                            && matches!(scan, DeferredScan::Observation(_))
+                            && self.deferred.observation_scan_positions.contains(&after)))
                 {
-                    // The start-up hint found the waiting Task before it was
-                    // due. Rejoin the observation queue at its existing deadline.
+                    // Rejoin the observation retry queue at the existing deadline
+                    // without crawling earlier historical registration pages.
                     due.observation_after_retry = Some(after);
                     let next = self.deferred.next_observation_retry;
                     self.deferred.next_observation_retry =
                         Some(next.map_or(due.at, |retry| retry.min(due.at)));
+                } else if !before_retry && !capacity_triggered {
+                    // The next attempt waits for the window, not for a time.
+                    self.connections
+                        .recovery_schedule
+                        .lock()
+                        .unwrap()
+                        .remove(&candidate.delivery);
                 }
-                if watch_observation && !waits_for_order {
+                if (watch_observation || (recoverable_observation_wait && !before_retry))
+                    && !waits_for_order
+                {
                     self.connections.remember_observation_task_wait(
                         binding,
                         candidate.registration_sequence,
                         Some(&self.generation),
+                    );
+                } else if recoverable_observation_wait && !waits_for_order {
+                    self.connections.remember_task_turn_wait(
+                        binding,
+                        candidate.registration_sequence,
+                        &self.generation,
                     );
                 }
                 if first_check && before_retry {
@@ -914,8 +1019,9 @@ impl DeliveryRecovery {
             if !early {
                 due.attempts = due.attempts.saturating_add(1);
                 due.at = now
-                    + Duration::from_secs(1_u64 << due.attempts.min(6))
-                        .min(Duration::from_secs(60));
+                    + Duration::from_secs(retry_seconds(
+                        candidate.prior_attempts.saturating_add(due.attempts),
+                    ));
             }
             // An early check cannot renew its opportunity before the scheduled check.
             due.early_revision = (!early).then(|| revision.clone());
