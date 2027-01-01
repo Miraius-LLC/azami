@@ -104,7 +104,8 @@ impl Run {
     }
 
     /// Whether another untaken notice for this Task may be followed by a retry.
-    /// Each one cost the receiver a turn without handing over the body.
+    /// Each one cost the receiver a turn without handing over the body. A moved
+    /// seat gets no more notices, so its report is always worth recording.
     pub fn untaken_notice_allows_retry(&self, delivery: &DeliveryId) -> bool {
         const MAX_UNTAKEN_NOTICES: usize = 3;
         let untaken = |state: &DeliveryState| {
@@ -117,7 +118,7 @@ impl Run {
                         && details.reason == DeliveryNonSubmissionReason::DeadlineExpired
                 })
         };
-        let Some(current) = self.deliveries.get(delivery) else {
+        let Some(current) = self.deliveries.get(delivery).filter(|now| !now.retired) else {
             return true;
         };
         let earlier = std::iter::successors(Some(current), |state| {
@@ -1398,6 +1399,10 @@ mod tests {
         assert!(run.untaken_notice_allows_retry(&fourth));
         let fifth = attempt(&mut run, &fourth, DeadlineExpired, "delivery:5");
         assert!(!run.untaken_notice_allows_retry(&fifth));
+        // Once the seat moves on, the report lets its new window have the Task.
+        let mut moved = run.clone();
+        moved.deliveries.get_mut(&fifth).unwrap().retired = true;
+        assert!(moved.untaken_notice_allows_retry(&fifth));
 
         // The coordinator's replacement Task starts a count of its own.
         let replacement = Task {

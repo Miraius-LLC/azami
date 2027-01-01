@@ -141,6 +141,7 @@ command ID, belongs in the matching hook response.
 - **THEN** Azami leaves the third input unconfirmed, sends no further notice for that Task, and shows the delivery as uncertain in the Task list and the Team view
 - **AND** a refusal that put nothing into the conversation, such as one from a busy receiver, does not count
 - **AND** a Task created again by the coordinator, or a seat that moved to another window, starts a new count
+- **AND** a third report that arrives after the seat moved is still recorded, so the new window can have the Task
 
 #### Scenario: The connection changes before a Task notice expires
 
