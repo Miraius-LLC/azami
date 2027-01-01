@@ -43,7 +43,6 @@ async fn start_peer_in(
     let terminal = fixture_terminal::Terminal::new();
     let mut command = fixture_command(fixture.directory.path(), executable);
     command
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("CLAUDE_CONFIG_DIR", &config)
         .env(claude_pty_peer::ROOT, root)
         .args(["--exact", "claude_pty_peer::entry"])
@@ -112,7 +111,7 @@ async fn start_peer_in(
 
 fn worker(fixture: &Fixture, binary: &Path, herdr: bool) -> Child {
     let mut command = fixture_command(fixture.directory.path(), binary);
-    command.env_remove(azami_config::CLIENT_TOKEN_ENV).env(
+    command.env(
         "CLAUDE_CONFIG_DIR",
         fixture.directory.path().join("home/.claude"),
     );

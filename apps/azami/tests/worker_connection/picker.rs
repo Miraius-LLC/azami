@@ -142,7 +142,6 @@ impl Popup {
             .directory
             .azami()
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "not-the-launching-window")
             .env("NO_COLOR", "1")
             .env("HERDR_SOCKET_PATH", opening)
@@ -693,7 +692,6 @@ pub(super) async fn exercise_mixed_exchange_lost(
     let mut command = fixture.directory.azami();
     command
         .env_remove("AZAMI_SERVER_URL")
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", "lead-pane")
         .env("HERDR_SOCKET_PATH", socket)
         .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
@@ -1126,7 +1124,6 @@ pub(super) async fn exercise(
         let mut command = fixture.directory.azami();
         command
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env("HERDR_PANE_ID", pane)
             .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
@@ -1893,7 +1890,6 @@ pub(super) async fn exercise_disband(
         let mut command = fixture.directory.azami();
         command
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "lead-pane")
             .env("HERDR_SOCKET_PATH", socket)
             .env("XDG_RUNTIME_DIR", socket.parent().unwrap())

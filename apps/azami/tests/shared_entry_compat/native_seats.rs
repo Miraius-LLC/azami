@@ -20,7 +20,6 @@ impl NativeSeat {
         let control = UnixListener::bind(&socket).unwrap();
         let terminal = pairing_terminal::Terminal::new();
         let child = fixture_command(&root, &std::env::current_exe().unwrap())
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("CLAUDE_CODE_SESSION_ID", role)
             .env("AZAMI_NATIVE_SEAT_CONTROL", &socket)
             .args(["--exact", "native_seats::native_seat_fixture_entry"])
@@ -207,7 +206,6 @@ async fn native_seats_complete_task_and_recover_message_reply_without_terminal_p
     let mut reviewer = NativeSeat::start(&fixture, "reviewer").await;
     register_worker(&fixture).await;
     let mut worker = fixture_command(fixture.directory.path(), binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .args(["--json", "worker", "start"])
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -457,7 +455,6 @@ exec "$AZAMI_FIXTURE_NATIVE_BINARY" --exact native_seats::native_seat_fixture_en
     .await
     .expect("Worker opened the managed Claude relay");
     let mut launcher = fixture_command(&root, &std::env::current_exe().unwrap())
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("AZAMI_NATIVE_SEAT_CONTROL", &socket)
         .env("AZAMI_FIXTURE_MANAGED_LAUNCH", "1")
         .env("FIXTURE_STARTUP_SOCKETS", &sockets.0)

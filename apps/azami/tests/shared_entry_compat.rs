@@ -61,6 +61,8 @@ use tokio::{
 
 const CURRENT: &str = env!("CARGO_BIN_EXE_azami");
 const OPERATOR: &str = "local-operator";
+/// Releases before saved Node credentials read the Operator token from here.
+const RELEASED_TOKEN_ENV: &str = "AZAMI_TOKEN";
 const OPERATOR_DIGEST: &str = "e89ea0f9ebb9513d9e60a9155fcd81ba6704ff8a473b65257f36a28b6785f472";
 const TEAM: &str = "run:entry-compat";
 const PANE: &str = "fixture-pane";
@@ -437,7 +439,7 @@ impl Fixture {
     ) -> (ExitStatus, serde_json::Value) {
         let mut command = self.member_command(binary, pane);
         if !operator {
-            command.env_remove(azami_config::CLIENT_TOKEN_ENV);
+            command.env_remove(RELEASED_TOKEN_ENV);
         }
         let mut child = command
             .args(["--lang", "en", "--json"])
@@ -628,7 +630,7 @@ fn fixture_command(path: &Path, binary: &Path) -> Command {
         .env("XDG_DATA_HOME", path.join("data"))
         .env("XDG_RUNTIME_DIR", path.join("runtime"));
     if binary != Path::new(CURRENT) {
-        command.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
+        command.env(RELEASED_TOKEN_ENV, OPERATOR);
     }
     let ca = path.join("ca.pem");
     if ca.is_file() {
@@ -1674,7 +1676,6 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     let member_command = |session: &str, args: &[&str]| {
         let mut command = fixture_command(fixture.directory.path(), binary);
         command
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", PANE)
             .env("CLAUDE_CODE_SESSION_ID", session)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
@@ -1865,7 +1866,7 @@ async fn start_worker_with_view(
         .filter(|_| binary == Path::new(CURRENT))
         .map(|trace| trace.observation_replied.subscribe());
     let mut worker = fixture_command(fixture.directory.path(), binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
+        .env_remove(RELEASED_TOKEN_ENV)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--json", "worker", "start"])
         .stdin(Stdio::null())
@@ -2835,7 +2836,6 @@ async fn check_recipient_roles(database: Option<&str>) {
         let input = fixture.directory.path().join("missing-role-body");
         std::fs::write(&input, "This must not be recorded.").unwrap();
         let output = fixture_command(fixture.directory.path(), binary)
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", REVIEW_PANE)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
             .args([
@@ -5185,7 +5185,6 @@ async fn message_destination_guidance_and_short_team_address() {
         }
         let mut command = fixture.member_command(binary, pane);
         command
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .args(["--lang", "en"])
             .args(&args)
             .stdin(Stdio::piped())
@@ -6444,7 +6443,6 @@ async fn team_mutations_render_member_context_on_the_terminal() {
             args.extend(["--name", "fixture-renamed"]);
         }
         let output = fixture_command(fixture.directory.path(), Path::new(CURRENT))
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", PANE)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
             .args(["--lang", "en"])
@@ -6949,7 +6947,6 @@ async fn retired_announcement_keeps_message_history(database: Option<&str>) {
     let output = timeout(
         Duration::from_secs(10),
         command
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .args(["--lang", "en", "message", "read", "--team", TEAM])
             .stdin(Stdio::null())
             .kill_on_drop(true)
@@ -6988,7 +6985,6 @@ async fn seed_message(fixture: &Fixture, binary: &Path) -> (String, String) {
 fn seated_json_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Command {
     let mut command = fixture.member_command(Path::new(CURRENT), pane);
     command
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .args(["--lang", "en", "--json"])
         .args(args)
         .stdin(Stdio::null())
@@ -8037,7 +8033,6 @@ async fn check_wait_reader_renewal(change_seat: bool) {
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
     let wait = fixture_command(fixture.directory.path(), binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args([
@@ -8355,7 +8350,6 @@ async fn check_wait_replacement(all_open: bool) {
     let _local_worker = fixture.publish_local_terminal();
     let wait = fixture
         .member_command(binary, PANE)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -8576,7 +8570,6 @@ async fn open_task_wait_explains_when_home_prevents_saving() {
     assert!(!root.join("home/.local/state/azami/open-task-wait").exists());
 
     let output = fixture_command(root, binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--lang", "ja"])
@@ -8836,7 +8829,6 @@ async fn check_open_task_wait(database: Option<&str>) {
     // This result is already read using an explicit cursor but remains unread
     // by the local continuation. A failed stdout must not consume it.
     let failed_output = fixture_command(fixture.directory.path(), binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--json"])
@@ -9515,7 +9507,6 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
     let wait = fixture_command(fixture.directory.path(), binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--json", "task", "wait", "--team", TEAM, "--timeout", "12"])
@@ -9711,7 +9702,6 @@ async fn open_task_wait_interrupts_a_hold() {
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
     let child = fixture_command(fixture.directory.path(), binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--json", "task", "wait", "--team", TEAM, "--timeout", "20"])
@@ -10155,7 +10145,6 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
         let output = timeout(
             Duration::from_secs(10),
             shell
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .args(["-c", &script, "recovery-fixture"])
                 .arg(binary)
                 .kill_on_drop(true)
@@ -10799,7 +10788,6 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(!inventory.contains("binding_revision"));
     assert!(!inventory.contains("rebind-v1-"));
     let text = fixture_command(fixture.directory.path(), binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--lang", "ja"])
@@ -10820,7 +10808,6 @@ async fn check_member_rebind(database: Option<&str>) {
     let shell = |pane, tmp: &Path| {
         let mut shell = fixture_command(fixture.directory.path(), Path::new("/bin/sh"));
         shell
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("PATH", "/usr/bin:/bin")
             .env("TMPDIR", tmp)
             .env("HERDR_PANE_ID", pane)
@@ -11226,7 +11213,6 @@ async fn enrolled_worker_starts_without_herdr_and_publishes_no_seats() {
     let path = fixture.directory.path();
     let receipt = path.join("runtime/azami-hooks/receipt.sock");
     let mut worker = fixture_command(path, binary)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .args(["--json", "worker", "start"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -11977,7 +11963,6 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             .await
             .expect("the sent list should show that Codex is waiting to pick up the Message");
             let output = fixture_command(fixture.directory.path(), current)
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", PANE)
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
                 .args(["--lang", "en"])
@@ -12179,7 +12164,6 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         }
         if provider == "claude" {
             let read = fixture_command(fixture.directory.path(), current)
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", REVIEW_PANE)
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
                 .args(["message", "read", &message_id, "--team", TEAM])
@@ -12191,7 +12175,6 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             assert!(stdout.lines().any(|line| line == reply_command), "{stdout}");
             assert!(stdout.contains(body), "{stdout}");
             let sent_read = fixture_command(fixture.directory.path(), current)
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", PANE)
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
                 .args([
@@ -14644,7 +14627,6 @@ async fn stock_claude_round_trip(mode: &str) {
     };
     let start_worker = || {
         fixture_command(path, binary)
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .args(["--json", "worker", "start"])
             .stdin(Stdio::null())
             .stdout(Stdio::from(
@@ -14966,7 +14948,7 @@ async fn stock_window_read_latency(path: &Path, baseline: &Path, candidate: &Pat
     let read = async |binary: &Path| {
         let mut invocation = fixture_command(path, binary);
         invocation
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env_remove(RELEASED_TOKEN_ENV)
             .env("HERDR_PANE_ID", "reviewer")
             .args(["--json", "team", "show", "native-fixture"]);
         let begin = std::time::Instant::now();
@@ -15757,7 +15739,6 @@ async fn message_display_text(
 ) -> (String, String) {
     let mut child = fixture
         .member_command(Path::new(CURRENT), pane)
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .args(["--lang", language])
         .args(args)
         .stdin(if body.is_some() {
