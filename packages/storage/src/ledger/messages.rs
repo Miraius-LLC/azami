@@ -1112,7 +1112,7 @@ impl Storage {
         actor: &MessagePlacement,
     ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, MessageError> {
         let guard = if let Some(gate) = scope.commit_gate {
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             self.wait_before_owned_gate().await;
             Some(std::sync::Arc::clone(gate).lock_owned().await)
         } else {
@@ -1148,7 +1148,7 @@ impl Storage {
         } else {
             finish(tx, Ok(()), true).await
         };
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let completion = if completion.is_ok()
             && self
                 .lose_prepared_commit_ack

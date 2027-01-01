@@ -1139,7 +1139,7 @@ impl Storage {
         }
         .await;
         let result = finish(tx, result, true).await;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let result = if matches!(result, Ok(true))
             && self
                 .lose_prepared_commit_ack
@@ -1472,7 +1472,7 @@ impl Storage {
             Err(error) => return finish(tx, Err(error), true).await,
         };
         let committed = finish(tx, Ok(()), true).await;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let committed = if committed.is_ok()
             && inserted_task_notice
             && self
@@ -1846,7 +1846,7 @@ impl Storage {
         &self,
         team: &RunId,
     ) -> Result<Vec<MessageEndpoint>, MessageError> {
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if self
             .fail_next_moved_sender_read
             .swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -2114,7 +2114,7 @@ impl Storage {
         }
         .await;
         let outcome = finish(tx, result, true).await?;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         if outcome.0
             && (self
                 .lose_prepared_commit_ack
@@ -2218,7 +2218,7 @@ async fn register_direct_reference(
     Err(MessageError::Storage)
 }
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 fn lose_confirmed_outcome_acknowledgement(delivery: &str) -> bool {
     let Some(marker) = std::env::var_os("AZAMI_TEST_LOSE_DIRECT_OUTCOME_ACK") else {
         return false;

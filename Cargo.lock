@@ -459,7 +459,6 @@ dependencies = [
 name = "azami-application"
 version = "0.0.3-dev"
 dependencies = [
- "azami-application",
  "azami-formation",
  "azami-storage",
  "hex",
@@ -714,7 +713,6 @@ name = "azami-storage"
 version = "0.0.3-dev"
 dependencies = [
  "azami-formation",
- "azami-storage",
  "getrandom 0.4.4",
  "hex",
  "hmac",

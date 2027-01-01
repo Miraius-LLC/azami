@@ -216,7 +216,7 @@ impl Storage {
         &self,
         replay_slot: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     ) -> Result<LedgerReadTx, LedgerError> {
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         self.ledger_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let database = match &self.pool {
@@ -3724,7 +3724,7 @@ async fn append_command_with_notification(
         }
         if let Some(admission) = &admission {
             if let Some(gate) = &admission.commit_gate {
-                #[cfg(feature = "test-fixtures")]
+                #[cfg(any(test, feature = "test-fixtures"))]
                 storage.wait_before_owned_gate().await;
                 let guard = gate.clone().lock_owned().await;
                 (admission.confirm_live)()?;
@@ -3769,16 +3769,15 @@ async fn append_command_with_notification(
         first.event.transition,
         RunTransition::IssueTask { .. } | RunTransition::RecordReport { .. }
     );
+    #[cfg(any(test, feature = "test-fixtures"))]
     let inject_ack_loss = |committed: bool| {
-        #[cfg(feature = "test-fixtures")]
-        if committed {
-            return storage
+        committed
+            && storage
                 .lose_prepared_commit_ack
-                .swap(false, std::sync::atomic::Ordering::AcqRel);
-        }
-        let _ = committed;
-        false
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
     };
+    #[cfg(not(any(test, feature = "test-fixtures")))]
+    let inject_ack_loss = |_: bool| false;
     // Mark only a new fence, once all checks have passed and before handing
     // COMMIT to either this request or the task holding its admission guard.
     if let Some(fence_commit) = fence_commit
@@ -3834,7 +3833,7 @@ async fn append_command_with_notification(
         } else {
             transaction.0.complete(commit).await
         };
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let completion = if completion.is_ok()
             && inject_ack_loss(outcome.as_ref().is_ok_and(|(_, replayed)| !replayed))
         {
@@ -3875,7 +3874,7 @@ async fn append_command_with_notification(
 }
 
 impl Storage {
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     async fn wait_before_owned_gate(&self) {
         let pause = self
             .pause_owned_before_gate
@@ -3892,7 +3891,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a ledger read error.
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[doc(hidden)]
     pub async fn fixture_result_body_and_range(
         &self,
@@ -3930,7 +3929,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a ledger read error.
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[doc(hidden)]
     pub async fn fixture_report_body_at(
         &self,
@@ -3951,7 +3950,7 @@ impl Storage {
         commit: bool,
     ) -> Result<(), LedgerError> {
         // Keep authorization until SQL completion even when the caller goes away.
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let pause = self
             .pause_owned_commit
             .lock()
@@ -3960,7 +3959,7 @@ impl Storage {
         tokio::spawn(async move {
             let _guard = guard;
             let completion = transaction.0.complete(commit).await;
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             if let Some((complete, resume)) = pause {
                 let _ = complete.send(());
                 let _ = resume.await;
@@ -4868,7 +4867,7 @@ async fn reoffer_unadmitted_delivery(
         )
         .await?
     {
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         crate::test_fixtures::pause_blocked_task_replay().await;
         return Ok(false);
     }

@@ -299,10 +299,10 @@ impl WriterHistories {
         if rows.is_empty() {
             return Ok(None);
         }
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let row_count = rows.len();
         let history = self.replay_read_snapshot(None, rows, transaction).await?;
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         crate::test_fixtures::record_cold_snapshot_replay(row_count);
         Ok(Some(history))
     }

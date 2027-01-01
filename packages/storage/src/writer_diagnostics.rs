@@ -62,7 +62,7 @@ impl WriterDiagnostics {
         }
         #[cfg(test)]
         let _ = TEST_WRITER_ACQUIRING.try_with(|acquiring| acquiring.notify_one());
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         crate::test_fixtures::record_writer_acquisition();
         match operation.await {
             Ok(acquired) => {

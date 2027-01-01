@@ -7401,15 +7401,11 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     };
     let admitted_binding = move_worker("move-loss-worker", member, "second-loss-worker").await;
     let admitted_window = admitted_binding.window_id.as_deref().unwrap();
-    #[cfg(feature = "test-fixtures")]
     storage.lose_next_prepared_commit_acknowledgement();
     let publication = storage
         .record_window_task_notices(node, admitted_window, std::future::ready(Some(())), render)
         .await;
-    #[cfg(feature = "test-fixtures")]
     assert_eq!(publication.unwrap_err(), MessageError::CommitUnknown);
-    #[cfg(not(feature = "test-fixtures"))]
-    assert_eq!(publication.unwrap().recipients.len(), 1);
 
     let committed = status().await;
     let admitted = committed

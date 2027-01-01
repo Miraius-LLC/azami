@@ -17,7 +17,6 @@ azami-storage.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
-azami-application = { path = ".", features = ["test-fixtures"] }
 azami-storage = { workspace = true, features = ["test-fixtures"] }
 tempfile = "3"
 tokio.workspace = true

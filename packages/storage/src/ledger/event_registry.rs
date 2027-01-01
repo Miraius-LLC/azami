@@ -426,7 +426,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns an error if the older reader cannot be admitted.
-    #[cfg(feature = "test-fixtures")]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn register_pre_owned_delivery_reader_fixture(
         &self,
     ) -> Result<LedgerReaderLease, LedgerError> {
@@ -632,9 +632,9 @@ impl LedgerReaderLease {
     /// Returns an error if the database cannot remove the registration.
     pub async fn retire(&self) -> Result<(), LedgerError> {
         self.retire_with_error(|stage, error| {
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             eprintln!("Ledger reader retirement failed at {stage}: {error}");
-            #[cfg(not(feature = "test-fixtures"))]
+            #[cfg(not(any(test, feature = "test-fixtures")))]
             let _ = (stage, error);
         })
         .await
