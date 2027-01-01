@@ -1710,6 +1710,78 @@ fn server_start_names_the_configuration_file_and_setting_to_correct() {
     assert!(!fixture.0.join("ledger.sqlite").exists());
 }
 
+#[test]
+fn server_start_identifies_the_port_that_is_in_use() {
+    use std::io::{BufRead as _, BufReader};
+
+    let fixture = ServerConfigFixture::new("explain-port-in-use");
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held_port = held.local_addr().unwrap().port();
+    // Another program that accepts connections without speaking HTTP.
+    std::thread::spawn(move || held.incoming().for_each(drop));
+    let start = |config: &str| {
+        let command = format!("start --config '{config}'");
+        if cfg!(windows) {
+            format!(
+                "if ([string]::IsNullOrEmpty($env:AZAMI_DATABASE_URL)) {{ throw 'Restore the original AZAMI_DATABASE_URL' }}; azami server {command}"
+            )
+        } else {
+            format!(
+                r#"AZAMI_DATABASE_URL="${{AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}}" azami server {command}"#
+            )
+        }
+    };
+    let write = |file: &str, api: &str, health: &str| {
+        fixture.write(
+            file,
+            &format!("listen = '127.0.0.1:{api}'\nhealth_port = {health}\n"),
+        );
+    };
+    let held_port = held_port.to_string();
+    write("api.toml", &held_port, &available_health_port());
+    write("health.toml", &available_health_port(), &held_port);
+    for (file, english, japanese) in [
+        ("api.toml", "API port", "API のポート"),
+        ("health.toml", "Health check port", "ヘルスチェックのポート"),
+    ] {
+        assert_start_refused(
+            &fixture,
+            &["--config", file],
+            ("listener_address_in_use", 1),
+            &start(file),
+            (&[english, &held_port], &[japanese, &held_port]),
+        );
+    }
+
+    let health = available_health_port();
+    write("server.toml", &available_health_port(), &health);
+    let running = fixture
+        .azami()
+        .args(["server", "start", "--config", "server.toml"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut running = core::mem::DropGuard::new(running, |mut running| {
+        let _ = running.kill();
+        let _ = running.wait();
+    });
+    let mut log = BufReader::new(running.stdout.take().unwrap()).lines();
+    assert!(
+        log.any(|line| line.unwrap().contains("Server listening")),
+        "the first Server must start"
+    );
+    assert_start_refused(
+        &fixture,
+        &["--config", "server.toml"],
+        ("listener_address_in_use", 1),
+        "azami server show --config 'server.toml'",
+        (
+            &["Another Server is already running", &health],
+            &["別の Server がすでに動いています", &health],
+        ),
+    );
+}
+
 fn postgres_failure_fixture_url(
     database: &azami_storage::PostgresDatabase,
     replaced_options: &[&str],

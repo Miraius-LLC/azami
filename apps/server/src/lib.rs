@@ -19,7 +19,9 @@ pub use workers::WorkerConnections;
 /// Render a Report header from the Team language, Team, Task, author and kind.
 pub type ReportHeaderRenderer = fn(&str, &str, &str, &str, formation::ReportKind) -> Option<String>;
 
-pub use config::{Config, ListenerConfigError, ServerConfigurationError, WindowTaskNoticeRenderer};
+pub use config::{
+    Config, ListenerConfigError, ListenerInUse, ServerConfigurationError, WindowTaskNoticeRenderer,
+};
 pub use run_commands::{FormationNoticeCopy, FormationNoticeRenderer, FormationNoticeSeat};
 
 use std::io;
@@ -629,6 +631,17 @@ pub async fn check_ready(config: &Config) -> Result<ReadinessStatus, ReadinessEr
     probe_readiness(config.health_address(), READINESS_PROBE_BUDGET).await
 }
 
+/// Tell a Server that answers readiness checks from any other program.
+async fn health_port_in_use(config: &Config) -> ListenerInUse {
+    let port = config.health_address().port();
+    match check_ready(config).await {
+        Ok(_) | Err(ReadinessError::Reported(_)) => ListenerInUse::AnotherServer(port),
+        Err(ReadinessError::Transport(_) | ReadinessError::UnexpectedStatus(_)) => {
+            ListenerInUse::Health(port)
+        }
+    }
+}
+
 async fn probe_readiness(
     address: SocketAddr,
     budget: Duration,
@@ -865,7 +878,13 @@ async fn serve_inner(
             }
             (Some(api), health)
         }
-        None => (None, TcpListener::bind(health_address).await?),
+        None => match TcpListener::bind(health_address).await {
+            Ok(health) => (None, health),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                return Err(health_port_in_use(&config).await.into());
+            }
+            Err(error) => return Err(error),
+        },
     };
     let probe_handle: Handle<SocketAddr> = Handle::new();
     let (phase, probe_phase) = watch::channel(ServerPhase::Starting);
@@ -891,7 +910,14 @@ async fn serve_inner(
         let storage = Arc::new(storage);
         let listener = match api_listener {
             Some(listener) => listener,
-            None => TcpListener::bind(&addresses[..]).await?,
+            None => TcpListener::bind(&addresses[..]).await.map_err(|error| {
+                match addresses.first() {
+                    Some(address) if error.kind() == io::ErrorKind::AddrInUse => {
+                        ListenerInUse::Api(address.port()).into()
+                    }
+                    _ => error,
+                }
+            })?,
         };
         tracing::info!("Registering the ledger reader");
         let mut registration_stage = "starting";

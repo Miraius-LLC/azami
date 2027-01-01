@@ -165,6 +165,7 @@ Ask these three questions in every review of a failure or refusal path:
 | CLI code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
 | `server_failed` | 1 | No | Check the server log and see `azami server --help`. |
+| `listener_address_in_use` | 1 | No | The message names the occupied API or health check port. Stop the program that uses it, or choose another port, then start the Server again. If another Server is already running, check it with the supplied `azami server show` command. |
 | `ledger_migration_required` | 1 | No | Back up the Ledger, then follow the suggested Server startup command with the original settings. See the [startup migration procedure](../operations/server.md#startup-migrations). |
 | `ledger_migration_timeout` | 1 | When the original command is supplied | For `startup_deadline_exceeded`, check availability and wait for competing Ledger operations. For `startup_budget_insufficient`, the plan's upper time bound exceeded the remaining startup time. Repeat the original command with the same server settings. |
 | `ledger_generation_incompatible`, `ledger_migration_policy_missing` | 1 | No | Use a release compatible with the Ledger or a release that declares a policy for every migration. |

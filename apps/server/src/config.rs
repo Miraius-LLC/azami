@@ -127,6 +127,23 @@ impl From<ListenerConfigError> for io::Error {
     }
 }
 
+/// A port that startup could not bind because a process already listens on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ListenerInUse {
+    #[error("API port {0} is already in use")]
+    Api(u16),
+    #[error("Health check port {0} is already in use")]
+    Health(u16),
+    #[error("Another Server already uses health check port {0}")]
+    AnotherServer(u16),
+}
+
+impl From<ListenerInUse> for io::Error {
+    fn from(error: ListenerInUse) -> Self {
+        Self::new(io::ErrorKind::AddrInUse, error)
+    }
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }

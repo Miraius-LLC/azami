@@ -50,6 +50,14 @@ pub enum CoordinatorRecoveryFailure {
     Unknown,
 }
 
+/// The Server port that is taken, and whether another Server holds it.
+#[derive(Clone, Copy, Debug)]
+pub enum ServerListenerKind {
+    Api,
+    Health,
+    AnotherServer,
+}
+
 /// Failure categories shared by CLI commands.
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
@@ -265,7 +273,15 @@ pub enum Failure {
         check_command: String,
     },
     ServerFailed,
-    ServerEnrollmentAdminBusy,
+    ServerEnrollmentAdminBusy {
+        show_command: String,
+    },
+    /// Another program already listens on a port that the Server needs.
+    ServerPortInUse {
+        listener: ServerListenerKind,
+        port: u16,
+        next_command: String,
+    },
     LedgerUnavailable {
         cause: &'static str,
         retry_safe: bool,
@@ -1375,6 +1391,9 @@ impl Failure {
         if let Self::Skills(error) = self {
             return error.message(language);
         }
+        if let Self::ServerPortInUse { listener, port, .. } = self {
+            return server_port_message(*listener, *port, language);
+        }
         if let Some((key, values)) = self.contextual_message() {
             let render = |language| cached_product_catalog(language)?.render(key, &values).ok();
             if let Some(message) = render(language).or_else(|| render(Language::English)) {
@@ -1429,6 +1448,21 @@ impl Failure {
             }
             _ => message,
         }
+    }
+}
+
+fn server_port_message(listener: ServerListenerKind, port: u16, language: Language) -> String {
+    let port = port.to_string();
+    let render =
+        |key| crate::diagnostics::render(language, key, &[("port", MessageValue::Text(&port))]);
+    match listener {
+        ServerListenerKind::Api => render("cli-error-server-api-port-in-use"),
+        ServerListenerKind::Health => render("cli-error-server-health-port-in-use"),
+        ServerListenerKind::AnotherServer => format!(
+            "{} {}",
+            render("cli-error-server-enrollment-admin-busy"),
+            render("cli-server-running-health-port"),
+        ),
     }
 }
 

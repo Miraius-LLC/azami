@@ -42,8 +42,8 @@ use std::{
 use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    NodeCommand, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand, WindowRead,
-    WorkerAction, WorkerCommand, explain_config, quote_command_word, write_json,
+    NodeCommand, ServerCommand, ServerListenerKind, ServerShowSubject, SuccessReport, TaskCommand,
+    WindowRead, WorkerAction, WorkerCommand, explain_config, quote_command_word, write_json,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
@@ -1493,8 +1493,10 @@ async fn run_command(
                 listen.as_deref(),
                 bind_address,
             );
-            let config = load(deployment.as_deref(), listen.clone(), bind_address)
-                .map_err(|error| log_server_failure(error, None, configuration_command.clone()))?;
+            let config =
+                load(deployment.as_deref(), listen.clone(), bind_address).map_err(|error| {
+                    log_server_failure(error, None, configuration_command.clone(), None)
+                })?;
             let config_path = config.deployment_file();
             if matches!(
                 action,
@@ -1502,9 +1504,9 @@ async fn run_command(
                     subject: Some(ServerShowSubject::Config { .. })
                 }
             ) {
-                azami_server::check_config(config)
-                    .await
-                    .map_err(|error| log_server_failure(error, None, configuration_command))?;
+                azami_server::check_config(config).await.map_err(|error| {
+                    log_server_failure(error, None, configuration_command, None)
+                })?;
                 return if json {
                     write_json(
                         output,
@@ -1589,7 +1591,12 @@ async fn run_command(
                         check_command,
                     };
                 }
-                log_server_failure(error, retry_command.clone(), configuration_command.clone())
+                log_server_failure(
+                    error,
+                    retry_command.clone(),
+                    configuration_command.clone(),
+                    Some(check_command),
+                )
             })?;
             match finished {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1602,6 +1609,7 @@ async fn run_command(
                         error,
                         retry_command,
                         configuration_command,
+                        None,
                     ))
                 }
                 _ => Ok(()),
@@ -4623,7 +4631,9 @@ fn log_server_failure(
     error: io::Error,
     retry_command: Option<String>,
     configuration_command: Option<String>,
+    show_command: Option<String>,
 ) -> Failure {
+    let show_command = show_command.unwrap_or_else(|| "azami server show".to_owned());
     let cause = error.get_ref();
     let failure = if let Some(timeout) =
         cause.and_then(|cause| cause.downcast_ref::<LedgerReaderRegistrationTimeout>())
@@ -4649,6 +4659,24 @@ fn log_server_failure(
             check_command: configuration_command
                 .unwrap_or_else(|| "azami server show config --help".to_owned()),
         }
+    } else if let Some(listener) =
+        cause.and_then(|cause| cause.downcast_ref::<azami_server::ListenerInUse>())
+    {
+        use azami_server::ListenerInUse;
+        let (listener, port, next_command) = match *listener {
+            ListenerInUse::Api(port) => (ServerListenerKind::Api, port, retry_command),
+            ListenerInUse::Health(port) => (ServerListenerKind::Health, port, retry_command),
+            ListenerInUse::AnotherServer(port) => (
+                ServerListenerKind::AnotherServer,
+                port,
+                Some(show_command.clone()),
+            ),
+        };
+        Failure::ServerPortInUse {
+            listener,
+            port,
+            next_command: next_command.unwrap_or_else(|| "azami server start --help".to_owned()),
+        }
     } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
         classify_storage_failure(error, retry_command)
     } else if let Some(azami_storage::LedgerError::ReaderIncompatible) =
@@ -4660,9 +4688,6 @@ fn log_server_failure(
             Some(listener) => Failure::ServerListener {
                 log_code: listener.code(),
             },
-            None if error.kind() == io::ErrorKind::AddrInUse => Failure::ServerListener {
-                log_code: "listener_address_in_use",
-            },
             None => Failure::ServerFailed,
         }
     };
@@ -4670,7 +4695,9 @@ fn log_server_failure(
     let failure = match cause
         .and_then(|cause| cause.downcast_ref::<azami_server::enrollment_admin::Error>())
     {
-        Some(azami_server::enrollment_admin::Error::LockHeld) => Failure::ServerEnrollmentAdminBusy,
+        Some(azami_server::enrollment_admin::Error::LockHeld) => {
+            Failure::ServerEnrollmentAdminBusy { show_command }
+        }
         _ => failure,
     };
     let report = failure.report();
@@ -4740,7 +4767,7 @@ mod config_environment_tests {
             ListenerConfigError::PortConflict,
         ] {
             let code = error.code();
-            let failure = log_server_failure(io::Error::from(error), None, None);
+            let failure = log_server_failure(io::Error::from(error), None, None, None);
             let report = failure.report();
             assert_eq!(report.log_code(), code);
             assert_eq!(report.code, "server_failed");

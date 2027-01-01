@@ -167,6 +167,9 @@
   missing or unreadable configuration file, and the line and setting to
   correct, without showing values. It now reports
   `server_configuration_invalid` and exits with status 78.
+- **See which port is taken when the Server cannot start.** The message names
+  the API or health check port and how to change it, and says when another
+  Server is already running.
 - **Recover the managed Worker on macOS and Linux.** It can recover its
   delivery process after a verified exit. Check `azami node show` for
   recovery guidance. A failed restart is reported even when plugin removal
