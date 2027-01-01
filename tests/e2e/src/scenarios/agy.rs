@@ -681,13 +681,7 @@ pub async fn seat_via_cli(
             SeatCase::Fresh => start_first_ordinary(&mut world, "agy-seat-reviewer", None).await?,
             SeatCase::Embedded => start_ordinary(&world, "agy-seat-reviewer", None).await?,
         };
-        let process = format!(" ({})", reviewer.provider_pid()?);
-        let row = published_window(&world, &mut lead, |row| {
-            row["label"]
-                .as_str()
-                .is_some_and(|label| label.ends_with(&process))
-        })
-        .await?;
+        let row = published_process(&world, &mut lead, &reviewer).await?;
         let target = row["target_id"].as_str().ok_or("missing agy target ID")?;
         let team = starts_team(&mut lead, "agy-seat").await?;
         let entry = format!("reviewer@{target}");
@@ -696,17 +690,11 @@ pub async fn seat_via_cli(
             assert_eq!(row["seating"]["status"], "shared_server_disconnected");
             let refusal = lead.invoke_failure(&args, None).await?;
             assert_eq!(refusal["code"], "target_session_ineligible");
-            assert_only_coordinator(&mut lead, &team).await?;
             assert_embedded_guidance(refusal["message"].as_str().unwrap_or_default())?;
+            seat_after_refusal(&world, &mut lead, &reviewer, &team, None).await?;
         } else if matches!(case, SeatCase::Fresh) {
             let neighbor = start_ordinary(&world, "agy-neighbor", None).await?;
-            let process = format!(" ({})", neighbor.provider_pid()?);
-            let neighbor_row = published_window(&world, &mut lead, |row| {
-                row["label"]
-                    .as_str()
-                    .is_some_and(|label| label.ends_with(&process))
-            })
-            .await?;
+            let neighbor_row = published_process(&world, &mut lead, &neighbor).await?;
             let neighbor_target = neighbor_row["target_id"]
                 .as_str()
                 .ok_or("missing neighboring agy target ID")?;
@@ -727,32 +715,89 @@ pub async fn seat_via_cli(
             .await?;
             closed_before_first_turn(&world, &mut lead, &team).await?;
         } else {
-            lead.await_seating_target(target).await?;
-            let result = lead.invoke(&args, None).await?;
-            check_teams(async {
-                let member = seated_member(&mut reviewer, &team, target, "reviewer").await?;
-                assert_eq!(
-                    result["result"]["added"][0]["member_id"], member,
-                    "{result}"
-                );
-                let body = "Deliver from an agent that inherited another conversation's variable.";
-                lead.sends_to(&format!("id={member}"), body).await?;
-                reviewer
-                    .await_input(|| has_message_input(&reviewer, body), body)
-                    .await?;
-                input_once(body, &reviewer, &[])
-            })
-            .await?;
+            let body = "Deliver from an agent that inherited another conversation's variable.";
+            seat_and_deliver(&mut lead, &mut reviewer, &[], &team, target, body).await?;
         }
         reviewer.stop().await?;
         lead.stop().await
     }
     .await;
-    let no_send = match case {
-        SeatCase::Embedded => assert_no_send(&world),
-        SeatCase::Fresh | SeatCase::Resumed => Ok(()),
+    outcome.and(world.finish().await)
+}
+
+async fn published_process(
+    world: &World,
+    coordinator: &mut Member,
+    window: &Member,
+) -> Result<Value> {
+    let process = format!(" ({})", window.provider_pid()?);
+    published_window(world, coordinator, |row| {
+        row["label"]
+            .as_str()
+            .is_some_and(|label| label.ends_with(&process))
+    })
+    .await
+}
+
+/// Check that refusing an embedded window leaves the Team able to seat an
+/// ordinary one and deliver to it.
+pub async fn seat_after_refusal<'a>(
+    world: &World,
+    lead: &mut Member,
+    refused: &Member,
+    team: &str,
+    host: Option<(&str, &'a TerminalLauncher<'a>)>,
+) -> Result<()> {
+    assert_only_coordinator(lead, team).await?;
+    assert_no_send(world)?;
+    enable_auto_start(world)?;
+    let (label, launcher) = host.unzip();
+    let mut ordinary = start_ordinary(world, "agy-seat-ordinary", launcher).await?;
+    ordinary.provider_event("first-local-turn").await?;
+    let row = match label {
+        // The host lists the pane before Azami publishes the window's own address.
+        Some(label) => {
+            published_window(world, lead, |row| {
+                row["label"] == label && row["eligible"] == true
+            })
+            .await?
+        }
+        None => published_process(world, lead, &ordinary).await?,
     };
-    no_send.and(outcome).and(world.finish().await)
+    let target = row["target_id"]
+        .as_str()
+        .ok_or("missing ordinary agy target ID")?;
+    let body = "Deliver to an ordinary window after refusing an embedded one.";
+    let checked = seat_and_deliver(lead, &mut ordinary, &[refused], team, target, body).await;
+    checked.and(ordinary.stop().await)
+}
+
+/// Seat one window as the reviewer and deliver one Message to it alone.
+async fn seat_and_deliver(
+    lead: &mut Member,
+    window: &mut Member,
+    other_windows: &[&Member],
+    team: &str,
+    target: &str,
+    body: &str,
+) -> Result<()> {
+    lead.await_seating_target(target).await?;
+    let entry = format!("reviewer@{target}");
+    let args = ["member", "add", "--team", team, "--new-role", &entry];
+    let result = lead.invoke(&args, None).await?;
+    check_teams(async {
+        let member = seated_member(window, team, target, "reviewer").await?;
+        assert_eq!(
+            result["result"]["added"][0]["member_id"], member,
+            "{result}"
+        );
+        lead.sends_to(&format!("id={member}"), body).await?;
+        window
+            .await_input(|| has_message_input(window, body), body)
+            .await?;
+        input_once(body, window, other_windows)
+    })
+    .await
 }
 
 pub async fn preserve_seats_across_daemon_hook(
