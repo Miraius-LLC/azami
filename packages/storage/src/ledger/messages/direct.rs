@@ -1226,6 +1226,10 @@ impl Storage {
                 return Ok(None);
             };
             let team = RunId(team);
+            if self.must_replay(&team) {
+                read.finish(Ok(())).await?;
+                read = self.begin_team_history_read(Some(&team), None).await?;
+            }
             let history = read
                 .0
                 .team_history(&team)

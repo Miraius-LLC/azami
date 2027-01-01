@@ -199,6 +199,24 @@ pub enum ObservedRebindSource<'a> {
     },
 }
 
+/// Select the seats that an observed window can move, for its enrolled Worker.
+async fn observed_seats(
+    tx: &mut LedgerWriteTx,
+    (destination, source, replacement_window): (
+        &SeatBinding,
+        &ObservedRebindSource<'_>,
+        Option<&str>,
+    ),
+    (origin, credential): (&str, &[u8; 32]),
+) -> Result<Vec<enrolled_seats::CurrentSeat>, LedgerError> {
+    crate::workers::require_worker(tx, &destination.node_id, origin, credential).await?;
+    if let ObservedRebindSource::Ended(old) = source {
+        enrolled_seats::current_seats_at(&mut tx.0, old).await
+    } else {
+        enrolled_seats::seats_before_window_change(&mut tx.0, destination, replacement_window).await
+    }
+}
+
 impl Storage {
     /// Restore the window marker of a verified conversation or carry a placement
     /// to a replacement conversation in the same verified window.
@@ -253,33 +271,42 @@ impl Storage {
                 return Ok(ObservedWindowRebind::default());
             }
         }
+        // The window marker of an unchanged conversation needs no Team history.
+        let may_move = |seat: &enrolled_seats::CurrentSeat| match source {
+            // An ordinary terminal can use its exact window identity as the pane ID.
+            ObservedRebindSource::Ended(old) => {
+                old.window_id.as_deref() == Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
+            }
+            ObservedRebindSource::Native { .. } => seat.session_id != destination.session_id,
+            ObservedRebindSource::Owned { ended_session, .. } => {
+                seat.session_id == ended_session && window == seat.window_id.as_deref()
+            }
+        };
         let mut tx = crate::ledger::ledger_write!(self).await?;
+        let scope = (destination, &source, replacement_window);
+        let mut seats = observed_seats(&mut tx, scope, (origin, credential)).await;
+        let unread: Vec<_> = seats
+            .iter()
+            .flatten()
+            .filter(|seat| may_move(seat))
+            .map(|seat| RunId(seat.team_id.clone()))
+            .filter(|team| self.must_replay(team))
+            .collect();
+        if !unread.is_empty() {
+            tx.finish(Ok(())).await?;
+            self.replay_before_writer(&unread).await;
+            // The seats can change meanwhile, so the new writer selects them again.
+            tx = crate::ledger::ledger_write!(self).await?;
+            seats = observed_seats(&mut tx, scope, (origin, credential)).await;
+        }
         let mut guard = None;
         let result = async {
-            crate::workers::require_worker(&mut tx, &destination.node_id, origin, credential)
-                .await?;
-            let seats = if let ObservedRebindSource::Ended(old) = source {
-                enrolled_seats::current_seats_at(&mut tx.0, old).await?
-            } else {
-                enrolled_seats::seats_before_window_change(
-                    &mut tx.0,
-                    destination,
-                    replacement_window,
-                )
-                .await?
-            };
+            let seats = seats?;
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
             let mut moved_teams = HashSet::new();
             let mut restored_window = false;
             for seat in seats {
-                // An ordinary terminal can use its exact window identity as the pane ID.
-                if let ObservedRebindSource::Ended(old) = source
-                    && old.window_id.as_deref()
-                        != Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
-                {
-                    continue;
-                }
                 if seat.session_id == destination.session_id
                     && !matches!(source, ObservedRebindSource::Ended(_))
                 {
@@ -306,6 +333,9 @@ impl Storage {
                     }
                     continue;
                 }
+                if !may_move(&seat) {
+                    continue;
+                }
                 let (matches_launch, delivery) = match source {
                     ObservedRebindSource::Ended(_) => (true, RebindDelivery::Native),
                     ObservedRebindSource::Native { continues, .. } => (
@@ -314,15 +344,7 @@ impl Storage {
                         }),
                         RebindDelivery::Native,
                     ),
-                    ObservedRebindSource::Owned {
-                        ended_session,
-                        delivery,
-                    } => {
-                        if seat.session_id != ended_session || window != seat.window_id.as_deref() {
-                            continue;
-                        }
-                        (true, delivery)
-                    }
+                    ObservedRebindSource::Owned { delivery, .. } => (true, delivery),
                 };
                 let team = RunId(seat.team_id.clone());
                 let member = MemberId(seat.member_id.clone());
@@ -541,7 +563,7 @@ impl Storage {
         owner: &str,
         command_id: &str,
     ) -> Result<RebindOutcome, LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
+        let mut tx = self.begin_team_history_read(Some(team), None).await?;
         let result = async {
             let history =
                 tx.0.team_history(team)

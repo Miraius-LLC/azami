@@ -2259,7 +2259,7 @@ impl Storage {
     /// # Errors
     /// Returns a ledger read or Event validation failure.
     pub async fn read_team(&self, team: &RunId) -> Result<Option<(Run, i64)>, LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_team_history_read(Some(team), None).await?;
         let history = transaction.0.team_history(team).await;
         transaction
             .finish(history)

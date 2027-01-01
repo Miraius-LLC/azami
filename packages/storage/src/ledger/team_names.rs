@@ -45,7 +45,7 @@ impl Storage {
         actor: &SeatingActor,
         binding: &SeatBinding,
     ) -> Result<String, LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
+        let mut tx = self.begin_team_history_read(Some(run), None).await?;
         let history = tx.0.team_history(run).await;
         let history = tx
             .finish(history)

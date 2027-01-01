@@ -413,9 +413,9 @@ async fn writer_history_transactions(url: &str) {
 
 const ORIGIN: &str = "https://messages.example.test";
 
-struct Seat {
-    placement: MemberPlacement,
-    binding: SeatBinding,
+pub(in crate::ledger) struct Seat {
+    pub(in crate::ledger) placement: MemberPlacement,
+    pub(in crate::ledger) binding: SeatBinding,
     digest: [u8; 32],
 }
 
@@ -894,7 +894,7 @@ async fn seed_team_with_roles<const N: usize>(
     seats
 }
 
-fn team_seats<const N: usize>(
+pub(in crate::ledger) fn team_seats<const N: usize>(
     id: &str,
     name: Option<&TeamName>,
     roles: [(&str, &str, u8); N],
@@ -922,7 +922,7 @@ fn team_seats<const N: usize>(
     })
 }
 
-async fn seed_team_seats(
+pub(in crate::ledger) async fn seed_team_seats(
     storage: &Storage,
     team: &RunId,
     owner: &str,

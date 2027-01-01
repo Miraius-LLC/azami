@@ -122,6 +122,7 @@ impl WriterHistories {
     #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn forget_fixture_prefixes(&self) {
         self.entries.lock().unwrap().clear();
+        self.unreadable.lock().unwrap().clear();
     }
 
     #[cfg(test)]
@@ -573,6 +574,27 @@ impl WriterHistory {
         for team in self.unreadable {
             let id = team.id.clone();
             self.cache.remember_unreadable(&id, Some(team));
+        }
+    }
+}
+
+impl Storage {
+    /// Whether a writer would have to read this Team from its first Event.
+    pub(super) fn must_replay(&self, team: &RunId) -> bool {
+        !self.writer_histories.keeps(Some(team), None)
+            && self.writer_histories.known_unreadable(team).is_none()
+    }
+
+    /// Keep these histories before taking the writer. The first read of a long
+    /// Team can take seconds, and no other write can proceed while it holds the
+    /// writer. The writer still reads newer Events and reports a failed read.
+    pub(super) async fn replay_before_writer(&self, teams: &[RunId]) {
+        for team in teams {
+            if self.must_replay(team)
+                && let Err(error) = self.with_run_history(team, |_, _| ()).await
+            {
+                tracing::debug!(team_id = %team.0, reason = error.code(), "Could not read a Team before taking the writer");
+            }
         }
     }
 }

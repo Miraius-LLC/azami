@@ -94,3 +94,24 @@ contain the follow-ups and stay as built. The warm points read Teams that are
 already kept, and the cold attach reads a single Team, so the registered
 points do not exercise that follow-up. This trial therefore says nothing about
 a cold start with several Teams in one window.
+
+### Third amendment, for a further comparison
+
+Registered on 2027-01-02, after the first round and the second SQLite round of
+arms A, B, and C, and before any run of the arms below. A review pointed out
+that moving a seat to a new conversation in the same window is a separate
+path. It still replays a Team under the writer when no history is kept, and a
+refused move then loses what it read. None of the arms above measures it.
+
+- **Arm D.** The warm-read changes merged with the current `develop`, commit
+  `d0f4b6961`.
+- **Arm E.** Arm D plus reading the Team ahead of the writer for that move.
+- **Points.** The large and everyday points, each with a window that one
+  Member holds. Every call moves the seat to a new conversation.
+- **Samples.** Five cold moves with empty kept histories and five warm ones,
+  each after two warm-up calls. A second writer starts 5 ms after each move.
+  Record the writer hold, the whole call, and the second writer's wait.
+- **Order.** Each database runs D, E, E, D, twice, for 20 samples per arm.
+- **Decision.** Apply the cold attach rule to E against D. Decline E as well
+  if the warm everyday median of the whole call rises by more than 5% and 1 ms.
+  The stop rule applies to the two D halves.

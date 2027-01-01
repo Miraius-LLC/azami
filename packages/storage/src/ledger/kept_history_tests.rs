@@ -140,6 +140,10 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
         .await
         .unwrap();
     let cold = Storage::connect(url).await.unwrap();
+    // Reach the warning before the capture, as another test thread without a
+    // subscriber could otherwise leave it disabled.
+    let refused = rebind(&other, "third-session", false).await;
+    assert!(matches!(refused, Err(LedgerError::TargetSessionIneligible)));
     let log = tempfile::NamedTempFile::new().unwrap();
     let unreadable = {
         // The default level, which the Server also uses.
@@ -148,6 +152,7 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
             .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
             .finish();
         let _capture = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
         rebind(&cold, "third-session", true).await
     };
     assert!(unreadable.unwrap().retired_placements.is_empty());
@@ -584,10 +589,9 @@ async fn postgres_writer_sees_a_commit_made_while_it_waited() {
 async fn commit_while_waiting<T>(
     other: &Storage,
     team: &RunId,
-    id: &str,
+    (event_id, transition): (String, RunTransition),
     operation: impl Future<Output = T>,
 ) -> T {
-    let (event_id, transition) = issue(id);
     let mut writer = other.begin_ledger_write().await.unwrap();
     let event = NewLedgerEvent {
         event_id,
@@ -602,7 +606,11 @@ async fn commit_while_waiting<T>(
             transition,
         },
     };
-    append(writer.connection(), &event, None, None, None)
+    let operator = SeatingActor::Operator {
+        operator_id: "operator".into(),
+    };
+    let actor = matches!(event.event.transition, RunTransition::End).then_some(&operator);
+    append(writer.connection(), &event, actor, None, None)
         .await
         .unwrap();
     let acquiring = Arc::new(tokio::sync::Notify::new());
@@ -658,7 +666,7 @@ async fn writer_sees_a_commit_made_while_it_waited(url: &str) {
         (ORIGIN, &CREDENTIAL),
         |_| async { Some(()) },
     );
-    let moved = commit_while_waiting(&other, &team, "by-rebind", rebind).await;
+    let moved = commit_while_waiting(&other, &team, issue("by-rebind"), rebind).await;
     assert_eq!(moved.unwrap().retired_placements.len(), 1);
     let recorded = storage.read_run_events(&team).await.unwrap();
     let notices = recorded.iter().filter(|row| {
@@ -688,8 +696,287 @@ async fn writer_sees_a_commit_made_while_it_waited(url: &str) {
             |run, _| run.task(&task).is_some(),
             |placements, _, authorized| Ok((placements.len(), authorized)),
         );
-        let admitted = commit_while_waiting(&other, &team, id, entry).await;
+        let admitted = commit_while_waiting(&other, &team, issue(id), entry).await;
         assert_eq!(admitted.unwrap(), (1, true), "{id} used an older history");
+    }
+
+    // A move that the Operator requests.
+    let member = MemberId("member".into());
+    let authority = || crate::RebindAuthority::Owner("operator");
+    let (_, previous) = storage
+        .read_rebind_placement(&team, &authority(), &member)
+        .await
+        .unwrap();
+    let third = SeatBinding {
+        session_id: "third-session".into(),
+        ..binding.clone()
+    };
+    let requested = storage.rebind_member_with_delivery(
+        crate::MemberRebind {
+            run: &team,
+            member: &member,
+            previous_placement: &previous,
+            destination: &third,
+            binding_revision: "third",
+            command_id: "requested-rebind",
+            occurred_at: 2,
+        },
+        authority(),
+        crate::RebindDelivery::Native,
+        async |_, _| Ok(((), Ok(None))),
+    );
+    let requested = commit_while_waiting(&other, &team, issue("by-request"), requested).await;
+    let task = TaskId("task:by-request".into());
+    assert!(
+        requested.unwrap().projection.task(&task).is_some(),
+        "the requested rebind used an older history"
+    );
+    assert_history_is_current(&storage, &team, &third).await;
+
+    // A reconnection that the Member requests while another writer ends its Team.
+    let ended = RunId("ending".into());
+    let source = scan_binding("node", "ending-pane");
+    seed(&storage, &ended.0, &source, false).await;
+    storage.with_run_history(&ended, |_, _| ()).await.unwrap();
+    let destination = SeatBinding {
+        session_id: "next-session".into(),
+        ..source.clone()
+    };
+    let sources = std::collections::BTreeMap::from([(
+        source.session_id.clone(),
+        crate::reconnect::SourceState::Ended,
+    )]);
+    let reconnect = storage.reconnect_member(
+        (ORIGIN, &CREDENTIAL),
+        crate::reconnect::ReconnectWrite {
+            command: "reconnect",
+            team: Some(&ended),
+            member: &member,
+            destination: &destination,
+            revision: "next",
+            sources: &sources,
+            occurred_at: 3,
+        },
+        async || ((), Ok(())),
+    );
+    let ending = ("ended".into(), RunTransition::End);
+    let refused = commit_while_waiting(&other, &ended, ending, reconnect).await;
+    assert_eq!(
+        refused.unwrap(),
+        crate::reconnect::ReconnectOutcome::NoPlacement,
+        "the reconnection used an older history"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_managed_restart_sees_a_task_issued_while_it_waited() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    managed_restart_sees_a_task_issued_while_it_waited(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_managed_restart_sees_a_task_issued_while_it_waited() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    managed_restart_sees_a_task_issued_while_it_waited(database.url()).await;
+}
+
+async fn managed_restart_sees_a_task_issued_while_it_waited(url: &str) {
+    use crate::managed_restart::{ExitedLaunch, RestartIntent};
+
+    let storage = scan_storage(url).await;
+    let other = Storage::connect(url).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL)
+        .await
+        .unwrap();
+    let team = RunId("restarting".into());
+    let seats = messages::tests::team_seats(
+        &team.0,
+        None,
+        [
+            ("lead", "node", 1),
+            ("idle", "node", 1),
+            ("busy", "node", 1),
+        ],
+    );
+    messages::tests::seed_team_seats(&storage, &team, "operator", None, &seats).await;
+    storage.with_run_history(&team, |_, _| ()).await.unwrap();
+    let [lead, idle, busy] = seats.map(|seat| (seat.placement.seat.member, seat.binding));
+    let restart = |command: &'static str, member: &MemberId| {
+        let (storage, team, lead, member) = (&storage, &team, &lead, member.clone());
+        async move {
+            storage
+                .managed_restart_request(
+                    (command, &member),
+                    (team, &lead.0, &lead.1, (ORIGIN, &CREDENTIAL)),
+                    Some(RestartIntent {
+                        successor_session: "successor-session",
+                        successor_member: "successor",
+                        origin: ORIGIN,
+                    }),
+                    None,
+                    |binding| {
+                        Ok(ExitedLaunch {
+                            parent: format!("parent-of-{}", binding.session_id),
+                            session: binding.session_id.clone(),
+                        })
+                    },
+                    |_| Ok(()),
+                )
+                .await
+        }
+    };
+    let task = |id: &str, member: &MemberId| {
+        (
+            id.to_owned(),
+            RunTransition::IssueTask {
+                by: lead.0.clone(),
+                task: Task {
+                    id: TaskId(format!("task:{id}")),
+                    member: member.clone(),
+                    summary: "Work that must survive a restart".into(),
+                    touching: vec![],
+                    acceptance: vec!["Report once".into()],
+                },
+            },
+        )
+    };
+    // Another Member's Task leaves this restart available.
+    let reserved = commit_while_waiting(
+        &other,
+        &team,
+        task("other-work", &busy.0),
+        restart("restart-idle", &idle.0),
+    )
+    .await;
+    assert_eq!(reserved.unwrap().unwrap().phase, "reserved");
+    let refused = commit_while_waiting(
+        &other,
+        &team,
+        task("late-work", &idle.0),
+        restart("restart-again", &idle.0),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(LedgerError::ManagedRestartWorkUnresolved)),
+        "the restart used an older history: {refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_first_rebind_reads_the_team_without_the_writer() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    first_rebind_reads_the_team_without_the_writer(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_first_rebind_reads_the_team_without_the_writer() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    first_rebind_reads_the_team_without_the_writer(database.url()).await;
+}
+
+/// Start the operation while long replays hold both slots. Another connection
+/// must be able to write before the operation reads its Team.
+async fn write_during_first_read<T: Send + 'static>(
+    storage: &Storage,
+    other: &Storage,
+    (team, binding): (&RunId, &SeatBinding),
+    event: (String, RunTransition),
+    operation: impl Future<Output = T> + Send + 'static,
+) -> T {
+    storage.writer_histories.forget_fixture_prefixes();
+    let slots = (
+        storage
+            .writer_histories
+            .acquire_replay_slot()
+            .await
+            .unwrap(),
+        storage
+            .writer_histories
+            .acquire_replay_slot()
+            .await
+            .unwrap(),
+    );
+    let mut operation = tokio::spawn(operation);
+    tokio::time::timeout(std::time::Duration::from_millis(300), &mut operation)
+        .await
+        .err()
+        .expect("the operation must still be reading the Team");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        append_events(other, &team.0, binding, [event]),
+    )
+    .await
+    .expect("the first read must not hold the writer");
+    drop(slots);
+    operation.await.unwrap()
+}
+
+async fn first_rebind_reads_the_team_without_the_writer(url: &str) {
+    let storage = Arc::new(scan_storage(url).await);
+    let other = Storage::connect(url).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    crate::test_fixtures::seed_enrolled_worker(&storage, "node", ORIGIN, &CREDENTIAL)
+        .await
+        .unwrap();
+    let mut seat = scan_binding("node", "pane");
+    let team = RunId("first-read".into());
+    seed(&storage, &team.0, &seat, false).await;
+    storage
+        .remember_direct_window("node", "pane", &seat.session_id, "window")
+        .await
+        .unwrap();
+    for (kind, confirmed) in [
+        ("refused", false),
+        ("native", true),
+        ("ended", true),
+        ("owned", true),
+    ] {
+        let destination = SeatBinding {
+            session_id: format!("{kind}-session"),
+            ..seat.clone()
+        };
+        let from = SeatBinding {
+            window_id: Some("window".into()),
+            ..seat.clone()
+        };
+        let (moving, to) = (Arc::clone(&storage), destination.clone());
+        let rebind = async move {
+            let source = match kind {
+                "ended" => ObservedRebindSource::Ended(&from),
+                "owned" => ObservedRebindSource::Owned {
+                    ended_session: &from.session_id,
+                    delivery: crate::RebindDelivery::Native,
+                },
+                _ => ObservedRebindSource::Native {
+                    continues: Some(|_, _| true),
+                    current_windows: None,
+                    checked_snapshot: true,
+                },
+            };
+            moving
+                .rebind_observed_window(
+                    &to,
+                    (Some("window"), &to.session_id, source),
+                    (ORIGIN, &CREDENTIAL),
+                    |_| async move { confirmed.then_some(()) },
+                )
+                .await
+        };
+        let id = format!("during-{kind}");
+        let during = (&team, &seat);
+        let moved = write_during_first_read(&storage, &other, during, issue(&id), rebind).await;
+        if confirmed {
+            assert_eq!(moved.unwrap().retired_placements.len(), 1, "{kind}");
+            seat = destination;
+        } else {
+            assert!(matches!(moved, Err(LedgerError::TargetSessionIneligible)));
+            // The refused move still keeps what it read.
+            assert!(!storage.must_replay(&team));
+        }
+        assert_history_is_current(&storage, &team, &seat).await;
     }
 }
 
@@ -733,8 +1020,7 @@ async fn repeated_writes_reuse_what_they_read(url: &str) {
         .await
         .unwrap();
 
-    let storage = Storage::connect(url).await.unwrap();
-    let rebind = async |session: &str| {
+    let rebind_with = async |storage: &Storage, window: &str, session: &str| {
         let destination = SeatBinding {
             session_id: session.into(),
             ..binding.clone()
@@ -746,13 +1032,24 @@ async fn repeated_writes_reuse_what_they_read(url: &str) {
         };
         let moved = storage.rebind_observed_window(
             &destination,
-            (Some("window"), session, source),
+            (Some(window), session, source),
             (ORIGIN, &CREDENTIAL),
             |_| async { Some(()) },
         );
         let (moved, _, rows) = counted_rows(moved).await;
         (moved.unwrap().retired_placements.len(), rows)
     };
+    // A refused move reaches the warning once before the capture. Another test
+    // thread without a subscriber could otherwise leave the warning disabled.
+    let first = Storage::connect(url).await.unwrap();
+    assert_eq!(
+        rebind_with(&first, "other-window", "second-session")
+            .await
+            .0,
+        0
+    );
+    let storage = Storage::connect(url).await.unwrap();
+    let rebind = async |session: &str| rebind_with(&storage, "window", session).await;
     let log = tempfile::NamedTempFile::new().unwrap();
     let _capture = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
@@ -760,6 +1057,7 @@ async fn repeated_writes_reuse_what_they_read(url: &str) {
             .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
             .finish(),
     );
+    tracing::callsite::rebuild_interest_cache();
     let warnings = || {
         std::fs::read_to_string(log.path())
             .unwrap()
