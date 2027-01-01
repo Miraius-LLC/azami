@@ -243,9 +243,7 @@ impl Failure {
                     run_guidance(*error, action, "azami task read --help")
                 })
             }
-            Self::MemberDeleteTargetNotFound { inspect, .. } => {
-                ("invalid_arguments", false, inspect, 2)
-            }
+            Self::SeatedMemberNotFound { inspect, .. } => ("invalid_arguments", false, inspect, 2),
             Self::InvalidSeatingSelection {
                 subcommand: "start",
             } => ("invalid_arguments", false, "azami pane list --help", 2),

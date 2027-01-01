@@ -636,14 +636,6 @@ pub(crate) fn for_window(
     }
 }
 
-/// Whether a resolved window or conversation belongs to a verified receiver.
-pub async fn is_receiver(target: &str, conversation: Option<&str>) -> bool {
-    receivers().await.iter().any(|(receiver, _)| {
-        receiver.target.0 == target
-            || conversation.is_some() && receiver.conversation.as_deref() == conversation
-    })
-}
-
 /// Publish verified terminal identities alongside the other native windows.
 pub(crate) async fn panes() -> Vec<PaneObservation> {
     let receivers = receivers().await;

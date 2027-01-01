@@ -242,7 +242,7 @@ pub enum Failure {
     InvalidSeatingSelection {
         subcommand: &'static str,
     },
-    MemberDeleteTargetNotFound {
+    SeatedMemberNotFound {
         target: String,
         inspect: String,
     },
@@ -1074,9 +1074,7 @@ impl Failure {
             Self::SeatingSharedServerDisconnected => {
                 "cli-pane-shared-server-disconnected".to_owned()
             }
-            Self::MemberDeleteTargetNotFound { .. } => {
-                "cli-error-member-delete-target-not-found".to_owned()
-            }
+            Self::SeatedMemberNotFound { .. } => "cli-error-seated-member-not-found".to_owned(),
             Self::RunWrite {
                 subcommand: "member-rebind",
                 ..
@@ -1164,8 +1162,8 @@ impl Failure {
                 "cli-error-positional-team-selection-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
             )),
-            Self::MemberDeleteTargetNotFound { target, .. } => Some((
-                "cli-error-member-delete-target-not-found",
+            Self::SeatedMemberNotFound { target, .. } => Some((
+                "cli-error-seated-member-not-found",
                 vec![("target", MessageValue::Text(target))],
             )),
             Self::TeamNameAmbiguous { candidates } => Some((

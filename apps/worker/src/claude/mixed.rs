@@ -1000,6 +1000,7 @@ fn resolution(source: &PaneObservation, adopted: &PaneObservation) -> Target {
         target: adopted.target.0.clone(),
         session: session(adopted),
         window: adopted.window_id.clone(),
+        shared_terminal: adopted.kind.is_shared_terminal(),
     }
 }
 
@@ -2375,6 +2376,7 @@ mod tests {
                     target: "original".into(),
                     session: Some(format!("session-{SYNTHETIC_PID}")),
                     window: Some("window-before".into()),
+                    shared_terminal: false,
                 }]
             );
             assert_eq!(
@@ -2854,6 +2856,14 @@ mod tests {
             Some(adapter.0.clone())
         );
         assert_eq!(idle[&tty].observation.window_id, Some(tty.0.clone()));
+        let request = Request {
+            sources: vec![adapter.0.clone()],
+        };
+        let resolved = windows.resolve(&request);
+        assert!(
+            matches!(resolved.as_slice(), [target] if target.target == tty.0 && target.shared_terminal),
+            "the Worker must mark the shared receiver behind an adapter pane: {resolved:?}"
+        );
         assert_eq!(
             idle[&tty]
                 .observation
@@ -2870,6 +2880,7 @@ mod tests {
             missing.is_empty(),
             "an old adapter row cannot keep a missing receiver busy"
         );
+        assert!(windows.resolve(&request).is_empty());
 
         plugin
             .get_mut(&adapter)

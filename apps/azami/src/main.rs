@@ -3411,13 +3411,7 @@ async fn observe_member_connection(
                             )));
                         }
                         // An Antigravity command authorizes through Shared, never an inherited pane.
-                        if !*adopted
-                            && azami_worker::antigravity::is_receiver(
-                                &resolution.target,
-                                resolution.session.as_deref(),
-                            )
-                            .await
-                        {
+                        if !*adopted && resolution.shared_terminal {
                             return Err(no_member_pane_context());
                         }
                         target.0.clone_from(&resolution.target);

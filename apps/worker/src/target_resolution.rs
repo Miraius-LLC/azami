@@ -36,6 +36,9 @@ pub struct Target {
     pub target: String,
     pub session: Option<String>,
     pub window: Option<String>,
+    /// The Worker verified this window as a terminal attached to a shared agent server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared_terminal: bool,
 }
 
 pub async fn call(path: &Path, request: &Request) -> io::Result<Vec<Target>> {

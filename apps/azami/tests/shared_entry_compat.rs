@@ -4627,6 +4627,17 @@ async fn check_shorter_write_targets(database: Option<&str>) {
             .await;
         assert_eq!(status.code(), Some(2), "{rejected}: {error}");
         assert_eq!(error["code"], "invalid_arguments", "{rejected}: {error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(rejected),
+            "the failure must name the Member it could not find: {error}"
+        );
+        assert!(
+            error["next_commands"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("azami team show"),
+            "the next command must list the seated Members: {error}"
+        );
     }
     let exact_docs = format!("id={docs}");
     let exact_review = format!("id={review_member}");
@@ -15491,6 +15502,7 @@ async fn task_close_reports_the_local_verification_stage() {
         session: Some(pane.session.session_id.clone()),
         source_window: pane.window_id.clone(),
         window: pane.window_id.clone(),
+        shared_terminal: false,
     };
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),

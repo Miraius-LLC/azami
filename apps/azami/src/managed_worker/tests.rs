@@ -196,6 +196,7 @@ async fn target_lookup_keeps_the_ninth_caller_when_eight_replies_are_pending() {
         target: "fixture-target".into(),
         session: Some("fixture-session".into()),
         window: Some("fixture-window".into()),
+        shared_terminal: false,
     };
     let reply = |frame| {
         let ToChild::ResolveTargets {

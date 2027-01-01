@@ -3933,17 +3933,14 @@ async fn seat_run_in_view(
         }
         return Ok(run);
     }
+    let not_seated = |target| Failure::SeatedMemberNotFound {
+        target,
+        inspect: status_command(&run),
+    };
     let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
     for target in vacate {
         let Some(member) = select_seated_member(&target, &seating.seats) else {
-            return Err(if deleting {
-                Failure::MemberDeleteTargetNotFound {
-                    target,
-                    inspect: status_command(&run),
-                }
-            } else {
-                Failure::InvalidSeatingSelection { subcommand }
-            });
+            return Err(not_seated(target));
         };
         changes.push(SeatingChange {
             action: SeatVacate {
@@ -3963,7 +3960,7 @@ async fn seat_run_in_view(
     }
     for selection in reseat {
         let source = select_seated_member(&selection.source, &seating.seats)
-            .ok_or(Failure::InvalidSeatingSelection { subcommand })?;
+            .ok_or_else(|| not_seated(selection.source.clone()))?;
         changes.push(SeatingChange {
             action: selection.resolve(&view, source, subcommand)?.into(),
             ..Default::default()

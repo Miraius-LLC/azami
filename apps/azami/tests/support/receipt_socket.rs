@@ -98,6 +98,7 @@ pub(super) fn serve_fixture_targets(
                                 target: pane.target.0,
                                 session,
                                 window: pane.window_id,
+                                shared_terminal: false,
                             }
                         })
                         .collect()
@@ -129,6 +130,7 @@ pub(super) fn serve_fixture_targets(
                             target: source,
                             session: Some(session),
                             window,
+                            shared_terminal: false,
                         });
                     }
                     if failed {
