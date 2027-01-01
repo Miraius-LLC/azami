@@ -21,6 +21,7 @@ use tokio::{
 use crate::peer::invalid;
 
 pub(super) const SOCKET: &str = "agy.sock";
+const TURN: std::time::Duration = std::time::Duration::from_millis(50);
 const RECORDED_BYTES: usize = 3991;
 
 pub(crate) struct Server {
@@ -213,6 +214,9 @@ async fn emit_hook(listener: &UnixListener, daemon_socket: &Path) -> io::Result<
         "rootConversationId":id,"invocationNum":invocation,"lastUserInput":notice.unwrap_or("Fixture hook input")});
     let response = if notice.is_some() {
         let output = super::run_callback(payload, Some("AZAMI_AGY_PRE_INVOCATION")).await?;
+        // A real turn lasts seconds. Linux stamps process starts in 10 ms ticks, so
+        // keep the callback that ends this turn from sharing the hook's tick.
+        tokio::time::sleep(TURN).await;
         if output.is_empty() {
             Value::Null
         } else {
