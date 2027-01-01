@@ -278,6 +278,10 @@ Worker configuration, and launch environment for rollback.
    before running `azami worker start`. Carry forward the required deployment file,
    working directory, and terminal adapter socket. Keep old Workers stopped
    and preserve their credentials until the rollback window closes.
+   v0.0.3 does not read or remove the old Client credential in macOS Keychain or
+   Linux Secret Service. After the rollback window closes, delete the `azami`
+   service entry whose account starts with `client:` with your system's
+   credential manager.
 4. Check `azami node show` on each Node and run `azami --json pane list`
    from a verified agent window to check the observed panes. Check the
    Server log for each expected Node connection.
