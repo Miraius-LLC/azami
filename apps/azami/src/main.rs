@@ -59,6 +59,9 @@ use azami_server::{
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+// Windows runs the tests before its managed launch uses this module.
+#[cfg(any(target_os = "macos", target_os = "linux", all(test, windows)))]
+mod codex_arguments;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod managed_claude;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1701,7 +1704,7 @@ async fn run_command(
             {
                 if team.is_some()
                     && !arguments.is_empty()
-                    && managed_codex::resume_session(&arguments).is_none()
+                    && codex_arguments::resume_session(&arguments).is_none()
                 {
                     return Err(Failure::InvalidArguments);
                 }
