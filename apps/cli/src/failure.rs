@@ -282,6 +282,8 @@ pub enum Failure {
         code: &'static str,
         recovery_action: &'static str,
     },
+    /// A newer Server activated records that this version cannot read.
+    LedgerReaderIncompatible,
     LedgerReaderRegistrationTimedOut {
         budget_seconds: String,
         stage: &'static str,
@@ -869,6 +871,7 @@ impl Failure {
                 Self::ServerMigrationFailed {
                     recovery_action, ..
                 } => Some(recovery_action),
+                Self::LedgerReaderIncompatible => Some("use_compatible_release"),
                 Self::RunWrite { error, .. }
                     if error.next_action() == RecoveryAction::InteractWithAgent =>
                 {

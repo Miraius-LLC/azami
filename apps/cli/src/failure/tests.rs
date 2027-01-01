@@ -704,6 +704,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             diagnostic: "setting".into(),
         },
         Failure::ServerFailed,
+        Failure::LedgerReaderIncompatible,
         Failure::LedgerReaderRegistrationTimedOut {
             budget_seconds: "10".into(),
             stage: "commit",
