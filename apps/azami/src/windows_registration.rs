@@ -6,12 +6,18 @@
 use std::{collections::BTreeMap, io, time::Duration};
 
 use azami_plugin::windows_process::{LocalPipe, Process};
-use tokio::sync::watch;
-use uuid::Uuid;
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::AsyncReadExt as _,
+    sync::watch,
+    time::{error::Elapsed, sleep, timeout},
+};
 
-use crate::windows_launch::parent_processes;
+use crate::windows_launch::{parent_processes, read_frame};
 
 const EXIT_CHECK: Duration = Duration::from_secs(1);
+
+const CLAIM_LIMIT: Duration = Duration::from_secs(2);
 
 /// A launch ID chosen once by its launcher.
 pub(crate) type LaunchId = [u8; 16];
@@ -20,12 +26,14 @@ pub(crate) type LaunchId = [u8; 16];
 ///
 /// The launcher holds the process open until the Worker answers, so Windows cannot
 /// give its ID to another process in between.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct NamedProcess {
     pub(crate) pid: u32,
     pub(crate) image: (u64, u64),
 }
 
 /// What a launcher asks the Worker to register.
+#[derive(Serialize, Deserialize)]
 pub(crate) struct LaunchClaim {
     pub(crate) id: LaunchId,
     /// The agent process that later callers must descend from.
@@ -34,10 +42,11 @@ pub(crate) struct LaunchClaim {
 }
 
 /// Evidence that only one provider has. A variant cannot omit what it requires.
+#[derive(Serialize, Deserialize)]
 pub(crate) enum ProviderClaim {
     /// The conversation reported at startup. `/clear` and `/resume` can replace it
     /// without another report, so it does not identify the current conversation.
-    Claude { startup_conversation: Uuid },
+    Claude { startup_conversation: [u8; 16] },
 }
 
 /// A verified launch, visible while its registration is held.
@@ -50,7 +59,7 @@ pub(crate) struct RegisteredLaunch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RegisteredProvider {
-    Claude { startup_conversation: Uuid },
+    Claude { startup_conversation: [u8; 16] },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +70,8 @@ pub(crate) enum RegistrationError {
     Image,
     #[error("a launch process was not started by this launcher")]
     Ancestry,
+    #[error("the launcher did not name its processes in time")]
+    Timeout(#[from] Elapsed),
     #[error("this launch is already registered")]
     Duplicate,
 }
@@ -125,6 +136,17 @@ impl LaunchRegistry {
         })
     }
 
+    /// Hold the launch its launcher names until either side ends.
+    pub(crate) async fn serve(&self, mut launcher: LocalPipe) -> Result<(), RegistrationError> {
+        let claim = timeout(CLAIM_LIMIT, read_frame(&mut launcher)).await??;
+        let registration = self.register(&launcher, &claim)?;
+        tokio::select! {
+            _ = launcher.read_u8() => {}
+            () = registration.ended() => {}
+        }
+        Ok(())
+    }
+
     /// Follow the registered launches.
     pub(crate) fn launches(&self) -> watch::Receiver<BTreeMap<LaunchId, RegisteredLaunch>> {
         self.launches.subscribe()
@@ -145,7 +167,7 @@ impl Registration<'_> {
         // The launcher closes its pipe as soon as the agent exits. This check covers a
         // launcher that stops without closing it.
         while self.launcher.running() && self.agent.running() {
-            tokio::time::sleep(EXIT_CHECK).await;
+            sleep(EXIT_CHECK).await;
         }
     }
 }
@@ -167,7 +189,7 @@ mod tests {
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
     };
-    use tokio::time::timeout;
+    use uuid::Uuid;
 
     /// The body of a stand-in agent. It exits when its input closes.
     #[test]
@@ -224,7 +246,7 @@ mod tests {
                     image: image(&self.executable).unwrap(),
                 },
                 provider: ProviderClaim::Claude {
-                    startup_conversation: Uuid::new_v4(),
+                    startup_conversation: *Uuid::new_v4().as_bytes(),
                 },
             }
         }

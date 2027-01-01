@@ -15,6 +15,9 @@ use uuid::Uuid;
 
 use crate::claude_start::{FRAME_BUDGET, launch_session};
 
+#[cfg(windows)]
+mod launcher;
+
 /// Where npm keeps the executable, next to the `claude.cmd` it puts on `PATH`.
 const NPM_EXECUTABLE: &str = "node_modules/@anthropic-ai/claude-code/bin/claude.exe";
 
@@ -25,6 +28,9 @@ enum LaunchError {
     /// npm leaves a text placeholder when it did not run the package's install script.
     #[error("the Claude Code installation at {} is incomplete", .0.display())]
     Incomplete(PathBuf),
+    #[cfg(windows)]
+    #[error("Claude Code could not be started")]
+    Io(#[from] io::Error),
 }
 
 /// Find the Claude Code executable that a shell would start from this search path.
