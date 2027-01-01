@@ -331,6 +331,41 @@ async fn sqlite_new_agent_takes_the_ended_agents_member_seat() {
 }
 
 #[tokio::test]
+async fn sqlite_ended_agents_own_row_does_not_keep_its_seat() {
+    windows(async |windows| {
+        // A terminal host can list an agent for a while after it ended, and a new
+        // agent can first be seen through the terminal itself.
+        for (sequence, (team, listed, new_window, follows)) in (1..).zip([
+            ("listed", "listed", "tty-listed", true),
+            ("same-window", "same-window", "same-window", false),
+            ("other-row", "other-row-copy", "tty-other-row", false),
+            ("running", "running", "tty-running", false),
+        ]) {
+            let old = herdr("codex", team);
+            let new = native(51, team);
+            windows.seat(team, team, team, &old).await;
+            let mut row = pane(listed, listed, &old);
+            row.session.as_option_mut().unwrap().window_rebind_verified = team == "running";
+            let mut next = replacing(pane(new_window, new_window, &new), (team, &old));
+            if next.pane_id == row.pane_id {
+                next.pane_id = format!("tty-{team}");
+            }
+            next.session
+                .as_option_mut()
+                .unwrap()
+                .ended_predecessor
+                .as_option_mut()
+                .unwrap()
+                .window_id = team.into();
+            windows.view(sequence, vec![row, next]).await;
+            let place = windows.place(team, MEMBER).await;
+            assert_eq!(place.1, if follows { new } else { old }, "{team}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_member_seat_waits_when_any_takeover_evidence_is_missing() {
     windows(async |windows| {
         let old = |team: &str| herdr("claude", &format!("old-{team}"));

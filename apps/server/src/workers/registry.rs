@@ -2469,6 +2469,15 @@ impl WorkerConnections {
                     || claude_conversation(left)
                         .is_some_and(|id| claude_conversation(right).as_ref() == Some(&id))
             };
+            // A terminal host can list an agent for a while after it ended. That
+            // row, in the agent's own window, is no sign that it still runs.
+            let ended_row = |other: &PaneObservation| {
+                other.pane_id == old.pane_id
+                    && other.window_id.as_ref() == Some(&old.window_id)
+                    && other.session.as_ref().is_some_and(|seen| {
+                        seen.session_id == old.session_id && !seen.window_rebind_verified
+                    })
+            };
             (session.session_id == destination.session_id
                 && session.window_rebind_verified
                 && old.destination_alias.is_none()
@@ -2479,7 +2488,7 @@ impl WorkerConnections {
                         && (other.window_id.as_ref() == Some(window)
                             || other.session.as_ref().is_some_and(|seen| {
                                 same(&seen.session_id, &destination.session_id)
-                                    || same(&seen.session_id, &old.session_id)
+                                    || same(&seen.session_id, &old.session_id) && !ended_row(other)
                             }))
                 }))
             .then(|| SeatBinding {
