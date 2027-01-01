@@ -44,7 +44,7 @@ trial_kind = "latency"
 title = "Delay of an unrelated write beside full history reads"
 status = "On hold"
 reason = "SQLite did not show the delay. PostgreSQL 19 showed it at 85,000 Events in rounds that are inconclusive under the registered A/A limit."
-revisit_when = "Repeat it with the PostgreSQL 19 warm entries, with a background loop that does not meet the SQLite busy wait."
+revisit_when = "Repeat it with the PostgreSQL 19 warm entries, and start the background claim at the same interval in both arms."
 anchor = "light-write"
 +++
 
@@ -195,6 +195,9 @@ far more often.
   with an uncommitted prototype in `attach_window_session`. Arm D is
   `d0f4b6961` and arm E is `bd3829b91`. Every arm adds only the probe. The
   [probe patch](fixtures/large-team-history-reads/probe.patch) applies to arm D.
+  Arm F is `b90686b34`, and the
+  [light write patch](fixtures/large-team-history-reads/light-write.patch)
+  applies to it.
 - **Targets.** `packages/storage/src/ledger.rs:217` opens a Team history read,
   `packages/storage/src/ledger/writer_history.rs:591` reads ahead of the
   writer, `packages/storage/src/ledger/rebind.rs:229` moves a seat, and
@@ -294,10 +297,27 @@ same time.
 | A, everyday | 0.26 (1.52) | 0.16 (0.33) | 10.8 (23.7) | 6.90 (22.3) |
 | B, everyday | 0.34 (2.06) | 1.56 (119.7) | 11.0 (25.6) | 2.53 (4.99) |
 
-The slow SQLite tail in arm B is probably an effect of the probe. Its
-background loop claims again at once, and a claim now takes less than 1 ms, so
-the light write can lose the lock repeatedly and sleep in the SQLite busy wait.
-This explanation was not tested.
+The slow SQLite tail in arm B comes from the probe, not from the change. The
+fourth amendment tested this. Each value below has 200 samples, and the loads
+were between 4.7 and 10.2.
+
+| Background load | Point | A | F | Loops per run, A | Loops per run, F |
+| --- | --- | --- | --- | --- | --- |
+| Alone | Large | 0.17 (0.57) | 0.24 (2.41) | 0 | 0 |
+| Back to back | Large | 0.16 (0.50) | 1.63 (132.5) | 13 to 15 | 9,961 to 10,820 |
+| Spaced | Large | 0.16 (0.23) | 0.19 (0.41) | 13 | 13 |
+| Other writes | Large | 4.49 (359.6) | 3.62 (373.4) | 58,761 to 62,043 | 40,097 to 45,528 |
+| Alone | Everyday | 0.32 (1.69) | 0.18 (0.31) | 0 | 0 |
+| Back to back | Everyday | 0.14 (0.83) | 1.63 (126.8) | 41 to 42 | 9,379 to 12,750 |
+| Spaced | Everyday | 0.14 (0.21) | 0.20 (0.35) | 38 | 39 |
+| Other writes | Everyday | 4.60 (577.3) | 1.79 (169.2) | 56,837 to 90,884 | 36,835 to 48,077 |
+
+With the same number of claims, the 95th percentile of arm F stays within
+0.2 ms of arm A. Writes that the change does not touch cause the same tail in
+arm A when they repeat without a pause. The longest light write then took
+1.9 seconds in arm A and 1.5 seconds in arm F. A SQLite writer that waits for
+the lock can therefore lose it many times to another writer that never pauses.
+That was already true before the change.
 
 ### What the everyday Server log can support
 
@@ -359,6 +379,8 @@ rows read does not.
 - **Cold attach: on hold.** Arm C is not in the product.
 - **Light write: on hold.** The registered claim fails on SQLite. On PostgreSQL
   it holds only at the large point, in inconclusive rounds.
+- **SQLite light write in arm B: caused by the probe.** Both parts of the rule
+  in the fourth amendment are met, so the product needs no fix for it.
 
 ## Revisit conditions
 

@@ -509,7 +509,7 @@ for the source format.
 
 - **Full Team history reads although the history is kept, on PostgreSQL 19** — Repeat the warm entries once under a new registration on a quiet machine, with the A/A limit applied as written there. ([Record](../storage/large-team-history-reads.md#warm-entries))
 - **Read a Team ahead of the writer when a window attaches** — Rebuild the prototype on the adopted read ahead of the writer and compare it once on both databases under a new registration. ([Record](../storage/large-team-history-reads.md#cold-attach))
-- **Delay of an unrelated write beside full history reads** — Repeat it with the PostgreSQL 19 warm entries, with a background loop that does not meet the SQLite busy wait. ([Record](../storage/large-team-history-reads.md#light-write))
+- **Delay of an unrelated write beside full history reads** — Repeat it with the PostgreSQL 19 warm entries, and start the background claim at the same interval in both arms. ([Record](../storage/large-team-history-reads.md#light-write))
 - **Run the PostgreSQL recovery soak beside the other full-check stages** — Fix the event race in the Team reference test, then repeat the overlapped run against the registered criteria. ([Record](../check/postgres-soak-overlap.md))
 - **Time a renamed Herdr window until Azami lists it** — Repeat the same trials when Herdr publishes pane.updated for an accepted pane.rename. ([Record](../herdr/pane-rename-notice-gap.md))
 - **Skip Events without a deferral in the shared-window Task order** — A form of the lookup keeps the same query plan on PostgreSQL. Repeat this trial with the same points and criterion. ([Record](../storage/repeated-history-work-in-writer.md#shared-window-order-prefix))
