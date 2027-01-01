@@ -298,6 +298,7 @@ pub(crate) fn delivery_refused(error: &ClientError) -> bool {
         )
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn admission_refused(error: ClientError) -> bool {
     matches!(error, ClientError::RunRejected(_))
         && error.code() != "worker_delivery_connection_expired"
