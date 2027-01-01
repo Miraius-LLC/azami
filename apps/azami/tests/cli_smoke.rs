@@ -1339,8 +1339,9 @@ fn failed_server_output(command: &mut Command) -> std::process::Output {
     // A Ledger that accepts the connection starts a Server that never exits.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
+        let health = available_port();
         let mut server = command
-            .env("AZAMI_HEALTH_PORT", available_port())
+            .env("AZAMI_HEALTH_PORT", &health)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1355,7 +1356,10 @@ fn failed_server_output(command: &mut Command) -> std::process::Output {
             std::thread::sleep(Duration::from_millis(20));
         }
         let output = server.wait_with_output().unwrap();
-        if !String::from_utf8_lossy(&output.stdout).contains("listener_address_in_use") {
+        // The failure names the port, so a test can still expect another port to be in use.
+        if !String::from_utf8_lossy(&output.stdout).contains("listener_address_in_use")
+            || !String::from_utf8_lossy(&output.stderr).contains(&health)
+        {
             return output;
         }
         assert!(Instant::now() < deadline, "no free health port: {output:?}");
@@ -1594,6 +1598,18 @@ async fn postgres_ledger_used_by_a_newer_server_is_explained() {
 fn assert_start_refused(
     fixture: &ServerConfigFixture,
     args: &[&str],
+    expected_code: (&str, i32),
+    next: &str,
+    texts: (&[&str], &[&str]),
+) {
+    let run = |command: &mut Command| command.output().unwrap();
+    assert_start_refused_by(run, fixture, args, expected_code, next, texts);
+}
+
+fn assert_start_refused_by(
+    run: impl Fn(&mut Command) -> std::process::Output,
+    fixture: &ServerConfigFixture,
+    args: &[&str],
     (code, exit): (&str, i32),
     next: &str,
     (english, japanese): (&[&str], &[&str]),
@@ -1603,13 +1619,11 @@ fn assert_start_refused(
         (&["--lang", "ja"][..], japanese),
         (&["--lang", "ja", "--json"][..], english),
     ] {
-        let output = fixture
+        let output = run(fixture
             .azami()
             .args(flags)
             .args(["server", "start"])
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args));
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(exit), "{stderr}\n{stdout}");
@@ -1746,38 +1760,60 @@ fn server_start_identifies_the_port_that_is_in_use() {
         );
     };
     let held_port = held_port.to_string();
-    write("api.toml", &held_port, &available_port());
-    write("health.toml", &available_port(), &held_port);
-    for (file, english, japanese) in [
-        ("api.toml", "API port", "API のポート"),
-        ("health.toml", "Health check port", "ヘルスチェックのポート"),
-    ] {
-        assert_start_refused(
-            &fixture,
-            &["--config", file],
-            ("listener_address_in_use", 1),
-            &start(file),
-            (&[english, &held_port], &[japanese, &held_port]),
-        );
-    }
-
-    let health = available_port();
-    write("server.toml", &available_port(), &health);
-    let running = fixture
-        .azami()
-        .args(["server", "start", "--config", "server.toml"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut running = core::mem::DropGuard::new(running, |mut running| {
-        let _ = running.kill();
-        let _ = running.wait();
-    });
-    let mut log = BufReader::new(running.stdout.take().unwrap()).lines();
-    assert!(
-        log.any(|line| line.unwrap().contains("Server listening")),
-        "the first Server must start"
+    // The health port opens first, so the API port in this file is never used.
+    write("health.toml", "7420", &held_port);
+    assert_start_refused(
+        &fixture,
+        &["--config", "health.toml"],
+        ("listener_address_in_use", 1),
+        &start("health.toml"),
+        (
+            &["Health check port", &held_port],
+            &["ヘルスチェックのポート", &held_port],
+        ),
     );
+    fixture.write("api.toml", &format!("listen = '127.0.0.1:{held_port}'\n"));
+    assert_start_refused_by(
+        failed_server_output,
+        &fixture,
+        &["--config", "api.toml"],
+        ("listener_address_in_use", 1),
+        &start("api.toml"),
+        (&["API port", &held_port], &["API のポート", &held_port]),
+    );
+
+    // Another process can take a free port before the Server binds it. Try others then.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let (_running, _log, health) = loop {
+        let health = available_port();
+        write("server.toml", &available_port(), &health);
+        let running = fixture
+            .azami()
+            .args(["server", "start", "--config", "server.toml"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut running = core::mem::DropGuard::new(running, |mut running| {
+            let _ = running.kill();
+            let _ = running.wait();
+        });
+        let mut log = BufReader::new(running.stdout.take().unwrap()).lines();
+        let mut lines = Vec::new();
+        if log.by_ref().map(Result::unwrap).any(|line| {
+            let listening = line.contains("Server listening");
+            lines.push(line);
+            listening
+        }) {
+            break (running, log, health);
+        }
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("listener_address_in_use"))
+                && std::time::Instant::now() < deadline,
+            "the first Server must start: {lines:?}"
+        );
+    };
     assert_start_refused(
         &fixture,
         &["--config", "server.toml"],
