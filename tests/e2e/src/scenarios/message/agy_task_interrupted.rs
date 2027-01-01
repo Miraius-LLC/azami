@@ -51,9 +51,10 @@ pub async fn run(
     let outcome = async {
         let config = world.root().join("config/azami");
         std::fs::create_dir_all(&config)?;
+        // The Server's five-second input lease caps any longer deadline.
         std::fs::write(
             config.join("config.toml"),
-            "version = 1\n[delivery]\ndeadline_ms = 8000\n",
+            "version = 1\n[delivery]\ndeadline_ms = 5000\n",
         )?;
         let subscription = reconnect
             .then(|| {
