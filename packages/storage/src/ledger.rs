@@ -8553,6 +8553,8 @@ mod baseline_encoding_tests;
 #[cfg(test)]
 mod delivery_scan_tests;
 #[cfg(test)]
+mod kept_history_tests;
+#[cfg(test)]
 mod member_discovery_tests;
 
 /// Command metadata supplied by the server after authenticating the caller

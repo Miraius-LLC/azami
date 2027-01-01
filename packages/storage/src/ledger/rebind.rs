@@ -344,13 +344,12 @@ impl Storage {
                     }
                     continue;
                 }
-                let rows = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
-                let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
-                let mut run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                let history = tx.0.current_writer_history(&team).await?;
+                let run = history.projection()?;
                 if run.is_ended()
                     || current_rebind_source(
-                        &run,
-                        HistoryEvents::from_slice(&rows),
+                        run,
+                        history.events(),
                         &member,
                         &seat.placement_event_id,
                     )
@@ -360,7 +359,7 @@ impl Storage {
                     continue;
                 }
                 if !run.rebind_target_is_vacant(&member, destination) {
-                    record_blocked_rebind_notices(&mut tx, &run, &member, &mut outcome).await?;
+                    record_blocked_rebind_notices(&mut tx, run, &member, &mut outcome).await?;
                     continue;
                 }
                 let command = format!(
@@ -376,9 +375,10 @@ impl Storage {
                     command_id: &command,
                     occurred_at: now,
                 };
-                let entry = worker_rebind_event(&request, &run, HistoryEvents::from_slice(&rows));
+                let entry = worker_rebind_event(&request, run, history.events());
                 let has_work = !run.open_tasks_for(&member).is_empty()
                     || messages::direct::has_waiting_message(&mut tx, &team, &member, now).await?;
+                let mut run = run.clone();
                 append_rebind(
                     &mut tx,
                     &request,
@@ -387,7 +387,7 @@ impl Storage {
                         node_id: destination.node_id.clone(),
                     },
                     &mut run,
-                    HistoryEvents::from_slice(&rows),
+                    history.events(),
                     (delivery, true, window),
                 )
                 .await?;

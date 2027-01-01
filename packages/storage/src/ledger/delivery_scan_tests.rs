@@ -993,7 +993,7 @@ async fn seed_scan_successor(storage: &Storage, team: &str, binding: &SeatBindin
     .await;
 }
 
-async fn scan_storage(url: &str) -> Storage {
+pub(super) async fn scan_storage(url: &str) -> Storage {
     let storage = Storage::connect(url).await.unwrap();
     storage
         .migrate(crate::MigrationMode::Explicit)
@@ -1002,7 +1002,7 @@ async fn scan_storage(url: &str) -> Storage {
     storage
 }
 
-fn scan_binding(node: &str, pane: &str) -> SeatBinding {
+pub(super) fn scan_binding(node: &str, pane: &str) -> SeatBinding {
     SeatBinding {
         window_id: None,
         node_id: node.into(),
