@@ -399,6 +399,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2027-01-01 | storage | Reuse committed Team histories during continuation claims | In progress | Preregistered comparison of continuation planning and writer-held commit history reads on SQLite and PostgreSQL 19. | [Record](../storage/continuation-claim-history-reads.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 
 ## Stopped

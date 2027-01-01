@@ -5358,6 +5358,267 @@ async fn continuation_contract(storage: Storage) {
     );
 }
 
+#[tokio::test]
+async fn sqlite_continuation_claim_reuses_warm_team_histories() {
+    let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    Box::pin(check_continuation_warm_histories(fixture.url(), "sqlite")).await;
+    fixture.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_continuation_claim_reuses_warm_team_histories() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    Box::pin(check_continuation_warm_histories(
+        database.url(),
+        "postgres",
+    ))
+    .await;
+}
+
+async fn check_continuation_warm_histories(url: &str, backend: &str) {
+    use crate::continuation::ContinuationUse;
+    use crate::ledger::member_discovery_tests::counted_rows;
+    use crate::ledger::member_discovery_tests::directory_trial::counted_streamed_rows;
+
+    let cohort = std::env::var("J28_CONTINUATION_MEASURE").ok();
+    let events_per_team = if cohort.is_some() { 20_000 } else { 2_500 };
+    let warmups = if cohort.is_some() { 2 } else { 0 };
+    let samples = if cohort.is_some() { 15 } else { 1 };
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let reader = storage.register_ledger_reader().await.unwrap();
+    let node = "continuation-warm-node";
+    worker(&storage, node, 1).await;
+    let digest = [65; 32];
+    let credential = (ORIGIN, &digest);
+    let binding_for = |step: usize| SeatBinding {
+        window_id: None,
+        node_id: node.into(),
+        pane_id: "pane-lead".into(),
+        session_id: format!("session-{step}"),
+    };
+    let worker_binding = SeatBinding {
+        window_id: None,
+        node_id: node.into(),
+        pane_id: "pane-worker".into(),
+        session_id: "session-worker".into(),
+    };
+    let initial = binding_for(0);
+    let teams = [
+        RunId("run:continuation-warm-0".into()),
+        RunId("run:continuation-warm-1".into()),
+    ];
+    for (index, team) in teams.iter().enumerate() {
+        let seats = [(&initial, "lead"), (&worker_binding, "worker")]
+            .into_iter()
+            .map(|(binding, role)| Seat {
+                placement: MemberPlacement {
+                    seat: ActiveMemberSeat {
+                        run: team.clone(),
+                        member: MemberId(role.into()),
+                        role: RoleId(role.into()),
+                        team_name: None,
+                    },
+                    event_id: format!("{}-{role}", team.0),
+                    ended: false,
+                    inferred_task: None,
+                },
+                binding: binding.clone(),
+                digest,
+            })
+            .collect::<Vec<_>>();
+        seed_team_seats(&storage, team, "owner", None, &seats).await;
+        writer_trial::fill_history(
+            &storage,
+            team,
+            events_per_team,
+            &format!("continuation-warm-{index}-"),
+        )
+        .await;
+    }
+
+    let warm_both = async || {
+        for team in &teams {
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            writer.0.current_writer_history(team).await.unwrap();
+            writer.finish(Ok(())).await.unwrap();
+        }
+    };
+    warm_both().await;
+
+    let now: i64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap();
+
+    let mut warm_failures = Vec::new();
+    for step in 1..=(warmups + samples) {
+        let anchor = binding_for(step - 1);
+        let destination = binding_for(step);
+        let anchor_launch = format!("launch-{}", step - 1);
+        let anchor_transcript = format!("transcript-{}", step - 1);
+        let destination_launch = format!("launch-{step}");
+        let destination_transcript = format!("transcript-{step}");
+        let prompt = format!("claim-{step}");
+        let revision = format!("revision-{step}");
+        let mut use_event = ContinuationUse {
+            anchor: &anchor,
+            destination: &destination,
+            generation: "generation",
+            order: i64::try_from(step).unwrap(),
+            prompt: &prompt,
+            revision: &revision,
+            scope_revision: "",
+            expires_at_ms: now + 60_000,
+            anchor_launch: &anchor_launch,
+            anchor_transcript: &anchor_transcript,
+            destination_launch: &destination_launch,
+            destination_transcript: &destination_transcript,
+        };
+
+        let plan_start = std::time::Instant::now();
+        let ((plan_res, plan_statements, plan_ranged), plan_streamed) = counted_streamed_rows(
+            counted_rows(Box::pin(storage.plan_continuation(credential, &use_event))),
+        )
+        .await;
+        let plan_us = plan_start.elapsed().as_micros();
+        let plan = plan_res.unwrap();
+        let scope = plan.scope_revision(Some("observed-source")).unwrap();
+        use_event.scope_revision = &scope;
+
+        let commit_start = std::time::Instant::now();
+        let ((commit_res, commit_statements, commit_ranged), commit_streamed) =
+            counted_streamed_rows(counted_rows(Box::pin(storage.commit_continuation(
+                credential,
+                &use_event,
+                &plan,
+                now + i64::try_from(step).unwrap(),
+                async || ((), Ok(None)),
+            ))))
+            .await;
+        let commit_us = commit_start.elapsed().as_micros();
+        let outcome = commit_res.unwrap();
+        assert_eq!(outcome.teams.len(), 2);
+        assert!(
+            outcome
+                .teams
+                .iter()
+                .all(|entry| entry.moved && entry.member == "lead")
+        );
+
+        if step > warmups {
+            let sample = step - warmups;
+            if let Some(label) = &cohort {
+                println!(
+                    "continuation_sample\t{backend}\t{label}\t{sample}\t{plan_us}\t{commit_us}\t{}\t{plan_statements}\t{plan_ranged}\t{plan_streamed}\t{commit_statements}\t{commit_ranged}\t{commit_streamed}",
+                    plan_us + commit_us
+                );
+            }
+            // The writer checks each Team for a newer suffix once.
+            if (
+                plan_statements,
+                plan_ranged,
+                plan_streamed,
+                commit_statements,
+                commit_ranged,
+                commit_streamed,
+            ) != (0, 0, 0, 2, 0, 0)
+            {
+                warm_failures.push((
+                    sample,
+                    plan_statements,
+                    plan_ranged,
+                    plan_streamed,
+                    commit_statements,
+                    commit_ranged,
+                    commit_streamed,
+                ));
+            }
+        }
+        if step < warmups + samples {
+            warm_both().await;
+        }
+    }
+
+    let mut suffix_failure = None;
+    if cohort.is_none() {
+        let last = warmups + samples;
+        let anchor = binding_for(last);
+        let destination = binding_for(last + 1);
+        let anchor_launch = format!("launch-{last}");
+        let anchor_transcript = format!("transcript-{last}");
+        let destination_launch = format!("launch-{}", last + 1);
+        let destination_transcript = format!("transcript-{}", last + 1);
+        let prompt = "claim-unwarmed-suffix";
+        let revision = "revision-unwarmed-suffix";
+        let mut use_event = ContinuationUse {
+            anchor: &anchor,
+            destination: &destination,
+            generation: "generation",
+            order: i64::try_from(last + 1).unwrap(),
+            prompt,
+            revision,
+            scope_revision: "",
+            expires_at_ms: now + 60_000,
+            anchor_launch: &anchor_launch,
+            anchor_transcript: &anchor_transcript,
+            destination_launch: &destination_launch,
+            destination_transcript: &destination_transcript,
+        };
+        let ((plan_res, plan_statements, plan_ranged), plan_streamed) = counted_streamed_rows(
+            counted_rows(Box::pin(storage.plan_continuation(credential, &use_event))),
+        )
+        .await;
+        let plan = plan_res.unwrap();
+        let scope = plan.scope_revision(Some("observed-source")).unwrap();
+        use_event.scope_revision = &scope;
+        let ((commit_res, commit_statements, commit_ranged), commit_streamed) =
+            counted_streamed_rows(counted_rows(Box::pin(storage.commit_continuation(
+                credential,
+                &use_event,
+                &plan,
+                now + 100,
+                async || ((), Ok(None)),
+            ))))
+            .await;
+        let outcome = commit_res.unwrap();
+        assert_eq!(outcome.teams.len(), 2);
+        if (
+            plan_statements,
+            plan_ranged,
+            commit_statements,
+            commit_ranged,
+            commit_streamed,
+        ) != (2, 2, 2, 0, 0)
+        {
+            suffix_failure = Some((
+                plan_statements,
+                plan_ranged,
+                plan_streamed,
+                commit_statements,
+                commit_ranged,
+                commit_streamed,
+            ));
+        }
+    }
+
+    drop(reader);
+    crate::test_fixtures::close_pool(&storage).await;
+    assert!(
+        warm_failures.is_empty(),
+        "warm continuation claim reread committed Team histories on {backend}: {warm_failures:?}"
+    );
+    assert!(
+        suffix_failure.is_none(),
+        "back-to-back continuation claim did not read only the 2-Event suffix on {backend}: {suffix_failure:?}"
+    );
+}
+
 async fn same_pane_reconnect_contract(storage: Storage) {
     use std::collections::BTreeMap;
 
