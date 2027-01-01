@@ -355,6 +355,9 @@ cargo xtask e2e team --agents codex --real
 cargo xtask e2e member            # runs one noun
 cargo xtask e2e member/add        # runs one scene
 cargo xtask e2e member/resume-elsewhere --agents codex,claude --substitute --runs 20
+cargo xtask e2e member/resume-elsewhere --agents claude,agy --substitute --runs 3
+cargo xtask e2e member/resume-before-closing --agents claude,agy --substitute --runs 3
+cargo xtask e2e member/replace-agent --agents claude,codex --substitute --runs 3
 cargo xtask e2e member/resume-coordinator --agents claude,codex --substitute --runs 20
 cargo xtask e2e task/write-while-closed --agents claude,codex --real --runs 3
 cargo xtask e2e member/reject-other-conversation --agents codex,claude --substitute --runs 10

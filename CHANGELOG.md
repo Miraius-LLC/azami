@@ -62,6 +62,13 @@
   that window's seat. Open the agent in its own window to give it a seat.
   A command that runs before its window reports the conversation now waits
   for that report.
+- **Reopen an Antigravity conversation in another window.** Once Azami
+  verifies that the original window's agent has ended, the seat follows the
+  same conversation and waiting Tasks and Messages arrive there.
+- **Continue a Member's work with a new agent in the same window.** After the
+  earlier agent ends, the next one you open there takes the Member's seat and
+  open Tasks, even if it is a different kind of agent. Input that the earlier
+  agent may have received is not sent again.
 - **Get reliable window and Team closure notices.** Window-closure notices
   wait for a complete Herdr window list when a check times out. They still
   arrive when another Team's history is unreadable or its mailbox is full.

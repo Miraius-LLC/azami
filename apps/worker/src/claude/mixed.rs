@@ -576,13 +576,11 @@ impl Windows {
                 if let Some(alias) = shared_aliases.get(target.0.as_str()).copied().flatten()
                     && alias.kind == local.observation.kind
                     // Both sources read the same receiver. The native poll can
-                    // see its new activity before the adapter refreshes.
+                    // see its new activity before the adapter refreshes, and it
+                    // alone follows the conversation from an ended window.
                     && match (&alias.session, &local.observation.session) {
                         (Some(adapter), Some(native)) => {
-                            adapter.id == native.id
-                                && adapter.agent_label == native.agent_label
-                                && adapter.window_rebind_verified == native.window_rebind_verified
-                                && adapter.ended_predecessor == native.ended_predecessor
+                            adapter.id == native.id && adapter.agent_label == native.agent_label
                         }
                         (None, None) => true,
                         _ => false,
@@ -2887,7 +2885,15 @@ mod tests {
             Some(adapter.0.clone())
         );
 
-        terminal.observation.session.as_mut().unwrap().activity = Some("idle".into());
+        let session = terminal.observation.session.as_mut().unwrap();
+        session.activity = Some("idle".into());
+        session.window_rebind_verified = true;
+        session.ended_predecessor = Some(Box::new(EndedWindow {
+            destination_alias: None,
+            pane_id: "tty:closed".into(),
+            session_id: session.id.0.clone(),
+            window_id: "tty:closed".into(),
+        }));
         let native = Panes::from([(tty.clone(), terminal)]);
         let idle = windows.merge(&native, &plugin, None, |_| None);
         assert_eq!(
@@ -2895,6 +2901,10 @@ mod tests {
             Some(adapter.0.clone())
         );
         assert_eq!(idle[&tty].observation.window_id, Some(tty.0.clone()));
+        assert_eq!(
+            idle[&tty].observation.session,
+            native[&tty].observation.session
+        );
         let request = Request {
             sources: vec![adapter.0.clone()],
         };

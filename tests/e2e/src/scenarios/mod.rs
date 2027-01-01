@@ -56,6 +56,10 @@ pub async fn departures(
             "K2e open another agent in the same terminal",
             member::show::open_another_agent
         ),
+        "member/resume-before-closing" => run!(
+            "resume before closing the first window",
+            member::show::resume_before_closing
+        ),
         "member/reject-other-conversation" => {
             run!("E20 close the terminal", member::show::close_window)
         }
