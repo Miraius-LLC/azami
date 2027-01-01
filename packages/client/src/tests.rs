@@ -2019,7 +2019,7 @@ async fn report_reader_negotiates_once_and_preserves_read_rejections() {
 }
 
 #[tokio::test]
-async fn team_directory_is_capability_gated_without_actor_fallback() {
+async fn enrolled_team_directory_requires_the_enrolled_create_capability() {
     use azami_protocol::{
         ENROLLED_TEAM_CREATE_CAPABILITY, azami::v1::FORMATION_SERVICE_READ_PICKER_VIEW_SPEC,
     };
