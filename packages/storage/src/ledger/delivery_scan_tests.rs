@@ -398,6 +398,28 @@ async fn enrolled_directories_leave_capacity_for_foreground_history(url: &str) {
     let teams = list().await.unwrap();
     assert_eq!(teams.len(), 1);
     assert_eq!(teams[0].id(), &RunId("listed".into()));
+
+    // The Picker waits two seconds for one Team, so this read must finish even
+    // while larger reads hold every replay slot.
+    let histories = &storage.writer_histories;
+    let busy = [
+        histories.acquire_replay_slot().await.unwrap(),
+        histories.acquire_replay_slot().await.unwrap(),
+    ];
+    let listed_team = RunId("listed".into());
+    let summary = timeout_at(
+        Instant::now() + std::time::Duration::from_secs(2),
+        storage.read_enrolled_team_summary(
+            &listed.node_id,
+            (ORIGIN, &[29; 32]),
+            Ok(&listed_team),
+            || Ok(()),
+        ),
+    )
+    .await
+    .expect("one enrolled Team must not wait for a replay slot");
+    assert_eq!(summary.unwrap().unwrap().id(), &listed_team);
+    drop(busy);
     crate::test_fixtures::close_pool(&storage).await;
 }
 
