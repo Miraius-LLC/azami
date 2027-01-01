@@ -110,6 +110,10 @@ impl WorkerHost for QualifiedHost {
             ))))
     }
 
+    fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
+        self.context.terminal.seed_recorded_windows(recorded);
+    }
+
     fn supports_owned_observations(&self) -> bool {
         self.context.terminal.supports_owned_observations()
     }

@@ -254,7 +254,7 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
 fn a_recorded_window_keeps_its_conversation_until_its_own_agent_ends() {
     use azami_plugin::{
         unix_process::{process_stamp, worker_effective_uid},
-        worker::{EndedWindow, WindowFollow, follow_window},
+        worker::{EndedWindow, RecordedProcess, RecordedWindow, WindowFollow, follow_window},
     };
 
     let uid = worker_effective_uid().unwrap();
@@ -279,7 +279,11 @@ fn a_recorded_window_keeps_its_conversation_until_its_own_agent_ends() {
     let record = || {
         std::collections::HashMap::from([(
             "conversation",
-            WindowFollow::from_recorded_source(window("seat"), shell),
+            WindowFollow::from_record(RecordedWindow {
+                window: window("seat"),
+                process: RecordedProcess::Started(shell),
+            })
+            .unwrap(),
         )])
     };
     let observe = |history: &mut _, process, pane: &str| {

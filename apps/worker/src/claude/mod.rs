@@ -7,6 +7,7 @@ mod plain;
 mod qualified;
 mod terminal;
 mod window_pins;
+mod window_records;
 
 use std::{
     num::NonZeroU64,
@@ -193,6 +194,7 @@ pub struct ClaudeHost {
     plain: plain::PlainClaude,
     terminal: Option<Arc<dyn WorkerHost>>,
     windows: mixed::Windows,
+    records: window_records::WindowRecords,
     qualified: Option<Arc<qualified::QualifiedHost>>,
     read_selection: Option<Box<ReadSelection>>,
 }
@@ -210,6 +212,7 @@ impl ClaudeHost {
             plain: plain::PlainClaude::new(),
             terminal,
             windows: mixed::Windows::default(),
+            records: window_records::WindowRecords::default(),
             qualified: None,
             read_selection: None,
         }
@@ -268,6 +271,10 @@ impl ClaudeHost {
     /// Restore the address published by the previous delivery Worker.
     #[must_use]
     pub fn with_window_pins(mut self, directory: PathBuf, publishes_observations: bool) -> Self {
+        self.records = window_records::WindowRecords::new(
+            directory.with_file_name("window-records"),
+            publishes_observations,
+        );
         self.windows = mixed::Windows::persistent(directory, publishes_observations);
         self
     }
@@ -505,32 +512,27 @@ impl ClaudeHost {
 }
 
 impl WorkerHost for ClaudeHost {
-    fn seed_ended_terminals(&self, recorded: Vec<azami_plugin::worker::EndedWindow>) {
-        use azami_plugin::{claude_process::worker_effective_uid, unix_process::LaunchState};
+    fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
+        let seats = self.plain.seed(self.records.identify(recorded));
+        if let Some(terminal) = &self.terminal {
+            terminal.seed_recorded_windows(seats);
+        }
+    }
 
-        let Some(uid) = worker_effective_uid() else {
-            return;
-        };
-        let terminals = recorded.into_iter().filter_map(|window| {
-            let (leader, state) = terminal::recorded_leader(&window.window_id, uid)?;
-            let process = match state {
-                LaunchState::Ended => None,
-                // Claude names its own process. Others leave only the shell that hosts them.
-                LaunchState::Alive => Some(
-                    azami_formation::PlainClaudeSession::parse(&window.session_id)
-                        .map_or(leader, |session| (session.pid.get(), session.start)),
-                ),
-                LaunchState::Unknown => return None,
-            };
-            Some((window, process))
-        });
-        self.plain.seed_terminals(terminals);
+    fn record_window(
+        &self,
+        terminal: &str,
+        process: (u32, NonZeroU64),
+        window: &azami_plugin::worker::EndedWindow,
+        conversation: Option<&str>,
+    ) {
+        self.records.save(terminal, process, window, conversation);
     }
 
     fn recorded_terminals(
         &self,
     ) -> HostFuture<'_, Vec<(String, azami_plugin::worker::WindowOccupant)>> {
-        Box::pin(self.windows.recorded_terminals())
+        Box::pin(std::future::ready(self.records.occupants()))
     }
 
     fn supports_owned_observations(&self) -> bool {

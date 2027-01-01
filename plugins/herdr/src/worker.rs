@@ -81,6 +81,8 @@ impl HerdrWorkerProvider {
             default_socket,
             refresh: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
+            recorded: Mutex::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             observation: tokio::sync::watch::Sender::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             owned: std::sync::OnceLock::new(),
@@ -208,6 +210,9 @@ pub struct HerdrWorkerHost {
     socket: Mutex<Arc<PathBuf>>,
     default_socket: Option<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
+    /// Seats recorded before this Worker started.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    recorded: Mutex<Vec<azami_plugin::worker::RecordedWindow>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     observation: tokio::sync::watch::Sender<Option<azami_plugin::worker::AdapterObservation>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1245,6 +1250,10 @@ impl TerminalHost for HerdrWorkerHost {
         WorkerHost::submit(self, submission)
     }
 
+    fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
+        *self.recorded.lock().expect("recorded windows") = recorded;
+    }
+
     fn observe_qualified(
         &self,
         qualifier: Option<Box<dyn PaneQualifier>>,
@@ -1259,6 +1268,7 @@ impl TerminalHost for HerdrWorkerHost {
                 self.foreground_session,
                 self.claude_session,
             ),
+            self.recorded.lock().expect("recorded windows").clone(),
             self.observation.clone(),
         ))
     }

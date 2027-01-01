@@ -85,6 +85,8 @@ impl Terminals {
         &mut self,
         pane: &PaneObservation,
         _process: Option<(u32, std::num::NonZeroU64)>,
+        _conversation: Option<&str>,
+        _host: Option<&dyn WorkerHost>,
     ) -> PaneObservation {
         #[cfg_attr(windows, expect(unused_mut, reason = "Unix process evidence"))]
         let mut pane = pane.clone();
@@ -95,16 +97,20 @@ impl Terminals {
             && let Some(uid) = azami_plugin::claude_process::worker_effective_uid()
             && let Some(terminal) = crate::claude::foreground_terminal(process, uid)
         {
+            let published = azami_plugin::worker::EndedWindow {
+                destination_alias: None,
+                pane_id: pane.target.0.clone(),
+                session_id: session.id.0.clone(),
+                window_id: window.clone(),
+            };
+            if let Some(host) = _host {
+                host.record_window(&terminal, process, &published, _conversation);
+            }
             let replaced = azami_plugin::worker::replaced_conversation(
                 self.occupants.get_or_insert_default(),
                 terminal,
                 process,
-                azami_plugin::worker::EndedWindow {
-                    destination_alias: None,
-                    pane_id: pane.target.0.clone(),
-                    session_id: session.id.0.clone(),
-                    window_id: window.clone(),
-                },
+                published,
                 session.window_rebind_verified,
                 uid,
             );
@@ -153,19 +159,22 @@ impl ObservationReports {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn recover_ended_terminals(&self, worker: &ConnectedWorker) {
+    pub(crate) fn recover_windows(&self, worker: &ConnectedWorker) {
         let Some(host) = &self.host else {
             return;
         };
-        host.seed_ended_terminals(
+        host.seed_recorded_windows(
             worker
                 .terminal_placements()
                 .iter()
-                .map(|binding| azami_plugin::worker::EndedWindow {
-                    destination_alias: None,
-                    pane_id: binding.pane_id.clone(),
-                    session_id: binding.session_id.clone(),
-                    window_id: binding.window_id.clone(),
+                .map(|binding| azami_plugin::worker::RecordedWindow {
+                    process: azami_plugin::worker::RecordedProcess::Unknown,
+                    window: azami_plugin::worker::EndedWindow {
+                        destination_alias: None,
+                        pane_id: binding.pane_id.clone(),
+                        session_id: binding.session_id.clone(),
+                        window_id: binding.window_id.clone(),
+                    },
                 })
                 .collect(),
         );
@@ -356,8 +365,11 @@ impl ObservationReports {
                 .ok_or(ContinuityLost::Gap)?
                 .map(|pane| {
                     let process = observations.conversation_process(&pane.target);
+                    let conversation = observations.claude_conversation(&pane.target);
                     observed_pane(
-                        &self.terminals.observe(pane, process),
+                        &self
+                            .terminals
+                            .observe(pane, process, conversation, self.host.as_deref()),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),
@@ -374,8 +386,11 @@ impl ObservationReports {
             match observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
                     let process = observations.conversation_process(&pane.target);
+                    let conversation = observations.claude_conversation(&pane.target);
                     ObservationPayload::PaneUpdated(Box::new(observed_pane(
-                        &self.terminals.observe(&pane, process),
+                        &self
+                            .terminals
+                            .observe(&pane, process, conversation, self.host.as_deref()),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),

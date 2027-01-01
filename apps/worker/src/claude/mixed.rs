@@ -13,7 +13,7 @@ use azami_plugin::{
     HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
     PaneObservation, SessionId, TargetId, WorkerHost,
     claude_process::{ProcessConversation, process_stamp, worker_effective_uid},
-    worker::{ContinuityLost, EndedWindow, ObservationUpdates, WindowOccupant},
+    worker::{ContinuityLost, EndedWindow, ObservationUpdates},
 };
 use tokio::sync::mpsc;
 
@@ -211,8 +211,6 @@ struct Choices {
     fallback: HashMap<TargetId, TargetId>,
     hidden: HashSet<TargetId>,
     resolved_adapters: HashMap<TargetId, Target>,
-    /// Adapter windows whose terminal ended before this Worker started.
-    closed: HashSet<String>,
 }
 
 impl Windows {
@@ -222,36 +220,6 @@ impl Windows {
             publishes_observations,
             ..Self::default()
         }
-    }
-
-    /// Adapter conversations saved by an earlier Worker, keyed by terminal.
-    pub(super) async fn recorded_terminals(&self) -> Vec<(String, WindowOccupant)> {
-        let Some(pins) = self.pins.clone() else {
-            return Vec::new();
-        };
-        let pins = match tokio::task::spawn_blocking(move || pins.prepare()).await {
-            Ok(Ok(pins)) => pins,
-            Ok(Err(error)) => {
-                window_store_error(error);
-                return Vec::new();
-            }
-            Err(_) => return Vec::new(),
-        };
-        pins.into_iter()
-            .filter_map(|pin| {
-                let alias = pin.alias?;
-                let conversation = EndedWindow {
-                    destination_alias: None,
-                    pane_id: alias.target,
-                    session_id: alias.binding,
-                    window_id: alias.window,
-                };
-                Some((
-                    pin.terminal,
-                    WindowOccupant::new(alias.process, conversation),
-                ))
-            })
-            .collect()
     }
 
     fn restore_pins(&self, pins: Vec<Pin>) {
@@ -941,12 +909,10 @@ impl Windows {
                     window_id: window.clone(),
                 });
                 // Same-format adapter recovery needs the observer's own source proof.
-                // A terminal that ended before this Worker started is proof by itself.
                 if PlainClaudeSession::parse(&session.id.0).is_some()
-                    || ended.as_ref().is_some_and(|old| {
-                        PlainClaudeSession::parse(&old.session_id).is_some()
-                            || choices.closed.contains(&old.window_id)
-                    })
+                    || ended
+                        .as_ref()
+                        .is_some_and(|old| PlainClaudeSession::parse(&old.session_id).is_some())
                 {
                     session.ended_predecessor = ended;
                 }
@@ -978,13 +944,7 @@ impl Windows {
                 .and_then(|result| result)
             {
                 Ok((pins, known)) => {
-                    self.choices
-                        .lock()
-                        .expect("window choices")
-                        .closed
-                        .extend(known.ended.values().map(|window| window.window_id.clone()));
-                    plain.seed_published(known.ended);
-                    self.restore_pins(known.open);
+                    self.restore_pins(known);
                     Some(pins)
                 }
                 Err(error) => {
@@ -1081,6 +1041,10 @@ impl ObservationUpdates for Updates {
 
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<Process> {
         self.current.get(target)?.process
+    }
+
+    fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+        self.current.get(target)?.conversation()
     }
 
     fn conversation_process(&self, target: &TargetId) -> Option<Process> {
@@ -1536,14 +1500,21 @@ mod tests {
                                     ..Windows::default()
                                 };
                                 if session_id.starts_with(PlainClaudeSession::PREFIX) {
-                                    windows.plain.as_ref().unwrap().seed_terminals([(
-                                        azami_plugin::worker::EndedWindow {
-                                            destination_alias: None,
-                                            pane_id,
-                                            session_id,
-                                            window_id,
+                                    let conversation = PlainClaudeSession::parse(&session_id)
+                                        .unwrap()
+                                        .conversation
+                                        .to_owned();
+                                    windows.plain.as_ref().unwrap().seed(vec![(
+                                        azami_plugin::worker::RecordedWindow {
+                                            process: azami_plugin::worker::RecordedProcess::Ended,
+                                            window: azami_plugin::worker::EndedWindow {
+                                                destination_alias: None,
+                                                pane_id,
+                                                session_id,
+                                                window_id,
+                                            },
                                         },
-                                        None,
+                                        Some(conversation),
                                     )]);
                                 }
                             }
@@ -1891,7 +1862,7 @@ mod tests {
             drop(original);
 
             let replacement = Windows::persistent(directory, true);
-            replacement.restore_pins(replacement.pins.as_ref().unwrap().prepare().unwrap().open);
+            replacement.restore_pins(replacement.pins.as_ref().unwrap().prepare().unwrap());
             if expected == "tty:plain" {
                 replacement.merge(
                     &Panes::new(),

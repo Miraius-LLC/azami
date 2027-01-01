@@ -553,7 +553,7 @@ async fn run_connections(
                         producer.restart(worker.generation().into());
                         #[cfg(any(target_os = "macos", target_os = "linux"))]
                         if !connected_once {
-                            producer.recover_ended_terminals(&worker);
+                            producer.recover_windows(&worker);
                         }
                     }
                     reports.as_mut()

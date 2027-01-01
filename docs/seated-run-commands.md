@@ -174,10 +174,11 @@ When the Worker can verify the continuation and resolve the old window's
 identity, waiting Messages, Reports, and notices can reach the restored
 seat, including a coordinator's seat.
 
-On macOS and Linux, the Worker saves Claude Code window records under
-`$XDG_DATA_HOME/azami/claude-windows` (default
-`~/.local/share/azami/claude-windows`). Keep the same Worker account and
-data directory across restarts. A brief gap in reading one source can keep
+On macOS and Linux, the Worker saves which agent process held each window
+under `$XDG_DATA_HOME/azami/window-records`, and the addresses of Claude Code
+windows under `claude-windows` beside it. The default directory is
+`~/.local/share/azami`. Keep the same Worker account and data directory
+across restarts. A brief gap in reading one source can keep
 an already verified window resolvable while delivery waits for fresh
 evidence. If the window is still open, check its foreground conversation
 and the [Worker status](worker-service.md#check-a-stalled-worker-or-missing-delivery)

@@ -96,6 +96,10 @@ pub trait TerminalHost: Send + Sync {
     /// Perform a guarded terminal submission.
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
 
+    /// Accept the seats recorded before this Worker started, as in
+    /// [`WorkerHost::seed_recorded_windows`].
+    fn seed_recorded_windows(&self, _recorded: Vec<RecordedWindow>) {}
+
     /// Start the existing pane subscription with an optional native qualifier.
     fn observe_qualified(
         &self,
@@ -281,8 +285,20 @@ pub trait WorkerHost: Send + Sync {
 
     /// Accept the windows that the Server recorded before this Worker started.
     ///
-    /// The host verifies which ones ended and follows an open one until it ends.
-    fn seed_ended_terminals(&self, _ended: Vec<EndedWindow>) {}
+    /// A caller without evidence passes [`RecordedProcess::Unknown`]. The host follows a
+    /// conversation from an ended window, or from an open one once its process ends.
+    fn seed_recorded_windows(&self, _recorded: Vec<RecordedWindow>) {}
+
+    /// Remember the process that holds a published conversation, for a later Worker.
+    /// `conversation` is the agent's own ID when it differs from the published one.
+    fn record_window(
+        &self,
+        _terminal: &str,
+        _process: (u32, NonZeroU64),
+        _window: &EndedWindow,
+        _conversation: Option<&str>,
+    ) {
+    }
 
     /// Conversations that an earlier Worker recorded for terminals still open.
     /// Read before the first observation replaces those records.
@@ -504,8 +520,18 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).window_id_at(target)
     }
 
-    fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
-        (**self).seed_ended_terminals(ended);
+    fn seed_recorded_windows(&self, recorded: Vec<RecordedWindow>) {
+        (**self).seed_recorded_windows(recorded);
+    }
+
+    fn record_window(
+        &self,
+        terminal: &str,
+        process: (u32, NonZeroU64),
+        window: &EndedWindow,
+        conversation: Option<&str>,
+    ) {
+        (**self).record_window(terminal, process, window, conversation);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -904,6 +930,24 @@ pub struct EndedWindow {
     pub window_id: String,
 }
 
+/// What is known about the agent process that held a recorded window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordedProcess {
+    /// Nothing proves which process held the window, so nobody may follow it.
+    Unknown,
+    /// The terminal itself has ended.
+    Ended,
+    /// This launch held the window. It may have ended since.
+    Started((u32, NonZeroU64)),
+}
+
+/// A seat that the Server recorded, with the evidence about its window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordedWindow {
+    pub window: EndedWindow,
+    pub process: RecordedProcess,
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 /// Previously verified window of a conversation on this Worker.
 pub struct WindowFollow(
@@ -916,17 +960,17 @@ pub struct WindowFollow(
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl WindowFollow {
-    /// Seed tracking with a source whose terminal has already been proved ended.
-    pub fn from_ended_source(source: EndedWindow) -> Self {
-        Self(source, None, None, false)
-    }
-
-    /// Seed tracking with a window whose process may still be running.
+    /// Seed tracking with a recorded window, unless nothing is known about its process.
     ///
-    /// If its agent exits before this Worker sees it, a shell left open keeps the record, even
-    /// after someone moves the seat by hand. Closing that shell or moving the seat again helps.
-    pub fn from_recorded_source(source: EndedWindow, process: (u32, std::num::NonZeroU64)) -> Self {
-        Self(source, Some(process), None, true)
+    /// If only the shell of an open terminal is known, an agent that exits before this Worker
+    /// sees it leaves the record in place until that shell closes or the seat moves again.
+    pub fn from_record(recorded: RecordedWindow) -> Option<Self> {
+        let process = match recorded.process {
+            RecordedProcess::Unknown => return None,
+            RecordedProcess::Ended => None,
+            RecordedProcess::Started(process) => Some(process),
+        };
+        Some(Self(recorded.window, process, None, process.is_some()))
     }
 
     /// The old window whose absence must still be checked for this foreground.

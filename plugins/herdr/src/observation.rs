@@ -26,8 +26,8 @@ use azami_plugin::unix_process::{
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    EndedWindow, NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory,
-    TerminalPane, TerminalPeer, TerminalProcess, WindowFollow, follow_window,
+    EndedWindow, NativeRouteRejection, PaneQualifier, RecordedWindow, TerminalForeground,
+    TerminalInventory, TerminalPane, TerminalPeer, TerminalProcess, WindowFollow, follow_window,
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
@@ -134,6 +134,8 @@ pub(crate) async fn observe_terminal(
         ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         None,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Vec::new(),
     )
     .await
     .map(Updates::into_subscription)
@@ -155,9 +157,17 @@ pub(crate) async fn observe_qualified(
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     sources: ObservationSources,
+    recorded: Vec<RecordedWindow>,
     observation: ObservationSender,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    let updates = subscribe(socket.clone(), refresh, sources, Some(observation.clone())).await;
+    let updates = subscribe(
+        socket.clone(),
+        refresh,
+        sources,
+        Some(observation.clone()),
+        recorded,
+    )
+    .await;
     publish_observation(&observation, &socket, updates.is_ok());
     updates.map(Updates::into_subscription)
 }
@@ -187,6 +197,7 @@ async fn subscribe(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     (mut qualifier, mut owned, codex_thread, foreground_session, claude_session): ObservationSources,
     #[cfg(any(target_os = "linux", target_os = "macos"))] observation: Option<ObservationSender>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] recorded: Vec<RecordedWindow>,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -223,7 +234,16 @@ async fn subscribe(
         claude
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut dedicated_codex = DedicatedSessions::default();
+    let mut dedicated_codex = DedicatedSessions {
+        history: recorded
+            .into_iter()
+            .filter_map(|seat| {
+                let session = seat.window.session_id.clone();
+                Some((session, WindowFollow::from_record(seat)?))
+            })
+            .collect(),
+        ..Default::default()
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let continuity_only = verify_window_rebinds(
         WindowRead::live(&socket),
@@ -3037,6 +3057,7 @@ mod tests {
                 path.clone(),
                 refresh.clone(),
                 (None, None, None, None, None),
+                Vec::new(),
                 status
             ),
             open
@@ -3164,6 +3185,7 @@ mod tests {
                 None,
             ),
             None,
+            Vec::new(),
         );
         let (observed, _events) = timeout(Duration::from_secs(2), async {
             tokio::join!(subscribe, fixture)
@@ -3985,10 +4007,15 @@ mod tests {
                 reply_snapshot(&mut wire, &request, rows).await;
             }
         });
-        let mut updates =
-            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
-                .await
-                .unwrap();
+        let mut updates = super::subscribe(
+            socket,
+            Arc::default(),
+            (None, None, None, None, None),
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
         updates.qualifier = remaining_ms.map(|remaining| {
             Box::new(LeaveProbeBudget(Duration::from_millis(remaining))) as Box<dyn PaneQualifier>
         });
@@ -4796,10 +4823,15 @@ mod tests {
             reply_snapshot(&mut next, &request, panes[..7].to_vec()).await;
             std::future::pending::<()>().await;
         });
-        let mut observation =
-            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
-                .await
-                .unwrap();
+        let mut observation = super::subscribe(
+            socket,
+            Arc::default(),
+            (None, None, None, None, None),
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
         assert_eq!(observation.current.len(), 8);
         let mut removed = Vec::new();
         let mut unconfirmed = BTreeSet::new();
@@ -4974,6 +5006,7 @@ mod tests {
                 Arc::default(),
                 (Some(Box::new(Qualifier)), Some(owned), None, None, None),
                 None,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -5136,10 +5169,15 @@ mod tests {
             drop((slow, retry));
             std::future::pending::<()>().await;
         });
-        let mut observation =
-            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
-                .await
-                .unwrap();
+        let mut observation = super::subscribe(
+            socket,
+            Arc::default(),
+            (None, None, None, None, None),
+            None,
+            Vec::new(),
+        )
+        .await
+        .unwrap();
         for id in ids.into_iter().filter(|id| *id != "stock") {
             let pane = observation.current.get(id).unwrap();
             let mut entry = DedicatedCodexSession {
@@ -5535,7 +5573,13 @@ mod tests {
         let listener = UnixListener::bind(path.as_ref()).unwrap();
         let (updates, _host) = timeout(Duration::from_secs(3), async {
             tokio::join!(
-                super::subscribe(path, Arc::default(), (None, None, None, None, None), None),
+                super::subscribe(
+                    path,
+                    Arc::default(),
+                    (None, None, None, None, None),
+                    None,
+                    Vec::new()
+                ),
                 async {
                     let host = accept_subscription(&listener).await;
                     let (mut wire, request) = accept_snapshot(&listener).await;

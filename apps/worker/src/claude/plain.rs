@@ -16,7 +16,7 @@ use azami_plugin::{
     unix_process::ManagedForeground,
     worker::{
         ContinuityLost, EndedWindow, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
-        ObservationUpdates, WindowFollow, follow_window,
+        ObservationUpdates, RecordedProcess, RecordedWindow, WindowFollow, follow_window,
     },
 };
 use tokio::sync::Notify;
@@ -468,51 +468,45 @@ impl PlainClaude {
             .send_if_modified(|known| std::mem::replace(known, duplicates) != *known);
     }
 
-    /// Remember ended adapter windows unless the Server already named the conversation's seat.
-    pub(super) fn seed_published(&self, ended: HashMap<String, EndedWindow>) {
-        let mut history = self.history.lock().unwrap();
-        for (conversation, source) in ended {
-            history
-                .entry(("claude", conversation))
-                .or_insert_with(|| WindowFollow::from_ended_source(source));
-        }
-    }
-
-    /// Remember the one recorded window of each conversation. An ended window comes first,
-    /// and an open one keeps its seat until the given process ends.
-    pub(super) fn seed_terminals(
+    /// Remember the one recorded window of each conversation, and return those chosen.
+    ///
+    /// An ended window comes first, and an open one keeps its seat until its process ends.
+    pub(super) fn seed(
         &self,
-        recorded: impl IntoIterator<Item = (EndedWindow, Option<(u32, NonZeroU64)>)>,
-    ) {
+        recorded: Vec<(RecordedWindow, Option<String>)>,
+    ) -> Vec<RecordedWindow> {
         let (ended, open): (Vec<_>, Vec<_>) = recorded
             .into_iter()
-            .filter(|(source, _)| !source.session_id.is_empty())
-            .partition(|(_, process)| process.is_none());
+            .filter(|(seat, _)| {
+                !seat.window.session_id.is_empty() && seat.process != RecordedProcess::Unknown
+            })
+            .partition(|(seat, _)| seat.process == RecordedProcess::Ended);
         let mut history = self.history.lock().unwrap();
         let mut known = HashSet::new();
+        let mut chosen = Vec::new();
         for group in [ended, open] {
             let mut sources = HashMap::new();
-            for (source, process) in group {
-                let key = PlainClaudeSession::parse(&source.session_id).map_or_else(
-                    || (SESSION_KEY, source.session_id.clone()),
-                    |plain| ("claude", plain.conversation.to_owned()),
+            for (seat, conversation) in group {
+                let key = conversation.map_or_else(
+                    || (SESSION_KEY, seat.window.session_id.clone()),
+                    |conversation| ("claude", conversation),
                 );
                 sources
                     .entry(key)
                     .and_modify(|slot| *slot = None)
-                    .or_insert(Some((source, process)));
+                    .or_insert(Some(seat));
             }
-            for (key, source) in sources {
+            for (key, seat) in sources {
                 if known.insert(key.clone())
-                    && let Some((source, process)) = source
+                    && let Some(seat) = seat
+                    && let Some(follow) = WindowFollow::from_record(seat.clone())
                 {
-                    history.entry(key).or_insert_with(|| match process {
-                        Some(process) => WindowFollow::from_recorded_source(source, process),
-                        None => WindowFollow::from_ended_source(source),
-                    });
+                    history.entry(key).or_insert(follow);
+                    chosen.push(seat);
                 }
             }
         }
+        chosen
     }
 
     pub(super) fn observe(
@@ -1158,9 +1152,15 @@ mod tests {
         };
         let old = source("old", "one");
         let ambiguous = source("unrelated-old", "two");
-        host.seed_terminals(
-            [old.clone(), ambiguous, source("other", "two")].map(|source| (source, None)),
-        );
+        let ended = |window| {
+            let process = RecordedProcess::Ended;
+            (RecordedWindow { window, process }, None)
+        };
+        host.seed(vec![
+            ended(old.clone()),
+            ended(ambiguous),
+            ended(source("other", "two")),
+        ]);
 
         let process = (std::process::id(), NonZeroU64::MIN);
         let new = || source("new", "one");
