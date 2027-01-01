@@ -2021,6 +2021,27 @@ async fn sqlite_window_follow_requires_the_ended_window_identity() {
 }
 
 #[tokio::test]
+async fn sqlite_window_follow_ignores_an_ended_window_that_no_longer_holds_the_seat() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        test.moves_once(2).await;
+        let current = test.placement().await;
+
+        // The Worker can still hold the first window's record after the seat moved on.
+        let same = pane("third-window", 43, "conversation", true, true);
+        test.view(4, vec![same]).await;
+        assert_eq!(test.placement().await, current);
+
+        // Nor can it move the seat after that window takes up another conversation.
+        let other = pane(FOLLOW_NEW, 44, "other-conversation", true, false);
+        let same = pane("third-window", 43, "conversation", true, true);
+        test.view(5, vec![other, same]).await;
+        assert_eq!(test.placement().await.0, FOLLOW_NEW);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_window_follow_waits_for_a_unique_conversation() {
     follow_fixture(async |test| {
         test.view(1, vec![original(), reopened(true, false), second(true)])
