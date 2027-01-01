@@ -67,6 +67,10 @@ unavailable. If you changed files outside the skip list and see
 `Workspace check skipped for record-only changes`, run
 `mise exec -- cargo xtask check` and report both results in the pull request.
 
+Run the workspace check from a terminal outside Antigravity. Its commands
+identify the window they started from, so Azami's seat tests fail when
+Antigravity starts them.
+
 For changes that affect the Ledger, test with SQLite and
 [PostgreSQL 19](#continuous-integration) and report the results separately
 for each backend.
