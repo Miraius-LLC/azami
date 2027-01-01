@@ -123,7 +123,15 @@ pub(super) async fn ordinary_agy(
             )
             .await?;
             agy::assert_embedded_guidance(&frame)?;
-            return agy::assert_only_coordinator(&mut lead.member, &team).await;
+            let label = "picker-ordinary";
+            let pane = split(&host, &source).await?;
+            host.invoke(&["pane", "rename", &pane, label]).await?;
+            let launch = |command| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<()>> + '_>,
+            > { Box::pin(host.launch_substitute(&pane, command)) };
+            let ordinary = Some((label, &launch as _));
+            return agy::seat_after_refusal(&world, &mut lead.member, &member, &team, ordinary)
+                .await;
         }
         let target = row["target_id"]
             .as_str()
@@ -156,13 +164,7 @@ pub(super) async fn ordinary_agy(
         Ok(())
     }
     .await;
-    let no_send = if embedded {
-        agy::assert_no_send(&world)
-    } else {
-        Ok(())
-    };
-    no_send
-        .and(outcome)
+    outcome
         .and(host.stop().await.map_err(Into::into))
         .and(world.finish().await)
 }
