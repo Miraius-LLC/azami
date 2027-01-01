@@ -86,7 +86,7 @@ async fn cancellation_notice_replay(url: &str) {
         },
         |_| true,
     ).await.unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         role,
@@ -115,7 +115,7 @@ async fn cancellation_notice_replay(url: &str) {
     }
     let cancel = async |index| {
         lifecycle
-            .cancel_task(
+            .cancel_task_with_entry(
                 &RunCommand {
                     run: &run,
                     command_id: &format!("cancel-replay-{index}"),
@@ -124,6 +124,7 @@ async fn cancellation_notice_replay(url: &str) {
                 &principal,
                 TaskId(format!("task:replay-{index}")),
                 "Cancelled before conversation start".into(),
+                None,
             )
             .await
     };
@@ -159,10 +160,6 @@ async fn cancellation_notice_replay(url: &str) {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
     ));
     transport.connections.connect(
         node,

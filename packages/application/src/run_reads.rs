@@ -282,8 +282,6 @@ pub enum ReadRunError {
     Load(#[from] LoadRunError),
     #[error("The Run was not found")]
     NotFound,
-    #[error("No authorized active Team has that name")]
-    TeamNameNotFound,
     #[error("The cursor is invalid for this read")]
     InvalidCursor,
 }
@@ -298,18 +296,6 @@ impl RunLifecycle {
         nodes: &[String],
     ) -> Result<std::collections::HashMap<String, String>, azami_storage::WorkerRegistryError> {
         self.storage.worker_display_names(nodes).await
-    }
-
-    /// Authorize and read current status from a single ledger snapshot.
-    ///
-    /// # Errors
-    /// Returns an error if the Run cannot be read or accessed by the principal.
-    pub async fn read_status(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-    ) -> Result<RunStatus, ReadRunError> {
-        self.read_status_with_entry(principal, id, None).await
     }
 
     /// Read status with optional current shared-entry scope verification.
@@ -339,9 +325,7 @@ impl RunLifecycle {
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<Vec<(MemberId, RoleId, SeatBinding)>, ReadRunError> {
         let denied = || LoadRunError::from(crate::RunAuthorizationError::Denied);
-        let RunPrincipal::Member { member, role, .. } = principal else {
-            return Err(denied().into());
-        };
+        let (member, role) = (&principal.member, &principal.role);
         self.inspect_read_projection(principal, id, RunIntent::Status, entry, |run, _| {
             if run.is_ended() {
                 return Err(denied().into());
@@ -364,26 +348,6 @@ impl RunLifecycle {
         .await
     }
 
-    /// Read a named Team in the authenticated Operator namespace.
-    ///
-    /// # Errors
-    /// Rejects missing or unauthorized names and invalid ledger data.
-    pub async fn read_operator_team_status_by_name(
-        &self,
-        principal: &RunPrincipal,
-        name: &azami_formation::TeamName,
-    ) -> Result<RunStatus, ReadRunError> {
-        let RunPrincipal::Operator { operator_id } = principal else {
-            return Err(LoadRunError::from(crate::RunAuthorizationError::Denied).into());
-        };
-        self.read_status_history(
-            principal,
-            StatusHistoryTarget::OperatorName(operator_id, name),
-        )
-        .await?
-        .ok_or(ReadRunError::TeamNameNotFound)
-    }
-
     async fn read_status_history(
         &self,
         principal: &RunPrincipal,
@@ -402,9 +366,8 @@ impl RunLifecycle {
                     RunIntent::Status
                 };
                 Self::authorize_read_projection(principal, intent, run)?;
-                let coordinator = &run.start_facts().definition.coordinator;
-                let show_notices = matches!(principal, RunPrincipal::Operator { .. })
-                    || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
+                let show_notices =
+                    !run.is_ended() && principal.role == run.start_facts().definition.coordinator;
                 Ok::<_, ReadRunError>((self.project_status(principal, run, events)?, show_notices))
             })
             .await
@@ -424,9 +387,8 @@ impl RunLifecycle {
     ) -> Result<RunStatus, ReadRunError> {
         let ledger_sequence = events.iter().next_back().map_or(0, |event| event.sequence);
         let definition = &run.start_facts().definition;
-        let can_see_deliveries = matches!(principal, RunPrincipal::Operator { .. })
-            || matches!(principal, RunPrincipal::Member { role, .. } if role == &definition.coordinator);
-        let ended_coordinator = run.is_ended() && matches!(principal, RunPrincipal::Member { .. });
+        let can_see_deliveries = principal.role == definition.coordinator;
+        let ended_coordinator = run.is_ended();
         let can_see_delivery_state = can_see_deliveries && !ended_coordinator;
         let mut deferrals = events.iter().filter_map(|event| {
             can_see_delivery_state
@@ -473,8 +435,9 @@ impl RunLifecycle {
             };
             let visible = can_see_delivery_state
                 || (!ended_coordinator
-                    && matches!(principal, RunPrincipal::Member { member, .. }
-                        if run.task(task).is_some_and(|work| &work.task().member == member)));
+                    && run
+                        .task(task)
+                        .is_some_and(|work| work.task().member == principal.member));
             visible.then_some((task, reason))
         });
         let latest_task_cancellation =
@@ -486,9 +449,14 @@ impl RunLifecycle {
                 });
         let canceled_tasks =
             usize::from(latest_task_cancellation.is_some()) + cancellations.count();
-        let cancellation_notices: Vec<_> = run.cancellation_notice_summaries().into_iter().filter(|notice| {
-            can_see_delivery_state || (!ended_coordinator && matches!(principal, RunPrincipal::Member { member, .. } if member.0 == notice.member_id))
-        }).collect();
+        let cancellation_notices: Vec<_> = run
+            .cancellation_notice_summaries()
+            .into_iter()
+            .filter(|notice| {
+                can_see_delivery_state
+                    || (!ended_coordinator && principal.member.0 == notice.member_id)
+            })
+            .collect();
         if !can_see_deliveries {
             for notice in &cancellation_notices {
                 delivery_receipts.extend(receipts_for_delivery(
@@ -523,12 +491,18 @@ impl RunLifecycle {
             close_unresolved_input,
             formation_id: definition.id.0.clone(),
             ended: run.is_ended(),
-            seated_roles: run.effective_roles()
+            seated_roles: run
+                .effective_roles()
                 .filter(|role| run.occupant(&role.id).is_some())
                 .count(),
-            added_role_ids: run.added_roles().iter().filter(|role| can_see_delivery_state
-                || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role: own, .. } if own == &role.id)))
-                .map(|role| role.id.0.clone()).collect(),
+            added_role_ids: run
+                .added_roles()
+                .iter()
+                .filter(|role| {
+                    can_see_delivery_state || (!run.is_ended() && principal.role == role.id)
+                })
+                .map(|role| role.id.0.clone())
+                .collect(),
             vacant_role_ids: if !run.is_ended() && can_see_deliveries {
                 run.effective_roles()
                     .filter(|role| run.occupant(&role.id).is_none())
@@ -557,24 +531,6 @@ impl RunLifecycle {
             latest_delivery_abandonment,
             delivery_receipts,
         })
-    }
-
-    /// Read the authenticated Member's recorded Task notices.
-    ///
-    /// The cursor is exclusive. Unrelated events neither consume a page slot
-    /// nor advance the cursor. A committed notice establishes no Delivery stage.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid cursor or a Run that cannot be read or accessed.
-    pub async fn read_inbox(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-        recipient: &MemberId,
-        cursor: Option<&str>,
-    ) -> Result<InboxPage, ReadRunError> {
-        self.read_inbox_with_entry(principal, id, recipient, cursor, false, None)
-            .await
     }
 
     /// Read an inbox with optional current shared-entry scope verification.
@@ -704,24 +660,6 @@ impl RunLifecycle {
             next_after,
             cursor_scope,
         })
-    }
-
-    /// Read one Task's reports in ascending Event order after the cursor.
-    ///
-    /// The owning Operator, current coordinator, and current assignee can read
-    /// the page while the Run is active. Legacy and expired text is absent.
-    ///
-    /// # Errors
-    /// Returns an error for an invalid cursor, failed authorization, or a ledger read failure.
-    pub async fn read_task_reports(
-        &self,
-        principal: &RunPrincipal,
-        id: &RunId,
-        task: &TaskId,
-        after: i64,
-    ) -> Result<TaskReportPage, ReadRunError> {
-        self.read_task_reports_with_entry(principal, id, task, after, 0, None)
-            .await
     }
 
     /// Apply the same report policy with a current placement check at each read.
@@ -1078,10 +1016,7 @@ impl RunLifecycle {
         intent: RunIntent<'_>,
         run: &Run,
     ) -> Result<(), LoadRunError> {
-        let intent = if intent == RunIntent::Status
-            && matches!(principal, RunPrincipal::Member { .. })
-            && run.has_late_delivery_receipts()
-        {
+        let intent = if intent == RunIntent::Status && run.has_late_delivery_receipts() {
             RunIntent::ReadEndedTeamStatus
         } else {
             intent
@@ -1561,35 +1496,34 @@ mod tests {
             .await
             .unwrap();
 
-        let lead_principal = RunPrincipal::Member {
+        let lead_principal = RunPrincipal {
             run: run.clone(),
             member: lead.clone(),
             role: RoleId("lead".into()),
             binding: lead_binding.clone(),
             placement_event: None,
         };
-        let worker_principal = RunPrincipal::Member {
+        let worker_principal = RunPrincipal {
             run: run.clone(),
             member: worker.clone(),
             role: RoleId("work".into()),
             binding: worker_binding.clone(),
             placement_event: None,
         };
-        let bystander_principal = RunPrincipal::Member {
+        let bystander_principal = RunPrincipal {
             run: run.clone(),
             member: bystander.clone(),
             role: RoleId("peer".into()),
             binding: bystander_binding.clone(),
             placement_event: None,
         };
-        let operator = RunPrincipal::deployment_operator();
 
         let task_work = TaskId("task:work".into());
         let task_open = TaskId("task:open".into());
         let task_empty = TaskId("task:empty".into());
         for (index, id) in [(1, &task_work), (2, &task_open), (3, &task_empty)] {
             lifecycle
-                .create_task_with_delivery(
+                .create_task_with_fenced_delivery_ordered(
                     &RunCommand {
                         run: &run,
                         command_id: &format!("issue-{index}"),
@@ -1603,7 +1537,8 @@ mod tests {
                         touching: vec![],
                         acceptance: vec!["Verify report read".into()],
                     },
-                    |_| Err(DeliveryDeferralReason::WorkerUnavailable),
+                    azami_storage::TaskOfferChecks::default(),
+                    |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
                 )
                 .await
                 .unwrap();
@@ -1633,7 +1568,7 @@ mod tests {
             ),
         ] {
             lifecycle
-                .report_with_body(
+                .report_with_notification(
                     &RunCommand {
                         run: &run,
                         command_id: report_id,
@@ -1711,20 +1646,20 @@ mod tests {
             "read_latest_task_report (reads, member_snapshots, authorizations, confirm_live)"
         );
 
-        let (operator_page, operator_counts) = count_read_passes(
+        let (unscoped_page, unscoped_counts) = count_read_passes(
             &storage,
             &live_checks,
-            lifecycle.read_task_reports(&operator, &run, &task_work, 0),
+            lifecycle.read_task_reports_with_entry(&lead_principal, &run, &task_work, 0, 0, None),
         )
         .await;
-        let operator_page = operator_page.unwrap();
-        assert_eq!(operator_page.entries.len(), 2);
-        assert_eq!(operator_page.entries[0].body.as_deref(), Some("first body"));
-        assert_eq!(operator_page.entries[1].body.as_deref(), Some("final body"));
+        let unscoped_page = unscoped_page.unwrap();
+        assert_eq!(unscoped_page.entries.len(), 2);
+        assert_eq!(unscoped_page.entries[0].body.as_deref(), Some("first body"));
+        assert_eq!(unscoped_page.entries[1].body.as_deref(), Some("final body"));
         assert_eq!(
-            operator_counts,
+            unscoped_counts,
             (1, 0, 1, 0),
-            "read_task_reports without entry (reads, member_snapshots, authorizations, confirm_live)"
+            "read_task_reports_with_entry without a scope (reads, member_snapshots, authorizations, confirm_live)"
         );
 
         let (first_page, first_counts) = count_read_passes(

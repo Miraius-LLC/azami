@@ -1659,7 +1659,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
         let path = config.join("azami/config.toml");
         std::fs::write(&path, "version = 1\n[client]\nunary_deadline_ms = 1000\n").unwrap();
         herdr_registration::register(&config);
-        azami_config::save_worker_adapter(&path, "herdr", true, None).unwrap();
+        azami_config::prepare_worker_adapter(&path, "herdr", true, None).unwrap()().unwrap();
         fixture.publish_local_terminal()
     };
     let herdr = start_fake_herdr_with_source(&fixture.socket, "herdr:claude");
@@ -1844,12 +1844,13 @@ async fn start_worker_with_view(
     mut observe: impl AsyncFnMut() -> Option<azami_client::ReadPickerViewResponse>,
 ) -> (Child, Vec<SeatAdd>) {
     if binary == Path::new(CURRENT) {
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &fixture.directory.path().join("config/azami/config.toml"),
             "herdr",
             true,
             None,
         )
+        .unwrap()()
         .unwrap();
         #[cfg(feature = "bundled-herdr")]
         herdr_registration::register(&fixture.directory.path().join("config"));
@@ -2516,16 +2517,28 @@ async fn check_seated_lists(database: Option<&str>) {
         assert!(value.get("result").is_none());
     }
     successful_member(&fixture, binary, PANE, &["member", "list", TEAM], None).await;
+    let overlapping_projection = lifecycle.load_run(&overlapping).await.unwrap().unwrap();
+    let overlapping_lead = MemberId("leader".into());
+    let overlapping_principal = RunPrincipal {
+        placement_event: None,
+        run: overlapping.clone(),
+        member: overlapping_lead.clone(),
+        role: RoleId("lead".into()),
+        binding: overlapping_projection
+            .seat_binding(&overlapping_lead)
+            .unwrap()
+            .clone(),
+    };
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &overlapping,
                 command_id: "overlapping-list-end",
                 occurred_at: 3,
             },
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &overlapping_principal,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -2615,16 +2628,25 @@ async fn check_seated_lists(database: Option<&str>) {
     .await;
     denied("seat removed", proofs, "run_actor_required").await;
     let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, TEAM).await;
+    let current_team = lifecycle.load_run(&team).await.unwrap().unwrap();
+    let return_leader = MemberId("return-leader".into());
+    let return_principal = RunPrincipal {
+        placement_event: None,
+        run: team.clone(),
+        member: return_leader.clone(),
+        role: RoleId("lead".into()),
+        binding: current_team.seat_binding(&return_leader).unwrap().clone(),
+    };
     lifecycle
-        .end(
+        .end_with_entry(
             &RunCommand {
                 run: &team,
                 command_id: "list-end",
                 occurred_at: 3,
             },
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &return_principal,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -4922,7 +4944,7 @@ async fn check_team_write_references(database: Option<&str>) {
         operator_id: owner.into(),
     };
     lifecycle
-        .start_named_with_seating(
+        .start_named_with_admission(
             &SeatingCommand {
                 run: &duplicate_id,
                 command_id: "colliding-team-name",
@@ -4948,7 +4970,7 @@ async fn check_team_write_references(database: Option<&str>) {
             },
             TeamName::parse("colliding-team-name").unwrap(),
             None,
-            |_| true,
+            azami_storage::SeatingAdmission::new(|_| true),
         )
         .await
         .unwrap();
@@ -9287,7 +9309,7 @@ async fn check_open_wait_body_race(change: &'static str) {
         )
         .await
         .unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: team.clone(),
         member: member.clone(),
@@ -9458,7 +9480,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
     let run = Run::replay(&events).unwrap();
     let team = RunId(TEAM.into());
     let member = MemberId("reviewer".into());
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: team.clone(),
         role: RoleId("review".into()),
@@ -9486,7 +9508,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
     RunLifecycle::new(storage)
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 run: &team,
                 command_id: "report-without-wake",
@@ -9499,6 +9521,7 @@ async fn open_task_wait_recovers_a_report_committed_without_a_wake() {
             REPORT,
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let output = timeout(Duration::from_secs(8), wait)
         .await
@@ -9720,13 +9743,13 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
         .collect::<Vec<_>>();
     let run = Run::replay(&events).unwrap();
     RunLifecycle::new(storage)
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 run: &team,
                 command_id: "expired-wait-body",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 role: RoleId("review".into()),
@@ -9739,6 +9762,7 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
             REPORT,
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let wait = ["task", "wait", "--team", TEAM, "--timeout", "3"];
     let expired = successful_member(&fixture, binary, PANE, &wait, None).await;
@@ -11056,13 +11080,13 @@ async fn seed_rebind_admission(
     let projection = lifecycle.load_run(&team).await.unwrap().unwrap();
     let binding = projection.seat_binding(&reviewer).unwrap();
     lifecycle
-        .create_task_with_fenced_delivery(
+        .create_task_with_fenced_delivery_ordered(
             &RunCommand {
                 run: &team,
                 command_id: id,
                 occurred_at: 1,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: team.clone(),
                 member: leader.clone(),
@@ -11076,6 +11100,7 @@ async fn seed_rebind_admission(
                 touching: vec![],
                 acceptance: vec!["Report the result".into()],
             },
+            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok(("fixture-offer".into(), true)),
         )
         .await
@@ -11088,21 +11113,24 @@ async fn seed_rebind_admission(
         occurred_at: 2,
     };
     let bound = lifecycle
-        .bind_delivery_session_for_offer(
-            &binding.node_id,
+        .bind_delivery_session_with_credential(
+            (&binding.node_id, None),
             &command,
-            DeliveryHookEvidence {
-                session_id: binding.session_id.clone(),
-                token_digest: [7; 32],
-            },
-            Some("old-native-session".into()),
+            azami_formation::DeliveryBindEvidence::native(
+                DeliveryHookEvidence {
+                    session_id: binding.session_id.clone(),
+                    token_digest: [7; 32],
+                },
+                Some("old-native-session".into()),
+            ),
+            false,
             Some("fixture-offer"),
             || Ok(()),
         )
         .await
         .unwrap();
     let admission = storage
-        .append_delivery_input_admission(
+        .append_delivery_input_with_credential(
             &delivery,
             &binding.node_id,
             DeliveryInputBinding {
@@ -11111,29 +11139,39 @@ async fn seed_rebind_admission(
                 bind_event_id: &bound,
             },
             (10_000, 0),
-            || Ok(()),
+            None,
+            {
+                let confirm = || Ok(());
+                move |_| confirm()
+            },
         )
         .await
+        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
     if !non_submission {
         return;
     }
     lifecycle
-        .defer_delivery(
-            &binding.node_id,
+        .defer_delivery_with_credential(
+            (&binding.node_id, None),
             &command,
             "fixture-offer",
             DeliveryDeferralReason::NoEligibleNativeRoute,
-            Some(DeliveryNonSubmissionReport {
-                admission_event_id: Some(&admission),
-                details: DeliveryNonSubmission {
-                    route: DeliveryNativeRoute::SessionQueue,
-                    reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
-                },
-            }),
+            (
+                Some(DeliveryNonSubmissionReport {
+                    admission_event_id: Some(&admission),
+                    details: DeliveryNonSubmission {
+                        route: DeliveryNativeRoute::SessionQueue,
+                        reason: DeliveryNonSubmissionReason::RejectedBeforeInput,
+                    },
+                }),
+                None,
+            ),
+            || Ok(()),
         )
         .await
+        .map(|(event, _)| event)
         .unwrap();
 }
 
@@ -11514,7 +11552,7 @@ async fn previous_worker_receives_a_task_cancellation_body() {
                 command_id: "cancellation-fixture",
                 occurred_at: 1,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 role: RoleId("lead".into()),
@@ -11592,7 +11630,7 @@ async fn a_late_bind_after_seat_replacement_leaves_other_deliveries_live() {
                 command_id: "late-bind",
                 occurred_at: 1,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 role: RoleId("lead".into()),
@@ -14450,12 +14488,13 @@ async fn stock_claude_round_trip(mode: &str) {
         {
             let config = path.join("config");
             herdr_registration::register(&config);
-            azami_config::save_worker_adapter(
+            azami_config::prepare_worker_adapter(
                 &config.join("azami/config.toml"),
                 "herdr",
                 true,
                 None,
             )
+            .unwrap()()
             .unwrap();
         }
         let socket = path.join("config/herdr/herdr.sock");
@@ -15868,12 +15907,13 @@ async fn message_display_keeps_delivery_compatible_across_builds() {
         let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
         if worker != current {
             let config = fixture.directory.path().join("config");
-            azami_config::save_worker_adapter(
+            azami_config::prepare_worker_adapter(
                 &config.join("azami/config.toml"),
                 "herdr",
                 true,
                 None,
             )
+            .unwrap()()
             .unwrap();
             herdr_registration::register(&config);
         }

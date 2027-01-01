@@ -268,15 +268,17 @@ async fn only_an_enrolled_worker_can_exchange_member_credentials_over_private_tl
     };
     assert_eq!(
         trusted(Credential::Client(super::BOOTSTRAP.into()))
-            .connect()
-            .await,
-        Err(ClientError::RemoteAuthenticationRejected)
+            .into_report_reader()
+            .await
+            .err(),
+        Some(ClientError::RemoteAuthenticationRejected)
     );
     assert_eq!(
         trusted(Credential::Client(candidate.into()))
-            .connect()
-            .await,
-        Err(ClientError::RemoteAuthenticationRejected)
+            .into_report_reader()
+            .await
+            .err(),
+        Some(ClientError::RemoteAuthenticationRejected)
     );
     let enrolled = trusted(Credential::Worker(worker_bearer.into()));
     assert!(enrolled.member_credential_exchange().await.is_ok());

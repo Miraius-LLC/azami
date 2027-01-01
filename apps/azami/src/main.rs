@@ -521,10 +521,7 @@ async fn resolve_member_selection(
     if actor.run.is_empty() || actor.as_member.is_empty() || team_selector_is_name(&actor.run) {
         let seats = configured_member_seats_with_binding(binding)
             .await
-            .map_err(|error| Failure::SelectedActor {
-                mode: "member",
-                error: Box::new(error),
-            })?;
+            .map_err(|error| Failure::SelectedActor(Box::new(error)))?;
         resolve_member_selection_from_seats(actor, seats)?;
     }
     Ok(())
@@ -540,23 +537,20 @@ fn resolve_member_selection_from_seats(
         actor.run.clone_from(&seats[0].run_id);
     }
     *actor = azami_cli::member_selection::resolve(actor, &seats).map_err(|error| {
-        Failure::SelectedActor {
-            mode: "member",
-            error: Box::new(
-                if error == azami_cli::member_selection::SelectionError::NoMatch
-                    && !actor.run.is_empty()
-                {
-                    Failure::ExplicitTeamSeatUnavailable {
-                        inspect: format!(
-                            "azami team show {}",
-                            azami_cli::quote_command_word(&actor.run)
-                        ),
-                    }
-                } else {
-                    Failure::MemberSelection(error)
-                },
-            ),
-        }
+        Failure::SelectedActor(Box::new(
+            if error == azami_cli::member_selection::SelectionError::NoMatch
+                && !actor.run.is_empty()
+            {
+                Failure::ExplicitTeamSeatUnavailable {
+                    inspect: format!(
+                        "azami team show {}",
+                        azami_cli::quote_command_word(&actor.run)
+                    ),
+                }
+            } else {
+                Failure::MemberSelection(error)
+            },
+        ))
     })?;
     Ok(())
 }
@@ -2350,10 +2344,8 @@ async fn write_pane_contexts(
     language: Language,
 ) -> Result<(), Failure> {
     let mut terminal = Vec::new();
-    let classify = |error| Failure::SelectedActor {
-        mode: "member",
-        error: Box::new(seated_list_failure(error, WindowRead::PaneList)),
-    };
+    let classify =
+        |error| Failure::SelectedActor(Box::new(seated_list_failure(error, WindowRead::PaneList)));
     let mut contexts = Vec::new();
     let mut binding = None;
     let prepared = formation_entry::contexts(
@@ -4574,7 +4566,7 @@ fn log_readiness_failure(error: &ReadinessError, retry_command: String) -> Failu
     let cause = match error {
         ReadinessError::Reported(reason) => Some(reason.code()),
         ReadinessError::Transport(_) => Some("listener_unreachable"),
-        ReadinessError::ClientSetup(_) | ReadinessError::UnexpectedStatus(_) => None,
+        ReadinessError::UnexpectedStatus(_) => None,
     };
     let failure = Failure::ReadinessCheckFailed {
         cause,

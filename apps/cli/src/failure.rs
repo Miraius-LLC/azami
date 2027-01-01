@@ -138,10 +138,7 @@ pub enum Failure {
         error: Box<Failure>,
     },
     CoordinatorRecoveryNeedsMove(Box<Failure>),
-    SelectedActor {
-        mode: &'static str,
-        error: Box<Failure>,
-    },
+    SelectedActor(Box<Failure>),
     Service(ServiceFailure),
     TaskWaitTimeout {
         command: String,

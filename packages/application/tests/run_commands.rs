@@ -1,16 +1,294 @@
 use std::sync::Arc;
 
 use azami_application::{
-    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, InitialSeating, LoadRunError,
-    ReadRunError, RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle, RunPrincipal,
-    SeatingCommand,
+    DeliveryCommand, DeliveryReceiptError, DeliveryReceiptEvidence, InboxPage, InitialSeating,
+    LoadRunError, ReadRunError, RunAuthorizationError, RunCommand, RunCommandError, RunLifecycle,
+    RunPrincipal, RunStatus, SeatingCommand,
 };
 use azami_formation::{
-    DeliveryDeferralReason, DeliveryId, DeliveryInputBinding, FormationDefinition, MemberId,
-    ReportId, ReportKind, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingActor,
-    SeatingChange, Task, TaskId, TransitionError,
+    DeliveryBindEvidence, DeliveryDeferralReason, DeliveryHookEvidence, DeliveryId,
+    DeliveryInputBinding, DeliveryNonSubmissionReport, FormationDefinition, MemberId, ReportId,
+    ReportKind, RoleId, RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange,
+    Task, TaskId, TransitionError,
 };
-use azami_storage::{InputExpiryOutcome, LedgerError, MigrationMode, Storage};
+use azami_storage::{
+    InputExpiryOutcome, LedgerCommandResult, LedgerError, MemberRebind, MigrationMode,
+    RebindAuthority, RebindDelivery, RebindOutcome, SeatingAdmission, Storage, TaskOfferChecks,
+};
+
+trait AsLifecycle {
+    fn as_lifecycle(&self) -> &RunLifecycle;
+}
+
+impl AsLifecycle for RunLifecycle {
+    fn as_lifecycle(&self) -> &RunLifecycle {
+        self
+    }
+}
+
+trait TestLifecycleExt: AsLifecycle {
+    async fn bind_delivery_session_for_offer(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        evidence: DeliveryHookEvidence,
+        native_session_id: Option<String>,
+        generation: Option<&str>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.as_lifecycle()
+            .bind_delivery_session_with_credential(
+                (node_id, None),
+                command,
+                DeliveryBindEvidence::native(evidence, native_session_id),
+                false,
+                generation,
+                confirm_connection,
+            )
+            .await
+    }
+
+    async fn record_delivery_receipt(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        source_at: Option<i64>,
+        evidence: DeliveryReceiptEvidence<'_>,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.as_lifecycle()
+            .record_delivery_receipt_with_credential(
+                (node_id, None),
+                command,
+                source_at,
+                evidence,
+                None,
+                || Ok(()),
+            )
+            .await
+    }
+
+    async fn defer_delivery(
+        &self,
+        node_id: &str,
+        command: &DeliveryCommand<'_>,
+        generation: &str,
+        reason: DeliveryDeferralReason,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+    ) -> Result<String, DeliveryReceiptError> {
+        self.as_lifecycle()
+            .defer_delivery_with_credential(
+                (node_id, None),
+                command,
+                generation,
+                reason,
+                (non_submission, None),
+                || Ok(()),
+            )
+            .await
+            .map(|(event, _)| event)
+    }
+
+    async fn create_task_with_delivery(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: Task,
+        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.create_task_with_fenced_delivery(command, principal, task, |destination, previous| {
+            if previous.is_some() {
+                return Err(DeliveryDeferralReason::WorkerUnavailable);
+            }
+            reserve(destination).map(|generation| (generation, false))
+        })
+        .await
+    }
+
+    async fn create_task_with_fenced_delivery(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: Task,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .create_task_with_fenced_delivery_ordered(
+                command,
+                principal,
+                task,
+                TaskOfferChecks::default(),
+                reserve,
+            )
+            .await
+    }
+
+    async fn report_with_body(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: &TaskId,
+        id: ReportId,
+        kind: ReportKind,
+        body: &str,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .report_with_notification(command, principal, task, id, kind, body)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn close_task(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: &TaskId,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .close_task_with_entry(command, principal, task, confirm_lease, None)
+            .await
+    }
+
+    async fn cancel_task(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: TaskId,
+        reason: String,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .cancel_task_with_entry(command, principal, task, reason, None)
+            .await
+    }
+
+    async fn seat(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        revision: &[usize],
+        changes: &[SeatingChange],
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .seat_with_admission(
+                command,
+                principal,
+                revision,
+                changes,
+                intent_digest,
+                SeatingAdmission::new(binding_is_current),
+            )
+            .await
+    }
+
+    async fn end(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.as_lifecycle()
+            .end_with_entry(command, principal, None, None)
+            .await
+    }
+
+    async fn read_status(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+    ) -> Result<RunStatus, ReadRunError> {
+        self.as_lifecycle()
+            .read_status_with_entry(principal, id, None)
+            .await
+    }
+
+    async fn read_inbox(
+        &self,
+        principal: &RunPrincipal,
+        id: &RunId,
+        recipient: &MemberId,
+        cursor: Option<&str>,
+    ) -> Result<InboxPage, ReadRunError> {
+        self.as_lifecycle()
+            .read_inbox_with_entry(principal, id, recipient, cursor, false, None)
+            .await
+    }
+}
+
+impl TestLifecycleExt for RunLifecycle {}
+
+trait AsStorage {
+    fn as_storage(&self) -> &Storage;
+}
+
+impl AsStorage for Storage {
+    fn as_storage(&self) -> &Storage {
+        self
+    }
+}
+
+trait TestStorageExt: AsStorage {
+    async fn append_task_fenced_delivery(
+        &self,
+        entry: &azami_storage::NewLedgerEvent,
+        expected: &SeatBinding,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_fenced_delivery_ordered(
+                entry,
+                expected,
+                TaskOfferChecks::default(),
+                reserve,
+            )
+            .await
+    }
+
+    async fn append_delivery_input_admission(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        timing: (i64, i64),
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        self.as_storage()
+            .append_delivery_input_with_credential(delivery, node, binding, timing, None, |_| {
+                confirm_connection()
+            })
+            .await
+            .map(|admission| admission.map(|admission| admission.event_id))
+    }
+
+    async fn rebind_member<G: Send + 'static>(
+        &self,
+        request: MemberRebind<'_>,
+        authority: RebindAuthority<'_>,
+        confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
+    ) -> Result<RebindOutcome, LedgerError> {
+        self.as_storage()
+            .rebind_member_with_delivery(
+                request,
+                authority,
+                RebindDelivery::Native,
+                async |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                },
+            )
+            .await
+    }
+}
+
+impl TestStorageExt for Storage {}
 
 struct Fixture {
     storage: Arc<Storage>,
@@ -74,7 +352,7 @@ async fn seated_run_in(database: &str) -> Fixture {
         },
         |_| true,
     ).await.unwrap();
-    let principal = |member: &MemberId, role: &RoleId, binding: SeatBinding| RunPrincipal::Member {
+    let principal = |member: &MemberId, role: &RoleId, binding: SeatBinding| RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -107,11 +385,7 @@ async fn seated_run_in(database: &str) -> Fixture {
 #[tokio::test]
 async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
     async fn assert_pending_notice(f: &Fixture) {
-        let status = f
-            .lifecycle
-            .read_status(&RunPrincipal::deployment_operator(), &f.run)
-            .await
-            .unwrap();
+        let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
         assert_eq!(status.pending_deliveries, 1);
         let pending = status.latest_pending_delivery.unwrap();
         assert_eq!(pending.delivery.0, "delivery:assign");
@@ -197,7 +471,6 @@ async fn fenced_assignment_retry_replaces_an_unadmitted_offer_once() {
 #[tokio::test]
 async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
     let f = seated_run().await;
-    let operator = RunPrincipal::deployment_operator();
     let member = MemberId("worker".into());
 
     for (id, recipient, reason) in [
@@ -272,11 +545,9 @@ async fn cancellation_reads_respect_assignment_ownership_and_inbox_cursors() {
         }
     }
 
-    for (principal, count, expected) in [
-        (&operator, 2, "lead-task"),
-        (&f.leader, 2, "lead-task"),
-        (&f.assignee, 1, "worker-task"),
-    ] {
+    for (principal, count, expected) in
+        [(&f.leader, 2, "lead-task"), (&f.assignee, 1, "worker-task")]
+    {
         let status = f.lifecycle.read_status(principal, &f.run).await.unwrap();
         assert_eq!(status.canceled_tasks, count);
         assert_eq!(status.latest_task_cancellation.unwrap().task.0, expected);
@@ -387,7 +658,7 @@ async fn cancellation_after_handover_is_visible_to_the_successor() {
         .await
         .unwrap();
 
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: f.run.clone(),
         member: successor.clone(),
@@ -559,12 +830,7 @@ async fn fenced_reoffer_and_old_admission_are_serialized_in_both_orders() {
             .find(|row| row.entry.command_id.as_deref() == Some("race-assign"))
             .unwrap()
             .entry;
-        let RunPrincipal::Member {
-            binding: caller, ..
-        } = &f.leader
-        else {
-            unreachable!();
-        };
+        let caller = &f.leader.binding;
         let (entered, locked) = oneshot::channel();
         let (release, resume) = mpsc::channel();
         let storage = Arc::clone(&f.storage);
@@ -851,7 +1117,7 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
 
     let status = fixture
         .lifecycle
-        .read_status(&RunPrincipal::deployment_operator(), &fixture.run)
+        .read_status(&fixture.leader, &fixture.run)
         .await
         .unwrap();
     assert_eq!(status.pending_deliveries, 1);
@@ -956,7 +1222,7 @@ async fn only_the_reserved_worker_generation_can_defer_an_offer() {
     );
     let status = fixture
         .lifecycle
-        .read_status(&RunPrincipal::deployment_operator(), &fixture.run)
+        .read_status(&fixture.leader, &fixture.run)
         .await
         .unwrap();
     assert_eq!(status.pending_deliveries, 0);
@@ -975,12 +1241,9 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         initial_event_count,
         sqlite_fixture: _sqlite_fixture,
     } = seated_run().await;
-    let RunPrincipal::Member {
+    let RunPrincipal {
         member, binding, ..
-    } = &assignee
-    else {
-        panic!("the assignee is a Member");
-    };
+    } = &assignee;
     let create_task = RunCommand {
         run: &run,
         command_id: "assign",
@@ -993,7 +1256,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         touching: vec![],
         acceptance: vec!["The example runs".into()],
     };
-    for caller in [&assignee, &stale_leader, &RunPrincipal::Worker] {
+    for caller in [&assignee, &stale_leader] {
         assert!(matches!(
             lifecycle
                 .create_task(&create_task, caller, task.clone())
@@ -1025,8 +1288,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         command_id: "close",
         occurred_at: 5,
     };
-    let operator = RunPrincipal::deployment_operator();
-    for caller in [&assignee, &stale_leader, &operator, &RunPrincipal::Worker] {
+    for caller in [&assignee, &stale_leader] {
         assert!(matches!(
             lifecycle
                 .close_task(&close, caller, &task.id, |_, _, _, _| Ok(()))
@@ -1198,13 +1460,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
     );
     let settled_history = storage.read_run_events(&run).await.unwrap();
     assert_eq!(settled_history.len(), events.len() + 1);
-    let RunPrincipal::Member {
-        binding: stale_binding,
-        ..
-    } = &stale_leader
-    else {
-        panic!("the coordinator is a Member");
-    };
+    let stale_binding = &stale_leader.binding;
     assert!(matches!(
         storage
             .append_bound_member_command(&settled_history.last().unwrap().entry, stale_binding)
@@ -1290,8 +1546,7 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
         command_id: "end",
         occurred_at: 3,
     };
-    let operator = RunPrincipal::deployment_operator();
-    for caller in [&RunPrincipal::Worker, &assignee, &stale_leader] {
+    for caller in [&assignee, &stale_leader] {
         assert!(matches!(
             lifecycle.end(&end, caller).await,
             Err(RunCommandError::Authorization(
@@ -1299,11 +1554,23 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
             ))
         ));
     }
-    let result = lifecycle.end(&end, &operator).await.unwrap();
+    let result = lifecycle.end(&end, &leader).await.unwrap();
     assert!(result.projection.is_ended());
-    assert_eq!(lifecycle.end(&end, &operator).await.unwrap(), result);
+    assert_eq!(lifecycle.end(&end, &leader).await.unwrap(), result);
     assert!(matches!(
-        lifecycle.end(&end, &leader).await,
+        lifecycle
+            .create_task(
+                &end,
+                &leader,
+                Task {
+                    id: TaskId("conflicting-task".into()),
+                    member: assignee.member.clone(),
+                    summary: "Conflicting command".into(),
+                    touching: vec![],
+                    acceptance: vec!["Rejected".into()],
+                },
+            )
+            .await,
         Err(RunCommandError::Ledger(LedgerError::CommandConflict))
     ));
     let other = RunCommand {
@@ -1311,7 +1578,7 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
         ..end
     };
     assert!(matches!(
-        lifecycle.end(&other, &operator).await,
+        lifecycle.end(&other, &leader).await,
         Err(RunCommandError::Authorization(
             RunAuthorizationError::RunEnded
         ))
@@ -1320,8 +1587,10 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
     assert_eq!(events.len(), initial_event_count + 1);
     assert_eq!(
         events.last().unwrap().seating_actor,
-        Some(SeatingActor::Operator {
-            operator_id: "operator".into(),
+        Some(SeatingActor::Member {
+            member: leader.member.clone(),
+            role: leader.role.clone(),
+            session_id: leader.binding.session_id.clone(),
         })
     );
 }
@@ -1337,15 +1606,12 @@ async fn records_the_verified_coordinator_as_the_end_actor() {
         sqlite_fixture: _sqlite_fixture,
         ..
     } = seated_run().await;
-    let RunPrincipal::Member {
+    let RunPrincipal {
         member,
         role,
         binding,
         ..
-    } = &leader
-    else {
-        panic!("the coordinator is a Member");
-    };
+    } = &leader;
     let end = RunCommand {
         run: &run,
         command_id: "end",
@@ -1388,12 +1654,9 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("receipts.sqlite");
     let f = seated_run_in(&format!("sqlite://{}?mode=rwc", path.display())).await;
-    let RunPrincipal::Member {
+    let RunPrincipal {
         member, binding, ..
-    } = &f.assignee
-    else {
-        panic!("the assignee is a Member");
-    };
+    } = &f.assignee;
     let task = Task {
         id: TaskId("task".into()),
         member: member.clone(),
@@ -1956,11 +2219,10 @@ async fn end_identifies_the_unresolved_delivery_even_when_a_newer_offer_is_pendi
         )
         .await
         .unwrap();
-    let operator = RunPrincipal::deployment_operator();
-    let status = f.lifecycle.read_status(&operator, &f.run).await.unwrap();
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
     assert_eq!(status.pending_deliveries, 2);
     assert!(matches!(
-        f.lifecycle.end(&command("end"), &operator).await,
+        f.lifecycle.end(&command("end"), &f.leader).await,
         Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
             TransitionError::DeliveryInputUnresolved { delivery: blocked }
         ))) if blocked == delivery
@@ -2218,15 +2480,13 @@ async fn verified_non_submission_defers_once_and_releases_closure() {
             LedgerError::CommandConflict
         ))
     ));
-    for viewer in [&f.leader, &RunPrincipal::deployment_operator()] {
-        let status = f.lifecycle.read_status(viewer, &f.run).await.unwrap();
-        assert_eq!(status.pending_deliveries, 0);
-        assert_eq!(status.deferred_deliveries, 1);
-        let notice = status.latest_delivery_deferral.unwrap();
-        assert_eq!(notice.delivery, delivery);
-        assert_eq!(notice.non_submission, Some(details));
-        assert!(status.delivery_receipts.is_empty());
-    }
+    let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
+    assert_eq!(status.pending_deliveries, 0);
+    assert_eq!(status.deferred_deliveries, 1);
+    let notice = status.latest_delivery_deferral.unwrap();
+    assert_eq!(notice.delivery, delivery);
+    assert_eq!(notice.non_submission, Some(details));
+    assert!(status.delivery_receipts.is_empty());
     let inbox = f
         .lifecycle
         .read_inbox(&f.leader, &f.run, &MemberId("leader".into()), None)
@@ -2288,15 +2548,12 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
     use azami_formation::{DeliveryHookEvidence, DeliveryReceiptStage};
     use azami_storage::{LedgerActor, MemberRebind, NewLedgerEvent, RebindAuthority};
 
-    let RunPrincipal::Member {
+    let RunPrincipal {
         member,
         role,
         binding,
         ..
-    } = &f.leader
-    else {
-        unreachable!("the fixture leader is a seated Member");
-    };
+    } = &f.leader;
     let command = |command_id, occurred_at| RunCommand {
         run: &f.run,
         command_id,
@@ -2429,7 +2686,7 @@ async fn rebound_start_receipt_count(f: Fixture, late: bool) -> usize {
         .unwrap()
         .expect("the rebound offer admits input");
 
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         run: f.run.clone(),
         member: member.clone(),
         role: role.clone(),
@@ -2516,7 +2773,6 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         command_id,
         occurred_at: 4,
     };
-    let operator = RunPrincipal::deployment_operator();
     let (_, expiries) = f.storage.scan_delivery_input_expiries(0).await.unwrap();
     assert!(
         expiries.is_empty(),
@@ -2552,7 +2808,7 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         )
         .await
         .unwrap();
-    f.lifecycle.end(&command("end"), &operator).await.unwrap();
+    f.lifecycle.end(&command("end"), &f.leader).await.unwrap();
     assert_eq!(
         f.storage
             .append_delivery_input_admission(
@@ -2610,19 +2866,11 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         )
         .await
         .unwrap();
-    for reader in [&operator, &f.leader] {
-        let status = f.lifecycle.read_status(reader, &f.run).await.unwrap();
-        assert!(status.ended);
-        assert_eq!(status.delivery_receipts.len(), 1);
-        assert_eq!(status.delivery_receipts[0].receipt.event_id, receipt);
-        assert!(status.delivery_receipts[0].receipt.after_run_end);
-    }
-    let status = f.lifecycle.read_status(&operator, &f.run).await.unwrap();
-    assert_eq!(status.canceled_tasks, 1);
-    let notice = status.latest_task_cancellation.unwrap();
-    assert_eq!(notice.task, canceled);
-    assert_eq!(notice.reason, cancellation_reason);
     let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
+    assert!(status.ended);
+    assert_eq!(status.delivery_receipts.len(), 1);
+    assert_eq!(status.delivery_receipts[0].receipt.event_id, receipt);
+    assert!(status.delivery_receipts[0].receipt.after_run_end);
     assert_eq!(status.canceled_tasks, 0);
     assert!(status.latest_task_cancellation.is_none());
     assert_eq!(status.member_overview.scope, "none");
@@ -2790,15 +3038,14 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
         |_| true,
     ).await.unwrap();
 
-    let operator = RunPrincipal::deployment_operator();
-    let principal = |run: &RunId, role: &RoleId| RunPrincipal::Member {
+    let principal = |run: &RunId, role: &RoleId| RunPrincipal {
         placement_event: None,
         run: run.clone(),
         role: role.clone(),
         member: member.clone(),
         binding: binding.clone(),
     };
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: team.clone(),
         role: RoleId("coordinator".into()),
@@ -2836,7 +3083,7 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
                 command_id: "cancel-before-reseat",
                 ..command
             },
-            &operator,
+            &coordinator,
             task,
             "Canceled before the seat moved".into(),
         )
@@ -2874,7 +3121,7 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
                 command_id: "move-worker",
                 ..command
             },
-            &operator,
+            &coordinator,
             &revision,
             &movement,
             None,
@@ -2905,16 +3152,13 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
 #[tokio::test]
 async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
     let f = seated_run().await;
-    let RunPrincipal::Member {
+    let RunPrincipal {
         run,
         member,
         role,
         binding,
         ..
-    } = &f.leader
-    else {
-        unreachable!("the fixture leader is a seated Member");
-    };
+    } = &f.leader;
     for id in ["first", "second"] {
         f.lifecycle
             .create_task(
@@ -2984,7 +3228,7 @@ async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
         )
         .await
         .unwrap();
-    let rebound = RunPrincipal::Member {
+    let rebound = RunPrincipal {
         run: run.clone(),
         member: member.clone(),
         role: role.clone(),

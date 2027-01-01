@@ -41,12 +41,10 @@ async fn owned_observing_and_generation_only_workers_keep_separate_authority() {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&worker),
-        crate::config::TokenHashes::default(),
         false,
         crate::ApiAdmission {
             reader,

@@ -317,6 +317,7 @@ dependencies = [
 name = "azami-application"
 version = "0.0.3-dev"
 dependencies = [
+ "azami-application",
  "azami-formation",
  "azami-storage",
  "hex",
@@ -545,6 +546,8 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
+ "hyper",
+ "hyper-util",
  "nix",
  "prometheus-client",
  "reqwest",
@@ -552,7 +555,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "subtle",
  "tempfile",
  "thiserror 2.0.30",
  "tokio",
@@ -566,6 +568,7 @@ name = "azami-storage"
 version = "0.0.3-dev"
 dependencies = [
  "azami-formation",
+ "azami-storage",
  "getrandom 0.4.4",
  "hex",
  "hmac",

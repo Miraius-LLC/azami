@@ -1,7 +1,7 @@
 //! Fault injection for disposable storage fixtures.
 
 /// Count read transactions begun by this isolated Storage instance.
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn ledger_read_count(storage: &Storage) -> u64 {
     storage
         .ledger_reads
@@ -73,7 +73,7 @@ pub async fn count_writer_acquisitions<T>(operation: impl Future<Output = T>) ->
         .await
 }
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn record_writer_acquisition() {
     let _ = WRITER_ACQUISITIONS.try_with(|count| count.set(count.get() + 1));
 }
@@ -107,7 +107,7 @@ pub async fn count_cold_snapshot_replays<T>(
         .await
 }
 
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn record_cold_snapshot_replay(rows: usize) {
     let _ = COLD_SNAPSHOT_REPLAYS.try_with(|count| {
         let (replays, previous_rows) = count.get();
@@ -1449,7 +1449,7 @@ pub async fn age_fixture_direct_outcome(
 }
 
 /// Reject one standalone lookup of the senders owed a move notice.
-#[cfg(feature = "test-fixtures")]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn fail_next_moved_sender_read(storage: &crate::Storage) {
     storage
         .fail_next_moved_sender_read

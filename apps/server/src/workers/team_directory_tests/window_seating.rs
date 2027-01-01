@@ -422,7 +422,7 @@ async fn check_remote_coordinator_cannot_seat_snapshot_timeout_rows(provider: &s
                     command_id: "retained-result",
                     occurred_at: 2,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     run: run.clone(),
                     member: MemberId("lead-member".into()),
                     role: RoleId("lead".into()),
@@ -1549,7 +1549,6 @@ async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, r
             Arc::clone(&transport.storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         ));
         let generation = "after-server-restart";
         replacement
@@ -3862,9 +3861,7 @@ async fn exercise_observed_rebind(url: &str) {
     let native_member = MemberId("leader".into());
     for pane in ["unverified", "ambiguous"] {
         let run = RunId(pane.into());
-        transport.lifecycle.create_task_with_fenced_delivery(
-            &RunCommand { run: &run, command_id: &format!("task-before-clear-{pane}"), occurred_at: 2 },
-            &RunPrincipal::Member {
+        transport.lifecycle.create_task_with_fenced_delivery_ordered(&RunCommand { run: &run, command_id: &format!("task-before-clear-{pane}"), occurred_at: 2 }, &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 role: RoleId("lead".into()),
@@ -3872,16 +3869,13 @@ async fn exercise_observed_rebind(url: &str) {
                 binding: SeatBinding {
                     node_id: "node".into(), pane_id: pane.into(), session_id: plain.into(), window_id: None,
                 },
-            },
-            Task {
+            }, Task {
                 id: TaskId(format!("task:before-clear-{pane}")),
                 member: native_member.clone(),
                 summary: "Finish after the conversation is verified".into(),
                 touching: vec![],
                 acceptance: vec!["Return a result".into()],
-            },
-            |_, _| Ok(("generation".into(), true)),
-        ).await.unwrap();
+            }, azami_storage::TaskOfferChecks::default(), |_, _| Ok(("generation".into(), true))).await.unwrap();
     }
     let native_message = write_window_message(
         fixture, &native_team, &native_member, ("plain", plain), "A late native receipt",
@@ -3925,8 +3919,7 @@ async fn exercise_observed_rebind(url: &str) {
         window_id: None,
     };
     store
-        .append_task_fenced_delivery(
-            &azami_storage::NewLedgerEvent {
+        .append_task_fenced_delivery_ordered(&azami_storage::NewLedgerEvent {
                 event_id: "task-before-window-collision".into(),
                 occurred_at: super::now_ms().unwrap(),
                 source_at: None,
@@ -3952,10 +3945,7 @@ async fn exercise_observed_rebind(url: &str) {
                         },
                     },
                 },
-            },
-            &blocked_binding,
-            |_, _| Ok(("generation".into(), true)),
-        )
+            }, &blocked_binding, azami_storage::TaskOfferChecks::default(), |_, _| Ok(("generation".into(), true)))
         .await
         .unwrap();
     let old = fixture
@@ -4028,8 +4018,7 @@ async fn exercise_observed_rebind(url: &str) {
     }
     let task = TaskId("task:task-before-window-change".into());
     store
-        .append_task_fenced_delivery(
-            &azami_storage::NewLedgerEvent {
+        .append_task_fenced_delivery_ordered(&azami_storage::NewLedgerEvent {
                 event_id: "task-before-window-change".into(),
                 occurred_at: super::now_ms().unwrap(),
                 source_at: None,
@@ -4055,10 +4044,7 @@ async fn exercise_observed_rebind(url: &str) {
                         },
                     },
                 },
-            },
-            &blocked_binding,
-            |_, _| Ok(("generation".into(), true)),
-        )
+            }, &blocked_binding, azami_storage::TaskOfferChecks::default(), |_, _| Ok(("generation".into(), true)))
         .await
         .unwrap();
     let mut next_panes = vec![
@@ -4484,7 +4470,7 @@ async fn team_start_records_a_verified_window_without_a_delivery_subscription() 
             .unwrap();
         let observed = &transport.connections.picker_observations()[0];
         let reply = fixture
-            .rpc("FormationService/StartRun", "directory-operator")
+            .rpc("FormationService/StartRun", "directory-worker")
             .body(
                 encode_proto(&StartRunRequest {
                     command_id: "verified-window-team".into(),
@@ -4492,6 +4478,13 @@ async fn team_start_records_a_verified_window_without_a_delivery_subscription() 
                     formation_toml:
                         "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
                             .into(),
+                    worker_create: Some(azami_protocol::azami::v1::WorkerCreateSource {
+                        pane_id: "lead".into(),
+                        session_id: "lead-session".into(),
+                        intent_digest: vec![0; 32],
+                        ..Default::default()
+                    })
+                    .into(),
                     initial_seats: vec![SeatAdd {
                         role_id: "lead".into(),
                         member_id: "lead-member".into(),
@@ -4663,7 +4656,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
         }
         formation.push_str("[[roles]]\nid = 'late'\n");
         let (_, lead, binding) = seats[0].placement().unwrap();
-        let principal = RunPrincipal::Member {
+        let principal = RunPrincipal {
             run: run.clone(),
             member: lead.clone(),
             role: RoleId("lead".into()),
@@ -4671,7 +4664,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
             placement_event: None,
         };
         lifecycle
-            .start_named_with_seating(
+            .start_named_with_admission(
                 &SeatingCommand {
                     run: &run,
                     command_id: "start-window-loss-fixture",
@@ -4693,7 +4686,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
                 },
                 azami_formation::TeamName::parse("window-loss-fixture").unwrap(),
                 None,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();
@@ -5368,7 +5361,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
             assert_eq!(pending().await.len(), 3, "one notice per lost window");
             return;
         }
-        let author = RunPrincipal::Member {
+        let author = RunPrincipal {
             run: run.clone(),
             role: RoleId("work-5".into()),
             member: MemberId("work-5".into()),
@@ -5384,7 +5377,7 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
         let report_id = azami_formation::ReportId("window-loss-author-progress".into());
         let body = "The author's progress is available in Task history";
         let written = lifecycle
-            .report_with_body(
+            .report_with_notification(
                 &RunCommand {
                     run: &run,
                     command_id: "window-loss-author-progress",
@@ -5397,11 +5390,12 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
                 body,
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
         observe("replacement", 423, snapshot(panes.clone())).await;
         observe("replacement", 424, snapshot(panes)).await;
         let history = lifecycle
-            .read_task_reports(&author, &run, &task, 0)
+            .read_task_reports_with_entry(&author, &run, &task, 0, 0, None)
             .await
             .unwrap();
         assert_eq!(history.entries.len(), 1);
@@ -5410,18 +5404,11 @@ async fn check_worker_replacement_and_window_loss(url: &str, race: Option<LossDu
         assert_eq!(history.entries[0].sequence, written.sequences[0]);
         assert_eq!(history.entries[0].body.as_deref(), Some(body));
 
-        let coordinator = lifecycle.read_status(&principal, &run).await.unwrap();
-        let operator = lifecycle
-            .read_status(
-                &RunPrincipal::Operator {
-                    operator_id: "operator".into(),
-                },
-                &run,
-            )
+        let coordinator = lifecycle
+            .read_status_with_entry(&principal, &run, None)
             .await
             .unwrap();
         assert_eq!(coordinator.window_notices.len(), 2);
-        assert_eq!(coordinator.window_notices, operator.window_notices);
         let messages: Vec<_> = pending()
             .await
             .into_iter()
@@ -5478,8 +5465,18 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    let operator = RunPrincipal::Operator {
-        operator_id: "operator".into(),
+    let current_coordinator = async || {
+        let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+        let role = projection.start_facts().definition.coordinator.clone();
+        let member = projection.occupant(&role).unwrap().clone();
+        let binding = projection.seat_binding(&member).unwrap().clone();
+        RunPrincipal {
+            run: run.clone(),
+            member,
+            role,
+            binding,
+            placement_event: None,
+        }
     };
     let seating = |role: &str| SeatingChange::Add {
         role: RoleId(role.into()),
@@ -5493,7 +5490,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     };
     let lead_seat = seating("lead");
     let (_, lead, binding) = lead_seat.placement().unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         run: run.clone(),
         member: lead.clone(),
         role: RoleId("lead".into()),
@@ -5662,7 +5659,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
         "node", "lost-window", std::future::ready(Some(())), render,
     ).await.unwrap().recipients.is_empty());
     let pending = lifecycle
-        .read_status(&operator, &run)
+        .read_status_with_entry(&current_coordinator().await, &run, None)
         .await
         .unwrap()
         .window_notices;
@@ -5705,7 +5702,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     assert_eq!(delivery.message.body, "Ordinary Message");
     assert_eq!(
         lifecycle
-            .read_status(&operator, &run)
+            .read_status_with_entry(&current_coordinator().await, &run, None)
             .await
             .unwrap()
             .window_notices,
@@ -5754,7 +5751,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
             reject_pending_window_notice(&transport.storage, true).await.unwrap();
             first_failure.await
         };
-        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        assert_eq!(lifecycle.read_status_with_entry(&current_coordinator().await, &run, None).await.unwrap().window_notices, pending);
         let second = tokio::time::timeout_at(deadline, second).await.unwrap().unwrap();
         let third = pause_attempt();
         second.resume.send(()).unwrap();
@@ -5764,7 +5761,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
 
         let third = tokio::time::timeout_at(deadline, third).await.unwrap().unwrap();
         assert_eq!(dispatch.node_dispatches.load(Relaxed), ordinary_dispatches);
-        assert_eq!(lifecycle.read_status(&operator, &run).await.unwrap().window_notices, pending);
+        assert_eq!(lifecycle.read_status_with_entry(&current_coordinator().await, &run, None).await.unwrap().window_notices, pending);
         reject_pending_window_notice(&transport.storage, false).await.unwrap();
         third.resume.send(()).unwrap();
         let (third_start, succeeded) = tokio::time::timeout_at(deadline, third.finished).await.unwrap().unwrap();
@@ -5797,7 +5794,7 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     );
     observe("replacement", 3, vec![pane("other"), pane("lead")]).await;
     let addressed = lifecycle
-        .read_status(&operator, &run)
+        .read_status_with_entry(&current_coordinator().await, &run, None)
         .await
         .unwrap()
         .window_notices;
@@ -6011,12 +6008,19 @@ async fn exercise(url: &str, arrival: Arrival) {
             };
             let create_reviewed = async |command: &str, name: &str, reader: SeatTarget| {
                 fixture
-                    .rpc("FormationService/StartRun", "directory-operator")
+                    .rpc("FormationService/StartRun", "directory-worker")
                     .body(
                         encode_proto(&StartRunRequest {
                             command_id: command.into(),
                             team_name: name.into(),
                             formation_toml: FORMATION.into(),
+                            worker_create: Some(azami_protocol::azami::v1::WorkerCreateSource {
+                                pane_id: "lead".into(),
+                                session_id: "lead-session".into(),
+                                intent_digest: vec![0; 32],
+                                ..Default::default()
+                            })
+                            .into(),
                             initial_seats: vec![
                                 seat("lead", target("lead")),
                                 seat("reader", reader),
@@ -6030,6 +6034,32 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .unwrap()
             };
             let create = |command, name| create_reviewed(command, name, target("reader"));
+            // A seated coordinator starts its next Team through its own Member credential.
+            let create_following = async |name: &str| {
+                let source = azami_protocol::start_run_id("window-first-team");
+                let credential = fixture
+                    .credential_for(&source, "lead-member", "lead", "lead-session")
+                    .await;
+                fixture
+                    .rpc("FormationService/StartRun", &credential)
+                    .body(
+                        encode_proto(&StartRunRequest {
+                            command_id: name.into(),
+                            team_name: name.into(),
+                            formation_toml: FORMATION.into(),
+                            source_run_id: Some(source),
+                            initial_seats: vec![
+                                seat("lead", target("lead")),
+                                seat("reader", target("reader")),
+                            ],
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+            };
             if matches!(
                 arrival,
                 Arrival::SessionBeforeConfirmation
@@ -6239,7 +6269,11 @@ async fn exercise(url: &str, arrival: Arrival) {
                     azami_storage::test_fixtures::expire_fixture_message(store, &first.delivery_id)
                         .await
                         .unwrap();
-                    let ((_, expired), wakes) = store.sweep_messages_with_notices().await.unwrap();
+                    let mut wakes = Vec::new();
+                    let (_, expired) = store
+                        .sweep_messages_dispatching(|batch| wakes.extend(batch))
+                        .await
+                        .unwrap();
                     assert_eq!(expired, 1);
                     assert!(
                         wakes.contains(&recipient),
@@ -6250,14 +6284,10 @@ async fn exercise(url: &str, arrival: Arrival) {
                         member: MemberId("lead-member".into()),
                     };
                     assert_eq!(wakes.iter().filter(|wake| **wake == sender).count(), 1);
-                    assert!(
-                        store
-                            .sweep_messages_with_notices()
-                            .await
-                            .unwrap()
-                            .1
-                            .is_empty()
-                    );
+                    store
+                        .sweep_messages_dispatching(|batch| assert!(batch.is_empty()))
+                        .await
+                        .unwrap();
                     for wake in &wakes {
                         fixture.transport.push_direct_to(wake).await;
                     }
@@ -6546,16 +6576,26 @@ async fn exercise(url: &str, arrival: Arrival) {
                         Some((offer.delivery_id.clone(), true))
                     );
                 }
+                let current_first = lifecycle.load_run(&run).await.unwrap().unwrap();
+                let first_role = current_first.start_facts().definition.coordinator.clone();
+                let first_lead = current_first.occupant(&first_role).unwrap().clone();
+                let first_coordinator = RunPrincipal {
+                    run: run.clone(),
+                    member: first_lead.clone(),
+                    role: first_role,
+                    binding: current_first.seat_binding(&first_lead).unwrap().clone(),
+                    placement_event: None,
+                };
                 lifecycle
-                    .end(
+                    .end_with_entry(
                         &RunCommand {
                             run: &run,
                             command_id: "close-first-team",
                             occurred_at: now_ms().unwrap(),
                         },
-                        &RunPrincipal::Operator {
-                            operator_id: "operator".into(),
-                        },
+                        &first_coordinator,
+                        None,
+                        None,
                     )
                     .await
                     .unwrap();
@@ -7524,9 +7564,9 @@ async fn exercise(url: &str, arrival: Arrival) {
                 );
             }
             if arrival == Arrival::HeartbeatRetry {
-                // A second Operator Team can seat the known conversation while the
+                // A second Team from the same coordinator can seat the known conversation while the
                 // original Team still has the pending window placement.
-                create("second-while-pending", "second-while-pending")
+                create_following("second-while-pending")
                     .await
                     .error_for_status()
                     .unwrap();
@@ -7606,9 +7646,9 @@ async fn exercise(url: &str, arrival: Arrival) {
                 .is_err()
             );
             if arrival == Arrival::Immediate {
-                // Ordinary resolved Operator seats also allow the same conversation
+                // Ordinary resolved seats also allow the same conversation
                 // in two Teams, matching the pending-window scenario above.
-                create("second-resolved-team", "second-resolved")
+                create_following("second-resolved")
                     .await
                     .error_for_status()
                     .unwrap();
@@ -9040,7 +9080,7 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
         fixture
             .transport
             .storage
-            .append_task_fenced_delivery(
+            .append_task_fenced_delivery_ordered(
                 &azami_storage::NewLedgerEvent {
                     event_id: command.into(),
                     command_id: Some(command.into()),
@@ -9069,6 +9109,7 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
                     },
                 },
                 &source,
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Ok(("generation".into(), true)),
             )
             .await
@@ -9089,8 +9130,8 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
     fixture
         .transport
         .lifecycle
-        .record_delivery_receipt(
-            &source.node_id,
+        .record_delivery_receipt_with_credential(
+            (&source.node_id, None),
             &DeliveryCommand {
                 delivery: &handed_off,
                 command_id: "handed-off-receipt",
@@ -9098,6 +9139,8 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
             },
             None,
             DeliveryReceiptEvidence::PaneHandoff,
+            None,
+            || Ok(()),
         )
         .await
         .unwrap();
@@ -9105,17 +9148,22 @@ async fn exercise_move_lookup_with_fenced_offer(fixture: &mut Fixture, cross_nod
     fixture
         .transport
         .lifecycle
-        .cancel_task(
+        .cancel_task_with_entry(
             &RunCommand {
                 run: &team,
                 command_id: "cancel-before-move",
                 occurred_at: 4,
             },
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
+            &RunPrincipal {
+                run: team.clone(),
+                member: member.clone(),
+                role: RoleId("lead".into()),
+                binding: source.clone(),
+                placement_event: None,
             },
             TaskId("task:cancelled-move-task".into()),
             "Cancel the other Task before moving.".into(),
+            None,
         )
         .await
         .unwrap();
@@ -9448,16 +9496,14 @@ async fn concurrent_continuation_during_initial_snapshot(url: &str, ambiguous: b
         let recipient = MemberId("recipient".into());
         transport
             .lifecycle
-            .start_named_with_seating(
-                &SeatingCommand {
+            .start_named_with_admission(&SeatingCommand {
                     run: &run,
                     command_id: "start",
                     occurred_at: 1,
                     actor: &SeatingActor::Operator {
                         operator_id: "owner".into(),
                     },
-                },
-                InitialSeating {
+                }, InitialSeating {
                     start: RunStart {
                         definition: FormationDefinition::from_toml(
                             "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n",
@@ -9482,11 +9528,7 @@ async fn concurrent_continuation_during_initial_snapshot(url: &str, ambiguous: b
                             binding: anchor.clone(),
                         },
                     ],
-                },
-                azami_formation::TeamName::parse("continuation-snapshot").unwrap(),
-                None,
-                |_| true,
-            )
+                }, azami_formation::TeamName::parse("continuation-snapshot").unwrap(), None, azami_storage::SeatingAdmission::new(|_| true))
             .await
             .unwrap();
         for seat in [&anchor, &sender_binding] {
@@ -9585,11 +9627,16 @@ async fn concurrent_continuation_during_initial_snapshot(url: &str, ambiguous: b
                 Some(work),
             )
             .await;
+        let sender_coordinator = RunPrincipal {
+            run: run.clone(),
+            member: MemberId("sender".into()),
+            role: RoleId("lead".into()),
+            binding: sender_binding.clone(),
+            placement_event: None,
+        };
         let response = crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
-            &RunPrincipal::Operator {
-                operator_id: "owner".into(),
-            },
+            &sender_coordinator,
             azami_protocol::azami::v1::EndRunRequest {
                 command_id: "close".into(),
                 run_id: run.0.clone(),

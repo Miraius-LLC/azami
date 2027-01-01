@@ -50,7 +50,6 @@ reqwest = { version = "0.13", default-features = false }
 secrecy = "0.10"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
-subtle = "2.6"
 toml = "1.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json"] }

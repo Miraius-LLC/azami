@@ -270,7 +270,7 @@ async fn task_offer_deferrals(url: &str) {
         pane_id: "pane".into(),
         session_id: "session-a".into(),
     };
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: leader.clone(),
@@ -355,7 +355,7 @@ id = 'worker'
         let assignment_id = TaskId(format!("assignment:{command_id}"));
         let mut reservation = None;
         lifecycle
-            .create_task_with_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: &run,
                     command_id,
@@ -369,11 +369,15 @@ id = 'worker'
                     touching: Vec::new(),
                     acceptance: vec!["Finish the fixture".into()],
                 },
-                |destination| {
+                azami_storage::TaskOfferChecks::default(),
+                |destination, previous| {
+                    if previous.is_some() {
+                        return Err(azami_formation::DeliveryDeferralReason::WorkerUnavailable);
+                    }
                     let reserved = connections.reserve_task_offer(destination, None)?;
                     let generation = reserved.generation.clone();
                     reservation = Some(reserved);
-                    Ok(generation)
+                    Ok((generation, false))
                 },
             )
             .await
@@ -471,7 +475,7 @@ id = 'worker'
             1
         );
         let status = lifecycle
-            .read_status(&RunPrincipal::deployment_operator(), &run)
+            .read_status_with_entry(&coordinator, &run, None)
             .await
             .unwrap();
         assert_eq!(status.pending_deliveries, 0);
@@ -479,7 +483,14 @@ id = 'worker'
         assert_eq!(latest.delivery.0, delivery_id);
         assert_eq!(latest.reason, reason);
         let inbox = lifecycle
-            .read_inbox(&coordinator, &run, &MemberId("leader".into()), None)
+            .read_inbox_with_entry(
+                &coordinator,
+                &run,
+                &MemberId("leader".into()),
+                None,
+                false,
+                None,
+            )
             .await
             .unwrap();
         let notice = inbox
@@ -823,10 +834,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let hashes = crate::config::TokenHashes {
-        client: Some(digest("fixture-operator")),
-        worker: None,
-    };
     azami_storage::test_fixtures::seed_enrolled_worker(
         &storage,
         "node",
@@ -839,7 +846,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        hashes,
     ));
     let lifecycle = &transport.lifecycle;
     let connections = &transport.connections;
@@ -928,7 +934,6 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
 
     let router = crate::api_router(
         Arc::clone(&transport),
-        hashes,
         false,
         crate::ApiAdmission {
             reader,
@@ -944,24 +949,41 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .header("content-type", "application/proto")
             .header("connect-protocol-version", "1")
     };
-    let read = |run_id: Option<String>, token: &'static str| async {
-        unary(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure, token)
-            .body(
-                connectrpc::codec::encode_proto(&ReadPickerViewRequest {
-                    run_id,
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
+    let create_source = || azami_protocol::azami::v1::WorkerCreateSource {
+        pane_id: "coordinator".into(),
+        session_id: "coordinator-session".into(),
+        intent_digest: vec![0; 32],
+        ..Default::default()
+    };
+    let read = |run_id: Option<String>, token: &str| {
+        let request = if run_id.is_none() && token == "fixture-worker" {
+            ReadPickerViewRequest {
+                worker_create: Some(create_source()).into(),
+                ..Default::default()
+            }
+        } else {
+            ReadPickerViewRequest {
+                run_id,
+                ..Default::default()
+            }
+        };
+        let req = unary(FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure, token)
+            .body(connectrpc::codec::encode_proto(&request).unwrap());
+        async move { req.send().await.unwrap() }
     };
     assert_eq!(
-        read(None, "fixture-worker").await.status(),
+        unary(
+            FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+            "fixture-worker"
+        )
+        .body(connectrpc::codec::encode_proto(&ReadPickerViewRequest::default()).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .status(),
         StatusCode::UNAUTHORIZED
     );
-    let response = read(None, "fixture-operator")
+    let response = read(None, "fixture-worker")
         .await
         .error_for_status()
         .unwrap();
@@ -1022,16 +1044,28 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     let seats = confirm_seats(&initial);
     assert_eq!(seats[0].role_id, "coordinator");
 
-    let start = |initial_seats| {
-        unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-operator")
+    let start_from = |worker_create: Option<azami_protocol::azami::v1::WorkerCreateSource>,
+                      initial_seats| {
+        unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, "fixture-worker")
                 .body(connectrpc::codec::encode_proto(&StartRunRequest {
                     team_name: "fixture-start".into(),
                     command_id: "start-picker-fixture".into(),
                     formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'coordinator'\n".into(),
+                    worker_create: worker_create.into(),
                     initial_seats,
                     ..Default::default()
                 }).unwrap())
     };
+    let start = |initial_seats| start_from(Some(create_source()), initial_seats);
+    // A Worker credential without a creation source reaches the Member check and stops there.
+    assert_eq!(
+        start_from(None, seats.clone())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
     let pending_error_json = ConnectError::failed_precondition("target_session_ineligible")
         .with_detail(ErrorDetail::from_message(
             "azami.v1.SeatingIssue",
@@ -1042,9 +1076,16 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             },
         ))
         .to_json();
-    let pending_start = start(vec![pending_seat.clone()]).send().await.unwrap();
+    let pending_start = start(vec![seats[0].clone(), pending_seat.clone()])
+        .send()
+        .await
+        .unwrap();
     assert_eq!(pending_start.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(pending_start.bytes().await.unwrap(), pending_error_json);
+    // Worker creation reports only the code. Member seating below adds the recovery detail.
+    assert_eq!(
+        pending_start.bytes().await.unwrap(),
+        ConnectError::failed_precondition("target_session_ineligible").to_json()
+    );
     report(
         2,
         Report::PaneUpdated(Box::new(pane("reviewer", "new-session"))),
@@ -1056,12 +1097,12 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .text()
             .await
             .unwrap()
-            .contains("target_selection_changed")
+            .contains("target_session_ineligible")
     );
     let run = RunId("run:start-picker-fixture".into());
     assert!(storage.read_run_events(&run).await.unwrap().is_empty());
 
-    let response = read(None, "fixture-operator")
+    let response = read(None, "fixture-worker")
         .await
         .error_for_status()
         .unwrap();
@@ -1106,7 +1147,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     ));
     assert!(matches!(
         first_run[0].seating_actor,
-        Some(azami_formation::SeatingActor::Operator { .. })
+        Some(azami_formation::SeatingActor::EnrolledWorker { .. })
     ));
 
     report(3, Report::PaneRemovedId("reviewer".into()));
@@ -1121,7 +1162,50 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     assert_eq!(accepted, replayed);
     assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 3);
 
-    let response = read(Some(run.0.clone()), "fixture-operator")
+    let coordinator_binding = MemberCredentialBinding {
+        run_id: run.0.clone(),
+        member_id: "coordinator-member".into(),
+        pane_id: "coordinator".into(),
+        session_id: "coordinator-session".into(),
+        ..Default::default()
+    };
+    let prepared_member = unary(
+        "/azami.v1.WorkerService/PrepareMemberCredential",
+        "fixture-worker",
+    )
+    .body(connectrpc::codec::encode_proto(&coordinator_binding).unwrap())
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let member_proof = prepared_member.headers()[MEMBER_PREPARATION_HEADER].clone();
+    let member_revision: MemberCredentialRevision =
+        connectrpc::codec::decode_proto(&prepared_member.bytes().await.unwrap()).unwrap();
+    let exchanged_member = unary(
+        "/azami.v1.WorkerService/ExchangeMemberCredential",
+        "fixture-worker",
+    )
+    .header(MEMBER_PREPARATION_HEADER, member_proof)
+    .body(
+        connectrpc::codec::encode_proto(&ExchangeMemberCredentialRequest {
+            binding: coordinator_binding.into(),
+            revision: member_revision.into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let member_token = exchanged_member.headers()[MEMBER_CREDENTIAL_HEADER]
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1129,6 +1213,38 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
     assert_eq!(view.seating.role_ids, ["reviewer", "coordinator"]);
     assert_eq!(view.seating.seats[0].session_id, "new-session");
+    let mut stale_seat = confirm_seats(&initial)[0].clone();
+    stale_seat.target.as_option_mut().unwrap().binding_revision = "former-revision".into();
+    let changed = unary(FORMATION_SERVICE_START_RUN_SPEC.procedure, &member_token)
+        .body(
+            connectrpc::codec::encode_proto(&StartRunRequest {
+                team_name: "stale-selection".into(),
+                command_id: "start-stale-selection".into(),
+                formation_toml: "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n".into(),
+                source_run_id: Some(run.0.clone()),
+                initial_seats: vec![stale_seat],
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(changed.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        changed
+            .text()
+            .await
+            .unwrap()
+            .contains("target_selection_changed")
+    );
+    assert!(
+        storage
+            .read_run_events(&RunId("run:start-stale-selection".into()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let execute_seating = async |mut request: ApplySeatingPlanRequest, selection: &[u8]| {
         use azami_protocol::{FORMATION_PREPARATION_HEADER, formation_entry::Intent};
         let intent = Intent::MemberSeating(selection);
@@ -1211,7 +1327,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
             .occupant(&azami_formation::RoleId("reviewer".into()))
             .is_none()
     );
-    let response = read(Some(run.0.clone()), "fixture-operator")
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1245,7 +1361,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     assert_eq!(rejected.bytes().await.unwrap(), pending_error_json);
 
     report(4, Report::PaneUpdated(Box::new(owned_observation())));
-    let response = read(Some(run.0.clone()), "fixture-operator")
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1312,7 +1428,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
         5,
         Report::PaneUpdated(Box::new(pane("unbound", "codex-session"))),
     );
-    let response = read(None, "fixture-operator")
+    let response = read(Some(run.0.clone()), &member_token)
         .await
         .error_for_status()
         .unwrap();
@@ -1381,7 +1497,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", &origin, &digest(worker))
         .await
         .unwrap();
-    let hashes = crate::config::TokenHashes::default();
     let operator_credential = "fixture-client-credential";
     azami_storage::test_fixtures::seed_enrolled_client(
         &storage,
@@ -1395,7 +1510,6 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let run = RunId("run:member-fixture".into());
     let member = MemberId("member".into());
@@ -1471,33 +1585,29 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     );
 
     let created = transport.storage.read_run_events(&run).await.unwrap();
-    let expected = RunPrincipal::Member {
+    let expected = RunPrincipal {
         placement_event: azami_storage::placement_event_id(&created, &member).map(str::to_owned),
         run: run.clone(),
         member: member.clone(),
         role: role.clone(),
         binding: binding.clone(),
     };
-    let probe = crate::authenticated_api(
-        Router::new().route(
-            "/principal",
-            axum::routing::get(
-                move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
-                    let expected = expected.clone();
-                    async move {
-                        assert_eq!(principal, expected);
-                        StatusCode::NO_CONTENT
-                    }
-                },
-            ),
+    let probe = crate::authenticated_api(Router::new().route(
+        "/principal",
+        axum::routing::get(
+            move |axum::Extension(principal): axum::Extension<RunPrincipal>| {
+                let expected = expected.clone();
+                async move {
+                    assert_eq!(principal, expected);
+                    StatusCode::NO_CONTENT
+                }
+            },
         ),
-        hashes,
-    )
+    ))
     .layer(axum::Extension(Arc::clone(&transport)));
     let (_phase, phase) = tokio::sync::watch::channel(crate::ServerPhase::Ready);
     let router = crate::api_router(
         Arc::clone(&transport),
-        hashes,
         false,
         crate::ApiAdmission {
             reader,
@@ -1654,9 +1764,16 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     );
 
     // Supply a historical closure to exercise subsequent verified discovery.
+    let operator_coordinator = RunPrincipal {
+        placement_event: None,
+        run: operator_run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: binding.clone(),
+    };
     crate::run_commands::end_run_with_authority(
         &transport.lifecycle,
-        &RunPrincipal::deployment_operator(),
+        &operator_coordinator,
         EndRunRequest {
             run_id: operator_run.0.clone(),
             command_id: "end-operator-run".into(),
@@ -1677,7 +1794,14 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         ended.entry.event.transition,
         azami_formation::RunTransition::End
     );
-    assert_eq!(ended.seating_actor.as_ref(), Some(&operator));
+    assert_eq!(
+        ended.seating_actor.as_ref(),
+        Some(&SeatingActor::Member {
+            member: member.clone(),
+            role: role.clone(),
+            session_id: binding.session_id.clone(),
+        })
+    );
     let discovered = discover("pane", "session", worker).await;
     let discovered: DiscoverMemberSeatsResponse =
         connectrpc::codec::decode_proto(&discovered.bytes().await.unwrap()).unwrap();
@@ -2310,14 +2434,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .authenticate_member(&caller_headers, false)
         .await
         .unwrap();
-    let RunPrincipal::Member {
-        binding: caller_binding,
-        placement_event,
-        ..
-    } = caller
-    else {
-        panic!("the current credential should identify a Member");
-    };
+    let caller_binding = caller.binding;
+    let placement_event = caller.placement_event;
     let caller_seat = MemberBinding {
         node_id: caller_binding.node_id,
         run_id: run.0.clone(),
@@ -3018,7 +3136,6 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
     };
     let node = "upgrade-redelivery-node";
@@ -3090,13 +3207,13 @@ id = 'lead'
     let rereserved = DeliveryId("delivery:upgrade-redelivery-rereserved".into());
     let create_task = async |lifecycle: &RunLifecycle, command: &str, delivery: &DeliveryId| {
         let prior = lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: &run,
                     command_id: command,
                     occurred_at: 2,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -3110,6 +3227,7 @@ id = 'lead'
                     touching: vec![],
                     acceptance: vec!["Recover it once".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, previous| {
                     assert!(previous.is_none());
                     Ok((old.into(), true))
@@ -3293,8 +3411,8 @@ id = 'lead'
     let record_handoff = async |delivery: &DeliveryId| {
         after
             .lifecycle
-            .record_delivery_receipt(
-                node,
+            .record_delivery_receipt_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery,
                     command_id: &format!("received-{}", delivery.0),
@@ -3302,6 +3420,8 @@ id = 'lead'
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -3801,7 +3921,6 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let run = RunId("run".into());
     let member = MemberId("member".into());
@@ -3893,7 +4012,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     } else {
         2
     };
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: if automatic_expiry {
@@ -3999,7 +4118,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     if let DeliveryWorkerRpcCase::AutomaticExpiry(probe) = case {
         if probe == ExpiryProbe::BeforeDeadline {
             storage
-                .append_delivery_input_admission(
+                .append_delivery_input_with_credential(
                     &delivery,
                     &node,
                     DeliveryInputBinding {
@@ -4008,9 +4127,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                         bind_event_id: &bind_event_id,
                     },
                     (60_000, 1_000),
-                    || Ok(()),
+                    None,
+                    {
+                        let confirm = || Ok(());
+                        move |_| confirm()
+                    },
                 )
                 .await
+                .map(|admission| admission.map(|admission| admission.event_id))
                 .unwrap()
                 .unwrap();
             let (_, candidates) = storage.scan_delivery_input_expiries(0).await.unwrap();
@@ -4033,7 +4157,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         }
         let admit = async |delivery: &DeliveryId, bound: &str| {
             let admission = storage
-                .append_delivery_input_admission(
+                .append_delivery_input_with_credential(
                     delivery,
                     &node,
                     DeliveryInputBinding {
@@ -4042,9 +4166,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                         bind_event_id: bound,
                     },
                     transport.delivery_input_timing.millis(),
-                    || Ok(()),
+                    None,
+                    {
+                        let confirm = || Ok(());
+                        move |_| confirm()
+                    },
                 )
                 .await
+                .map(|admission| admission.map(|admission| admission.event_id))
                 .unwrap()
                 .unwrap();
             azami_storage::test_fixtures::backdate_fixture_input_admission(
@@ -4097,7 +4226,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         if probe == ExpiryProbe::EarlierPending {
             let bound = prepare_delivery(&early, [15; 32], false).await;
             storage
-                .append_delivery_input_admission(
+                .append_delivery_input_with_credential(
                     &early,
                     &node,
                     DeliveryInputBinding {
@@ -4106,9 +4235,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                         bind_event_id: &bound,
                     },
                     (60_000, 1_000),
-                    || Ok(()),
+                    None,
+                    {
+                        let confirm = || Ok(());
+                        move |_| confirm()
+                    },
                 )
                 .await
+                .map(|admission| admission.map(|admission| admission.event_id))
                 .unwrap()
                 .unwrap();
             azami_storage::test_fixtures::seed_input_admission_with_unreadable_history(&storage)
@@ -4176,8 +4310,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         if matches!(probe, ExpiryProbe::Handoff | ExpiryProbe::SocketHandoff(_)) {
             transport
                 .lifecycle
-                .record_delivery_receipt(
-                    &node,
+                .record_delivery_receipt_with_credential(
+                    (&node, None),
                     &DeliveryCommand {
                         command_id: "queue-handoff",
                         delivery: &automatic,
@@ -4189,6 +4323,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     } else {
                         DeliveryReceiptEvidence::PaneHandoff
                     },
+                    None,
+                    || Ok(()),
                 )
                 .await
                 .unwrap();
@@ -4199,8 +4335,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         let receipt = async |delivery: &DeliveryId, command_id: &str, token_digest| {
             transport
                 .lifecycle
-                .record_delivery_receipt(
-                    &node,
+                .record_delivery_receipt_with_credential(
+                    (&node, None),
                     &DeliveryCommand {
                         command_id,
                         delivery,
@@ -4211,6 +4347,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                         session_id: "native-session".into(),
                         token_digest,
                     }),
+                    None,
+                    || Ok(()),
                 )
                 .await
                 .unwrap();
@@ -4220,21 +4358,27 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         let no_input_bind = prepare_delivery(&no_input, [12; 32], false).await;
         let no_input_admission = admit(&no_input, &no_input_bind).await;
         storage
-            .append_worker_delivery_deferral(
+            .append_worker_deferral_with_credential(
                 &no_input,
                 (&node, "before"),
                 azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute,
                 task_time,
-                Some(azami_formation::DeliveryNonSubmissionReport {
-                    admission_event_id: Some(&no_input_admission),
-                    details: azami_formation::DeliveryNonSubmission {
-                        route: azami_formation::DeliveryNativeRoute::SessionQueue,
-                        reason: azami_formation::DeliveryNonSubmissionReason::RejectedBeforeInput,
-                    },
-                }),
+                (
+                    Some(azami_formation::DeliveryNonSubmissionReport {
+                        admission_event_id: Some(&no_input_admission),
+                        details: azami_formation::DeliveryNonSubmission {
+                            route: azami_formation::DeliveryNativeRoute::SessionQueue,
+                            reason:
+                                azami_formation::DeliveryNonSubmissionReason::RejectedBeforeInput,
+                        },
+                    }),
+                    None,
+                    None,
+                ),
                 || Ok(()),
             )
             .await
+            .map(|recorded| recorded.map(|(event, _)| event))
             .unwrap()
             .unwrap();
         let notice_id = format!("start-unconfirmed:{}", automatic.0);
@@ -4292,7 +4436,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         let before = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
         let changed = transport
             .lifecycle
-            .seat(
+            .seat_with_admission(
                 &RunCommand {
                     run: &run,
                     command_id: "coordinator-swap",
@@ -4302,7 +4446,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 &before.seating_revision(&swap),
                 &swap,
                 None,
-                |_| true,
+                azami_storage::SeatingAdmission::new(|_| true),
             )
             .await
             .unwrap();
@@ -4330,7 +4474,6 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             Arc::clone(&reopened),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         );
         if probe == ExpiryProbe::ClosedWindow {
             use azami_protocol::azami::v1::{
@@ -4540,13 +4683,13 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 if case == SocketNotice::Cancelled {
                     restarted
                         .lifecycle
-                        .cancel_task(
+                        .cancel_task_with_entry(
                             &RunCommand {
                                 run: &run,
                                 command_id: "cancel-notice",
                                 occurred_at: task_time,
                             },
-                            &RunPrincipal::Member {
+                            &RunPrincipal {
                                 placement_event: None,
                                 run: run.clone(),
                                 member: successor.clone(),
@@ -4555,6 +4698,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                             },
                             task.clone(),
                             "Cancelled before the notice".into(),
+                            None,
                         )
                         .await
                         .unwrap();
@@ -4620,7 +4764,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             "automatic Task input expiry must not queue a delivery"
         );
         if probe == ExpiryProbe::Result {
-            let assignee = RunPrincipal::Member {
+            let assignee = RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 member: member.clone(),
@@ -4629,7 +4773,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             };
             restarted
                 .lifecycle
-                .report_with_body(
+                .report_with_notification(
                     &RunCommand {
                         run: &run,
                         command_id: "current-assignee-report",
@@ -4642,10 +4786,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     "Completed",
                 )
                 .await
+                .map(|(result, _)| result)
                 .unwrap();
             let inbox = restarted
                 .lifecycle
-                .read_inbox(&assignee, &run, &member, None)
+                .read_inbox_with_entry(&assignee, &run, &member, None, false, None)
                 .await
                 .unwrap();
             assert!(
@@ -4690,7 +4835,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     .is_empty()
             );
             // Looking up present work does not prove that its original body entered the conversation.
-            let assignee = RunPrincipal::Member {
+            let assignee = RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 member: member.clone(),
@@ -4699,7 +4844,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             };
             restarted
                 .lifecycle
-                .read_task_reports(&assignee, &run, &task, 0)
+                .read_task_reports_with_entry(&assignee, &run, &task, 0, 0, None)
                 .await
                 .unwrap();
             let reread = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
@@ -4758,7 +4903,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         use azami_formation::TransitionError;
 
         let admission = storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 &node,
                 DeliveryInputBinding {
@@ -4767,9 +4912,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     bind_event_id: &bind_event_id,
                 },
                 transport.delivery_input_timing.millis(),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                },
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
             .unwrap()
             .unwrap();
         const TWO_DAYS_MS: i64 = 2 * 24 * 60 * 60 * 1_000;
@@ -4785,12 +4935,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             Arc::new(Storage::connect(url).await.unwrap()),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         );
         let cancel = async || {
             restarted
                 .lifecycle
-                .cancel_task(
+                .cancel_task_with_entry(
                     &RunCommand {
                         run: &run,
                         command_id: "cancel",
@@ -4799,6 +4948,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     &coordinator,
                     task.clone(),
                     "The Task is no longer needed".into(),
+                    None,
                 )
                 .await
         };
@@ -5021,8 +5171,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert_eq!(begin("session").await.unwrap().status(), StatusCode::OK);
         transport
             .lifecycle
-            .record_delivery_receipt(
-                &node,
+            .record_delivery_receipt_with_credential(
+                (&node, None),
                 &DeliveryCommand {
                     command_id: "received-before-close",
                     delivery: &delivery,
@@ -5030,6 +5180,8 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -5040,7 +5192,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         };
         transport
             .lifecycle
-            .report_with_body(
+            .report_with_notification(
                 &command("result"),
                 &coordinator,
                 &task,
@@ -5049,10 +5201,17 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 "Fixture report",
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
         transport
             .lifecycle
-            .close_task(&command("close"), &coordinator, &task, |_, _, _, _| Ok(()))
+            .close_task_with_entry(
+                &command("close"),
+                &coordinator,
+                &task,
+                |_, _, _, _| Ok(()),
+                None,
+            )
             .await
             .unwrap();
         let closed = begin("session").await.unwrap();
@@ -5066,7 +5225,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         );
         transport
             .lifecycle
-            .end(&command("end"), &coordinator)
+            .end_with_entry(&command("end"), &coordinator, None, None)
             .await
             .unwrap();
         let ended = begin("session").await.unwrap();
@@ -5081,14 +5240,16 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         };
         transport
             .lifecycle
-            .record_delivery_receipt(
-                &node,
+            .record_delivery_receipt_with_credential(
+                (&node, None),
                 &DeliveryCommand {
                     delivery: &handoff,
                     ..late_receipt("received-after-end")
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -5108,14 +5269,16 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(snapshot.ended);
         transport
             .lifecycle
-            .record_delivery_receipt(
-                &node,
+            .record_delivery_receipt_with_credential(
+                (&node, None),
                 &late_receipt("turn-started-after-end"),
                 None,
                 DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
                     session_id: "native-session".into(),
                     token_digest: [7; 32],
                 }),
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -5562,7 +5725,6 @@ async fn legacy_pairing_routes_are_unavailable() {
         Arc::clone(&storage),
         Duration::from_secs(10),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let server = tokio::spawn(async move {
         axum::serve(listener, transport.router(false))
@@ -5637,10 +5799,6 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
             storage,
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         )
         .with_server_phase(view.clone()),
     );
@@ -5822,10 +5980,6 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
         storage,
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes {
-            client: None,
-            worker: None,
-        },
     ));
     let binding = SeatBinding {
         window_id: None,
@@ -6171,7 +6325,6 @@ async fn deferred_capacity_burst(
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
     };
     let suffix = if completion == RecoveryCompletion::Disconnect {
@@ -6316,13 +6469,13 @@ id = 'other'
         let command = format!("burst{suffix}-{i}");
         before
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: &run,
                     command_id: &command,
                     occurred_at: 2,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -6336,6 +6489,7 @@ id = 'other'
                     touching: vec![],
                     acceptance: vec!["Delivered once".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Ok((generation.into(), true)),
             )
             .await
@@ -6348,8 +6502,8 @@ id = 'other'
         if i >= task_count - 2 {
             before
                 .lifecycle
-                .defer_delivery(
-                    node,
+                .defer_delivery_with_credential(
+                    (node, None),
                     &DeliveryCommand {
                         delivery: &delivery,
                         command_id: &format!("defer{suffix}-{i}"),
@@ -6361,15 +6515,17 @@ id = 'other'
                     } else {
                         DeliveryDeferralReason::WorkerAtCapacity
                     },
-                    None,
+                    (None, None),
+                    || Ok(()),
                 )
                 .await
+                .map(|(event, _)| event)
                 .unwrap();
         } else {
             before
                 .lifecycle
-                .record_delivery_receipt(
-                    node,
+                .record_delivery_receipt_with_credential(
+                    (node, None),
                     &DeliveryCommand {
                         delivery: &delivery,
                         command_id: &format!("received{suffix}-{i}"),
@@ -6377,14 +6533,23 @@ id = 'other'
                     },
                     None,
                     DeliveryReceiptEvidence::PaneHandoff,
+                    None,
+                    || Ok(()),
                 )
                 .await
                 .unwrap();
         }
     }
+    let recovery_coordinator = RunPrincipal {
+        placement_event: None,
+        run: run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: binding.clone(),
+    };
     let initial_status = before
         .lifecycle
-        .read_status(&RunPrincipal::deployment_operator(), &run)
+        .read_status_with_entry(&recovery_coordinator, &run, None)
         .await
         .unwrap();
     assert_eq!(initial_status.deferred_deliveries, 2);
@@ -6452,8 +6617,8 @@ id = 'other'
         assert_eq!(first.delivery_id, successor.0);
         before
             .lifecycle
-            .record_delivery_receipt(
-                node,
+            .record_delivery_receipt_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery: &successor,
                     command_id: "reconnected-first-receipt",
@@ -6461,6 +6626,8 @@ id = 'other'
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -6498,8 +6665,8 @@ id = 'other'
         assert_ne!(second.delivery_id, first.delivery_id);
         before
             .lifecycle
-            .record_delivery_receipt(
-                node,
+            .record_delivery_receipt_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery: &DeliveryId(second.delivery_id),
                     command_id: "reconnected-second-receipt",
@@ -6507,6 +6674,8 @@ id = 'other'
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -6767,8 +6936,8 @@ id = 'other'
         ));
         before
             .lifecycle
-            .record_delivery_receipt(
-                node,
+            .record_delivery_receipt_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery: &delivery,
                     command_id: &format!("recovered-receipt-{i}"),
@@ -6776,6 +6945,8 @@ id = 'other'
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -6808,7 +6979,7 @@ id = 'other'
     assert_eq!(summaries.len(), 2);
     let status = before
         .lifecycle
-        .read_status(&RunPrincipal::deployment_operator(), &run)
+        .read_status_with_entry(&recovery_coordinator, &run, None)
         .await
         .unwrap();
     assert_eq!(
@@ -6821,8 +6992,8 @@ id = 'other'
     loop {
         let page = before
             .lifecycle
-            .read_inbox(
-                &RunPrincipal::Member {
+            .read_inbox_with_entry(
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -6832,6 +7003,8 @@ id = 'other'
                 &run,
                 &member,
                 after.as_deref(),
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -6882,13 +7055,13 @@ id = 'other'
         assert!(handed_off.contains(&candidate.delivery.0));
         before
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: &run,
                     command_id: "original-reoffer",
                     occurred_at: 6,
                 },
-                &RunPrincipal::Member {
+                &RunPrincipal {
                     placement_event: None,
                     run: run.clone(),
                     member: member.clone(),
@@ -6902,6 +7075,7 @@ id = 'other'
                     touching: vec![],
                     acceptance: vec!["delivered".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |_, _| Ok((generation.into(), true)),
             )
             .await
@@ -6977,8 +7151,8 @@ id = 'other'
         assert_eq!(original.expected_session_id, other_binding.session_id);
         before
             .lifecycle
-            .record_delivery_receipt(
-                node,
+            .record_delivery_receipt_with_credential(
+                (node, None),
                 &DeliveryCommand {
                     delivery: &DeliveryId(original.delivery_id),
                     command_id: "original-reoffer-receipt",
@@ -6986,6 +7160,8 @@ id = 'other'
                 },
                 None,
                 DeliveryReceiptEvidence::PaneHandoff,
+                None,
+                || Ok(()),
             )
             .await
             .unwrap();
@@ -7086,7 +7262,6 @@ async fn cancellation_notice_worker(
             Arc::clone(&storage),
             Duration::from_secs(30),
             ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes::default(),
         )
     };
     let node = "h3-cancellation-node";
@@ -7148,7 +7323,7 @@ id = 'lead'
         .await
         .unwrap();
 
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -7167,7 +7342,7 @@ id = 'lead'
     };
     before
         .lifecycle
-        .create_task_with_fenced_delivery(
+        .create_task_with_fenced_delivery_ordered(
             &RunCommand {
                 run: &run,
                 command_id: "work",
@@ -7181,6 +7356,7 @@ id = 'lead'
                 touching: vec![],
                 acceptance: acceptance.clone(),
             },
+            azami_storage::TaskOfferChecks::default(),
             |_, _| Ok(("old".into(), true)),
         )
         .await
@@ -7193,13 +7369,13 @@ id = 'lead'
     let task = TaskId("task:work".into());
     before
         .lifecycle
-        .cancel_task(&cancel, &principal, task.clone(), reason.into())
+        .cancel_task_with_entry(&cancel, &principal, task.clone(), reason.into(), None)
         .await
         .unwrap();
     let recorded = storage.read_run_events(&run).await.unwrap();
     before
         .lifecycle
-        .cancel_task(&cancel, &principal, task.clone(), reason.into())
+        .cancel_task_with_entry(&cancel, &principal, task.clone(), reason.into(), None)
         .await
         .unwrap();
     assert_eq!(storage.read_run_events(&run).await.unwrap(), recorded);
@@ -7211,7 +7387,7 @@ id = 'lead'
     assert_eq!(work.cancellation_reason(), details.then_some(reason));
     let inbox = before
         .lifecycle
-        .read_inbox(&principal, &run, &member, None)
+        .read_inbox_with_entry(&principal, &run, &member, None, false, None)
         .await
         .unwrap();
     assert!(inbox.entries.iter().any(|entry| {
@@ -7340,7 +7516,7 @@ id = 'lead'
         assert_eq!(generation, None);
         let inbox = after
             .lifecycle
-            .read_inbox(&principal, &run, &member, None)
+            .read_inbox_with_entry(&principal, &run, &member, None, false, None)
             .await
             .unwrap();
         let entry = inbox.entries.last().unwrap();
@@ -7351,11 +7527,13 @@ id = 'lead'
         );
         let next = after
             .lifecycle
-            .read_inbox(
+            .read_inbox_with_entry(
                 &principal,
                 &run,
                 &member,
                 Some(&inbox.cursor_after(entry.sequence)),
+                false,
+                None,
             )
             .await
             .unwrap();
@@ -7453,7 +7631,6 @@ async fn prepared_write_and_revocation(storage: Storage) {
         Arc::new(storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let binding = SeatBinding {
         window_id: None,
@@ -7487,7 +7664,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         },
         |_| true,
     ).await.unwrap();
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -7986,7 +8163,6 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     transport.connections.connect_generation(
         "second-node",
@@ -8243,7 +8419,6 @@ async fn native_router_capability_contract(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -8288,7 +8463,7 @@ async fn native_router_capability_contract(url: &str) {
         },
         |_| true,
     ).await.unwrap();
-    let coordinator = RunPrincipal::Member {
+    let coordinator = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: member.clone(),
@@ -8381,7 +8556,7 @@ async fn native_router_capability_contract(url: &str) {
         let mut reservation = None;
         transport
             .lifecycle
-            .create_task_with_fenced_delivery(
+            .create_task_with_fenced_delivery_ordered(
                 &RunCommand {
                     run: &run,
                     command_id,
@@ -8395,6 +8570,7 @@ async fn native_router_capability_contract(url: &str) {
                     touching: Vec::new(),
                     acceptance: vec!["Return the Result".into()],
                 },
+                azami_storage::TaskOfferChecks::default(),
                 |destination, previous| {
                     if let Some(generation) = legacy_generation {
                         return Ok((generation.to_owned(), false));
@@ -8734,7 +8910,6 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
         Arc::clone(&storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

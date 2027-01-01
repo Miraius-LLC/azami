@@ -1,11 +1,229 @@
 use azami_formation::{
-    DeliveryId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent,
-    RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
+    DeliveryDeferralReason, DeliveryId, DeliveryInputBinding, DeliveryNonSubmissionReport,
+    FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent, RunId,
+    RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
 use azami_storage::{
-    DeliveryReofferReservation, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+    DeliveryReofferReservation, LedgerActor, LedgerCommandResult, LedgerError, MemberRebind,
+    MigrationMode, NewLedgerEvent, RebindAuthority, RebindDelivery, RebindOutcome,
+    SeatingAdmission, Storage, TaskOfferChecks,
 };
 use sqlx::{Connection, PgConnection, SqliteConnection};
+
+trait AsStorage {
+    fn as_storage(&self) -> &Storage;
+}
+
+impl AsStorage for Storage {
+    fn as_storage(&self) -> &Storage {
+        self
+    }
+}
+
+trait TestStorageExt: AsStorage {
+    async fn append_worker_delivery_evidence(
+        &self,
+        entry: &NewLedgerEvent,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_worker_delivery_evidence_for_offer(entry, None, confirm_connection)
+            .await
+    }
+
+    async fn append_worker_delivery_evidence_for_offer(
+        &self,
+        entry: &NewLedgerEvent,
+        generation: Option<&str>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_worker_delivery_evidence_with_reference(
+                entry,
+                generation,
+                None,
+                false,
+                (false, None, None),
+                confirm_connection,
+            )
+            .await
+    }
+
+    async fn append_task_delivery(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        mut reserve: impl FnMut(&SeatBinding) -> Result<String, DeliveryDeferralReason> + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_task_fenced_delivery(entry, expected, |destination, previous| {
+            if previous.is_some() {
+                return Err(DeliveryDeferralReason::WorkerUnavailable);
+            }
+            reserve(destination).map(|generation| (generation, false))
+        })
+        .await
+    }
+
+    async fn append_task_fenced_delivery(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_fenced_delivery_ordered(
+                entry,
+                expected,
+                TaskOfferChecks::default(),
+                reserve,
+            )
+            .await
+    }
+
+    async fn append_bound_member_report(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        body: &str,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_member_report_with_notification(entry, expected, body, None)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    async fn append_task_close(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        confirm_lease: impl Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_close_with_admission(entry, expected, confirm_lease, None)
+            .await
+    }
+
+    async fn append_run_end(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_run_end_with_admission(entry, actor, expected, None, None)
+            .await
+    }
+
+    async fn append_task_cancellation(
+        &self,
+        entry: &NewLedgerEvent,
+        actor: &SeatingActor,
+        expected: Option<&SeatBinding>,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_task_cancellation_with_admission(entry, actor, expected, None)
+            .await
+    }
+
+    async fn append_seating_command(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_seating_command_with_intent(
+            entries,
+            actor,
+            expected_revision,
+            None,
+            binding_is_current,
+        )
+        .await
+    }
+
+    async fn append_seating_command_with_intent(
+        &self,
+        entries: &[NewLedgerEvent],
+        actor: &SeatingActor,
+        expected_revision: Option<&[usize]>,
+        intent_digest: Option<[u8; 32]>,
+        binding_is_current: impl FnMut(&SeatBinding) -> bool + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.as_storage()
+            .append_seating_with_notice(
+                entries,
+                actor,
+                expected_revision,
+                intent_digest,
+                SeatingAdmission::new(binding_is_current),
+                None,
+            )
+            .await
+    }
+
+    async fn append_worker_delivery_deferral(
+        &self,
+        delivery: &DeliveryId,
+        worker: (&str, &str),
+        reason: DeliveryDeferralReason,
+        occurred_at: i64,
+        non_submission: Option<DeliveryNonSubmissionReport<'_>>,
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        self.as_storage()
+            .append_worker_deferral_with_credential(
+                delivery,
+                worker,
+                reason,
+                occurred_at,
+                (non_submission, None, None),
+                confirm_connection,
+            )
+            .await
+            .map(|recorded| recorded.map(|(event, _)| event))
+    }
+
+    async fn append_delivery_input_admission(
+        &self,
+        delivery: &DeliveryId,
+        node: &str,
+        binding: DeliveryInputBinding<'_>,
+        timing: (i64, i64),
+        confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Option<String>, LedgerError> {
+        self.as_storage()
+            .append_delivery_input_with_credential(delivery, node, binding, timing, None, |_| {
+                confirm_connection()
+            })
+            .await
+            .map(|admission| admission.map(|admission| admission.event_id))
+    }
+
+    async fn rebind_member<G: Send + 'static>(
+        &self,
+        request: MemberRebind<'_>,
+        authority: RebindAuthority<'_>,
+        confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
+    ) -> Result<RebindOutcome, LedgerError> {
+        self.as_storage()
+            .rebind_member_with_delivery(
+                request,
+                authority,
+                RebindDelivery::Native,
+                async |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                },
+            )
+            .await
+    }
+}
+
+impl TestStorageExt for Storage {}
 
 const LEGACY_READER_EVENTS: &[(&str, i64)] = &[
     ("run_started_with_name", 1),
@@ -686,7 +904,6 @@ async fn task_deferral_notice(fixture: Fixture) {
             .await
             .unwrap()
     };
-    #[cfg(feature = "test-fixtures")]
     fixture.storage.lose_next_prepared_commit_acknowledgement();
     let (_, retry, body, _) = claim("coordinator-window", &fixture.lead_binding)
         .await

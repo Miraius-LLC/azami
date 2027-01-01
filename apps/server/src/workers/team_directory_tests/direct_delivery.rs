@@ -87,18 +87,20 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     let command = format!("close-{suffix}");
     let generation = format!("generation-{suffix}");
     fixture.seed(&team, "operator").await;
+    let coordinator = fixture.coordinator_for(&team).await;
     let transport = &fixture.transport;
     transport
         .lifecycle
-        .rename_team(
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
+        .rename_team_with_entry(
+            &coordinator,
+            &azami_application::RunCommand {
+                run: &run,
+                command_id: &format!("name-{suffix}"),
+                occurred_at: 2,
             },
-            &run,
-            &format!("name-{suffix}"),
-            2,
             &azami_formation::TeamName::parse(&format!("close-{suffix}")).unwrap(),
             || Ok(()),
+            None,
         )
         .await
         .unwrap();
@@ -210,9 +212,7 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
     let close = async {
         let result = crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
-            &RunPrincipal::Operator {
-                operator_id: "operator".into(),
-            },
+            &coordinator,
             EndRunRequest {
                 command_id: command.clone(),
                 run_id: team,
@@ -2304,10 +2304,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         );
         assert!(replacement.next().now_or_never().is_none());
 
-        let (_, wake) = fixture
+        let mut wake = Vec::new();
+        fixture
             .transport
             .storage
-            .sweep_messages_with_notices()
+            .sweep_messages_dispatching(|batch| wake.extend(batch))
             .await
             .unwrap();
         assert!(wake.iter().any(|endpoint| endpoint.team.0 == "a"));
@@ -2320,10 +2321,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             format!("non-delivery:{}", expired.delivery_id)
         );
         assert!(notice.message.body.contains("expired before the recipient"));
-        let (_, wake) = fixture
+        let mut wake = Vec::new();
+        fixture
             .transport
             .storage
-            .sweep_messages_with_notices()
+            .sweep_messages_dispatching(|batch| wake.extend(batch))
             .await
             .unwrap();
         assert!(
@@ -2396,13 +2398,20 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .unwrap();
         assert!(waiting.iter().all(|message| message.delivery_id != offer.delivery_id));
         let notice = format!("non-delivery:{}", offer.delivery_id);
-        let (_, wake) = storage.sweep_messages_with_notices().await.unwrap();
+        let mut wake = Vec::new();
+        storage
+            .sweep_messages_dispatching(|batch| wake.extend(batch))
+            .await
+            .unwrap();
         assert!(wake.iter().any(|sender| sender.team.0 == "a"));
         for sender in wake {
             fixture.transport.push_direct_to(&sender).await;
         }
         assert_eq!(next_for(&mut replacement, &notice).await.delivery_id, notice);
-        assert!(storage.sweep_messages_with_notices().await.unwrap().1.is_empty());
+        storage
+            .sweep_messages_dispatching(|batch| assert!(batch.is_empty()))
+            .await
+            .unwrap();
         // Advance the registry to the original deadline without waiting for it
         // in real time. The storage query has already excluded this Message.
         fixture.transport.connections.forget_completed_direct(
@@ -2601,7 +2610,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             }
             if queued {
                 assert_expired_pickup(&id, &offer.delivery_id).await;
-                storage.sweep_messages_with_notices().await.unwrap();
+                storage.sweep_messages_dispatching(|_| {}).await.unwrap();
                 let notices = storage.waiting_direct_messages("node", Some("a")).await.unwrap();
                 let notice = notices
                     .iter()
@@ -3770,7 +3779,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .is_err()
     );
-    fixture.transport.storage.sweep_messages().await.unwrap();
+    fixture.transport.storage.sweep_messages_dispatching(|_| {}).await.unwrap();
 
     // Exercise actual issuance and the Outcome RPC in one connection. Keeping
     // the Ledger's seat at the original window also verifies that the stale
@@ -4575,15 +4584,26 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         command_id: "close-team-with-a-direct-offer",
         occurred_at: 3,
     };
+    let closed_projection = fixture
+        .transport
+        .lifecycle
+        .load_run(&closed)
+        .await
+        .unwrap()
+        .unwrap();
+    let closed_role = closed_projection.start_facts().definition.coordinator.clone();
+    let closed_lead = closed_projection.occupant(&closed_role).unwrap().clone();
+    let closed_coordinator = RunPrincipal {
+        run: closed.clone(),
+        member: closed_lead.clone(),
+        role: closed_role,
+        binding: closed_projection.seat_binding(&closed_lead).unwrap().clone(),
+        placement_event: None,
+    };
     fixture
         .transport
         .lifecycle
-        .end(
-            &command,
-            &RunPrincipal::Operator {
-                operator_id: "owner".into(),
-            },
-        )
+        .end_with_entry(&command, &closed_coordinator, None, None)
         .await
         .unwrap();
 
@@ -5241,7 +5261,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 command_id: "report-task",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 run: team.clone(),
                 member: MemberId("lead".into()),
                 role: RoleId("lead".into()),
@@ -6544,7 +6564,6 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
         Arc::clone(&transport.storage),
         Duration::from_secs(30),
         ServerCredentialLifetimes::resolve(None).unwrap(),
-        crate::config::TokenHashes::default(),
     ));
     replacement.connections.connect(
         "node",
@@ -6674,7 +6693,7 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         |_| true,
     ).await.unwrap();
     let task = TaskId("task:expiry-task".into());
-    let principal = |seat: &SeatBinding| RunPrincipal::Member {
+    let principal = |seat: &SeatBinding| RunPrincipal {
         run: team.clone(),
         member: MemberId(seat.pane_id.clone()),
         role: RoleId(seat.pane_id.clone()),
@@ -6749,19 +6768,11 @@ async fn expiry_notifies_connected_sender(url: &str, start_first: Option<bool>) 
         .as_of_ms;
     let report = transport
         .lifecycle
-        .report_with_body(
-            &RunCommand {
+        .report_with_notification(&RunCommand {
                 run: &team,
                 command_id: "expiry-report",
                 occurred_at: now - 31 * 24 * 60 * 60 * 1_000,
-            },
-            &principal(&author),
-            &task,
-            ReportId("report:expiry-report".into()),
-            ReportKind::Progress,
-            "Report body to erase",
-        )
-        .await
+            }, &principal(&author), &task, ReportId("report:expiry-report".into()), ReportKind::Progress, "Report body to erase").await.map(|(result, _)| result)
         .unwrap();
     let scope = MessageScope {
         team: &team,
@@ -7059,7 +7070,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
         let task = TaskId("task:waiting-task".into());
         if check_task {
             storage
-                .append_task_fenced_delivery(
+                .append_task_fenced_delivery_ordered(
                     &azami_storage::NewLedgerEvent {
                         event_id: "waiting-task".into(),
                         occurred_at: super::now_ms().unwrap(),
@@ -7088,6 +7099,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                         },
                     },
                     &recipient_binding,
+                    azami_storage::TaskOfferChecks::default(),
                     |_, _| Ok((generation.into(), true)),
                 )
                 .await
@@ -8027,9 +8039,19 @@ async fn verify_committed_seating_cleanup(url: &str) {
         let closed = storage.submit_direct_message(other_scope, &pending.command_id, body, || Ok(())).await.unwrap();
         let closed_delivery = format!("delivery:{}", closed.receipt.id);
         let held = gate.lock().await;
+        let cleanup_projection = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+        let cleanup_role = cleanup_projection.start_facts().definition.coordinator.clone();
+        let cleanup_lead = cleanup_projection.occupant(&cleanup_role).unwrap().clone();
+        let cleanup_coordinator = RunPrincipal {
+            run: team.clone(),
+            member: cleanup_lead.clone(),
+            role: cleanup_role,
+            binding: cleanup_projection.seat_binding(&cleanup_lead).unwrap().clone(),
+            placement_event: None,
+        };
         crate::run_commands::end_run_with_authority(
             &transport.lifecycle,
-            &RunPrincipal::Operator { operator_id: "operator".into() },
+            &cleanup_coordinator,
             EndRunRequest {
                 run_id: team.0.clone(),
                 command_id: "cleanup-end".into(),
@@ -8620,7 +8642,7 @@ async fn heartbeat_without_delivery_polling_keeps_unstarted_work_waiting() {
         let created = crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
             &transport.connections,
-            RunPrincipal::Member {
+            RunPrincipal {
                 run: receiver.clone(),
                 role: RoleId("lead".into()),
                 binding: run.seat_binding(&coordinator).unwrap().clone(),
@@ -9447,7 +9469,7 @@ async fn blocked_message_dispatch_preserves_other_team_writes(fixture: &mut Fixt
                 command_id: "independent-existing",
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 run: team.clone(),
                 member: MemberId("leader".into()),
                 role: RoleId("lead".into()),
@@ -10110,8 +10132,18 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    let operator = RunPrincipal::Operator {
-        operator_id: "operator".into(),
+    let coordinator_for = async |run: &RunId| {
+        let projection = lifecycle.load_run(run).await.unwrap().unwrap();
+        let role = projection.start_facts().definition.coordinator.clone();
+        let member = projection.occupant(&role).unwrap().clone();
+        let binding = projection.seat_binding(&member).unwrap().clone();
+        RunPrincipal {
+            run: run.clone(),
+            member,
+            role,
+            binding,
+            placement_event: None,
+        }
     };
     let seed_pending_notice = async |suffix: &str, task_id: &str| {
         let run = RunId(format!("run:notice-{suffix}"));
@@ -10129,7 +10161,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
             window_id: Some(format!("{lost_pane}-window")),
             session_id: format!("{lost_pane}-session"),
         };
-        let principal = RunPrincipal::Member {
+        let principal = RunPrincipal {
             run: run.clone(),
             member: MemberId("lead".into()),
             role: RoleId("lead".into()),
@@ -10252,7 +10284,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
                 .is_empty()
         );
         let pending = lifecycle
-            .read_status(&operator, &run)
+            .read_status_with_entry(&coordinator_for(&run).await, &run, None)
             .await
             .unwrap()
             .window_notices;
@@ -10402,7 +10434,7 @@ async fn window_notice_waking_an_in_flight_pass_gets_a_second_address(fixture: &
     assert_eq!(bodies, expected);
     assert_ne!(
         lifecycle
-            .read_status(&operator, &second_run)
+            .read_status_with_entry(&coordinator_for(&second_run).await, &second_run, None)
             .await
             .unwrap()
             .window_notices[0]

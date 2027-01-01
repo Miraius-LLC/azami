@@ -334,7 +334,7 @@ impl Storage {
         match result {
             Ok(reply) => {
                 tx.commit_confirmed().await?;
-                #[cfg(feature = "test-fixtures")]
+                #[cfg(any(test, feature = "test-fixtures"))]
                 if self
                     .lose_prepared_commit_ack
                     .swap(false, std::sync::atomic::Ordering::AcqRel)

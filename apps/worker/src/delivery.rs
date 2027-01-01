@@ -9928,7 +9928,12 @@ azami message write member id='{sender}'
                         .deadline_for("delivery", BINDING, "generation")
                         .unwrap();
                     tokio::time::sleep_until(expiry.into()).await;
-                    assert!(permit.is_expired());
+                    assert!(
+                        std::time::Instant::now()
+                            >= permit
+                                .deadline_for("delivery", BINDING, "generation")
+                                .unwrap()
+                    );
                     assert!(Instant::now() < attempt_deadline);
                     Ok(permit)
                 },

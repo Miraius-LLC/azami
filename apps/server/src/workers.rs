@@ -175,7 +175,6 @@ pub(crate) struct WorkerTransport {
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
-    hashes: crate::config::TokenHashes,
     code_enrollment_key: Option<crate::config::TokenHash>,
     pub(crate) local_enrollment_authority: Option<crate::config::TokenHash>,
     enrollment_origin: Option<String>,
@@ -201,7 +200,6 @@ impl WorkerTransport {
         storage: Arc<Storage>,
         lease_timeout: Duration,
         lifetimes: ServerCredentialLifetimes,
-        hashes: crate::config::TokenHashes,
     ) -> Self {
         Self {
             formation_notice_renderer: None,
@@ -232,7 +230,6 @@ impl WorkerTransport {
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
-            hashes,
             code_enrollment_key: None,
             local_enrollment_authority: None,
             enrollment_origin: None,
@@ -405,11 +402,7 @@ impl WorkerTransport {
         headers: &HeaderMap,
         allow_ended: bool,
     ) -> Result<RunPrincipal, MemberAuthFailure> {
-        match self.authenticate_member(headers, allow_ended).await {
-            Err(MemberAuthFailure::Rejected) => crate::bearer_principal(self.hashes, headers)
-                .map_err(|_| MemberAuthFailure::Rejected),
-            outcome => outcome,
-        }
+        self.authenticate_member(headers, allow_ended).await
     }
 
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
@@ -604,7 +597,7 @@ impl WorkerTransport {
             .seat_binding(&member)
             .cloned()
             .ok_or(MemberAuthFailure::Rejected)?;
-        Ok(RunPrincipal::Member {
+        Ok(RunPrincipal {
             run: run_id,
             member,
             role,

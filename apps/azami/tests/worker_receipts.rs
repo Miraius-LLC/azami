@@ -48,8 +48,14 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
     let config = runtime.path().join("config");
     #[cfg(feature = "bundled-herdr")]
     {
-        azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
-            .unwrap();
+        azami_config::prepare_worker_adapter(
+            &config.join("azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap()()
+        .unwrap();
         herdr_registration::register(&config);
     }
     let session = "10000000-0000-4000-8000-000000000000";
@@ -243,7 +249,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     .collect();
     let (_, member, binding) = seats[0].placement().unwrap();
     let owner = "operator";
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         run: run.clone(),
         role: RoleId("lead".into()),
         member: member.clone(),
@@ -495,13 +501,18 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     .await;
     assert_eq!(receive_notice(&mut subscription).await, "Closed closing");
     send(12, WorkerObservationReport::Snapshot(snapshot), false).await;
+    let current_run = lifecycle.load_run(&run).await.unwrap().unwrap();
+    let current_role = current_run.start_facts().definition.coordinator.clone();
+    let current_lead = current_run.occupant(&current_role).unwrap().clone();
+    let current_principal = RunPrincipal {
+        run: run.clone(),
+        member: current_lead.clone(),
+        role: current_role,
+        binding: current_run.seat_binding(&current_lead).unwrap().clone(),
+        placement_event: None,
+    };
     let status = lifecycle
-        .read_status(
-            &RunPrincipal::Operator {
-                operator_id: owner.into(),
-            },
-            &run,
-        )
+        .read_status_with_entry(&current_principal, &run, None)
         .await
         .unwrap();
     assert_eq!(status.window_notices.len(), 2);
@@ -522,12 +533,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     withdrawn.sort_unstable();
     assert_eq!(withdrawn, ["lead", "new-pane"]);
     let status = lifecycle
-        .read_status(
-            &RunPrincipal::Operator {
-                operator_id: owner.into(),
-            },
-            &run,
-        )
+        .read_status_with_entry(&current_principal, &run, None)
         .await
         .unwrap();
     assert_eq!(status.window_notices.len(), 2);
@@ -664,7 +670,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
         || storage.delivery_retirement_ready(&node, worker.generation(), || Ok(()));
     assert!(!retirement_ready().await.unwrap());
 
-    let principal = RunPrincipal::Member {
+    let principal = RunPrincipal {
         placement_event: None,
         run: run.clone(),
         member: MemberId("member".into()),
@@ -678,7 +684,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
     };
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     lifecycle
-        .report_with_body(
+        .report_with_notification(
             &RunCommand {
                 run: &run,
                 command_id: "cutover-result",
@@ -691,9 +697,10 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             "Completed before the cutover.",
         )
         .await
+        .map(|(result, _)| result)
         .unwrap();
     let closed = lifecycle
-        .close_task(
+        .close_task_with_entry(
             &RunCommand {
                 run: &run,
                 command_id: "cutover-close",
@@ -702,6 +709,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
             &principal,
             &task,
             |_, _, _, _| panic!("an unused reservation must not require input lease confirmation"),
+            None,
         )
         .await
         .unwrap();
@@ -1184,15 +1192,54 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             .exchange_member_credential(binding.clone(), prepared)
             .await
             .unwrap();
-        let member = Client::new(&origin, RPC_DEADLINE_MS, credential).unwrap();
-        let inbox = member
-            .read_inbox(ReadInboxRequest {
+        let reports = Client::new(&origin, RPC_DEADLINE_MS, credential)
+            .unwrap()
+            .list_task_reports(azami_client::ListAssignmentReportsRequest {
                 run_id: run.0.clone(),
-                member_id: "member".into(),
+                assignment_id: assigned.assignment_id.clone(),
+                page_size: 1,
                 ..Default::default()
             })
             .await
             .unwrap();
+        assert!(reports.reports.is_empty());
+
+        use azami_client::formation_entry::{
+            Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result,
+        };
+
+        let task_list = Intent::TaskList {
+            cursor: None,
+            open_only: false,
+        };
+        let prepared_tasks = client
+            .clone()
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(task_list.route() as u8).into(),
+                team_id: run.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                payload_digest: task_list.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let Result::TaskList(inboxes) = prepared_tasks
+            .execute(
+                ReadInboxRequest {
+                    run_id: run.0.clone(),
+                    ..Default::default()
+                }
+                .into(),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Task list response through shared entry");
+        };
+        let [inbox] = inboxes.contexts.try_into().unwrap();
         assert!(inbox.entries.iter().any(|entry| {
             entry.assignment_id == assigned.assignment_id && entry.summary == "x".repeat(131_000)
         }));
@@ -1202,10 +1249,6 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
                     == Some(azami_client::DeliveryDeferralReason::PayloadTooLarge)
             })
         }));
-
-        use azami_client::formation_entry::{
-            Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result,
-        };
 
         let intent = Intent::TeamShow;
         let prepared = client
@@ -1625,8 +1668,18 @@ printf '%s\n' '{"id":2,"result":{}}'
         );
         if reject_hook {
             assert!(receipts.is_empty(), "queue insertion is not a Receipt");
+            let projection = lifecycle.load_run(&run).await.unwrap().unwrap();
+            let role = projection.start_facts().definition.coordinator.clone();
+            let lead = projection.occupant(&role).unwrap().clone();
+            let coordinator = RunPrincipal {
+                run: run.clone(),
+                member: lead.clone(),
+                role,
+                binding: projection.seat_binding(&lead).unwrap().clone(),
+                placement_event: None,
+            };
             let status = lifecycle
-                .read_status(&RunPrincipal::deployment_operator(), &run)
+                .read_status_with_entry(&coordinator, &run, None)
                 .await
                 .unwrap();
             let current = status
@@ -1858,9 +1911,10 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .connect()
+                .into_report_reader()
                 .await
-                .is_err_and(ClientError::retry_safe)
+                .err()
+                .is_some_and(ClientError::retry_safe)
         );
         if std::env::var_os("AZAMI_TEST_HOLD_RECONNECT").is_some() {
             tokio::time::sleep(Duration::from_millis(350)).await;
@@ -2779,7 +2833,7 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
             expected_session: &SessionId(SESSION.into()),
             text: &frame,
             deadline: permit
-                .into_deadline(DELIVERY, SESSION, &original.generation)
+                .deadline_for(DELIVERY, SESSION, &original.generation)
                 .unwrap(),
         })
         .await;
@@ -3248,12 +3302,13 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     #[cfg(feature = "bundled-herdr")]
     let adapter = {
         let path = root.join("adapter.sock");
-        azami_config::save_worker_adapter(
+        azami_config::prepare_worker_adapter(
             &config_home.join("azami/config.toml"),
             "herdr",
             true,
             Some(&path),
         )
+        .unwrap()()
         .unwrap();
         herdr_registration::register(&config_home);
         path
@@ -3730,7 +3785,7 @@ async fn admit_fixture_hook_input(
         .unwrap();
     let bind = worker.bind_delivery_session(request).await.unwrap();
     storage
-        .append_delivery_input_admission(
+        .append_delivery_input_with_credential(
             &delivery,
             worker.node_id(),
             azami_formation::DeliveryInputBinding {
@@ -3739,9 +3794,14 @@ async fn admit_fixture_hook_input(
                 bind_event_id: &bind,
             },
             (500, 500),
-            || Ok(()),
+            None,
+            {
+                let confirm = || Ok(());
+                move |_| confirm()
+            },
         )
         .await
+        .map(|admission| admission.map(|admission| admission.event_id))
         .unwrap()
         .unwrap();
 }
@@ -3769,7 +3829,7 @@ async fn seed_delivery_with_id(database_url: &str, run: &RunId, node: &str, id: 
                 command_id: &format!("assign:{id}"),
                 occurred_at: 2,
             },
-            &RunPrincipal::Member {
+            &RunPrincipal {
                 placement_event: None,
                 run: run.clone(),
                 member: member.clone(),

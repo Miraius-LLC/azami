@@ -16,7 +16,8 @@ Formation display name, and coordinator Node name are absent until authoritative
 naming data exists; this read does not invent or persist names. No pane/session,
 credential, work, report or owner detail is serialized.
 
-An authenticated Operator sees only Teams with that stored nonempty owner.
+The read requires a Member credential. The original design also accepted an
+Operator credential, which has since been removed.
 A Member credential first has to match its current seat. The server then evaluates
 all active seats at the same verified Node/pane/session binding, retaining only
 owners for which a seat currently holds the coordinator Role. It does not choose
@@ -70,7 +71,7 @@ with a new session. No production behavior changed.
   old cursor and can restart and finish the listing.
 - `team_directory_foreign_teams_do_not_change_page_counts_or_tokens` compares all
   pages before/after inserting foreign-owner Teams before, between and after the
-  visible IDs, for both Operator and coordinator credentials. It also resumes an
+  visible IDs, for the coordinator credential. It also resumes an
   existing cursor after insertion.
 - `sqlite_team_directory_preserves_owner_node_and_lifecycle_scope` and
   `postgres_team_directory_preserves_owner_node_and_lifecycle_scope` share a storage

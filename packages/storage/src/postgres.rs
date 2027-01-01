@@ -3,10 +3,12 @@ use crate::{ConnectionFailure, MigrationFailure, compatibility};
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions, Connection, PgConnection, PgPool};
+#[cfg(any(test, feature = "test-fixtures"))]
 use std::net::IpAddr;
 use tokio::time::Instant;
 
 /// A PostgreSQL test URL was rejected before a database connection was opened.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PostgresTestTargetError {
     #[error("set AZAMI_TEST_POSTGRES_DISPOSABLE=1 for a disposable test database")]
@@ -33,6 +35,7 @@ pub enum PostgresTestTargetError {
 ///
 /// Rejects a missing disposable marker, an invalid target, or a remote URL
 /// that does not require TLS. Error messages omit the URL and credentials.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn test_postgres_url(variable: &'static str) -> Result<String, PostgresTestTargetError> {
     let marker = std::env::var("AZAMI_TEST_POSTGRES_DISPOSABLE").ok();
     require_disposable_marker(marker.as_deref())?;
@@ -43,6 +46,7 @@ pub fn test_postgres_url(variable: &'static str) -> Result<String, PostgresTestT
 }
 
 /// An empty, independently owned database on the disposable PostgreSQL service.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub struct PostgresDatabase {
     name: String,
     url: String,
@@ -50,10 +54,13 @@ pub struct PostgresDatabase {
     worker: Option<std::thread::JoinHandle<Result<(), PostgresDatabaseError>>>,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 const POSTGRES_ADMIN_URL: &str = "AZAMI_TEST_POSTGRES_ADMIN_URL";
+#[cfg(any(test, feature = "test-fixtures"))]
 const POSTGRES_FIXTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Failure to provision or remove an isolated PostgreSQL fixture.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, thiserror::Error)]
 pub enum PostgresDatabaseError {
     #[error(transparent)]
@@ -80,6 +87,7 @@ pub enum PostgresDatabaseError {
     },
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl PostgresDatabase {
     /// Create a fresh database from PostgreSQL's pristine template.
     ///
@@ -158,6 +166,7 @@ impl PostgresDatabase {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl Drop for PostgresDatabase {
     fn drop(&mut self) {
         if let Err(error) = self.finish() {
@@ -173,6 +182,7 @@ impl Drop for PostgresDatabase {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 async fn connect_fixture_admin(
     url: &str,
     name: &str,
@@ -192,6 +202,7 @@ async fn connect_fixture_admin(
     .map_err(PostgresDatabaseError::Connect)
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 async fn maintain_postgres_fixture(
     url: &str,
     name: &str,
@@ -213,6 +224,7 @@ async fn maintain_postgres_fixture(
     drop_postgres_fixture(&mut admin, name).await
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 async fn create_postgres_fixture(
     mut admin: PgConnection,
     url: &str,
@@ -241,6 +253,7 @@ async fn create_postgres_fixture(
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 fn postgres_create_outcome_unknown(error: &sqlx::Error) -> bool {
     use sqlx::postgres::{PgDatabaseError, PgSeverity};
 
@@ -258,6 +271,7 @@ fn postgres_create_outcome_unknown(error: &sqlx::Error) -> bool {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 async fn recover_postgres_fixture(url: &str, name: &str) -> Result<(), PostgresDatabaseError> {
     use PostgresDatabaseError as Error;
 
@@ -280,6 +294,7 @@ async fn recover_postgres_fixture(url: &str, name: &str) -> Result<(), PostgresD
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 async fn drop_postgres_fixture(
     admin: &mut PgConnection,
     name: &str,
@@ -297,6 +312,7 @@ async fn drop_postgres_fixture(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTargetError> {
     if marker == Some("1") {
         Ok(())
@@ -305,6 +321,7 @@ fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTar
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 fn validate_postgres_test_url(
     raw: &str,
     disposable: Option<&str>,

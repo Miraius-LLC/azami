@@ -97,7 +97,7 @@ impl Storage {
                 team: RunId(team),
                 member: MemberId(member),
             });
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             if committed.is_ok()
                 && self
                     .lose_prepared_commit_ack

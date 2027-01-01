@@ -28,7 +28,8 @@ claims. The CLI separately runs its own host-provider checks before
 preparation and after receiving it. The Server's authority never
 depends on attestation of that client-side action. Team, Member and
 Task selectors express intent. Explicit Operator authority uses the
-existing Operator credential and has a distinct route policy.
+existing Operator credential and has a distinct route policy. That
+credential and route were later removed.
 
 Derive each seat's placement identity from the committed Event that
 placed that Member in that Team. Bind it alongside the Worker identity,

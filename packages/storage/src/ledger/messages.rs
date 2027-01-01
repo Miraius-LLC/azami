@@ -1113,7 +1113,7 @@ impl Storage {
         actor: &MessagePlacement,
     ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, MessageError> {
         let guard = if let Some(gate) = scope.commit_gate {
-            #[cfg(feature = "test-fixtures")]
+            #[cfg(any(test, feature = "test-fixtures"))]
             self.wait_before_owned_gate().await;
             Some(std::sync::Arc::clone(gate).lock_owned().await)
         } else {
@@ -1149,7 +1149,7 @@ impl Storage {
         } else {
             finish(tx, Ok(()), true).await
         };
-        #[cfg(feature = "test-fixtures")]
+        #[cfg(any(test, feature = "test-fixtures"))]
         let completion = if completion.is_ok()
             && self
                 .lose_prepared_commit_ack
@@ -1692,17 +1692,6 @@ impl Storage {
         Ok(page)
     }
 
-    /// Seal one bounded batch of expired preparations and purge expired bodies.
-    ///
-    /// # Errors
-    /// Returns a storage error. Expiry commits before live notice reconciliation,
-    /// so a failed reconciliation never undoes a completed expiry batch.
-    pub async fn sweep_messages(&self) -> Result<(u64, u64), MessageError> {
-        self.sweep_messages_with_notices()
-            .await
-            .map(|(counts, _)| counts)
-    }
-
     /// Sweep expired Messages and return the direct delivery recipients to wake.
     ///
     /// # Errors
@@ -1782,20 +1771,6 @@ impl Storage {
         dispatch(senders);
         message_notices::sweep(self, &mut dispatch).await?;
         Ok(expired)
-    }
-
-    /// Sweep expired Messages and collect their notification recipients.
-    ///
-    /// # Errors
-    /// Returns a storage error if the sweep fails.
-    pub async fn sweep_messages_with_notices(
-        &self,
-    ) -> Result<((u64, u64), Vec<MessageEndpoint>), MessageError> {
-        let mut senders = Vec::new();
-        let counts = self
-            .sweep_messages_dispatching(|batch| senders.extend(batch))
-            .await?;
-        Ok((counts, senders))
     }
 }
 

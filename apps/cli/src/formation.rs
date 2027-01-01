@@ -1600,11 +1600,8 @@ impl ReportArgs {
     }
     /// Preserve an explicitly replayable report when seat discovery fails before stdin is read.
     pub fn selection_failure(&self, failure: Failure) -> Failure {
-        if let Failure::SelectedActor { mode, error } = failure {
-            return Failure::SelectedActor {
-                mode,
-                error: Box::map(error, |error| self.selection_failure(error)),
-            };
+        if let Failure::SelectedActor(error) = failure {
+            return Failure::SelectedActor(Box::map(error, |error| self.selection_failure(error)));
         }
         let error = match &failure {
             Failure::MemberPreparationTimedOut { .. } => ClientError::MemberBinding(

@@ -1114,7 +1114,7 @@ async fn warm_delivery_order_sees_an_external_task_close(url: &str) {
         .await
         .unwrap();
     external
-        .append_task_close(
+        .append_task_close_with_admission(
             &entry(
                 "close-earlier",
                 RunTransition::CloseTask {
@@ -1124,6 +1124,7 @@ async fn warm_delivery_order_sees_an_external_task_close(url: &str) {
             ),
             &binding,
             |_, _, _, _| Ok(()),
+            None,
         )
         .await
         .unwrap();
@@ -1601,21 +1602,32 @@ impl TerminalScanFixture {
             },
         );
         storage
-            .append_worker_delivery_evidence_for_offer(&bind, Some(GENERATION), || Ok(()))
-            .await
-            .unwrap();
-        let admit = || {
-            storage.append_delivery_input_admission(
-                &delivery,
-                node,
-                DeliveryInputBinding {
-                    generation: GENERATION,
-                    expected_session_id: &self.binding.session_id,
-                    bind_event_id: &bind.event_id,
-                },
-                (60_000, 0),
+            .append_worker_delivery_evidence_with_reference(
+                &bind,
+                Some(GENERATION),
+                None,
+                false,
+                (false, None, None),
                 || Ok(()),
             )
+            .await
+            .unwrap();
+        let admit = async || {
+            storage
+                .append_delivery_input_with_credential(
+                    &delivery,
+                    node,
+                    DeliveryInputBinding {
+                        generation: GENERATION,
+                        expected_session_id: &self.binding.session_id,
+                        bind_event_id: &bind.event_id,
+                    },
+                    (60_000, 0),
+                    None,
+                    |_| Ok(()),
+                )
+                .await
+                .map(|admission| admission.map(|admission| admission.event_id))
         };
 
         // The receiver can acknowledge input only after the next scan.
@@ -1739,7 +1751,14 @@ impl TerminalScanFixture {
             receipt.occurred_at = occurred_at;
             for _ in 0..2 {
                 storage
-                    .append_worker_delivery_evidence_checked(&receipt, None, None, true, || Ok(()))
+                    .append_worker_delivery_evidence_with_reference(
+                        &receipt,
+                        None,
+                        None,
+                        true,
+                        (false, None, None),
+                        || Ok(()),
+                    )
                     .await
                     .unwrap();
             }
@@ -1980,9 +1999,10 @@ async fn shared_window_task_creation_read_trial() {
             },
         };
         let started = std::time::Instant::now();
-        let (result, reads, rows) = counted_rows(storage.append_task_fenced_delivery(
+        let (result, reads, rows) = counted_rows(storage.append_task_fenced_delivery_ordered(
             &entry,
             &binding,
+            crate::TaskOfferChecks::default(),
             |_, _| Ok(("generation".into(), true)),
         ))
         .await;

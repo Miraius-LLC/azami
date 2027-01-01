@@ -768,12 +768,13 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 fn picker_exits_when_only_its_input_terminal_disconnects() {
     let root = setup_root();
     #[cfg(feature = "bundled-herdr")]
-    azami_config::save_worker_adapter(
+    azami_config::prepare_worker_adapter(
         &root.path().join("home/.config/azami/config.toml"),
         "herdr",
         true,
         None,
     )
+    .unwrap()()
     .unwrap();
     #[cfg(feature = "bundled-herdr")]
     herdr_registration::register(&root.path().join("home/.config"));
@@ -2169,12 +2170,13 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
         .join("herdr.sock");
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
-    azami_config::save_worker_adapter(
+    azami_config::prepare_worker_adapter(
         &root.path().join("home/.config/azami/config.toml"),
         "herdr",
         true,
         session.map(|_| socket.as_path()),
     )
+    .unwrap()()
     .unwrap();
     #[cfg(feature = "bundled-herdr")]
     herdr_registration::register(&root.path().join("home/.config"));

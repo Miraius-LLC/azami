@@ -139,6 +139,17 @@ fn main() -> ExitCode {
                     "-D",
                     "warnings",
                 ])
+                // Development dependencies hide code that only tests can compile.
+                // Lint the shipped package without them.
+                && run(&[
+                    "clippy",
+                    "-p",
+                    "azami",
+                    "--locked",
+                    "--",
+                    "-D",
+                    "warnings",
+                ])
                 && run(&[
                     "check",
                     "--workspace",
@@ -882,6 +893,10 @@ fn dependency_rule(crate_name: &str) -> Option<&'static DependencyRule> {
 fn dependency_violations(edges: &BTreeSet<(&str, &str)>) -> Vec<String> {
     let mut violations = Vec::new();
     for &(consumer, dependency) in edges {
+        // Cargo permits a self edge only in dev-dependencies, where it enables test features.
+        if consumer == dependency {
+            continue;
+        }
         let (Some(rule), Some(target)) = (dependency_rule(consumer), dependency_rule(dependency))
         else {
             // Unlisted workspace crates are reported when checking the package list.
@@ -1123,6 +1138,19 @@ mod tests {
                 "Workspace rule packages/plugin forbids azami-plugin -> azami-formation.",
                 "Workspace rule plugins/ forbids azami-plugin-herdr -> azami-core.",
             ]
+        );
+    }
+
+    #[test]
+    fn a_self_edge_does_not_hide_other_violations() {
+        let edges = BTreeSet::from([
+            ("azami-storage", "azami-storage"),
+            ("azami-storage", "azami-server"),
+        ]);
+
+        assert_eq!(
+            dependency_violations(&edges),
+            ["Workspace rule packages/storage forbids azami-storage -> azami-server."]
         );
     }
 

@@ -7,7 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::Deserialize;
 use url::Url;
 
 use crate::{
@@ -61,26 +60,17 @@ pub struct Invocation {
     pub workflow: WorkflowOptions,
 }
 
-/// Workflow fields permitted in a selected Formation or an invocation.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+/// Workflow fields permitted in an invocation.
+#[derive(Debug, Default)]
 pub struct WorkflowOptions {
     pub language: LanguagePolicy,
     pub guidance: Guidance,
     pub shipping: ShippingDefaults,
 }
 
-/// Shared values accepted from server-controlled deployment settings.
-#[derive(Default)]
-pub struct ServerDefaults {
-    pub shipping: ShippingDefaults,
-    pub locked_keys: Vec<String>,
-}
-
 #[derive(Clone, Copy)]
 pub enum Execution<'a> {
     Local(Option<&'a ConfigFile<UserConfig>>),
-    Server(Option<&'a ConfigFile<ServerDefaults>>),
 }
 
 impl Default for Execution<'_> {
@@ -95,7 +85,6 @@ pub struct ResolveInputs<'a> {
     pub system: Option<&'a ConfigFile<SystemConfig>>,
     pub execution: Execution<'a>,
     pub repository: Option<&'a ConfigFile<RepositoryConfig>>,
-    pub formation: Option<&'a ConfigFile<WorkflowOptions>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,7 +93,6 @@ pub enum FileLayer {
     User,
     Deployment,
     Repository,
-    Formation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,10 +176,7 @@ pub fn resolve<'a>(
     environment: &Environment,
     invocation: &Invocation,
 ) -> Result<ResolvedSettings<'a>, ResolveError<'a>> {
-    let (user, deployment) = match inputs.execution {
-        Execution::Local(user) => (user, None),
-        Execution::Server(deployment) => (None, deployment),
-    };
+    let Execution::Local(user) = inputs.execution;
     let mut client = ClientValues::default();
     let mut workflow = WorkflowValues::default();
 
@@ -219,16 +204,6 @@ pub fn resolve<'a>(
         );
         workflow.set_definition(&config.formation, layer);
         workflow.set_locks(&config.policy.locked_keys, layer);
-    }
-    if let Some(file) = deployment {
-        let config = &file.settings;
-        let layer = Origin::File(FileLayer::Deployment, &file.path);
-        workflow.overlay_shipping(
-            config.shipping.automatic,
-            config.shipping.checks.as_ref(),
-            layer,
-        );
-        workflow.set_locks(&config.locked_keys, layer);
     }
     if let Some(file) = inputs.repository {
         let config = &file.settings;
@@ -259,22 +234,9 @@ pub fn resolve<'a>(
                     }),
             );
     }
-    if let Some(file) = inputs.formation {
-        let config = &file.settings;
-        let layer = Origin::File(FileLayer::Formation, &file.path);
-        workflow.overlay_policy(&config.language, &config.guidance, layer);
-        workflow.overlay_shipping(
-            config.shipping.automatic,
-            config.shipping.checks.as_ref(),
-            layer,
-        );
-    }
     workflow.apply_invocation(invocation);
 
-    let lang = match inputs.execution {
-        Execution::Local(_) => presentation_preference(user, environment, invocation)?,
-        Execution::Server(_) => None,
-    };
+    let lang = presentation_preference(user, environment, invocation)?;
     client.apply_invocation(environment, invocation)?;
     Ok(ResolvedSettings {
         lang,

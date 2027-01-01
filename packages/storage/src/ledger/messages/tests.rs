@@ -383,9 +383,15 @@ async fn writer_history_transactions(url: &str) {
     };
     let revision = recovered.projection().unwrap().seating_revision(&[change]);
     drop(recovered);
-    peer.append_role_add_command(&entries, &actor, &revision, |_| true, || Ok(()))
-        .await
-        .unwrap();
+    peer.append_role_add_with_notice(
+        &entries,
+        &actor,
+        &revision,
+        crate::SeatingAdmission::new(|_| true),
+        (|| Ok(()), None),
+    )
+    .await
+    .unwrap();
     let expected = Run::replay(
         &storage
             .read_run_events(&team)
@@ -1104,7 +1110,7 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
     };
     assert!(
         storage
-            .append_run_end(&end, &owner, None)
+            .append_run_end_with_admission(&end, &owner, None, None, None)
             .await
             .unwrap()
             .projection
@@ -1342,7 +1348,7 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
         .iter()
         .any(|item| &item.delivery_id == delivery);
     // A different recipient has never been connected or offered this notice.
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let after_sweep = storage.waiting_direct_messages(node, None).await.unwrap();
     let waiting_before_first_offer = after_sweep.iter().any(|item| {
         item.recipient.member == review.placement.seat.member
@@ -1662,7 +1668,11 @@ async fn expired_legacy_fallback_queues_one_sender_notice(storage: Storage) {
             member: sender.placement.seat.member.clone(),
         }]
     );
-    let (_, second) = storage.sweep_messages_with_notices().await.unwrap();
+    let mut second = Vec::new();
+    storage
+        .sweep_messages_dispatching(|batch| second.extend(batch))
+        .await
+        .unwrap();
     assert!(second.is_empty());
     let rows = storage.waiting_direct_messages(node, None).await.unwrap();
     assert_eq!(rows.len(), 2);
@@ -1834,7 +1844,7 @@ async fn short_message_references(storage: &Storage) {
         let team = seat.team();
         let member = &seat.placement.seat.member;
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 crate::MemberRebind {
                     run: &team,
                     member,
@@ -1845,7 +1855,14 @@ async fn short_message_references(storage: &Storage) {
                     occurred_at: 2,
                 },
                 crate::RebindAuthority::Owner("owner"),
-                async |_| Ok(((), Ok(()))),
+                crate::RebindDelivery::Native,
+                {
+                    let confirm = async |_| Ok(((), Ok(())));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                },
             )
             .await
             .unwrap();
@@ -2626,7 +2643,10 @@ async fn contract(storage: Storage) {
             .body
             .is_none()
     );
-    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 3));
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
+        (0, 3)
+    );
     assert_eq!(
         storage
             .submit_message(lead.scope(), &expired.command_id, "Try after expiry")
@@ -2687,7 +2707,7 @@ async fn contract(storage: Storage) {
     let pending = existing_prepare(&storage, &lead, closing_route.clone(), "Before close").await;
     let committed = send(&storage, &lead, closing_route.clone(), "Commit first").await;
     storage
-        .append_run_end(
+        .append_run_end_with_admission(
             &NewLedgerEvent {
                 event_id: "close-message-fixture".into(),
                 occurred_at: 2,
@@ -2704,6 +2724,8 @@ async fn contract(storage: Storage) {
             &SeatingActor::Operator {
                 operator_id: "owner".into(),
             },
+            None,
+            None,
             None,
         )
         .await
@@ -2848,7 +2870,10 @@ async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Se
             actor: &actor,
             member: None,
         };
-        storage.rename_team(rename, || Ok(())).await.unwrap();
+        storage
+            .rename_team_with_admission(rename, || Ok(()), None)
+            .await
+            .unwrap();
         let successor_id = format!("run:successor-{selector}");
         let [successor, _] = seed(&successor_id, name.clone()).await;
         let stale = storage
@@ -3209,7 +3234,7 @@ async fn placement_changes(
     );
 
     let [returned, _] = swap(storage, &moved, &successor, "fixture-return").await;
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let mut suppressed = committed;
     suppressed.notice = MessageNotice::State("suppressed");
     assert_eq!(
@@ -3512,7 +3537,7 @@ async fn notice_scan_restores_each_team_once(storage: &Storage) {
     let (none, restores) = counted(scan()).await;
     assert_eq!(restores, 0);
     assert!(none.unwrap().is_empty());
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let mut tx = storage.begin_ledger_read().await.unwrap();
     for (offer, state) in offers.iter().zip(["expired", "suppressed", "suppressed"]) {
         let actual: String = query!(&mut tx, |conn| {
@@ -3621,7 +3646,14 @@ async fn cross_team_notice_receipt(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some(GENERATION), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some(GENERATION),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let begin = |confirm: fn(Option<&SeatBinding>) -> Result<(), LedgerError>| {
@@ -3711,7 +3743,14 @@ async fn cross_team_notice_receipt(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&receipt, Some(GENERATION), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            Some(GENERATION),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let with_receipt = recipient_history().await;
@@ -3873,7 +3912,7 @@ async fn notice_reservations(
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     assert!(find_offer("round-three").await.is_none());
     let MessageOutcome::Recorded(current) = storage
         .lookup_message(lead.scope(), &prepared.command_id)
@@ -3961,7 +4000,10 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await, Err(MessageError::Storage));
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await,
+        Err(MessageError::Storage)
+    );
 
     let mut tx = storage.begin_ledger_write().await.unwrap();
     let rows = query!(&mut tx, |conn| {
@@ -3983,14 +4025,20 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
     tx.finish(Ok(())).await.unwrap();
 
     assert_eq!(
-        storage.sweep_messages().await.unwrap(),
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
         (0, CLEANUP_BATCH as u64)
     );
     let mut tx = storage.begin_ledger_write().await.unwrap();
     assert_eq!(pending_sweep(&mut tx).await, 2);
     tx.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 2));
-    assert_eq!(storage.sweep_messages().await.unwrap(), (0, 0));
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
+        (0, 2)
+    );
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap(),
+        (0, 0)
+    );
     let mut tx = storage.begin_ledger_write().await.unwrap();
     assert_eq!(pending_sweep(&mut tx).await, 0);
     let outstanding = query!(&mut tx, |conn| {
@@ -4168,7 +4216,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("old-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let mut tx = storage.begin_ledger_write().await.unwrap();
@@ -4334,10 +4389,17 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     };
     assert!(matches!(
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 command("rejected-rebind"),
                 RebindAuthority::Owner("owner"),
-                async |_| Ok(((), Err(LedgerError::TargetSessionIneligible)))
+                crate::RebindDelivery::Native,
+                {
+                    let confirm = async |_| Ok(((), Err(LedgerError::TargetSessionIneligible)));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                }
             )
             .await,
         Err(LedgerError::TargetSessionIneligible)
@@ -4415,12 +4477,13 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     wrong_hook.session_id.clone_from(&destination.session_id);
     assert!(matches!(
         storage
-            .append_worker_delivery_evidence_checked(
+            .append_worker_delivery_evidence_with_reference(
                 &wrong,
                 Some("old-generation"),
                 None,
                 true,
-                || Ok(()),
+                (false, None, None),
+                || Ok(())
             )
             .await,
         Err(LedgerError::DeliveryTransition(
@@ -4429,11 +4492,12 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     ));
     for _ in 0..2 {
         storage
-            .append_worker_delivery_evidence_checked(
+            .append_worker_delivery_evidence_with_reference(
                 &late,
                 Some("old-generation"),
                 None,
                 true,
+                (false, None, None),
                 || Ok(()),
             )
             .await
@@ -4481,7 +4545,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             },
         );
         storage
-            .append_worker_delivery_evidence_for_offer(&bind, Some(generation), || Ok(()))
+            .append_worker_delivery_evidence_with_reference(
+                &bind,
+                Some(generation),
+                None,
+                false,
+                (false, None, None),
+                || Ok(()),
+            )
             .await
             .unwrap();
         bind.event_id
@@ -4497,7 +4568,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         ..destination.clone()
     };
     storage
-        .rebind_member(
+        .rebind_member_with_delivery(
             MemberRebind {
                 previous_placement: &current_event,
                 destination: &final_destination,
@@ -4505,7 +4576,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 ..command("final-rebind")
             },
             RebindAuthority::Owner("owner"),
-            async |_| Ok(((), Ok(()))),
+            crate::RebindDelivery::Native,
+            {
+                let confirm = async |_| Ok(((), Ok(())));
+                async move |binding, _| {
+                    let (guard, checked) = confirm(binding).await?;
+                    Ok((guard, checked.map(|()| None)))
+                }
+            },
         )
         .await
         .unwrap();
@@ -4524,7 +4602,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     let final_bind = reserve_and_bind(&final_id, "final-generation", &final_destination).await;
     let admit = async |id: &DeliveryId, generation: &str, session: &str, bind: &str| {
         storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 id,
                 node,
                 DeliveryInputBinding {
@@ -4533,9 +4611,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                     bind_event_id: bind,
                 },
                 (1_000, 0),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                },
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
     };
     assert!(
         admit(
@@ -4579,7 +4662,14 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&receipt, Some("final-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            Some("final-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let rows = storage.read_run_events(&team).await.unwrap();
@@ -4606,7 +4696,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     assert_eq!(message.receipt.id, pending.id);
     assert_eq!(message.notice, MessageNotice::State("turn_started"));
 
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     assert_eq!(
         storage
             .recorded_owner_rebind(&team, recipient, "owner", "confirmed-rebind")
@@ -4638,14 +4728,21 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     storage.revoke_worker_registration(node).await.unwrap();
     assert!(matches!(
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 MemberRebind {
                     previous_placement: &current_event,
                     destination: &lead.binding,
                     ..command("revoked-node")
                 },
                 RebindAuthority::Owner("owner"),
-                async |_| Ok(((), Ok(())))
+                crate::RebindDelivery::Native,
+                {
+                    let confirm = async |_| Ok(((), Ok(())));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                }
             )
             .await,
         Err(LedgerError::TargetSessionIneligible)
@@ -4713,13 +4810,14 @@ async fn rebind_writer_order(storage: &Storage) {
             storage.revoke_worker_registration(node).await.unwrap();
             assert!(matches!(
                 storage
-                    .rebind_member::<()>(
+                    .rebind_member_with_delivery::<()>(
                         command(label, &member.placement.event_id, &changed),
                         RebindAuthority::Coordinator {
                             placement: &lead.placement,
                             admission: Some(admission())
                         },
-                        async |_| panic!("revoked Node must be refused before confirmation")
+                        crate::RebindDelivery::Native,
+                        async |_, _| panic!("revoked Node must be refused before confirmation"),
                     )
                     .await,
                 Err(LedgerError::TargetSessionIneligible)
@@ -4727,20 +4825,21 @@ async fn rebind_writer_order(storage: &Storage) {
             continue;
         }
 
-        let confirm = async |_| Ok(((), Ok(())));
+        let confirm = async |_, _| Ok(((), Ok(None)));
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 command(label, &member.placement.event_id, &changed),
                 RebindAuthority::Coordinator {
                     placement: &lead.placement,
                     admission: Some(admission()),
                 },
+                crate::RebindDelivery::Native,
                 confirm,
             )
             .await
             .unwrap();
         storage
-            .rebind_member(
+            .rebind_member_with_delivery(
                 command(
                     "rebind-to-original",
                     "member-rebind:rebind-first",
@@ -4750,19 +4849,21 @@ async fn rebind_writer_order(storage: &Storage) {
                     placement: &lead.placement,
                     admission: Some(admission()),
                 },
+                crate::RebindDelivery::Native,
                 confirm,
             )
             .await
             .unwrap();
         assert!(matches!(
             storage
-                .rebind_member::<()>(
+                .rebind_member_with_delivery::<()>(
                     command("stale-rebind", &member.placement.event_id, &changed),
                     RebindAuthority::Coordinator {
                         placement: &lead.placement,
                         admission: Some(admission()),
                     },
-                    async |_| panic!("a prior placement must be refused before confirmation"),
+                    crate::RebindDelivery::Native,
+                    async |_, _| panic!("a prior placement must be refused before confirmation"),
                 )
                 .await,
             Err(LedgerError::SeatBindingChanged)
@@ -4823,7 +4924,7 @@ async fn rebind_writer_order(storage: &Storage) {
                 .await
                 .unwrap();
             let observations = Arc::new(tokio::sync::RwLock::new(()));
-            let mut request = Box::pin(storage.rebind_member(
+            let mut request = Box::pin(storage.rebind_member_with_delivery(
                 command(
                     "delayed-rebind",
                     "member-rebind:rebind-to-original",
@@ -4833,7 +4934,15 @@ async fn rebind_writer_order(storage: &Storage) {
                     placement: &lead.placement,
                     admission: Some(admission()),
                 },
-                async |_| Ok((Arc::clone(&observations).read_owned().await, Ok(()))),
+                crate::RebindDelivery::Native,
+                {
+                    let confirm =
+                        async |_| Ok((Arc::clone(&observations).read_owned().await, Ok(())));
+                    async move |binding, _| {
+                        let (guard, checked) = confirm(binding).await?;
+                        Ok((guard, checked.map(|()| None)))
+                    }
+                },
             ));
             tokio::select! {
                 result = &mut request => panic!("COMMIT must still be blocked: {}", result.is_ok()),
@@ -5061,7 +5170,14 @@ async fn continuation_contract(storage: Storage) {
         },
     };
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("old-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let original_window = "window-a";
@@ -5206,7 +5322,7 @@ async fn continuation_contract(storage: Storage) {
             .expect("timed out waiting for the continuation commit to reach its gate");
         let old_command =
             storage.submit_message(lead.scope(), &outgoing.command_id, "Old placement");
-        let old_input = storage.append_delivery_input_admission(
+        let old_input = storage.append_delivery_input_with_credential(
             &delivery,
             "node",
             DeliveryInputBinding {
@@ -5215,7 +5331,8 @@ async fn continuation_contract(storage: Storage) {
                 bind_event_id: &bind.event_id,
             },
             (1000, 0),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         );
         let (old_command, old_input, ()) = tokio::join!(old_command, old_input, async {
             tokio::task::yield_now().await;
@@ -5460,23 +5577,29 @@ async fn continuation_contract(storage: Storage) {
         issue.actor.expected_placement_event = Some(expired.to_owned());
         assert_eq!(
             storage
-                .append_task_delivery(&issue, &a, |_| Err(
-                    DeliveryDeferralReason::WorkerUnavailable
-                ))
+                .append_task_fenced_delivery_ordered(
+                    &issue,
+                    &a,
+                    crate::TaskOfferChecks::default(),
+                    |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+                )
                 .await,
             Err(LedgerError::SeatBindingChanged),
         );
     }
     issue.actor.expected_placement_event = Some(new_placement.to_owned());
     storage
-        .append_task_delivery(&issue, &a, |_| {
-            Err(DeliveryDeferralReason::WorkerUnavailable)
-        })
+        .append_task_fenced_delivery_ordered(
+            &issue,
+            &a,
+            crate::TaskOfferChecks::default(),
+            |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+        )
         .await
         .unwrap();
     assert!(
         storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &delivery,
                 "node",
                 DeliveryInputBinding {
@@ -5485,9 +5608,14 @@ async fn continuation_contract(storage: Storage) {
                     bind_event_id: &bind.event_id,
                 },
                 (1000, 0),
-                || Ok(()),
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                }
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
             .is_err()
     );
 }
@@ -6191,7 +6319,14 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         },
     };
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("old-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("old-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     storage
@@ -6475,12 +6610,14 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
                 .unwrap();
         }
         storage
-            .append_bound_member_report(
+            .append_member_report_with_notification(
                 &entry("seed-result", &member, result("close-target")),
                 &member.binding,
                 "Fixture Result",
+                None,
             )
             .await
+            .map(|(result, _)| result)
             .unwrap();
         let mut tx = storage.begin_ledger_write().await.unwrap();
         const FILL: &str = "WITH RECURSIVE ordinal(n) AS (
@@ -6670,7 +6807,7 @@ async fn expired_notice_cleanup_commits_one_batch_per_sweep() {
     tx.finish(Ok(())).await.unwrap();
 
     for expected in [1, 0] {
-        storage.sweep_messages().await.unwrap();
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap();
         let mut read = storage.begin_ledger_read().await.unwrap();
         let pending = query!(&mut read, |conn| {
             sqlx::query_scalar::<_, i64>(
@@ -6729,10 +6866,13 @@ async fn one_message_sweep_reconciles_notices_in_later_teams() {
         .unwrap();
     let (diagnostics, _records, mut acquisitions) = crate::writer_diagnostics::tests::recorder(8);
     storage.writer_diagnostics = diagnostics;
-    tokio::time::timeout(std::time::Duration::from_secs(2), storage.sweep_messages())
-        .await
-        .expect("one pass must fit the production sweep budget")
-        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        storage.sweep_messages_dispatching(|_| {}),
+    )
+    .await
+    .expect("one pass must fit the production sweep budget")
+    .unwrap();
 
     let writers = std::iter::from_fn(|| acquisitions.try_recv().ok()).count();
 
@@ -6815,7 +6955,7 @@ async fn unreadable_notice_history_does_not_block_expiry_or_the_rest_of_its_page
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
 
-    let sweep = storage.sweep_messages().await;
+    let sweep = storage.sweep_messages_dispatching(|_| {}).await;
 
     let mut read = storage.begin_ledger_read().await.unwrap();
     let swept = query!(&mut read, |conn| {
@@ -6932,7 +7072,7 @@ async fn message_sweep_history_blocked(
         .execute(&mut *blocker)
         .await
         .unwrap();
-    let mut sweep = std::pin::pin!(counted_rows(storage.sweep_messages()));
+    let mut sweep = std::pin::pin!(counted_rows(storage.sweep_messages_dispatching(|_| {})));
     let prove_progress = async {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -6995,7 +7135,7 @@ async fn message_sweep_history_blocked(
     assert_eq!(result.unwrap(), (0, 1));
     assert_eq!((replays, rows), (TEAMS, TEAMS * EVENTS));
     println!("notice_sweep cold_replays={replays} cold_rows={rows}");
-    let (result, replays, rows) = counted_rows(storage.sweep_messages()).await;
+    let (result, replays, rows) = counted_rows(storage.sweep_messages_dispatching(|_| {})).await;
     assert_eq!(result.unwrap(), (0, 0));
     assert_eq!((replays, rows), (0, 0));
     println!("notice_sweep warm_replays={replays} warm_rows={rows}");
@@ -7034,9 +7174,12 @@ async fn verify_notice_sweep_resumes_after_timeout(
     let mut blocker = connection.begin().await.unwrap();
     sqlx::query(lock_page).execute(&mut *blocker).await.unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), storage.sweep_messages())
-            .await
-            .is_err()
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            storage.sweep_messages_dispatching(|_| {})
+        )
+        .await
+        .is_err()
     );
     // Let PostgreSQL finish the blocked statement and roll back the dropped transaction.
     blocker.rollback().await.unwrap();
@@ -7072,10 +7215,13 @@ async fn verify_notice_sweep_resumes_after_timeout(
     // Block the same page again. The next sweep must reach the later Team.
     let mut blocker = connection.begin().await.unwrap();
     sqlx::query(lock_page).execute(&mut *blocker).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(2), storage.sweep_messages())
-        .await
-        .expect("the next sweep must skip the blocked page")
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        storage.sweep_messages_dispatching(|_| {}),
+    )
+    .await
+    .expect("the next sweep must skip the blocked page")
+    .unwrap();
     let mut read = storage.begin_ledger_read().await.unwrap();
     let pending = query!(&mut read, |conn| {
         sqlx::query_scalar::<_, String>(
@@ -7092,7 +7238,7 @@ async fn verify_notice_sweep_resumes_after_timeout(
     assert_eq!(pending, expected, "the later Team's notice was reconciled");
 
     blocker.rollback().await.unwrap();
-    storage.sweep_messages().await.unwrap();
+    storage.sweep_messages_dispatching(|_| {}).await.unwrap();
     let mut read = storage.begin_ledger_read().await.unwrap();
     let pending = query!(&mut read, |conn| {
         sqlx::query_scalar::<_, i64>(
@@ -7191,7 +7337,10 @@ async fn idle_message_notice_replays(url: &str) {
     let cleanup = Storage::connect(url).await.unwrap();
     let (_, replays, rows) = counted_rows(async {
         for _ in 0..2 {
-            assert_eq!(cleanup.sweep_messages().await.unwrap(), (0, 0));
+            assert_eq!(
+                cleanup.sweep_messages_dispatching(|_| {}).await.unwrap(),
+                (0, 0)
+            );
         }
     })
     .await;
@@ -7754,7 +7903,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         let projected = Run::replay(&history).unwrap();
         let revision = projected.seating_revision(std::slice::from_ref(change));
         let result = storage
-            .append_seating_command(&entries, &owner, Some(&revision), |_| true)
+            .append_seating_with_notice(
+                &entries,
+                &owner,
+                Some(&revision),
+                None,
+                crate::SeatingAdmission::new(|_| true),
+                None,
+            )
             .await;
         assert!(result.is_ok(), "{}: {result:?}", entries[0].event_id);
         let (_, _, binding) = change.placement().unwrap();
@@ -7890,15 +8046,11 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     };
     let admitted_binding = move_worker("move-loss-worker", member, "second-loss-worker").await;
     let admitted_window = admitted_binding.window_id.as_deref().unwrap();
-    #[cfg(feature = "test-fixtures")]
     storage.lose_next_prepared_commit_acknowledgement();
     let publication = storage
         .record_window_task_notices(node, admitted_window, std::future::ready(Some(())), render)
         .await;
-    #[cfg(feature = "test-fixtures")]
     assert_eq!(publication.unwrap_err(), MessageError::CommitUnknown);
-    #[cfg(not(feature = "test-fixtures"))]
-    assert_eq!(publication.unwrap().recipients.len(), 1);
 
     let committed = status().await;
     let admitted = committed
@@ -8251,7 +8403,10 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     })
     .unwrap();
     tx.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await.unwrap().1, 1);
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap().1,
+        1
+    );
     assert!(status().await.iter().any(|notice| {
         notice.notice_id == addressed[0].notice_id && notice.state == "input_outcome_unknown"
     }));
@@ -8372,12 +8527,19 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&bind, Some("legacy-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &bind,
+            Some("legacy-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     assert!(
         storage
-            .append_delivery_input_admission(
+            .append_delivery_input_with_credential(
                 &legacy_delivery,
                 node,
                 azami_formation::DeliveryInputBinding {
@@ -8386,9 +8548,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                     bind_event_id: &bind.event_id,
                 },
                 (1_000, 0),
-                || Ok(())
+                None,
+                {
+                    let confirm = || Ok(());
+                    move |_| confirm()
+                }
             )
             .await
+            .map(|admission| admission.map(|admission| admission.event_id))
             .unwrap()
             .is_some()
     );
@@ -8418,7 +8585,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         },
     );
     storage
-        .append_worker_delivery_evidence_for_offer(&receipt, Some("legacy-generation"), || Ok(()))
+        .append_worker_delivery_evidence_with_reference(
+            &receipt,
+            Some("legacy-generation"),
+            None,
+            false,
+            (false, None, None),
+            || Ok(()),
+        )
         .await
         .unwrap();
     let legacy_received = async || {
@@ -8438,7 +8612,10 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     })
     .unwrap();
     write.finish(Ok(())).await.unwrap();
-    assert_eq!(storage.sweep_messages().await.unwrap().1, 1);
+    assert_eq!(
+        storage.sweep_messages_dispatching(|_| {}).await.unwrap().1,
+        1
+    );
     legacy_received().await;
 
     let expired = "window-task-notice:expired-pending";
@@ -8484,7 +8661,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     let (resume_read, wait_commit) = tokio::sync::oneshot::channel();
     let concurrent_read = crate::ledger::member_entry::STATUS_NOTICE_READ.scope(
         std::cell::RefCell::new(Some((read_ready, wait_commit))),
-        read_status(&storage, StatusHistoryTarget::OperatorName("owner", &name)),
+        read_status(&storage, StatusHistoryTarget::Team(&run, None)),
     );
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let cancellation = async {
@@ -8494,7 +8671,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .unwrap();
         let result = tokio::time::timeout_at(
             deadline,
-            storage.append_task_cancellation(
+            storage.append_task_cancellation_with_admission(
                 &event(
                     "cancel-work-after-window-loss",
                     RunTransition::CancelTask {
@@ -8503,6 +8680,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                     },
                 ),
                 &owner,
+                None,
                 None,
             ),
         )
@@ -8614,7 +8792,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .any(|offer| offer.body == "after-cancel-worker task:work-after-reseat")
     );
     storage
-        .append_task_cancellation(
+        .append_task_cancellation_with_admission(
             &event(
                 "cancel-work-after-reseat",
                 RunTransition::CancelTask {
@@ -8624,14 +8802,17 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             ),
             &owner,
             None,
+            None,
         )
         .await
         .unwrap();
 
     let ended = storage
-        .append_run_end(
+        .append_run_end_with_admission(
             &event("end-after-window-loss", RunTransition::End),
             &owner,
+            None,
+            None,
             None,
         )
         .await

@@ -752,10 +752,6 @@ mod tests {
             Arc::clone(&storage),
             Duration::from_secs(30),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
-            crate::config::TokenHashes {
-                client: None,
-                worker: None,
-            },
         );
         let code_key = [23; 32];
         let candidate = [24; 32];
