@@ -132,22 +132,29 @@ command ID, belongs in the matching hook response.
 
 - **WHEN** the deadline passes and the Worker confirms that no hook took the admitted Task's body
 - **THEN** Azami records that the Task was not submitted and keeps it waiting
-- **AND** offers the Task once more when the receiver is next verified idle
+- **AND** offers the Task again when the receiver is next verified idle, within the limit on untaken notices
 - **AND** a late hook for the expired notice receives no body
+
+#### Scenario: No hook ever takes a Task's body
+
+- **WHEN** three notices for the same Task and seat have run in the conversation without any hook taking the body, including when the Worker was replaced between them
+- **THEN** Azami leaves the third input unconfirmed, sends no further notice for that Task, and shows the delivery as uncertain in the Task list and the Team view
+- **AND** a refusal that put nothing into the conversation, such as one from a busy receiver, does not count
+- **AND** a Task created again by the coordinator, or a seat that moved to another window, starts a new count
 
 #### Scenario: The connection changes before a Task notice expires
 
 - **WHEN** the Worker reconnects or the server restarts while an admitted Task's body is untaken, and the same Worker process confirms at the deadline that no hook took it
 - **THEN** the Worker reports the original admission and its connection generation on the current connection
 - **AND** Azami accepts the report only when the authenticated Node, Delivery, admission and admitting generation all match, and no other outcome is recorded
-- **AND** offers the Task once more when the receiver is next verified idle
+- **AND** offers the Task again when the receiver is next verified idle, within the limit on untaken notices
 - **AND** if the report does not succeed within one further delivery deadline, the Worker stops trying and records a diagnostic
 
 #### Scenario: The Worker stops in order before a Task notice expires
 
 - **WHEN** the Worker is asked to stop, as `azami worker restart` does, while it holds an admitted Task's untaken body
 - **THEN** the Worker finishes the delivery in flight, withdraws the body so that no later hook receives it, and reports the original admission before its connection closes
-- **AND** the replacement Worker offers the Task once more when the receiver is next verified idle
+- **AND** the replacement Worker offers the Task again when the receiver is next verified idle, within the limit on untaken notices
 - **AND** a body that a hook already took keeps its own outcome
 - **AND** the Worker spends at most two seconds on the report and none after seven seconds from the stop request, and an unfinished report leaves the input unconfirmed
 

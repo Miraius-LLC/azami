@@ -301,9 +301,8 @@ pub(crate) async fn report_withdrawn_shared_notice(
         delivery_id,
         admission_event_id,
     );
-    if admission_generation != worker.generation() {
-        request.admission_generation = admission_generation.to_owned();
-    }
+    // The Server counts untaken notices by this field.
+    request.admission_generation = admission_generation.to_owned();
     report_offer_deferral(worker, request).await
 }
 

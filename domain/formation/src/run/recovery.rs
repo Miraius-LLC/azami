@@ -103,6 +103,34 @@ impl Run {
         attempts
     }
 
+    /// Whether another untaken notice for this Task may be followed by a retry.
+    /// Each one cost the receiver a turn without handing over the body.
+    pub fn untaken_notice_allows_retry(&self, delivery: &DeliveryId) -> bool {
+        const MAX_UNTAKEN_NOTICES: usize = 3;
+        let untaken = |state: &DeliveryState| {
+            state
+                .non_submission
+                .as_ref()
+                .is_some_and(|(admission, details)| {
+                    !admission.is_empty()
+                        && details.route == DeliveryNativeRoute::SessionSocket
+                        && details.reason == DeliveryNonSubmissionReason::DeadlineExpired
+                })
+        };
+        let Some(current) = self.deliveries.get(delivery) else {
+            return true;
+        };
+        let earlier = std::iter::successors(Some(current), |state| {
+            self.deliveries
+                .get(state.predecessor.as_ref()?)
+                .filter(|prior| prior.destination == current.destination)
+        })
+        .skip(1)
+        .filter(|state| untaken(state))
+        .count();
+        earlier + 1 < MAX_UNTAKEN_NOTICES
+    }
+
     pub fn delivery_successor(&self, delivery: &DeliveryId) -> Option<&DeliveryId> {
         self.deliveries.get(delivery)?.successor.as_ref()
     }
@@ -1316,6 +1344,86 @@ mod tests {
                 reason != DeliveryNonSubmissionReason::SessionMismatch
             );
         }
+    }
+
+    #[test]
+    fn a_third_untaken_notice_to_the_same_seat_ends_the_retries() {
+        use DeliveryNonSubmissionReason::{DeadlineExpired, RejectedBeforeInput, Unavailable};
+        fn attempt(
+            run: &mut Run,
+            delivery: &DeliveryId,
+            reason: DeliveryNonSubmissionReason,
+            next: &str,
+        ) -> DeliveryId {
+            admit(run, delivery);
+            apply(
+                run,
+                RunTransition::ConfirmDeliveryNoInput {
+                    delivery: delivery.clone(),
+                    generation: "generation".into(),
+                    admission_event_id: Some("admission".into()),
+                    details: DeliveryNonSubmission {
+                        route: DeliveryNativeRoute::SessionSocket,
+                        reason,
+                    },
+                },
+            )
+            .unwrap();
+            let next = DeliveryId(next.into());
+            for transition in [
+                RunTransition::RecordDeliveryRecovery {
+                    delivery: delivery.clone(),
+                    outcome: DeliveryRecoveryOutcome::Ready,
+                },
+                RunTransition::RegisterDeliverySuccessor {
+                    delivery: next.clone(),
+                    predecessor: delivery.clone(),
+                },
+                RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: next.clone(),
+                    generation: "generation".into(),
+                    previous_generation: None,
+                },
+            ] {
+                apply(run, transition).unwrap();
+            }
+            next
+        }
+        let (mut run, first) = fixture();
+        assert!(run.untaken_notice_allows_retry(&first));
+        let second = attempt(&mut run, &first, DeadlineExpired, "delivery:2");
+        let third = attempt(&mut run, &second, Unavailable, "delivery:3");
+        let fourth = attempt(&mut run, &third, RejectedBeforeInput, "delivery:4");
+        // Refusals that put nothing into the conversation do not count.
+        assert!(run.untaken_notice_allows_retry(&fourth));
+        let fifth = attempt(&mut run, &fourth, DeadlineExpired, "delivery:5");
+        assert!(!run.untaken_notice_allows_retry(&fifth));
+
+        // The coordinator's replacement Task starts a count of its own.
+        let replacement = Task {
+            id: TaskId("replacement".into()),
+            ..run.tasks[&TaskId("task".into())].task.clone()
+        };
+        let destination = run.deliveries[&fifth].destination.clone();
+        let fresh = DeliveryId("delivery:replacement".into());
+        for transition in [
+            RunTransition::IssueTask {
+                by: MemberId("lead".into()),
+                task: replacement.clone(),
+            },
+            RunTransition::RegisterDelivery {
+                delivery: fresh.clone(),
+                task: replacement.id,
+                destination,
+            },
+        ] {
+            apply(&mut run, transition).unwrap();
+        }
+        assert!(run.untaken_notice_allows_retry(&fresh));
+
+        // So does another seat, including the same conversation reopened elsewhere.
+        run.deliveries.get_mut(&fifth).unwrap().destination.pane_id = "moved".into();
+        assert!(run.untaken_notice_allows_retry(&fifth));
     }
 
     #[test]

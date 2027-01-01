@@ -2210,6 +2210,16 @@ impl Storage {
                 )
                 .await?;
                 let mut projection = history.projection()?.clone();
+                // Only a notice whose body stayed untaken names its admitting
+                // generation. Recording the last one would offer the Task again,
+                // so leave its input unconfirmed for its lease to settle.
+                if non_submission.is_some_and(|report| report.admission_generation.is_some())
+                    && !projection.untaken_notice_allows_retry(delivery)
+                {
+                    return Err(LedgerError::DeliveryTransition(
+                        TransitionError::DeliveryOutcomeRecorded,
+                    ));
+                }
                 if let Some(report) =
                     non_submission.filter(|report| report.admission_event_id.is_none())
                 {
