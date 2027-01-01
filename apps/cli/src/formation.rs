@@ -3707,7 +3707,18 @@ async fn start_run(
     let definition = azami_formation::FormationDefinition::from_toml(&formation_toml)
         .map_err(Failure::InvalidFormation)?;
     let subcommand = "start";
-    let view = picker_view(client, subcommand, source_run_id.clone()).await?;
+    let view = client
+        .read_picker_view(ReadPickerViewRequest {
+            run_id: source_run_id.clone(),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| Failure::RunWrite {
+            error,
+            subcommand,
+            command_id: None,
+            inspect_command: None,
+        })?;
     let caller = member
         .as_ref()
         .and_then(|member| {
@@ -4027,36 +4038,6 @@ fn seating_intent(
     serde_json::json!([2, adds, removals, moves])
         .to_string()
         .into_bytes()
-}
-
-async fn picker_view(
-    client: &Client,
-    subcommand: &'static str,
-    run_id: Option<String>,
-) -> Result<ReadPickerViewResponse, Failure> {
-    let team_name = run_id
-        .as_deref()
-        .and_then(|run| azami_formation::TeamName::parse_selector(run).ok())
-        .map(Into::into);
-    client
-        .read_picker_view(ReadPickerViewRequest {
-            run_id: if team_name.is_some() { None } else { run_id },
-            team_name,
-            ..Default::default()
-        })
-        .await
-        .map_err(|error| {
-            if error.code() == "team_name_not_found" {
-                Failure::TeamNameNotFound { operator: true }
-            } else {
-                Failure::RunWrite {
-                    error,
-                    subcommand,
-                    command_id: None,
-                    inspect_command: None,
-                }
-            }
-        })
 }
 
 fn run_write_failure(

@@ -40,16 +40,7 @@ impl Failure {
                 formation_write_help(subcommand),
                 2,
             ),
-            Self::TeamNameNotFound { operator } => (
-                "team_name_not_found",
-                false,
-                if *operator {
-                    "azami team list"
-                } else {
-                    "azami member show"
-                },
-                5,
-            ),
+            Self::TeamNameNotFound => ("team_name_not_found", false, "azami member show", 5),
             Self::TeamNameAmbiguous { .. } => {
                 ("team_name_ambiguous", false, "azami member show", 5)
             }
