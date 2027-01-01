@@ -139,6 +139,9 @@ fn launch(
     };
     let resume = resume_session(codex_arguments).unwrap_or_default();
     let mut guardian = std::process::Command::new(std::env::current_exe()?)
+        // A Codex conversation that ran this command must not identify the new one.
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
         .process_group(0)
         .stdin(Stdio::from(OwnedFd::from(guardian_control)))
         .arg(GUARDIAN)

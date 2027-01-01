@@ -460,6 +460,7 @@ fn start_fixture(
         r#"#!/bin/sh
 if [ -n "${FIXTURE_DEFAULT-}${FIXTURE_SELECTED_RESUME-}" ]; then
   [ -z "${AZAMI_OWNED_MCP_REFERENCE+x}${AZAMI_OWNED_MCP_ENDPOINT+x}" ] || exit 2
+  [ -z "${CODEX_THREAD_ID+x}${CODEX_SESSION_ID+x}" ] || exit 2
 fi
 if [ -n "${FIXTURE_DEFAULT-}" ]; then
   case "$1" in
@@ -512,6 +513,9 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
             (mode == "FIXTURE_DEFAULT" && value == "relay")
                 .then_some(("HERDR_PANE_ID", "fixture:pane")),
         )
+        // The launch command can itself run inside a Codex conversation.
+        .env("CODEX_THREAD_ID", "outer-thread")
+        .env("CODEX_SESSION_ID", "outer-session")
         .env("FIXTURE_LANG", language)
         .env("HOME", directory)
         .env("TMPDIR", directory)
