@@ -121,11 +121,19 @@ pub async fn run(world: &mut World, sender: &Provider, provider: &Provider) -> R
         terminal.request_agent_exit()?;
         recipient.await_terminal_exit().await?;
         wait_for_departure(&mut lead, world.deadline.at(), target).await?;
+        // Dropping the retained terminal would end the agent that runs in it.
         let mut recipient = provider
-            .resume(world, "reviewer", Some(terminal), &conversation)
+            .resume(
+                world,
+                "reviewer",
+                Some(terminal.duplicate()?),
+                &conversation,
+            )
             .await?;
         ready_target(world, &mut recipient).await?;
-        return team.check(&mut lead, &mut recipient).await;
+        let checked = team.check(&mut lead, &mut recipient).await;
+        drop(terminal);
+        return checked;
     }
     team.check(&mut lead, &mut recipient).await?;
     assert!(
