@@ -39,6 +39,7 @@ use support::ServerListeners;
 
 /// Stop a hung test. A correct run finishes long before this. The limit stays below the
 /// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(unix)]
 const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(unix)]
