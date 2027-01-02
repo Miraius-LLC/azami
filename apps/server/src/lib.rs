@@ -1491,7 +1491,11 @@ mod tests {
 
         server.abort();
         let _ = server.await;
-        let closed = check_ready(&config).await.err().unwrap();
+        // Windows retries a refused loopback connection for about as long as the normal budget.
+        let closed = probe_readiness(config.health_address(), Duration::from_secs(30))
+            .await
+            .err()
+            .unwrap();
         assert!(matches!(
             closed,
             ReadinessError::Transport(ReadinessTransportError::Connect(_))

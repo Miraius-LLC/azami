@@ -1709,10 +1709,11 @@ mod tests {
             prepare(&scenes, &hosts, None, &active, true, members, plan);
         assert!(planned.is_empty());
         assert_eq!(skipped, 1);
-        assert_eq!(
-            reasons.iter().collect::<Vec<_>>(),
-            ["the scene requires two different agents"]
-        );
+        let mut expected = vec!["the scene requires two different agents"];
+        if cfg!(windows) {
+            expected.insert(0, "no isolated Windows Server handoff was configured");
+        }
+        assert_eq!(reasons.iter().collect::<Vec<_>>(), expected);
         assert!(!named_scene_ran(Some("member/move"), 0, &reasons));
         assert!(named_scene_ran(Some("member/move"), 1, &reasons));
         assert!(named_scene_ran(Some("member"), 0, &reasons));

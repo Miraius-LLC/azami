@@ -85,19 +85,19 @@ impl Terminals {
     /// Name the conversations that ended where this pane's foreground agent runs.
     fn observe(
         &mut self,
-        pane: &PaneObservation,
+        _pane: &PaneObservation,
         _process: Option<(u32, std::num::NonZeroU64)>,
     ) -> Vec<azami_plugin::worker::ReplacedConversation> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(process) = _process
-            && let Some(window) = &pane.window_id
-            && let Some(session) = &pane.session
+            && let Some(window) = &_pane.window_id
+            && let Some(session) = &_pane.session
             && let Some(uid) = azami_plugin::claude_process::worker_effective_uid()
             && let Some(terminal) = crate::claude::foreground_terminal(process, uid)
         {
             let published = azami_plugin::worker::EndedWindow {
                 destination_alias: None,
-                pane_id: pane.target.0.clone(),
+                pane_id: _pane.target.0.clone(),
                 session_id: session.id.0.clone(),
                 window_id: window.clone(),
             };
