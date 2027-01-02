@@ -2496,6 +2496,44 @@ async fn follow_race(replacement: Vec<ObservedPane>, restore: bool) {
 }
 
 #[tokio::test]
+async fn sqlite_window_follow_survives_a_renumbered_window() {
+    const CONVERSATION: &str = r#"["herdr:claude","claude","conversation"]"#;
+    follow_fixture_with_session(CONVERSATION, true, async |test| {
+        let listed = |pane: &str, window: &str, ended: Option<&str>| ObservedPane {
+            pane_id: pane.into(),
+            window_id: Some(window.into()),
+            target_kind: ObservedTargetKind::Adapter.into(),
+            session: ObservedSession {
+                session_id: CONVERSATION.into(),
+                agent_runtime_id: Some("claude-code".into()),
+                window_rebind_verified: true,
+                ended_predecessor: ended
+                    .map(|window| ContinuationBinding {
+                        pane_id: FOLLOW_OLD.into(),
+                        session_id: CONVERSATION.into(),
+                        window_id: window.into(),
+                        ..Default::default()
+                    })
+                    .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        test.view(1, vec![listed(FOLLOW_OLD, FOLLOW_OLD, None)])
+            .await;
+        // The host renumbers the window of the running agent. The seat takes the new number.
+        test.view(2, vec![listed(FOLLOW_OLD, "renumbered", None)])
+            .await;
+        test.stays().await;
+        test.view(3, vec![listed(FOLLOW_NEW, FOLLOW_NEW, Some("renumbered"))])
+            .await;
+        assert_eq!(test.placement().await.0, FOLLOW_NEW);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn sqlite_window_follow_accepts_the_exact_native_pane_without_a_window_column() {
     follow_fixture_with_session(FOLLOW_SESSION, false, async |test| test.moves_once(1).await).await;
 }
