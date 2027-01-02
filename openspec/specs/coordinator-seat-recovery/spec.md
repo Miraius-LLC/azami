@@ -49,6 +49,12 @@ the same Node and canonical pane.
 - **THEN** the Server transfers the single eligible placement in one write, preserving its Team, Member and Role, whether the caller replaces a coordinator or another Member
 - **AND** the new placement can use its Tasks, Reports and retained Messages without an Operator token
 
+#### Scenario: The caller already holds its seat
+
+- **WHEN** the caller's pane and conversation already hold the only seat the named Member has at that pane, and current Worker evidence confirms them
+- **THEN** the command succeeds, whether the caller is the coordinator or another Member, and the Server records no Ledger event
+- **AND** it corrects a stale recorded window unless that window is still present at another pane
+
 #### Scenario: Claude crashes without a session hook
 
 - **WHEN** the previous Claude crashes without a SessionEnd hook but its exit and the other reconnect conditions are verified
@@ -79,11 +85,10 @@ the same Node and canonical pane.
 
 ### Requirement: Restore the coordinator at a new address for the same conversation
 
-An enrolled coordinator using `member move` to restore the same session ID on
-the same Node SHALL use a current observation that reports the session only at
-the destination pane. The prior pane ID and recorded window ID SHALL be absent
-when the destination is a different pane.
-The Server SHALL verify the existing coordinator authority and destination revision.
+When an enrolled coordinator uses `member move` to restore the same session ID
+at a different pane on the same Node, a current observation SHALL report the
+session only at the destination pane. The prior pane ID and recorded window ID
+SHALL be absent. The Server SHALL verify the existing coordinator authority and destination revision.
 
 #### Scenario: The same conversation appears at only the new address
 

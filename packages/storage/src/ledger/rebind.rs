@@ -37,6 +37,47 @@ pub(super) async fn set_rebind_window(
     Ok(())
 }
 
+/// Confirm a seat that already holds the named conversation and correct its stale window marker.
+/// The placement and its delivery evidence still apply. Returns whether the marker was current.
+pub(super) async fn confirm_current_seat<G>(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    member: &MemberId,
+    seat: SeatBinding,
+    confirm: impl AsyncFnOnce(
+        SeatBinding,
+    ) -> Result<(G, Result<Option<String>, LedgerError>), LedgerError>,
+) -> Result<(Result<bool, LedgerError>, G), LedgerError> {
+    let recorded = enrolled_seats::current_seats_at(&mut tx.0, &seat)
+        .await?
+        .into_iter()
+        .find(|seat| seat.team_id == team.0 && seat.member_id == member.0)
+        .ok_or(LedgerError::SeatBindingChanged)?;
+    let (guard, checked) = confirm(SeatBinding {
+        window_id: recorded.window_id.clone(),
+        ..seat
+    })
+    .await?;
+    let corrected = async {
+        let window = checked?.ok_or(LedgerError::TargetSessionIneligible)?;
+        if recorded.window_id.as_ref() == Some(&window) {
+            return Ok(true);
+        }
+        set_rebind_window(
+            tx.connection(),
+            &team.0,
+            &member.0,
+            &recorded.placement_event_id,
+            &window,
+        )
+        .await?;
+        messages::direct::record_restored_window_notices(tx, team, member, &window).await?;
+        Ok(false)
+    }
+    .await;
+    Ok((corrected, guard))
+}
+
 pub struct MemberRebind<'a> {
     pub run: &'a RunId,
     pub member: &'a MemberId,
@@ -714,48 +755,20 @@ impl Storage {
             }
             // A recorded move cannot repeat the current seat. Only its window marker can be stale.
             if &old == request.destination {
-                let recorded = enrolled_seats::current_seats_at(&mut tx.0, &old)
-                    .await?
-                    .into_iter()
-                    .find(|seat| {
-                        seat.team_id == request.run.0 && seat.member_id == request.member.0
+                let (corrected, guard) =
+                    confirm_current_seat(&mut tx, request.run, request.member, old, async |old| {
+                        confirm(old, false).await
                     })
-                    .ok_or(LedgerError::SeatBindingChanged)?;
-                let old = SeatBinding {
-                    window_id: recorded.window_id.clone(),
-                    ..old
-                };
-                let (guard, checked) = confirm(old, false).await?;
-                let finalize = async {
-                    let window = checked?.ok_or(LedgerError::TargetSessionIneligible)?;
+                    .await?;
+                let finalize = corrected.and_then(|unchanged| {
                     authority.confirm_live()?;
-                    let current = recorded.window_id.as_ref() == Some(&window);
-                    if !current {
-                        // The existing placement and its delivery evidence still apply.
-                        set_rebind_window(
-                            tx.connection(),
-                            &request.run.0,
-                            &request.member.0,
-                            &recorded.placement_event_id,
-                            &window,
-                        )
-                        .await?;
-                        messages::direct::record_restored_window_notices(
-                            &mut tx,
-                            request.run,
-                            request.member,
-                            &window,
-                        )
-                        .await?;
-                    }
                     let outcome = RebindOutcome {
                         projection: run,
                         continued: Vec::new(),
                         moved: false,
                     };
-                    Ok((outcome, current))
-                }
-                .await;
+                    Ok((outcome, unchanged))
+                });
                 return Ok((finalize, Some(guard)));
             }
             let source_revoked =

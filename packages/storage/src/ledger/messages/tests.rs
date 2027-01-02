@@ -6324,7 +6324,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
             occurred_at: 7,
         }
     }
-    let cannot_write = async || -> ((), Result<(), LedgerError>) {
+    let cannot_write = async |_| -> ((), Result<Option<String>, LedgerError>) {
         panic!("a rejected reconnect reached commitment")
     };
     let ended = BTreeMap::from([(source.clone(), SourceState::Ended)]);
@@ -6520,7 +6520,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         storage.reconnect_member(
             credential,
             request(&team, &by_role, "reconnect-a", &destination, &both_ended),
-            async || ((), Ok(()))
+            async |_| ((), Ok(Some("window".into())))
         ),
         storage.reconnect_member(
             credential,
@@ -6531,7 +6531,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
                 &destination,
                 &both_ended
             ),
-            async || ((), Ok(()))
+            async |_| ((), Ok(Some("window".into())))
         ),
     );
     let (first, second) = (first.unwrap(), second.unwrap());
@@ -6539,12 +6539,19 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         team: team.clone(),
         member: lead.placement.seat.member.clone(),
     };
-    let command = if first == moved {
-        assert_eq!(second, ReconnectOutcome::NoPlacement);
+    // Both callers hold the seat afterwards, but only one command recorded its move.
+    assert_eq!((&first, &second), (&moved, &moved));
+    let recorded = async |command| {
+        storage
+            .recorded_reconnect(credential, command, &destination, None, lead_id)
+            .await
+            .unwrap()
+            .is_some()
+    };
+    let command = if recorded("reconnect-a").await {
+        assert!(!recorded("reconnect-b").await);
         "reconnect-a"
     } else {
-        assert_eq!(first, ReconnectOutcome::NoPlacement);
-        assert_eq!(second, moved);
         "reconnect-b"
     };
     // Simulate losing the reply. Lookup uses no old bindings or observation

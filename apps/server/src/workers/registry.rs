@@ -2421,7 +2421,7 @@ impl WorkerConnections {
                         }
                     })
             }) == Some(true);
-        if old == replacement || !source_clear {
+        if !source_clear {
             return Err(LedgerError::TargetSessionIneligible);
         }
         self.with_active_projection(&replacement.node_id, |_, projection| {

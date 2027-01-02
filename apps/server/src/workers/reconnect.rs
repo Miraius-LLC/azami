@@ -137,17 +137,21 @@ impl WorkerTransport {
                     sources: &sources,
                     occurred_at: now_ms()?,
                 },
-                async || {
+                async |seat| {
                     let guard = self
                         .connections
                         .create_observations
                         .clone()
                         .read_owned()
                         .await;
-                    let checked = if current_revision().as_ref() == Some(&revision) {
-                        Ok(())
-                    } else {
+                    let checked = if current_revision().as_ref() != Some(&revision) {
                         Err(LedgerError::SeatBindingChanged)
+                    } else if seat.session_id == destination.session_id {
+                        self.connections
+                            .check_rebind(&seat, &destination, &revision)
+                            .map_err(|_| LedgerError::SeatBindingChanged)
+                    } else {
+                        Ok(None)
                     };
                     (guard, checked)
                 },

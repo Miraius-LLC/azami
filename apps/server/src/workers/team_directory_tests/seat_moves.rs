@@ -347,7 +347,7 @@ async fn reconnect_moves_deliveries(fixture: &Fixture, reply_lost: bool) {
                     sources: &[(SESSION.into(), SourceState::Ended)].into(),
                     occurred_at: 2,
                 },
-                async || ((), Ok(())),
+                async |_| ((), Ok(None)),
             )
             .await
             .unwrap();
@@ -522,4 +522,113 @@ async fn a_busy_old_node_keeps_unconfirmed_input_out_of_the_new_node() {
         })
         .await;
     }
+}
+
+#[tokio::test]
+async fn reconnecting_from_the_current_seat_succeeds_without_recording_a_move() {
+    Fixture::sqlite(async |fixture| {
+        fixture.seed_at_session(TEAM, "operator", SESSION).await;
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let _offers = connections.subscribe("node", "generation").unwrap();
+        let team = RunId(TEAM.into());
+        // Recording observations directly leaves the seat's window marker unchanged.
+        let observe = |sequence, panes| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        let reconnect = async |command: &str, team: &str, member: &str| {
+            let response = fixture
+                .rpc("WorkerService/ReconnectMemberSeat", "directory-worker")
+                .body(
+                    encode_proto(&ReconnectMemberSeatRequest {
+                        connection_generation: "generation".into(),
+                        command_id: command.into(),
+                        team_id: team.into(),
+                        member_id: member.into(),
+                        destination: ContinuationBinding {
+                            pane_id: TEAM.into(),
+                            session_id: SESSION.into(),
+                            ..Default::default()
+                        }
+                        .into(),
+                        foreground_launch: LAUNCH.into(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.bytes().await.unwrap();
+            assert!(status.is_success(), "{}", String::from_utf8_lossy(&body));
+            decode_proto::<ReconnectMemberSeatResponse>(&body).unwrap()
+        };
+        let window = async || {
+            let seats = transport.storage.direct_seats_for_team(&team).await;
+            seats.unwrap()["leader"].2.clone()
+        };
+        let recorded = transport.storage.read_run_latest_sequence(&team).await;
+
+        for (sequence, current) in [(1, OLD_WINDOW), (2, NEW_WINDOW)] {
+            observe(sequence, vec![pane(TEAM, current, SESSION)]);
+            for (team, member) in [("", "lead"), (TEAM, "leader")] {
+                let command = format!("current-{sequence}-{member}");
+                let response = reconnect(&command, team, member).await;
+                assert_eq!(
+                    response.outcome.as_known(),
+                    Some(Outcome::Moved),
+                    "{command}"
+                );
+                assert_eq!(response.team_id, TEAM);
+                assert_eq!(response.member_id, "leader");
+                assert_eq!(window().await.as_deref(), Some(current), "{command}");
+            }
+        }
+        let response = reconnect("another-member", "", "reviewer").await;
+        assert_eq!(response.outcome.as_known(), Some(Outcome::NoPlacement));
+
+        // The recorded window still belongs to another pane, so its marker cannot move.
+        observe(
+            3,
+            vec![
+                pane(TEAM, "later-window", SESSION),
+                pane("another-pane", NEW_WINDOW, NEXT_SESSION),
+            ],
+        );
+        let response = reconnect("recorded-window-in-use", TEAM, "leader").await;
+        assert_eq!(response.outcome.as_known(), Some(Outcome::NoPlacement));
+        assert_eq!(window().await.as_deref(), Some(NEW_WINDOW));
+        assert_eq!(
+            transport
+                .storage
+                .read_run_latest_sequence(&team)
+                .await
+                .unwrap(),
+            recorded.unwrap(),
+            "reconnecting from the current seat must not change the Ledger"
+        );
+    })
+    .await;
 }
