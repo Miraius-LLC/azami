@@ -353,6 +353,10 @@ reports an open question. Ordinary windows report none, so a question left open
 there for about 10 hours starts losing one input every 30 minutes. Its sender is
 notified when the conversation ends.
 
+Messages, Reports, and Tasks go first because their loss is reported to a sender.
+A notice from Azami or a cancellation is used only after 60 minutes, when nothing
+else was handed off. Nobody is notified if Claude Code drops one of those.
+
 If the Server refuses to bind or begin a specific delivery, the Worker logs
 the delivery ID, kind, and reason and keeps serving other windows. The
 Server retains the outcome and determines what happens to the delivery.
