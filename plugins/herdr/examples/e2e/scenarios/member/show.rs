@@ -320,8 +320,17 @@ pub(super) async fn resume_after_machine_restart(
         world.start_worker().await?;
         let mut lead = coordinator.start(&world, "machine-lead").await?;
         let team = starts_team(&mut lead, "machine").await?;
-        let mut original = host.start_member(&world, member, "inside", &pane).await?;
-        ready_target(&world, &mut original).await?;
+        let original = host.start_member(&world, member, "inside", &pane).await?;
+        // Herdr does not know this conversation yet, so its window has no label.
+        agy::published_window(&world, &mut lead, |row| {
+            row["label"].is_null()
+                && row["is_self"] != true
+                && row["eligible"] == true
+                && row["target_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("tty:"))
+        })
+        .await?;
         let session = original
             .session_id()
             .ok_or_else(|| io::Error::other("original Member has no conversation"))?;
