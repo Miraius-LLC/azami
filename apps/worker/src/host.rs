@@ -68,15 +68,17 @@ pub struct ObservationReports {
 #[derive(Default)]
 struct Terminals {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
+    records: crate::window_records::WindowRecords,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     occupants: Option<std::collections::HashMap<String, azami_plugin::worker::WindowOccupant>>,
 }
 
 impl Terminals {
     /// Load what an earlier Worker saved before this one observes the windows.
-    async fn recover(&mut self, _host: &dyn WorkerHost) {
+    fn recover(&mut self) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.occupants.is_none() {
-            self.occupants = Some(_host.recorded_terminals().await.into_iter().collect());
+            self.occupants = Some(self.records.occupants());
         }
     }
 
@@ -86,7 +88,6 @@ impl Terminals {
         pane: &PaneObservation,
         _process: Option<(u32, std::num::NonZeroU64)>,
         _conversation: Option<&str>,
-        _host: Option<&dyn WorkerHost>,
     ) -> PaneObservation {
         #[cfg_attr(windows, expect(unused_mut, reason = "Unix process evidence"))]
         let mut pane = pane.clone();
@@ -103,9 +104,8 @@ impl Terminals {
                 session_id: session.id.0.clone(),
                 window_id: window.clone(),
             };
-            if let Some(host) = _host {
-                host.record_window(&terminal, process, &published, _conversation);
-            }
+            self.records
+                .save(&terminal, process, &published, _conversation);
             let replaced = azami_plugin::worker::replaced_conversation(
                 self.occupants.get_or_insert_default(),
                 terminal,
@@ -158,26 +158,36 @@ impl ObservationReports {
         Some((self.host.as_ref()?.clone(), self.catalog.clone()))
     }
 
+    /// Keep the last conversation of each terminal under the Worker's data directory.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn with_data_directory(mut self, directory: Option<&std::path::Path>) -> Self {
+        if let Some(directory) = directory {
+            self.terminals.records =
+                crate::window_records::WindowRecords::new(directory.join("window-records"));
+        }
+        self
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn recover_windows(&self, worker: &ConnectedWorker) {
         let Some(host) = &self.host else {
             return;
         };
-        host.seed_recorded_windows(
-            worker
-                .terminal_placements()
-                .iter()
-                .map(|binding| azami_plugin::worker::RecordedWindow {
-                    process: azami_plugin::worker::RecordedProcess::Unknown,
-                    window: azami_plugin::worker::EndedWindow {
-                        destination_alias: None,
-                        pane_id: binding.pane_id.clone(),
-                        session_id: binding.session_id.clone(),
-                        window_id: binding.window_id.clone(),
-                    },
-                })
-                .collect(),
-        );
+        let seats = worker
+            .terminal_placements()
+            .iter()
+            .map(|binding| azami_plugin::worker::RecordedWindow {
+                process: azami_plugin::worker::RecordedProcess::Unknown,
+                conversation: None,
+                window: azami_plugin::worker::EndedWindow {
+                    destination_alias: None,
+                    pane_id: binding.pane_id.clone(),
+                    session_id: binding.session_id.clone(),
+                    window_id: binding.window_id.clone(),
+                },
+            })
+            .collect();
+        host.seed_recorded_windows(self.terminals.records.identify(seats));
     }
 
     pub(crate) fn supports_owned_observations(&self) -> bool {
@@ -342,9 +352,7 @@ impl ObservationReports {
         let sequence = self.sequence.checked_add(1).ok_or(ContinuityLost::Gap)?;
         let payload = if let Some(source) = self.snapshot {
             let observations = &mut self.observations;
-            if let Some(host) = &self.host {
-                self.terminals.recover(host.as_ref()).await;
-            }
+            self.terminals.recover();
             if matches!(source, SnapshotSource::FreshSubscription)
                 || observations
                     .as_ref()
@@ -367,9 +375,7 @@ impl ObservationReports {
                     let process = observations.conversation_process(&pane.target);
                     let conversation = observations.claude_conversation(&pane.target);
                     observed_pane(
-                        &self
-                            .terminals
-                            .observe(pane, process, conversation, self.host.as_deref()),
+                        &self.terminals.observe(pane, process, conversation),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),
@@ -388,9 +394,7 @@ impl ObservationReports {
                     let process = observations.conversation_process(&pane.target);
                     let conversation = observations.claude_conversation(&pane.target);
                     ObservationPayload::PaneUpdated(Box::new(observed_pane(
-                        &self
-                            .terminals
-                            .observe(&pane, process, conversation, self.host.as_deref()),
+                        &self.terminals.observe(&pane, process, conversation),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),

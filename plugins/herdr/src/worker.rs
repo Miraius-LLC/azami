@@ -1260,19 +1260,26 @@ impl TerminalHost for HerdrWorkerHost {
         &self,
         qualifier: Option<Box<dyn PaneQualifier>>,
     ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-        Box::pin(crate::observation::observe_qualified(
-            self.observation_socket(),
-            Arc::clone(&self.refresh),
-            (
-                qualifier,
-                self.owned.get().cloned(),
-                self.codex_thread,
-                self.foreground_session,
-                self.claude_session,
-            ),
-            self.recorded.lock().expect("recorded windows").clone(),
-            self.observation.clone(),
-        ))
+        Box::pin(async move {
+            let recorded = self.recorded.lock().expect("recorded windows").clone();
+            let observed = crate::observation::observe_qualified(
+                self.observation_socket(),
+                Arc::clone(&self.refresh),
+                (
+                    qualifier,
+                    self.owned.get().cloned(),
+                    self.codex_thread,
+                    self.foreground_session,
+                    self.claude_session,
+                ),
+                recorded,
+                self.observation.clone(),
+            )
+            .await?;
+            // Only the first view needs them: a seat that moved since has a newer window.
+            self.recorded.lock().expect("recorded windows").clear();
+            Ok(observed)
+        })
     }
 
     fn pane_at<'a>(

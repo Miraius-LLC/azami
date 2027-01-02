@@ -78,7 +78,7 @@ impl TerminalWindow {
 
 /// Read a recorded terminal's session leader and whether that process ended.
 /// Names that cannot be checked on this machine return nothing.
-pub(super) fn recorded_leader(window: &str, uid: u32) -> Option<((u32, NonZeroU64), LaunchState)> {
+pub(crate) fn recorded_leader(window: &str, uid: u32) -> Option<((u32, NonZeroU64), LaunchState)> {
     let (boot, terminal) = window.strip_prefix("tty:")?.split_once(':')?;
     let (device, leader) = terminal.split_once(':')?;
     let (pid, start) = leader.split_once(':')?;
@@ -149,7 +149,7 @@ fn terminal_groups(pid: u32, uid: u32) -> Option<(u32, u32, u32)> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn linux_boot_id() -> Option<&'static str> {
+pub(crate) fn linux_boot_id() -> Option<&'static str> {
     use std::sync::OnceLock;
 
     static BOOT_ID: OnceLock<String> = OnceLock::new();

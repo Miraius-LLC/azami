@@ -8078,7 +8078,8 @@ pub struct WorkerHandshake {
     >,
     /// Field 3: `display_name`
     pub display_name: ::core::option::Option<::buffa::alloc::string::String>,
-    /// Request saved terminal placements to verify after a local Worker starts.
+    /// Request every saved window placement of this Node, in terminals and host plugins,
+    /// to verify after a local Worker starts.
     ///
     /// Field 4: `recover_ended_terminals`
     pub recover_ended_terminals: bool,
@@ -47491,7 +47492,8 @@ pub mod __buffa {
             >,
             /// Field 3: `display_name`
             pub display_name: ::core::option::Option<&'a str>,
-            /// Request saved terminal placements to verify after a local Worker starts.
+            /// Request every saved window placement of this Node, in terminals and host plugins,
+            /// to verify after a local Worker starts.
             ///
             /// Field 4: `recover_ended_terminals`
             pub recover_ended_terminals: bool,
@@ -47812,7 +47814,8 @@ pub mod __buffa {
             pub fn display_name(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().display_name
             }
-            /// Request saved terminal placements to verify after a local Worker starts.
+            /// Request every saved window placement of this Node, in terminals and host plugins,
+            /// to verify after a local Worker starts.
             ///
             /// Field 4: `recover_ended_terminals`
             #[must_use]

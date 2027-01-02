@@ -413,7 +413,8 @@ message WorkerHandshake {
   WorkerResources resources = 2;
   optional string display_name = 3;
 
-  // Request saved terminal placements to verify after a local Worker starts.
+  // Request every saved window placement of this Node, in terminals and host plugins,
+  // to verify after a local Worker starts.
   bool recover_ended_terminals = 4;
 }
 

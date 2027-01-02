@@ -5641,6 +5641,97 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn a_host_restart_does_not_offer_the_recorded_window_again() {
+        use azami_plugin::worker::{
+            NativeSocket, RecordedProcess, RecordedWindow, TerminalHost as _,
+        };
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let host = crate::worker::HerdrWorkerProvider::new(socket.clone())
+            .host(None)
+            .unwrap()
+            .with_session_probes(
+                |_, _| Box::pin(async { Some("original".into()) }),
+                |_, _, _| None,
+                |_| Box::pin(async { Err(NativeRouteRejection::ForegroundIdentityMismatch) }),
+            );
+        let conversation = session_binding("herdr:codex", "codex", "original");
+        host.seed_recorded_windows(vec![RecordedWindow {
+            window: EndedWindow {
+                destination_alias: None,
+                pane_id: "A".into(),
+                session_id: conversation.0.clone(),
+                window_id: "closed".into(),
+            },
+            process: RecordedProcess::Ended,
+            conversation: None,
+        }]);
+        // The seat has not moved yet while the host is unreachable.
+        assert!(host.observe_qualified(None).await.is_err());
+
+        let listener = UnixListener::bind(&socket).unwrap();
+        let window = window_identity(&window_namespace(&socket).unwrap(), "terminal");
+        let launch = codex_launch_directory(&window).unwrap();
+        std::fs::create_dir(&launch).unwrap();
+        let (generation, _) =
+            process_stamp(std::process::id(), worker_effective_uid().unwrap()).unwrap();
+        let process = (std::process::id(), generation);
+        let launched = || {
+            let endpoint = NativeSocket {
+                path: "B".into(),
+                process_id: process.0,
+                process_generation: process.1,
+                #[cfg(target_os = "macos")]
+                identity: NativeSessionIdentity {
+                    target: TargetId("B".into()),
+                    binding: conversation.clone(),
+                    agent_label: "codex".into(),
+                    id: "original".into(),
+                },
+            };
+            let resume = Some("original".into());
+            Some((endpoint, Some(ManagedForeground { process, resume })))
+        };
+        let serve = async {
+            let mut subscriptions = Vec::new();
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                if request["method"] == "events.subscribe" {
+                    let reply = json!({
+                        "id": request["id"], "result": {"type": "subscription_started"}
+                    });
+                    send(&mut wire, reply).await;
+                    subscriptions.push(wire);
+                } else {
+                    let pane = json!({"pane_id": "B", "terminal_id": "terminal"});
+                    reply_snapshot(&mut wire, &request, vec![pane]).await;
+                }
+            }
+        };
+        let observed = DEDICATED_TEST_DISCOVERY.scope(
+            std::cell::RefCell::new((0..8).map(|_| launched()).collect()),
+            async {
+                let mut sources = Vec::new();
+                for _ in 0..2 {
+                    let mut observed = host.observe_qualified(None).await.unwrap();
+                    let session = observed.initial.panes.remove(0).session.unwrap();
+                    assert_eq!(session.id, conversation);
+                    sources.push(session.ended_predecessor.map(|old| old.window_id));
+                }
+                sources
+            },
+        );
+        let sources = tokio::select! {
+            sources = observed => sources,
+            () = serve => unreachable!(),
+        };
+        std::fs::remove_dir(&launch).unwrap();
+        assert_eq!(sources, [Some("closed".to_owned()), None]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn codex_wait_releases_the_previous_app_server_in_the_same_window() {
         use tokio::io::AsyncReadExt as _;
 

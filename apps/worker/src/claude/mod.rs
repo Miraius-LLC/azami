@@ -7,7 +7,6 @@ mod plain;
 mod qualified;
 mod terminal;
 mod window_pins;
-mod window_records;
 
 use std::{
     num::NonZeroU64,
@@ -122,6 +121,10 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
         .map(SessionId)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use terminal::linux_boot_id;
+pub(crate) use terminal::recorded_leader;
+
 /// Name the terminal whose foreground holds this exact process launch.
 pub(crate) fn foreground_terminal(
     (pid, start): (u32, std::num::NonZeroU64),
@@ -194,7 +197,6 @@ pub struct ClaudeHost {
     plain: plain::PlainClaude,
     terminal: Option<Arc<dyn WorkerHost>>,
     windows: mixed::Windows,
-    records: window_records::WindowRecords,
     qualified: Option<Arc<qualified::QualifiedHost>>,
     read_selection: Option<Box<ReadSelection>>,
 }
@@ -212,7 +214,6 @@ impl ClaudeHost {
             plain: plain::PlainClaude::new(),
             terminal,
             windows: mixed::Windows::default(),
-            records: window_records::WindowRecords::default(),
             qualified: None,
             read_selection: None,
         }
@@ -271,10 +272,6 @@ impl ClaudeHost {
     /// Restore the address published by the previous delivery Worker.
     #[must_use]
     pub fn with_window_pins(mut self, directory: PathBuf, publishes_observations: bool) -> Self {
-        self.records = window_records::WindowRecords::new(
-            directory.with_file_name("window-records"),
-            publishes_observations,
-        );
         self.windows = mixed::Windows::persistent(directory, publishes_observations);
         self
     }
@@ -513,26 +510,10 @@ impl ClaudeHost {
 
 impl WorkerHost for ClaudeHost {
     fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
-        let seats = self.plain.seed(self.records.identify(recorded));
+        let seats = self.plain.seed(recorded);
         if let Some(terminal) = &self.terminal {
             terminal.seed_recorded_windows(seats);
         }
-    }
-
-    fn record_window(
-        &self,
-        terminal: &str,
-        process: (u32, NonZeroU64),
-        window: &azami_plugin::worker::EndedWindow,
-        conversation: Option<&str>,
-    ) {
-        self.records.save(terminal, process, window, conversation);
-    }
-
-    fn recorded_terminals(
-        &self,
-    ) -> HostFuture<'_, Vec<(String, azami_plugin::worker::WindowOccupant)>> {
-        Box::pin(std::future::ready(self.records.occupants()))
     }
 
     fn supports_owned_observations(&self) -> bool {

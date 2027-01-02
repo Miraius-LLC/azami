@@ -153,8 +153,9 @@ same registered machine. Use `--team TEAM-ID` and, if needed,
 `--member MEMBER-ID` before `--` to keep the launch scoped to that seat.
 This works in ordinary terminals and Herdr. Check the new window with
 `azami member show` after the Worker verifies the continuation and that the
-original window has ended. In an ordinary macOS or Linux terminal, the Worker can
-also verify that the old terminal ended while the Worker was stopped.
+original window has ended. On macOS and Linux, the Worker can also
+verify that the old window ended while the Worker was stopped, in an ordinary
+terminal or in Herdr.
 This check assumes that the Worker keeps its machine and process namespace.
 Do not copy a Node credential to another machine, or move a Worker into
 another container while its old windows stay open: a live window could look

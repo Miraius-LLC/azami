@@ -1504,8 +1504,9 @@ mod tests {
                                         .unwrap()
                                         .conversation
                                         .to_owned();
-                                    windows.plain.as_ref().unwrap().seed(vec![(
+                                    windows.plain.as_ref().unwrap().seed(vec![
                                         azami_plugin::worker::RecordedWindow {
+                                            conversation: Some(conversation),
                                             process: azami_plugin::worker::RecordedProcess::Ended,
                                             window: azami_plugin::worker::EndedWindow {
                                                 destination_alias: None,
@@ -1514,8 +1515,7 @@ mod tests {
                                                 window_id,
                                             },
                                         },
-                                        Some(conversation),
-                                    )]);
+                                    ]);
                                 }
                             }
                             let evidence = |_: &TargetId| {

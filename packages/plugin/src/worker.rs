@@ -289,24 +289,6 @@ pub trait WorkerHost: Send + Sync {
     /// conversation from an ended window, or from an open one once its process ends.
     fn seed_recorded_windows(&self, _recorded: Vec<RecordedWindow>) {}
 
-    /// Remember the process that holds a published conversation, for a later Worker.
-    /// `conversation` is the agent's own ID when it differs from the published one.
-    fn record_window(
-        &self,
-        _terminal: &str,
-        _process: (u32, NonZeroU64),
-        _window: &EndedWindow,
-        _conversation: Option<&str>,
-    ) {
-    }
-
-    /// Conversations that an earlier Worker recorded for terminals still open.
-    /// Read before the first observation replaces those records.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn recorded_terminals(&self) -> HostFuture<'_, Vec<(String, WindowOccupant)>> {
-        Box::pin(std::future::ready(Vec::new()))
-    }
-
     /// Read the current identity of the window, independent of its conversation.
     fn window_id_at<'a>(
         &'a self,
@@ -522,21 +504,6 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
 
     fn seed_recorded_windows(&self, recorded: Vec<RecordedWindow>) {
         (**self).seed_recorded_windows(recorded);
-    }
-
-    fn record_window(
-        &self,
-        terminal: &str,
-        process: (u32, NonZeroU64),
-        window: &EndedWindow,
-        conversation: Option<&str>,
-    ) {
-        (**self).record_window(terminal, process, window, conversation);
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn recorded_terminals(&self) -> HostFuture<'_, Vec<(String, WindowOccupant)>> {
-        (**self).recorded_terminals()
     }
 
     fn supports_owned_observations(&self) -> bool {
@@ -946,6 +913,8 @@ pub enum RecordedProcess {
 pub struct RecordedWindow {
     pub window: EndedWindow,
     pub process: RecordedProcess,
+    /// The agent's own conversation ID, when it differs from the published session.
+    pub conversation: Option<String>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

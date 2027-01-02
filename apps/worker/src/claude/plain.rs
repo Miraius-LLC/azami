@@ -471,23 +471,24 @@ impl PlainClaude {
     /// Remember the one recorded window of each conversation, and return those chosen.
     ///
     /// An ended window comes first, and an open one keeps its seat until its process ends.
-    pub(super) fn seed(
-        &self,
-        recorded: Vec<(RecordedWindow, Option<String>)>,
-    ) -> Vec<RecordedWindow> {
+    /// An ended terminal is proof by its own name, so a stale adapter seat cannot dispute it.
+    pub(super) fn seed(&self, recorded: Vec<RecordedWindow>) -> Vec<RecordedWindow> {
         let (ended, open): (Vec<_>, Vec<_>) = recorded
             .into_iter()
-            .filter(|(seat, _)| {
+            .filter(|seat| {
                 !seat.window.session_id.is_empty() && seat.process != RecordedProcess::Unknown
             })
-            .partition(|(seat, _)| seat.process == RecordedProcess::Ended);
+            .partition(|seat| seat.process == RecordedProcess::Ended);
+        let (terminals, adapters): (Vec<_>, Vec<_>) = ended
+            .into_iter()
+            .partition(|seat| seat.window.window_id.starts_with("tty:"));
         let mut history = self.history.lock().unwrap();
         let mut known = HashSet::new();
         let mut chosen = Vec::new();
-        for group in [ended, open] {
+        for group in [terminals, adapters, open] {
             let mut sources = HashMap::new();
-            for (seat, conversation) in group {
-                let key = conversation.map_or_else(
+            for seat in group {
+                let key = seat.conversation.clone().map_or_else(
                     || (SESSION_KEY, seat.window.session_id.clone()),
                     |conversation| ("claude", conversation),
                 );
@@ -1152,9 +1153,10 @@ mod tests {
         };
         let old = source("old", "one");
         let ambiguous = source("unrelated-old", "two");
-        let ended = |window| {
-            let process = RecordedProcess::Ended;
-            (RecordedWindow { window, process }, None)
+        let ended = |window| RecordedWindow {
+            window,
+            process: RecordedProcess::Ended,
+            conversation: None,
         };
         host.seed(vec![
             ended(old.clone()),
@@ -1172,6 +1174,31 @@ mod tests {
             follow_window(&mut history, key, process, new, true, 0).as_deref(),
             Some(&old),
         );
+    }
+
+    #[test]
+    fn an_ended_terminal_keeps_its_claim_beside_a_stale_adapter_seat() {
+        let host = PlainClaude::default();
+        let ended = |window: &str| {
+            let window = EndedWindow {
+                destination_alias: None,
+                pane_id: window.into(),
+                session_id: format!("session-{window}"),
+                window_id: window.into(),
+            };
+            RecordedWindow {
+                window,
+                process: RecordedProcess::Ended,
+                conversation: Some("one".into()),
+            }
+        };
+        let chosen = host.seed(vec![ended("adapter-window"), ended("tty:old")]);
+        let windows: Vec<_> = chosen.iter().map(|seat| &seat.window.window_id).collect();
+        assert_eq!(windows, ["tty:old"]);
+
+        // Nothing tells two ended adapter windows apart, so neither seat moves.
+        let host = PlainClaude::default();
+        assert!(host.seed(vec![ended("first"), ended("second")]).is_empty());
     }
 
     #[test]

@@ -282,6 +282,7 @@ fn a_recorded_window_keeps_its_conversation_until_its_own_agent_ends() {
             WindowFollow::from_record(RecordedWindow {
                 window: window("seat"),
                 process: RecordedProcess::Started(shell),
+                conversation: None,
             })
             .unwrap(),
         )])
