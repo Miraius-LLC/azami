@@ -131,8 +131,17 @@ pub fn launch_state((pid, start): (u32, std::num::NonZeroU64), uid: u32) -> Laun
     match rustix::process::test_kill_process(signal_pid) {
         Err(rustix::io::Errno::SRCH) => LaunchState::Ended,
         Ok(()) if process_is_zombie(pid, uid) => LaunchState::Ended,
+        #[cfg(target_os = "macos")]
+        Err(rustix::io::Errno::PERM) if started_before_boot(start) => LaunchState::Ended,
         _ => LaunchState::Unknown,
     }
+}
+
+/// Whether a launch predates this boot. macOS hides when another user's process started, so
+/// this is how a PID that now belongs to another user is known to be a later process.
+#[cfg(target_os = "macos")]
+fn started_before_boot(start: std::num::NonZeroU64) -> bool {
+    sysinfo::System::boot_time().is_ok_and(|boot| start.get() / 1_000_000 < boot)
 }
 
 /// A verified foreground TUI and its explicit startup resume argument.

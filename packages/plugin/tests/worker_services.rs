@@ -389,3 +389,19 @@ fn an_unconfirmed_resume_in_the_same_pane_still_names_the_latest_window() {
     third.wait().unwrap();
     assert_eq!(moved.unwrap().window_id, "restarted");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_launch_from_before_the_boot_ended_even_if_another_user_has_its_pid() {
+    use azami_plugin::unix_process::{LaunchState, launch_state, worker_effective_uid};
+    use std::num::NonZeroU64;
+
+    let uid = worker_effective_uid().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = NonZeroU64::new(u64::try_from(now.as_micros()).unwrap()).unwrap();
+    // PID 1 belongs to root, so this user cannot read when it started.
+    assert_eq!(launch_state((1, NonZeroU64::MIN), uid), LaunchState::Ended);
+    assert_eq!(launch_state((1, now), uid), LaunchState::Unknown);
+}
