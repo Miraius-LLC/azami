@@ -5402,7 +5402,7 @@ async fn verify_unsent_report_wakes_the_moved_seat(fixture: &Fixture, agent: &st
         &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
     )
     .await;
-    let observe = |sequence: u64, session: &str| {
+    let observe = |sequence: u64, session: &str, activity: &str| {
         connections
             .report_observations(
                 "node",
@@ -5417,7 +5417,7 @@ async fn verify_unsent_report_wakes_the_moved_seat(fixture: &Fixture, agent: &st
                                 session: ObservedSession {
                                     session_id: session.into(),
                                     agent_runtime_id: Some(agent.into()),
-                                    activity: Some("idle".into()),
+                                    activity: Some(activity.into()),
                                     ..Default::default()
                                 }
                                 .into(),
@@ -5431,7 +5431,7 @@ async fn verify_unsent_report_wakes_the_moved_seat(fixture: &Fixture, agent: &st
             )
             .unwrap();
     };
-    observe(2, "a");
+    observe(2, "a", "idle");
     let mut stream = transport
         .subscribe_node_deliveries(
             "node",
@@ -5472,7 +5472,7 @@ async fn verify_unsent_report_wakes_the_moved_seat(fixture: &Fixture, agent: &st
     let move_seats = async || {
         let sessions: &[&str] = if returned { &["b", "a"] } else { &["b"] };
         for (sequence, session) in (3..).zip(sessions.iter().copied()) {
-            observe(sequence, session);
+            observe(sequence, session, "idle");
             let authority = azami_storage::RebindAuthority::Owner("owner");
             let (_, previous) = transport
                 .storage
@@ -5491,7 +5491,8 @@ async fn verify_unsent_report_wakes_the_moved_seat(fixture: &Fixture, agent: &st
                             node_id: "node".into(),
                             pane_id: "a".into(),
                             session_id: session.into(),
-                            window_id: Some(window.into()),
+                            // A move that follows an observation names no window.
+                            window_id: returned.then(|| window.into()),
                         },
                         binding_revision: &command,
                         command_id: &command,
@@ -5566,6 +5567,94 @@ async fn verify_unsent_report_wakes_the_moved_seat(fixture: &Fixture, agent: &st
     assert_eq!(next.assignment_id, refused.assignment_id);
     assert_eq!(next.delivery_id, check.delivery_id);
     assert_eq!(next.expected_session_id, current);
+
+    // A notice that expires in the new seat is refused like any other offer.
+    // The check that allowed this offer must not make it wait a minute.
+    let reason = match agent {
+        "agy" => DeliveryNonSubmissionReason::NoticeExpired,
+        _ => DeliveryNonSubmissionReason::DeadlineExpired,
+    };
+    let mut now = now + Duration::from_secs(2);
+    let mut next = next;
+    let delays = if returned { [2, 4] } else { [1, 2] };
+    for seconds in delays {
+        let refused = refuse_task(
+            fixture,
+            generation,
+            &mut stream,
+            next,
+            (DeliveryNativeRoute::SessionSocket, reason),
+        )
+        .await;
+        await_scheduled(connections, &mut stream, &refused).await;
+        set_clock(now + Duration::from_secs(seconds) - Duration::from_millis(1));
+        connections.wake_delivery_recovery("node", Some(generation));
+        assert!(
+            timeout(Duration::from_millis(100), stream.next())
+                .await
+                .is_err(),
+            "{agent}, returned {returned}: retried before {seconds} seconds"
+        );
+        now += Duration::from_secs(seconds);
+        set_clock(now);
+        connections.wake_delivery_recovery("node", Some(generation));
+        next = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{agent}, returned {returned}: not retried after {seconds} seconds")
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(next.expected_session_id, current);
+    }
+
+    if agent == "agy" {
+        // A window that is busy at the scheduled time gets the Task once it is idle.
+        let refused = refuse_task(
+            fixture,
+            generation,
+            &mut stream,
+            next,
+            (
+                DeliveryNativeRoute::SessionSocket,
+                DeliveryNonSubmissionReason::Unavailable,
+            ),
+        )
+        .await;
+        await_scheduled(connections, &mut stream, &refused).await;
+        observe(5, current, "working");
+        now += Duration::from_secs(60);
+        set_clock(now);
+        connections.wake_delivery_recovery("node", Some(generation));
+        assert!(
+            timeout(Duration::from_millis(300), stream.next())
+                .await
+                .is_err(),
+            "a busy window was offered the Task"
+        );
+        observe(6, current, "idle");
+        next = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .expect("the overdue attempt follows the next idle observation")
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    }
+
+    // Input that may have arrived is never offered again, however long it waits.
+    admit_task(fixture, generation, &mut stream, next).await;
+    for seconds in [1, 2, 4, 60] {
+        now += Duration::from_secs(seconds);
+        set_clock(now);
+        connections.wake_delivery_recovery("node", Some(generation));
+        assert!(
+            timeout(Duration::from_millis(100), stream.next())
+                .await
+                .is_err(),
+            "{agent}, returned {returned}: offered an admitted Task again"
+        );
+    }
     assert_recovery_parked(connections, &mut stream).await;
 }
 
@@ -5605,9 +5694,62 @@ async fn refuse_task_after(
     before_report: impl AsyncFnOnce(),
 ) -> Delivery {
     use azami_protocol::azami::v1::{
+        DeliveryDeferralReason, DeliveryNonSubmission, ReportDeliveryDeferralRequest,
+    };
+    let (offer, admission_event_id) = admit_task(fixture, generation, stream, next).await;
+    before_report().await;
+    worker_call(
+        fixture,
+        "ReportDeliveryDeferral",
+        encode_proto(&ReportDeliveryDeferralRequest {
+            connection_generation: generation.into(),
+            command_id: format!("worker-deferred:{}", offer.delivery_id),
+            delivery_id: offer.delivery_id.clone(),
+            reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
+            admission_event_id,
+            non_submission: DeliveryNonSubmission {
+                route: route.into(),
+                reason: reason.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .await;
+    offer
+}
+
+async fn worker_call(
+    fixture: &Fixture,
+    method: &str,
+    body: axum::body::Bytes,
+) -> axum::body::Bytes {
+    fixture
+        .rpc(&format!("WorkerService/{method}"), "directory-worker")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap()
+}
+
+/// Admit a Task's input, after answering its recovery check if it has one.
+/// Return the offer and its admission.
+async fn admit_task(
+    fixture: &Fixture,
+    generation: &str,
+    stream: &mut ServiceStream<Delivery>,
+    next: Delivery,
+) -> (Delivery, String) {
+    use azami_protocol::azami::v1::{
         BeginDeliveryInputRequest, BeginDeliveryInputResponse, BindDeliverySessionRequest,
-        BindDeliverySessionResponse, DeliveryDeferralReason, DeliveryNonSubmission,
-        ReportDeliveryDeferralRequest,
+        BindDeliverySessionResponse,
     };
     let offer = if next.action.as_known() == Some(DeliveryAction::CheckRecovery) {
         fixture
@@ -5633,28 +5775,16 @@ async fn refuse_task_after(
         assert_eq!(next.action.as_known(), Some(DeliveryAction::FencedHandOff));
         next
     };
-    let call = async |method: &str, body: axum::body::Bytes| {
-        fixture
-            .rpc(&format!("WorkerService/{method}"), "directory-worker")
-            .body(body)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap()
-    };
     let bound: BindDeliverySessionResponse = decode_proto(
-        &call(
+        &worker_call(
+            fixture,
             "BindDeliverySession",
             encode_proto(&BindDeliverySessionRequest {
                 connection_generation: generation.into(),
                 command_id: format!("worker-bind:{}:{generation}", offer.delivery_id),
                 delivery_id: offer.delivery_id.clone(),
-                session_id: "a".into(),
-                native_session_id: Some("a".into()),
+                session_id: offer.expected_session_id.clone(),
+                native_session_id: Some(offer.expected_session_id.clone()),
                 token_digest: vec![7; 32],
                 ..Default::default()
             })
@@ -5664,12 +5794,13 @@ async fn refuse_task_after(
     )
     .unwrap();
     let admitted: BeginDeliveryInputResponse = decode_proto(
-        &call(
+        &worker_call(
+            fixture,
             "BeginDeliveryInput",
             encode_proto(&BeginDeliveryInputRequest {
                 connection_generation: generation.into(),
                 delivery_id: offer.delivery_id.clone(),
-                expected_session_id: "a".into(),
+                expected_session_id: offer.expected_session_id.clone(),
                 bind_event_id: bound.event_id,
                 ..Default::default()
             })
@@ -5678,27 +5809,7 @@ async fn refuse_task_after(
         .await,
     )
     .unwrap();
-    before_report().await;
-    call(
-        "ReportDeliveryDeferral",
-        encode_proto(&ReportDeliveryDeferralRequest {
-            connection_generation: generation.into(),
-            command_id: format!("worker-deferred:{}", offer.delivery_id),
-            delivery_id: offer.delivery_id.clone(),
-            reason: DeliveryDeferralReason::NoEligibleNativeRoute.into(),
-            admission_event_id: admitted.admission_event_id,
-            non_submission: DeliveryNonSubmission {
-                route: route.into(),
-                reason: reason.into(),
-                ..Default::default()
-            }
-            .into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    )
-    .await;
-    offer
+    (offer, admitted.admission_event_id)
 }
 
 #[tokio::test]
