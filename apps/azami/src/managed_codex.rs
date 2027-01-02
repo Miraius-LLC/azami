@@ -49,6 +49,10 @@ const SERVER_LOG: &str = "app-server.stderr.log";
 const STARTUP_LOG: &str = "app-server-startup.stderr.log";
 const RUNNING_LOG: &str = "app-server-running.stderr.log";
 
+/// The guardian's exit code when `PATH` has no `codex`, as a shell reports it.
+/// An App Server that exits with this code leaves a diagnostic as well.
+const CODEX_NOT_FOUND: u8 = 127;
+
 pub(crate) async fn run(
     arguments: Vec<OsString>,
     selection: Option<OsString>,
@@ -164,6 +168,8 @@ fn launch(
     result?;
     restored?;
     let status = status?;
+    let not_found = status.code() == Some(CODEX_NOT_FOUND.into());
+    let diagnostic = diagnostic.or(not_found.then_some(("cli-codex-not-found", None)));
     if !status.success() || diagnostic.is_some() {
         restore_tui_modes();
         return Err(LaunchError::CodexDiagnostic(launch_diagnostic(
@@ -342,7 +348,7 @@ async fn guard(
             .create_new(true)
             .mode(0o600)
             .open(directory.join(SERVER_LOG))?;
-        let Ok(child) = Command::new("codex")
+        let started = Command::new("codex")
             .args(["app-server", "--listen", &address])
             .args(["-c", "thread_unload_delay_secs=2"])
             .args(server_config_arguments(&arguments))
@@ -350,9 +356,13 @@ async fn guard(
             .stdout(Stdio::null())
             .stderr(diagnostics)
             .kill_on_drop(true)
-            .spawn()
-        else {
-            return app_server_exit(directory, STARTUP_LOG, None);
+            .spawn();
+        let child = match started {
+            Ok(child) => child,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(ExitCode::from(CODEX_NOT_FOUND));
+            }
+            Err(_) => return app_server_exit(directory, STARTUP_LOG, None),
         };
         let child = server.insert(child);
         while !socket.exists() {

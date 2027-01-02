@@ -1027,6 +1027,7 @@ cli-codex-launch-exit-code = exit status: { $code }
 cli-codex-launch-exit-signal = signal: { $signal }
 cli-codex-launch-exit-unknown = unknown exit status
 cli-codex-launch-diagnostic-path = Diagnostic: { $path }
+cli-codex-not-found = Codex was not found on PATH. Install it, then run azami agent create codex again.
 cli-error-managed-restart-pending = This seat has a pending managed restart. Inspect its outcome before giving the seat more work.
 cli-service-managed-restart-reserved = Fresh restart reserved. Inspect this command to follow its progress.
 cli-service-managed-restart-claimed = The terminal claimed the restart. Inspect this command to confirm the outcome. If the parent process is gone, inspect this same Command ID and use azami member delete to retire the old seat if the result is still uncertain.
