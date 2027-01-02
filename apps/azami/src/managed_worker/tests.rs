@@ -1154,6 +1154,7 @@ impl Fixture {
                 admission,
                 fingerprint: "previous-build".into(),
                 committing: None,
+                retired: false,
             },
             peer,
         )
@@ -3201,8 +3202,8 @@ async fn late_open_survives_receipt_flush_deadline() {
 }
 
 const STARTUP_CHILD_IMAGE: &str = "AZAMI_TEST_STARTUP_CHILD_IMAGE";
-const STARTUP_CHILD_SILENT: &str = "AZAMI_TEST_STARTUP_CHILD_SILENT";
-const STARTUP_CHILD_RETIRES_LATE: &str = "AZAMI_TEST_STARTUP_CHILD_RETIRES_LATE";
+/// How a fixture child departs from a cooperative one. See `startup_fixture_child`.
+const STARTUP_CHILD_MODE: &str = "AZAMI_TEST_STARTUP_CHILD_MODE";
 
 #[derive(Clone, Copy)]
 enum SlowStart {
@@ -3220,9 +3221,10 @@ fn startup_fixture_child() {
     let Some(image) = std::env::var_os(STARTUP_CHILD_IMAGE) else {
         return;
     };
+    let mode = std::env::var(STARTUP_CHILD_MODE).unwrap_or_default();
     let socket = std::env::var_os(CHILD_SOCKET).unwrap();
     let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
-    if std::env::var_os(STARTUP_CHILD_SILENT).is_some() {
+    if mode == "silent" {
         // The second connection is still queued when the host gives up.
         let _queued = std::os::unix::net::UnixStream::connect(&socket).unwrap();
         std::thread::sleep(Duration::from_secs(60));
@@ -3237,6 +3239,9 @@ fn startup_fixture_child() {
     .unwrap();
     stream.write_all(&size).unwrap();
     stream.write_all(&hello).unwrap();
+    if mode == "exits-before-ready" {
+        return;
+    }
     let mut reply = |message: &FromChild| {
         let (size, frame) = encode_frame(message).unwrap();
         stream.write_all(&size).unwrap();
@@ -3264,7 +3269,7 @@ fn startup_fixture_child() {
                 refusal: None,
             }),
             Some(ToChild::Commit { transition }) => {
-                if std::env::var_os(STARTUP_CHILD_RETIRES_LATE).is_some() {
+                if mode == "retires-late" {
                     std::thread::sleep(EXIT_BUDGET + Duration::from_secs(1));
                 }
                 let (size, frame) = encode_frame(&FromChild::Retired {
@@ -3275,6 +3280,11 @@ fn startup_fixture_child() {
                 .unwrap();
                 stream.write_all(&size).unwrap();
                 stream.write_all(&frame).unwrap();
+                match mode.as_str() {
+                    "exits-late" => std::thread::sleep(EXIT_BUDGET + Duration::from_secs(1)),
+                    "fails-after-retiring" => std::process::exit(1),
+                    _ => {}
+                }
                 return;
             }
             _ => return,
@@ -3407,7 +3417,7 @@ async fn verify_slow_first_start(slow: SlowStart) {
         SlowStart::Probe => first_start_fixture("[ $count -gt 1 ] || exec /bin/sleep 60", ""),
         SlowStart::Greeting => first_start_fixture(
             "",
-            &format!("[ $count -gt 1 ] || export {STARTUP_CHILD_SILENT}=1"),
+            &format!("[ $count -gt 1 ] || export {STARTUP_CHILD_MODE}=silent"),
         ),
         SlowStart::KilledProbe => first_start_fixture("[ $count -gt 1 ] || kill -9 $$", ""),
         SlowStart::KilledChild => first_start_fixture("", "[ $count -gt 1 ] || kill -9 $$"),
@@ -3582,7 +3592,7 @@ async fn verify_failed_continuation(writer_lost: bool, session: &str) {
 
 #[tokio::test]
 async fn stop_during_a_start_attempt_ends_the_host_without_another_attempt() {
-    let fixture = first_start_fixture("", &format!("export {STARTUP_CHILD_SILENT}=1"));
+    let fixture = first_start_fixture("", &format!("export {STARTUP_CHILD_MODE}=silent"));
     timeout(
         START_BUDGET * 2,
         fixture.supervise(async |_| {
@@ -3673,7 +3683,7 @@ async fn slow_recovery_probe_is_retried_without_help() {
 async fn silent_recovery_child_is_retried_without_help() {
     verify_slow_recovery(
         "",
-        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_SILENT}=1"),
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
     )
     .await;
 }
@@ -3708,7 +3718,7 @@ async fn recovery_is_available_again_after_steady_delivery() {
 async fn slow_replacement_child_is_retried_without_help() {
     let fixture = first_start_fixture(
         "",
-        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_SILENT}=1"),
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
     );
     timeout(
         Duration::from_secs(60),
@@ -3831,7 +3841,7 @@ async fn verify_refused_replacement(probe: &str, child: &str, installs_again: bo
 async fn failed_install_during_a_retry_reports_that_delivery_stopped() {
     verify_refused_replacement(
         "[ $count -le 2 ] || exit 1",
-        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_SILENT}=1"),
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
         true,
     )
     .await;
@@ -3841,8 +3851,158 @@ async fn failed_install_during_a_retry_reports_that_delivery_stopped() {
 async fn failed_replacement_after_a_late_retirement_reports_that_delivery_stopped() {
     verify_refused_replacement(
         "[ $count -le 2 ] || exit 1",
-        &format!("export {STARTUP_CHILD_RETIRES_LATE}=1"),
+        &format!("export {STARTUP_CHILD_MODE}=retires-late"),
         false,
     )
     .await;
+}
+
+#[tokio::test]
+async fn killed_recovery_child_is_retried_without_help() {
+    verify_slow_recovery("", "[ $count -ne 2 ] || kill -9 $$").await;
+}
+
+/// A replacement that fails at first must still start without help.
+async fn verify_replacement_recovers(child: &str) {
+    let fixture = first_start_fixture("", child);
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            let first = fixture.until_open(0).await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::ChildUnavailable
+            );
+            timeout(Duration::from_secs(15), fixture.until_open(first))
+                .await
+                .expect("the replacement never started");
+            let status = fixture
+                .status
+                .lock()
+                .unwrap()
+                .snapshot(&fixture.intake_fault);
+            assert_eq!(status.running_fingerprint, Some(target));
+            assert!(!status.recovery_pending);
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn replacement_starts_after_the_retired_child_exits_late() {
+    verify_replacement_recovers(&format!(
+        "[ $count -ne 1 ] || export {STARTUP_CHILD_MODE}=exits-late"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn replacement_child_that_exits_before_ready_is_recovered() {
+    verify_replacement_recovers(&format!(
+        "[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=exits-before-ready"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn replacement_children_that_keep_exiting_stop_delivery() {
+    let fixture = first_start_fixture(
+        "",
+        &format!("[ $count -eq 1 ] || export {STARTUP_CHILD_MODE}=exits-before-ready"),
+    );
+    timeout(
+        crate::HANG_GUARD,
+        fixture.supervise(async |installs| {
+            fixture.until_open(0).await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::ChildUnavailable
+            );
+            fixture
+                .until_message(AdmissionState::ChildRecoveryExhausted.message())
+                .await;
+        }),
+    )
+    .await
+    .expect("nothing says that delivery stopped")
+    .unwrap();
+    assert_eq!(fixture.launches("child"), 3);
+}
+
+#[tokio::test]
+async fn retired_child_that_fails_to_exit_cleanly_reports_that_delivery_stopped() {
+    verify_refused_replacement(
+        "",
+        &format!("export {STARTUP_CHILD_MODE}=fails-after-retiring"),
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn install_during_a_retry_starts_the_newer_executable() {
+    let fixture = first_start_fixture(
+        "",
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
+    );
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            fixture.until_open(0).await;
+            let skipped = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &skipped).await,
+                InstallResult::ChildUnavailable
+            );
+            fixture.until_message("admission-start-retrying").await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::Activated
+            );
+            let status = fixture
+                .status
+                .lock()
+                .unwrap()
+                .snapshot(&fixture.intake_fault);
+            assert_eq!(status.running_fingerprint, Some(target));
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn replacing_a_steady_child_makes_recovery_available_again() {
+    let fixture = first_start_fixture("", "");
+    timeout(
+        // The clock moves ten minutes ahead below.
+        Duration::from_secs(11 * 60),
+        fixture.supervise(async |installs| {
+            let first = fixture.until_open(0).await;
+            kill_child(first);
+            let second = fixture.until_open(first).await;
+            tokio::time::pause();
+            tokio::time::advance(STEADY_CHILD).await;
+            tokio::time::resume();
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::Activated
+            );
+            let third = fixture.until_open(second).await;
+            kill_child(third);
+            timeout(Duration::from_secs(15), fixture.until_open(third))
+                .await
+                .expect("the replaced child's steady run was forgotten");
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 }

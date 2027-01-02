@@ -24,9 +24,14 @@ or uncertain input.
 
 #### Scenario: The machine is too busy to start the recovery child
 
-- **WHEN** the version check or greeting of a recovery child times out, or the system has no process or memory to spare
+- **WHEN** the version check or greeting of a recovery child times out or is ended by a signal, or the system has no process or memory to spare
 - **THEN** the host tries again after a growing wait, and the attempt does not count as the recovery
 - **AND** a stop or replacement request during the wait takes precedence
+
+#### Scenario: Another executable is selected before recovery
+
+- **WHEN** the selected executable changes after the child exited unexpectedly and before its recovery
+- **THEN** the host starts neither executable and directs the operator to `azami worker restart`
 
 #### Scenario: The recovered child keeps running
 
@@ -85,16 +90,31 @@ other start failure SHALL end the host with its reason.
 
 ### Requirement: Finish an interrupted replacement on a busy machine
 
-When the old delivery child has retired and its replacement cannot start because
-the machine is busy, the host SHALL report the failed installation as before and
-keep trying to start the same replacement with growing waits. Any other failure
-SHALL leave delivery stopped with guidance to run `azami worker restart`.
+After the old delivery child has retired, a busy machine SHALL NOT leave delivery
+stopped. The host SHALL report the failed installation and keep trying to start
+the selected replacement with growing waits. Any other failure SHALL stop
+delivery with guidance to run `azami worker restart`.
 
 #### Scenario: The replacement does not answer in time
 
 - **WHEN** the old child has retired and the new child exceeds its start budget
 - **THEN** the installer learns that no child is available
 - **AND** the host starts the same replacement by itself once the machine can run it
+
+#### Scenario: The retired child exits late
+
+- **WHEN** the old child has retired but exits only after the installer's wait has ended
+- **THEN** the host starts the replacement once the old child has been reaped
+
+#### Scenario: The replacement exits before it opens
+
+- **WHEN** the replacement connects and then exits before delivery opens
+- **THEN** the host starts it once more, and reports that delivery stopped if it exits again
+
+#### Scenario: A newer executable is installed during the wait
+
+- **WHEN** an operator installs another executable while no child is running after a retirement
+- **THEN** the host starts the newer executable instead
 
 ### Requirement: Reach the first child on a busy machine
 
