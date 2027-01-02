@@ -1309,6 +1309,7 @@ fn readiness_guidance_points_to_the_target_server_environment() {
         (
             Language::English,
             [
+                "Server administrator",
                 "where the target server is running",
                 "inside its container",
                 "effective configuration and health port",
@@ -1317,6 +1318,7 @@ fn readiness_guidance_points_to_the_target_server_environment() {
         (
             Language::Japanese,
             [
+                "Server の管理者",
                 "対象サーバーが動いている場所",
                 "コンテナならその中",
                 "実効設定・ヘルスポート",
@@ -1334,7 +1336,6 @@ fn readiness_guidance_points_to_the_target_server_environment() {
         ] {
             let message = product_message(language, &message_key_for_code(code)).unwrap();
             assert!(message.contains("azami server show"), "{code}: {message}");
-            assert!(message.contains("Operator"), "{code}: {message}");
             for phrase in phrases {
                 assert!(message.contains(phrase), "{code}: {message}");
             }
