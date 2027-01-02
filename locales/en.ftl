@@ -651,7 +651,7 @@ cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use 
 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs. Success confirms removal while withdrawal of old deliveries continues.
 
-cli-command-member-move = Move a Member with MEMBER [PANE], where PANE is a name or ID, or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
+cli-command-member-move = Move a Member with MEMBER [PANE], where PANE is a name or ID, or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes. Omit PANE to restore the seat in the calling window.
 cli-option-member-move-command-id = For a seat move or fresh launch, use the original Command ID only to look up the result. For a Role move, use the same ID and inputs to reconcile the batch.
 cli-option-member-move-role = Destination Role. Repeat once per Member, in the same order.
 cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.

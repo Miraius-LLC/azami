@@ -651,7 +651,7 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。成功は離席の確定を示します。古い配送の取り下げはその後も続きます。
 
-cli-command-member-move = MEMBER [窓] で席を移します。窓は名前か ID です。MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
+cli-command-member-move = MEMBER [窓] で席を移します。窓は名前か ID です。窓を省くと、実行した窓へ席を復旧します。MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
 cli-option-member-move-command-id = 窓への席移動や新規起動では、元の Command ID を結果の照会にだけ使います。Role の移動を照合するには同じ ID と入力を指定します。
 cli-option-member-move-role = 移動先の Role です。Member ごとに同じ順番で指定します。
 cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
