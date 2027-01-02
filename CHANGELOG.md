@@ -36,9 +36,9 @@
   Members, and can show available windows when the Team lookup times out.
   Pressing Enter while it loads shows a hint, and the cursor stays
   on the window you chose. A window you mark right after opening it stays
-  marked while its agent finishes starting. If the Picker cannot check the selected windows
-  in time, the Team review stays open. Press Enter to try again or R to
-  refresh the window list.
+  marked while its agent finishes starting. If the Picker cannot check the
+  selected windows in time, the Team review stays open. Press Enter to try
+  again or R to refresh the window list.
 - **Read Team status quickly and clearly.** Status shows seats, open Tasks,
   and unresolved delivery, and stays fast in Teams with long histories.
   From a registered Node, `team show` accepts an eight-digit Team reference

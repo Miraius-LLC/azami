@@ -292,6 +292,12 @@ reuse the existing seating commands and reviewed revisions.
 - **AND** a successful refresh clears marks for rows that disappeared
 - **AND** a failed refresh keeps the previous list and marks
 
+#### Scenario: A marked window finishes starting
+
+- **WHEN** a marked window later reports its first conversation, another address or a new binding revision from the same terminal
+- **THEN** Picker keeps the selection and submits the latest evidence
+- **AND** a different terminal or a replaced conversation still clears it
+
 #### Scenario: A seat adjustment is refused or its reply is lost
 
 - **WHEN** the adjustment is refused after any earlier additions have committed
