@@ -157,7 +157,7 @@ cli-delivery-reason = { $reason ->
     [agent_working_or_unobserved] 担当者が作業中か、窓の状態をまだ確認できません
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
     [worker_at_capacity] Worker の配送キューが満杯です
-    [operator_reported_unknown_outcome] Server の管理者が入力結果を不明として記録しました
+    [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
     [coordinator_reported_unknown_outcome] コーディネーターが不明な入力結果を記録しました
     [unspecified] 入力結果を不明として記録しました
    *[other] 理由は不明です

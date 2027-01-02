@@ -157,7 +157,7 @@ cli-delivery-reason = { $reason ->
     [agent_working_or_unobserved] the agent is working or its window is not visible yet
     [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker delivery queue is full
-    [operator_reported_unknown_outcome] the Server administrator recorded an unknown input outcome
+    [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
     [coordinator_reported_unknown_outcome] the coordinator recorded an unknown input outcome
     [unspecified] the input outcome was recorded as unknown
    *[other] the reason is unknown
