@@ -741,7 +741,7 @@ async fn old_unknown_outcomes_do_not_hold_a_receiver_that_reads_again() {
         }
         assert_eq!(
             receiver.unread().await,
-            36,
+            24,
             "an unknown input may be unread"
         );
 
@@ -754,6 +754,34 @@ async fn old_unknown_outcomes_do_not_hold_a_receiver_that_reads_again() {
         receiver.write(10).await;
         receiver.deliver().await;
         assert_eq!(receiver.handed.len(), before + 10);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unobserved_launch_uses_the_process_that_last_accepted_input() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.pile_up(30).await;
+        let storage = &fixture.transport.storage;
+        let backlog = async |window, launch| {
+            storage
+                .receiver_backlog("node", window, launch)
+                .await
+                .unwrap()
+                .unread
+        };
+        assert_eq!(backlog(WINDOW, None).await, 30);
+        assert_eq!(
+            backlog(WINDOW, Some(SENDER_LAUNCH)).await,
+            0,
+            "a new process starts with an empty queue"
+        );
+        assert_eq!(
+            backlog("another-seat", Some(LAUNCH)).await,
+            30,
+            "every seat of one process shares its queue"
+        );
     })
     .await;
 }
