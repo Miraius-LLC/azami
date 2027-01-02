@@ -63,7 +63,8 @@ hooks. Keep the same XDG_RUNTIME_DIR used by your foreground Worker. If
 Herdr is unavailable when the service starts, the Worker retries its saved,
 approved socket. Seats and delivery recover when Herdr starts at that socket.
 If the service supervisor exits, systemd leaves it stopped. A live
-supervisor can [recover its delivery process once](worker-service.md#replace-a-development-build).
+supervisor can [recover its delivery process](worker-service.md#replace-a-development-build)
+and keeps trying while the machine is too busy to start it.
 For a stopped Worker or stalled delivery, follow
 [Check a stalled Worker or missing delivery](worker-service.md#check-a-stalled-worker-or-missing-delivery).
 

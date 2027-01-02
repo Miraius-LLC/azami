@@ -71,7 +71,8 @@ existing explicit target and immutable-ID requirements.
 
 - **WHEN** an enrolled Node calls `member move MEMBER [PANE]` under the selected Team
 - **THEN** the writer verifies the original binding and destination, using the verified calling pane when `PANE` is omitted
-- **AND** it refuses the move while the original conversation is observable or its termination is unconfirmed
+- **AND** it refuses a move to a different conversation while the original conversation is observable or its termination is unconfirmed
+- **AND** it succeeds without recording a move when the seat already followed its conversation to the destination
 - **AND** once the original conversation has ended, it can move the seat in this invocation without a preview or eight-digit confirmation
 - **AND** the CLI rejects `--operator` and `--reconcile` for this action
 

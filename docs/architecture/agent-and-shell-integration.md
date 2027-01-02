@@ -494,7 +494,9 @@ coordinator by default. Use Up and Down to focus a verified vacant window
 and press C to select it as coordinator. Press Space on another eligible,
 vacant window to mark it as a Member. A shell cannot take a seat. Tab
 moves to the action frame. Select **Confirm** and press Enter to review the
-selection, then Enter to create the Team.
+selection, then Enter to create the Team. If Picker cannot check the selected
+windows in time, it creates no Team and keeps the review open. Press Enter to
+try again or R to return to a refreshed list with your choices kept.
 
 If the invoking directory has a valid `formation.toml`, Picker preselects it.
 Press F to choose another [Formation TOML](../formation-file.md#minimal-example)
@@ -638,7 +640,10 @@ for observation can be checked before its next scheduled retry.
 
 Use `azami team show <team> --json` or the corresponding
 `azami task list --all --json` to inspect `delivery_recovery`.
-Waiting, retrying, recovered, blocked and uncertain are distinct. The original
+Waiting, retrying, recovered, blocked and uncertain are distinct. A Task that
+waits for a working Antigravity window has the reason `agent_working` and
+arrives when the agent is free. `observation_unavailable` means that Azami
+cannot see the window. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.
 A recorded handoff does not imply a turn-start Receipt. The Task history preserves
 the original deferrals and later state changes. Follow its pagination cursor for
