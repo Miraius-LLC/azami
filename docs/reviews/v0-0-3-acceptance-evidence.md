@@ -94,15 +94,27 @@ The timed Message probe did not finish because its two windows each waited in a
 foreground command. Both probe Messages started once those commands ended, and
 an ordinary round trip passed after the Workers were replaced.
 
-On January 2, the machines that host the Server, PostgreSQL, the Linux Worker,
-and the Windows Worker were restarted several times for planned maintenance,
-each time with `09326dc79` installed. After every completed restart checked so
-far, the Server returned on the same build, all four Workers reconnected
-without manual steps, and all 75 seats and every pending delivery were
-unchanged. The Ledger kept every Event up to the last check before the stop. A
-Message round trip passed after the first restart. Agent windows on the Linux
-machine closed with it, so their return through a reopened conversation is not
-part of this result. Neither Mac was restarted.
+On January 2, every machine in the everyday environment was restarted for
+planned maintenance with `09326dc79` installed: the hosts of the Server,
+PostgreSQL, the Linux Worker, and the Windows Worker several times, and both
+Macs once. The Server returned on the same build each time, all 75 seats and
+every pending delivery were unchanged afterward, and the Ledger kept every
+Event up to the last check before each stop. Restarting only PostgreSQL also
+recovered without a Server restart.
+
+Two steps still needed a person. On one Mac, 2 of 24 reopened agent windows
+did not return to their seats and were moved by command. On the other, all 15
+windows returned by themselves, but the Worker had exited under load during
+startup and stayed stopped until it was restarted by command. Repairs for both
+are queued for the next build. Agent windows on the Linux machine closed with
+it, so their return through a reopened conversation is not part of this
+result.
+
+`42f88431e` replaced the Server and all four Workers later that day. The
+Server was ready 1.3 seconds after the stop was requested, all 75 seats were
+unchanged, no Message or Task was newly waiting or uncertain, and a Message
+round trip between two seated windows passed during the replacement. The full
+Windows suite for this build has not run yet.
 
 ## Installed Task cancellation
 
