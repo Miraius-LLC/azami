@@ -10785,8 +10785,16 @@ async fn check_member_rebind(database: Option<&str>) {
         restored
     );
     assert_eq!(history(&storage).await, recorded);
-    let refused = fixture.invoke_from(binary, PANE, &apply, None, false).await;
-    assert!(!refused.0.success(), "{}", refused.1);
+    // A new move to the seat's own window succeeds and records nothing.
+    let repeated = successful_member(&fixture, binary, PANE, &apply, None).await;
+    assert_eq!(
+        repeated["result"]["restored"],
+        restored["result"]["restored"]
+    );
+    assert_eq!(
+        repeated["result"]["registered_deliveries"],
+        serde_json::json!([])
+    );
     assert_eq!(history(&storage).await, recorded);
     assert_eq!(
         successful_member(&fixture, binary, PANE, &inspect, None).await,
