@@ -28,7 +28,7 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 keyring-core = "1.1"
 windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-permissions = "0.2.4"
-winsafe = { version = "0.0.29", features = ["kernel"] }
+winsafe = { version = "0.1.0", features = ["kernel"] }
 tempfile = "3"
 
 [dev-dependencies]

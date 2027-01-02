@@ -65,7 +65,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 azami-mcp = { path = "../mcp" }
 interprocess = { version = "2.4.4", features = ["tokio"] }
 widestring = "1"
-winsafe = { version = "0.0.29", features = ["advapi"] }
+winsafe = { version = "0.1.0", features = ["advapi"] }
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 
 [dev-dependencies]
@@ -98,4 +98,4 @@ process-wrap = { version = "11.1.0", default-features = false, features = ["crea
 socket2 = "0.6.7"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 uuid = "1"
-winsafe = { version = "0.0.29", features = ["user"] }
+winsafe = { version = "0.1.0", features = ["user"] }
