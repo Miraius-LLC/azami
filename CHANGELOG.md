@@ -155,7 +155,9 @@
   original Command ID to look up uncertain writes.
 - **Know whether to wait.** Task creation says when a waiting Task will arrive
   by itself, and then leaves out the retry advice. Member addition names the
-  roles whose conversation has not started yet.
+  roles whose conversation has not started yet. While an Antigravity
+  window is working, the Task list and Team status say so instead of asking
+  you to check the Worker.
 - **Learn when a start is unconfirmed.** The sender or coordinator is
   notified when a first Message, Task, or Report cannot be confirmed,
   including after Claude Code exits. Azami allows time for confirmation
