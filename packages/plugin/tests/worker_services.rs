@@ -315,3 +315,56 @@ fn a_recorded_window_keeps_its_conversation_until_its_own_agent_ends() {
     assert_eq!(after_exit, Some(Box::new(window("seat"))));
     assert_eq!(shell_open, None, "the recorded shell was still open");
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_unconfirmed_resume_in_the_same_pane_still_names_the_latest_window() {
+    use azami_plugin::{
+        unix_process::{process_stamp, worker_effective_uid},
+        worker::{EndedWindow, follow_window},
+    };
+
+    let uid = worker_effective_uid().unwrap();
+    let launch = || {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let process = (child.id(), process_stamp(child.id(), uid).unwrap().0);
+        (child, process)
+    };
+    let mut history = std::collections::HashMap::new();
+    let mut observe = |process, pane: &str, window: &str, can_follow| {
+        let binding = || EndedWindow {
+            destination_alias: None,
+            pane_id: pane.into(),
+            session_id: "conversation".into(),
+            window_id: window.into(),
+        };
+        follow_window(
+            &mut history,
+            "conversation",
+            process,
+            binding,
+            can_follow,
+            uid,
+        )
+    };
+    let (mut first, first_process) = launch();
+    let (mut second, second_process) = launch();
+    let (mut third, third_process) = launch();
+    assert!(observe(first_process, "pane", "before", true).is_none());
+
+    // The running agent keeps its window, whatever an unconfirmed one reports.
+    assert!(observe(second_process, "pane", "restarted", false).is_none());
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert!(observe(second_process, "pane", "restarted", false).is_none());
+    second.kill().unwrap();
+    second.wait().unwrap();
+
+    let moved = observe(third_process, "elsewhere", "new", true);
+    third.kill().unwrap();
+    third.wait().unwrap();
+    assert_eq!(moved.unwrap().window_id, "restarted");
+}

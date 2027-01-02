@@ -118,6 +118,9 @@ pub(super) async fn resume(
                         world.start_worker().await?;
                     }
                     if server_restarted {
+                        // The Worker must have read its windows once before the Server goes away.
+                        let lead = main.lead.label.clone();
+                        main.lead.member.await_target_labels(&[&lead]).await?;
                         world.restart_server().await?;
                     }
                     wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)

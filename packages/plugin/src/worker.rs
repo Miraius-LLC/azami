@@ -982,13 +982,14 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
             *recorded = false;
             return None;
         }
-        if !can_follow
+        let changed_binding =
+            previous.pane_id != next.pane_id || previous.session_id != next.session_id;
+        // Within the same pane only the window is brought up to date, and no move is reported.
+        if (changed_binding && !can_follow)
             || previous_process.is_some_and(|old| launch_state(old, uid) != LaunchState::Ended)
         {
             return None;
         }
-        let changed_binding =
-            previous.pane_id != next.pane_id || previous.session_id != next.session_id;
         let old = std::mem::replace(previous, next);
         *previous_process = Some(process);
         *recorded = false;
