@@ -3519,10 +3519,19 @@ async fn observe_member_connection(
                                     .await
                                     .map_err(observation_failed)?
                             {
-                                target = pane;
-                                let host: Arc<dyn WorkerHost> =
-                                    Arc::new(azami_worker::claude::ClaudeHost::new(None));
-                                return Ok((host, Some(session), String::new()));
+                                // A terminal that the Worker publishes at another address never
+                                // appears at its own. Without an answer, it still can.
+                                let elsewhere = composition::adapter_targets(vec![pane.0.clone()])
+                                    .await
+                                    .is_ok_and(|found| {
+                                        found.iter().any(|found| found.target != pane.0)
+                                    });
+                                if !elsewhere {
+                                    target = pane;
+                                    let host: Arc<dyn WorkerHost> =
+                                        Arc::new(azami_worker::claude::ClaudeHost::new(None));
+                                    return Ok((host, Some(session), String::new()));
+                                }
                             }
                             return Err(Failure::MemberConnection(ClientError::MemberBinding(
                                 MemberBindingFailure::CallerSessionMismatch,

@@ -1534,7 +1534,8 @@ impl Member {
     }
 
     /// Run a command from inside this window with the process and environment of `request`.
-    pub(crate) async fn invoke_inside(&mut self, request: Value) -> Result<Value> {
+    /// Run a command from this window, with changes to its environment.
+    pub async fn invoke_inside(&mut self, request: Value) -> Result<Value> {
         let MemberWindow::Substitute(window) = &mut self.window else {
             return Err(io::Error::other("only a substitute runs a chosen command").into());
         };

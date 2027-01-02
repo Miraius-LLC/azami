@@ -296,6 +296,30 @@ impl Windows {
             .collect()
     }
 
+    /// The published address of each requested terminal that this Worker has settled.
+    pub(super) fn resolve_terminals(&self, request: &Request) -> Vec<Target> {
+        let choices = self.choices.lock().expect("window choices");
+        request
+            .sources
+            .iter()
+            .filter_map(|source| {
+                let published = &choices
+                    .canonical
+                    .get(&TargetId(source.clone()))?
+                    .observation;
+                Some(Target {
+                    source: source.clone(),
+                    source_session: None,
+                    source_window: None,
+                    target: published.target.0.clone(),
+                    session: None,
+                    window: published.window_id.clone(),
+                    shared_terminal: false,
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn hidden(&self, target: &TargetId) -> bool {
         self.choices
             .lock()

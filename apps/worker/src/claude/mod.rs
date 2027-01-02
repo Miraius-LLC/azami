@@ -292,6 +292,10 @@ impl ClaudeHost {
             // A Picker snapshot is paired with its own verified adapter view.
             return Ok(targets);
         }
+        let terminals = self.windows.resolve_terminals(request);
+        if terminals.len() == request.sources.len() {
+            return Ok(terminals);
+        }
         targets.retain(|target| target.source_session.is_some());
         let (Some(read), Some(qualified)) = (&self.read_selection, &self.qualified) else {
             return Ok(Vec::new());
