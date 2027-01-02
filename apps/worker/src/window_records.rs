@@ -134,6 +134,8 @@ impl WindowRecords {
         ensure_private_directory(directory, uid)?;
         let mut pending = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer(&mut pending, record)?;
+        // These records matter most after a power loss.
+        pending.as_file().sync_all()?;
         pending.persist(Self::path(directory, &record.terminal))?;
         Ok(())
     }
