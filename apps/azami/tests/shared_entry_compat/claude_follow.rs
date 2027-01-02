@@ -197,7 +197,14 @@ async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
     };
     let (verified, before_adapter) = next_native(false).await;
     assert!(verified);
-    assert!(before_adapter.unwrap().destination_alias.is_none());
+    assert_eq!(
+        before_adapter.unwrap().destination_alias.as_deref(),
+        Some(
+            azami_plugin_herdr::claude_binding(MANAGED_REVIEW_SESSION)
+                .0
+                .as_str()
+        )
+    );
 
     let (windows, view) =
         tokio::sync::watch::channel(vec![("B", Some(process.clone())), ("C", None)]);
