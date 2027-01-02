@@ -965,42 +965,58 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
     ended.clone()
 }
 
-/// The agent launch and conversation last seen in the foreground of one terminal.
+/// What one terminal's foreground has shown. Its owner can save and restore it.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WindowOccupant {
-    process: (u32, std::num::NonZeroU64),
-    conversation: EndedWindow,
-    previous: Option<Box<EndedWindow>>,
-    /// A launch first seen while the recorded one could still be running.
-    nested: Option<(u32, std::num::NonZeroU64)>,
+    pub process: (u32, std::num::NonZeroU64),
+    pub conversation: EndedWindow,
+    /// Conversations known to have ended here, oldest first.
+    pub ended: Vec<EndedWindow>,
+    /// Conversations the current launch left without proof. They end with it.
+    pub left: Vec<EndedWindow>,
+    /// Launches first seen while an earlier one was still running.
+    pub nested: Vec<(u32, std::num::NonZeroU64)>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl WindowOccupant {
+    const MAX_ENDED: usize = 8;
+
     pub fn new(process: (u32, std::num::NonZeroU64), conversation: EndedWindow) -> Self {
         Self {
             process,
             conversation,
-            previous: None,
-            nested: None,
+            ended: Vec::new(),
+            left: Vec::new(),
+            nested: Vec::new(),
         }
+    }
+
+    fn remember(windows: &mut Vec<EndedWindow>, window: EndedWindow) {
+        windows.retain(|old| old.session_id != window.session_id);
+        if windows.len() == Self::MAX_ENDED {
+            windows.remove(0);
+        }
+        windows.push(window);
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-/// Return the conversation that this one replaced in the same terminal.
+/// Return the conversations that ended in this terminal before the current one.
 ///
 /// The earlier launch must be known ended before the new one is first seen. An
 /// agent started from inside another therefore never follows it, even after the
-/// outer agent ends. `can_switch` allows a change within one running launch.
-pub fn replaced_conversation(
+/// outer agent ends. `can_switch` proves a change within one running launch.
+/// `same_conversation` recognizes another address of one conversation.
+pub fn replaced_conversations(
     terminals: &mut std::collections::HashMap<String, WindowOccupant>,
     terminal: String,
     process: (u32, std::num::NonZeroU64),
     conversation: EndedWindow,
-    can_switch: bool,
+    (can_switch, same_conversation): (bool, impl Fn(&str, &str) -> bool),
     uid: u32,
-) -> Option<Box<EndedWindow>> {
+) -> Vec<EndedWindow> {
     use crate::unix_process::{LaunchState, launch_state};
     use std::collections::hash_map::Entry;
     if terminals.len() >= 512 && !terminals.contains_key(&terminal) {
@@ -1010,27 +1026,45 @@ pub fn replaced_conversation(
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
             entry.insert(WindowOccupant::new(process, conversation));
-            return None;
+            return Vec::new();
         }
     };
     let same_launch = occupant.process == process;
     if !same_launch {
-        if occupant.nested == Some(process) {
-            return None;
+        if occupant.nested.contains(&process) {
+            return Vec::new();
         }
-        if launch_state(occupant.process, uid) != LaunchState::Ended {
-            occupant.nested = Some(process);
-            return None;
+        match launch_state(occupant.process, uid) {
+            LaunchState::Ended => {}
+            LaunchState::Alive => {
+                occupant
+                    .nested
+                    .retain(|launch| launch_state(*launch, uid) != LaunchState::Ended);
+                occupant.nested.push(process);
+                return Vec::new();
+            }
+            LaunchState::Unknown => return Vec::new(),
         }
-    }
-    let changed = occupant.conversation.session_id != conversation.session_id;
-    let old = std::mem::replace(&mut occupant.conversation, conversation);
-    if !same_launch || changed {
-        occupant.previous = (changed && (!same_launch || can_switch)).then(|| Box::new(old));
+        for left in std::mem::take(&mut occupant.left) {
+            WindowOccupant::remember(&mut occupant.ended, left);
+        }
         occupant.process = process;
-        occupant.nested = None;
     }
-    occupant.previous.clone()
+    let current = conversation.session_id.clone();
+    let old = std::mem::replace(&mut occupant.conversation, conversation);
+    if !same_launch {
+        WindowOccupant::remember(&mut occupant.ended, old);
+    } else if old.session_id != current && !same_conversation(&old.session_id, &current) {
+        let windows = if can_switch {
+            &mut occupant.ended
+        } else {
+            &mut occupant.left
+        };
+        WindowOccupant::remember(windows, old);
+    }
+    occupant.ended.retain(|old| old.session_id != current);
+    occupant.left.retain(|old| old.session_id != current);
+    occupant.ended.clone()
 }
 
 /// Host-reported session facts with canonical runtime IDs.

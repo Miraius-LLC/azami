@@ -14,7 +14,7 @@ fn pane(pane_id: &str, session_id: &str) -> PaneObservation {
         label: None,
         owned_launch: None,
         session: Some(SessionObservation {
-            ended_predecessor: None,
+            ended_windows: None,
             window_rebind_verified: false,
             continuity_only: false,
             session_id: session_id.into(),

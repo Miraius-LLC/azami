@@ -12209,13 +12209,19 @@ pub struct ObservedSession {
     ///
     /// Field 7: `window_rebind_verified`
     pub window_rebind_verified: bool,
-    /// The exact predecessor whose process the Worker confirmed had ended.
+    /// Where this conversation was before, once the Worker confirmed that its
+    /// process there had ended.
     ///
     /// Field 8: `ended_predecessor`
     pub ended_predecessor: ::buffa::MessageField<
         ContinuationBinding,
         ::buffa::Inline<ContinuationBinding>,
     >,
+    /// Other conversations that ended in this window, oldest first. The Ledger
+    /// decides which of them still holds a seat.
+    ///
+    /// Field 9: `replaced_conversations`
+    pub replaced_conversations: ::buffa::alloc::vec::Vec<ContinuationBinding>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12230,6 +12236,7 @@ impl ::core::fmt::Debug for ObservedSession {
             .field("owned_launch", &self.owned_launch)
             .field("window_rebind_verified", &self.window_rebind_verified)
             .field("ended_predecessor", &self.ended_predecessor)
+            .field("replaced_conversations", &self.replaced_conversations)
             .finish()
     }
 }
@@ -12326,6 +12333,14 @@ impl ::buffa::Message for ObservedSession {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        for v in &self.replaced_conversations {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12369,6 +12384,14 @@ impl ::buffa::Message for ObservedSession {
                 buf,
             );
             self.ended_predecessor.write_to(__cache, buf);
+        }
+        for v in &self.replaced_conversations {
+            ::buffa::types::put_len_delimited_header(
+                9u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12462,6 +12485,18 @@ impl ::buffa::Message for ObservedSession {
                     ctx,
                 )?;
             }
+            9u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.replaced_conversations.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12478,6 +12513,7 @@ impl ::buffa::Message for ObservedSession {
         self.owned_launch = ::buffa::MessageField::none();
         self.window_rebind_verified = false;
         self.ended_predecessor = ::buffa::MessageField::none();
+        self.replaced_conversations.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -54731,10 +54767,19 @@ pub mod __buffa {
             ///
             /// Field 7: `window_rebind_verified`
             pub window_rebind_verified: bool,
-            /// The exact predecessor whose process the Worker confirmed had ended.
+            /// Where this conversation was before, once the Worker confirmed that its
+            /// process there had ended.
             ///
             /// Field 8: `ended_predecessor`
             pub ended_predecessor: ::buffa::MessageFieldView<
+                super::super::__buffa::view::ContinuationBindingView<'a>,
+            >,
+            /// Other conversations that ended in this window, oldest first. The Ledger
+            /// decides which of them still holds a seat.
+            ///
+            /// Field 9: `replaced_conversations`
+            pub replaced_conversations: ::buffa::RepeatedView<
+                'a,
                 super::super::__buffa::view::ContinuationBindingView<'a>,
             >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
@@ -54873,6 +54918,26 @@ pub mod __buffa {
                             }
                         }
                     }
+                    9u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::ContinuationBindingView,
+                            >(),
+                        )?;
+                        view.replaced_conversations
+                            .push(
+                                <super::super::__buffa::view::ContinuationBindingView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -54926,6 +54991,11 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    replaced_conversations: self
+                        .replaced_conversations
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -54972,6 +55042,14 @@ pub mod __buffa {
                 if self.ended_predecessor.is_set() {
                     let __slot = __cache.reserve();
                     let inner_size = self.ended_predecessor.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                for v in &self.replaced_conversations {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
                     __cache.set(__slot, inner_size);
                     size
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
@@ -55025,6 +55103,14 @@ pub mod __buffa {
                         buf,
                     );
                     self.ended_predecessor.write_to(__cache, buf);
+                }
+                for v in &self.replaced_conversations {
+                    ::buffa::types::put_len_delimited_header(
+                        9u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -55175,7 +55261,8 @@ pub mod __buffa {
             pub fn window_rebind_verified(&self) -> bool {
                 self.0.reborrow().window_rebind_verified
             }
-            /// The exact predecessor whose process the Worker confirmed had ended.
+            /// Where this conversation was before, once the Worker confirmed that its
+            /// process there had ended.
             ///
             /// Field 8: `ended_predecessor`
             #[must_use]
@@ -55185,6 +55272,19 @@ pub mod __buffa {
                 super::super::__buffa::view::ContinuationBindingView<'_>,
             > {
                 &self.0.reborrow().ended_predecessor
+            }
+            /// Other conversations that ended in this window, oldest first. The Ledger
+            /// decides which of them still holds a seat.
+            ///
+            /// Field 9: `replaced_conversations`
+            #[must_use]
+            pub fn replaced_conversations(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::ContinuationBindingView<'_>,
+            > {
+                &self.0.reborrow().replaced_conversations
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedSessionView<'static>>>

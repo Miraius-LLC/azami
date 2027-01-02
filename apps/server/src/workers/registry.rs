@@ -2449,11 +2449,11 @@ impl WorkerConnections {
         .ok_or(LedgerError::TargetSessionIneligible)
     }
 
-    /// The earlier conversation that this one replaced in the same window.
+    /// The conversations that ended in this one's window, oldest first.
     ///
-    /// The Worker proved that the earlier agent ended, or changed conversations
+    /// The Worker proved that each earlier agent ended, or changed conversations
     /// within one launch. Neither conversation may be visible anywhere else.
-    pub(super) fn replaced_conversation(&self, destination: &SeatBinding) -> Option<SeatBinding> {
+    pub(super) fn replaced_conversations(&self, destination: &SeatBinding) -> Vec<SeatBinding> {
         self.with_active_projection(&destination.node_id, |_, view| {
             if !view.is_current() {
                 return None;
@@ -2463,7 +2463,6 @@ impl WorkerConnections {
             };
             let window = pane.observation.window_id.as_ref()?;
             let session = pane.observation.session.as_ref()?;
-            let old = session.ended_predecessor.as_deref()?;
             let same = |left: &str, right: &str| {
                 left == right
                     || claude_conversation(left)
@@ -2471,33 +2470,56 @@ impl WorkerConnections {
             };
             // A terminal host can list an agent for a while after it ended. That
             // row, in the agent's own window, is no sign that it still runs.
-            let ended_row = |other: &PaneObservation| {
+            let ended_row = |other: &PaneObservation, old: &crate::observations::EndedWindow| {
                 other.pane_id == old.pane_id
                     && other.window_id.as_ref() == Some(&old.window_id)
                     && other.session.as_ref().is_some_and(|seen| {
                         seen.session_id == old.session_id && !seen.window_rebind_verified
                     })
             };
-            (session.session_id == destination.session_id
-                && session.window_rebind_verified
-                && old.destination_alias.is_none()
-                && !same(&old.session_id, &destination.session_id)
-                && !view.panes().any(|other| {
-                    let other = &other.observation;
-                    other.pane_id != destination.pane_id
-                        && (other.window_id.as_ref() == Some(window)
-                            || other.session.as_ref().is_some_and(|seen| {
-                                same(&seen.session_id, &destination.session_id)
-                                    || same(&seen.session_id, &old.session_id) && !ended_row(other)
-                            }))
-                }))
-            .then(|| SeatBinding {
-                node_id: destination.node_id.clone(),
-                pane_id: old.pane_id.clone(),
-                session_id: old.session_id.clone(),
-                window_id: Some(old.window_id.clone()),
-            })
-        })?
+            let others = || {
+                view.panes()
+                    .map(|other| &other.observation)
+                    .filter(|other| other.pane_id != destination.pane_id)
+            };
+            let seen_as = |other: &PaneObservation, conversation: &str| {
+                other
+                    .session
+                    .as_ref()
+                    .is_some_and(|seen| same(&seen.session_id, conversation))
+            };
+            if session.session_id != destination.session_id
+                || !session.window_rebind_verified
+                || others().any(|other| {
+                    other.window_id.as_ref() == Some(window)
+                        || seen_as(other, &destination.session_id)
+                })
+            {
+                return None;
+            }
+            let replaced = session
+                .ended_windows
+                .as_deref()?
+                .replaced
+                .iter()
+                .filter(|old| {
+                    old.session_id != destination.session_id
+                        && !others()
+                            .any(|other| seen_as(other, &old.session_id) && !ended_row(other, old))
+                });
+            Some(
+                replaced
+                    .map(|old| SeatBinding {
+                        node_id: destination.node_id.clone(),
+                        pane_id: old.pane_id.clone(),
+                        session_id: old.session_id.clone(),
+                        window_id: Some(old.window_id.clone()),
+                    })
+                    .collect(),
+            )
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     pub(super) fn ended_predecessor(&self, destination: &SeatBinding) -> Option<SeatBinding> {
@@ -2506,7 +2528,7 @@ impl WorkerConnections {
                 return None;
             };
             let session = pane.observation.session.as_ref()?;
-            let ended = session.ended_predecessor.as_deref()?;
+            let ended = session.ended_windows.as_deref()?.predecessor.as_ref()?;
             let alias = ended.destination_alias.as_ref();
             let binding = alias.unwrap_or(&destination.session_id);
             let from_native = PlainClaudeSession::parse(&ended.session_id).is_some();
@@ -3114,19 +3136,27 @@ fn projectable_pane(
         if !ExternalSession::classify(&session.session_id).is_native() {
             return Err(invalid());
         }
+        let ended = |old: azami_protocol::azami::v1::ContinuationBinding| {
+            (!old.window_id.is_empty()).then_some(crate::observations::EndedWindow {
+                pane_id: old.pane_id,
+                session_id: old.session_id,
+                window_id: old.window_id,
+                destination_alias: old.destination_alias,
+            })
+        };
+        let predecessor = session.ended_predecessor.into_option().and_then(ended);
+        let replaced: Vec<_> = session
+            .replaced_conversations
+            .into_iter()
+            .filter_map(ended)
+            .collect();
         projection.session = Some(SessionObservation {
-            ended_predecessor: session
-                .ended_predecessor
-                .into_option()
-                .filter(|old| !old.window_id.is_empty())
-                .map(|old| {
-                    Box::new(crate::observations::EndedWindow {
-                        pane_id: old.pane_id,
-                        session_id: old.session_id,
-                        window_id: old.window_id,
-                        destination_alias: old.destination_alias,
-                    })
-                }),
+            ended_windows: (predecessor.is_some() || !replaced.is_empty()).then(|| {
+                Box::new(crate::observations::EndedWindows {
+                    predecessor,
+                    replaced,
+                })
+            }),
             window_rebind_verified: session.window_rebind_verified,
             session_id: session.session_id,
             agent_runtime_id: session.agent_runtime_id,
@@ -3880,7 +3910,7 @@ mod tests {
                     activity: activity.map(str::to_owned),
                     foreground_launch: None,
                     window_rebind_verified: false,
-                    ended_predecessor: None,
+                    ended_windows: None,
                     continuity_only: false,
                 }),
             };
@@ -3958,7 +3988,7 @@ mod tests {
         };
         let session = |continuity_only| {
             Some(SessionObservation {
-                ended_predecessor: None,
+                ended_windows: None,
                 window_rebind_verified: false,
                 session_id: binding.session_id.clone(),
                 agent_runtime_id: None,
@@ -4078,7 +4108,7 @@ mod tests {
             owned_launch: None,
             window_seatable: false,
             session: Some(SessionObservation {
-                ended_predecessor: None,
+                ended_windows: None,
                 window_rebind_verified: false,
                 continuity_only: false,
                 session_id: binding.session_id.clone(),
@@ -4167,7 +4197,7 @@ mod tests {
                                 workspace_id: None,
                                 label: Some(name.into()),
                                 session: Some(SessionObservation {
-                                    ended_predecessor: None,
+                                    ended_windows: None,
                                     window_rebind_verified: false,
                                     session_id: format!("session-{id}"),
                                     agent_runtime_id: None,
@@ -4227,7 +4257,7 @@ mod tests {
                         workspace_id: None,
                         label: None,
                         session: Some(SessionObservation {
-                            ended_predecessor: None,
+                            ended_windows: None,
                             window_rebind_verified: false,
                             session_id: binding.session_id.clone(),
                             agent_runtime_id: None,
@@ -4400,7 +4430,7 @@ mod tests {
                     owned_launch: None,
                     window_seatable: false,
                     session: Some(SessionObservation {
-                        ended_predecessor: None,
+                        ended_windows: None,
                         window_rebind_verified: false,
                         continuity_only: false,
                         session_id: destination.session_id.clone(),
@@ -5089,7 +5119,7 @@ mod member_status_tests {
                     owned_launch: None,
                     window_seatable: false,
                     session: Some(SessionObservation {
-                        ended_predecessor: None,
+                        ended_windows: None,
                         window_rebind_verified: false,
                         continuity_only: false,
                         session_id: "session".into(),
