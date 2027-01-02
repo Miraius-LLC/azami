@@ -138,15 +138,14 @@
 - **Resume waiting work after a reconnect or an observation gap.** Tasks
   continue when their windows are verified again, when a busy window becomes
   idle, when delivery slots free up, or when a Claude Code conversation
-  reopens in another window. This
-  includes Nodes with long delivery histories. A Task refused while its
-  window was busy is checked again when that turn ends, including in windows
-  that previously waited for the next scheduled retry. If the window still
-  cannot take it, the Task waits for that retry. An unanswered check in one
-  window leaves work in other windows free to proceed. A Worker
-  replacement that is called off no longer leaves a waiting Task idle for
-  up to a minute. A Herdr window receives its first input only after its
-  eligibility is verified.
+  reopens in another window. This includes Nodes with long delivery
+  histories. A Task refused while its window was busy is checked again when
+  that turn ends, including in windows that previously waited for the next
+  scheduled retry. If the window still cannot take it, the Task waits for
+  that retry. An unanswered check in one window leaves work in other windows
+  free to proceed. A Worker replacement that is called off no longer leaves
+  a waiting Task idle for up to a minute. A Herdr window receives its first
+  input only after its eligibility is verified.
 - **Keep new input moving during recovery.** Read-only checks of earlier
   Messages no longer hold up new Messages to the same window. A Worker can
   recheck a managed Codex conversation as soon as `/resume` closes the
