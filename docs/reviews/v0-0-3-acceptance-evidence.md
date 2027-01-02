@@ -36,6 +36,10 @@ row-by-row inventory and its partial results.
 
 ## Candidate workspace checks
 
+For `42f88431e`, 2,484 macOS, 263 PostgreSQL 19, and 2,419 Linux arm64 tests
+passed on that exact revision. The Windows suite has not run there; Clippy for
+both Windows targets passed. The full Linux x86-64 suite was not repeated.
+
 For `09326dc79`, 2,398 macOS, 2,333 Linux arm64, and 1,455 Windows tests passed
 on that exact revision. Of 242 PostgreSQL 19 tests, 241 passed there. The
 remaining query-count test expected a history read that the Server can already
@@ -89,6 +93,16 @@ day. The Server was ready after 1.5 seconds and all 75 seats were unchanged.
 The timed Message probe did not finish because its two windows each waited in a
 foreground command. Both probe Messages started once those commands ended, and
 an ordinary round trip passed after the Workers were replaced.
+
+On January 2, the machines that host the Server, PostgreSQL, the Linux Worker,
+and the Windows Worker were restarted several times for planned maintenance,
+each time with `09326dc79` installed. After every completed restart checked so
+far, the Server returned on the same build, all four Workers reconnected
+without manual steps, and all 75 seats and every pending delivery were
+unchanged. The Ledger kept every Event up to the last check before the stop. A
+Message round trip passed after the first restart. Agent windows on the Linux
+machine closed with it, so their return through a reopened conversation is not
+part of this result. Neither Mac was restarted.
 
 ## Installed Task cancellation
 
