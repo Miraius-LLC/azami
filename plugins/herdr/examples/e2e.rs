@@ -202,9 +202,17 @@ async fn main() -> azami_e2e::Result<()> {
                 }
                 MEMBER_RESUME_MACHINE => {
                     let [lead, member] = [providers[0], providers[1]];
-                    for restored in [true, false] {
+                    for (restored, terminal_first) in
+                        [(true, false), (false, false), (true, true), (false, true)]
+                    {
                         member_show::resume_after_machine_restart(
-                            binary, &peer, &herdr, lead, member, restored,
+                            binary,
+                            &peer,
+                            &herdr,
+                            lead,
+                            member,
+                            restored,
+                            terminal_first,
                         )
                         .await?;
                     }

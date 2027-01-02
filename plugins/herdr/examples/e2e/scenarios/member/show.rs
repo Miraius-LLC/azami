@@ -299,6 +299,7 @@ async fn resume_shared(
 
 /// End Herdr, its windows and the Worker together, as a machine restart does, then resume
 /// the Member in its restored pane, or in an ordinary terminal that Herdr never lists.
+/// The seat starts at whichever address the Worker published first, and both orders are usual.
 pub(super) async fn resume_after_machine_restart(
     binary: &Path,
     peer: &Path,
@@ -306,22 +307,43 @@ pub(super) async fn resume_after_machine_restart(
     coordinator: &Provider,
     member: &Provider,
     restored: bool,
+    terminal_first: bool,
 ) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
-    let host = Session::start(herdr, &world).await?;
+    let host = Session::start(herdr, &world)
+        .await?
+        .with_late_session_report(terminal_first);
     host.enable_worker(&world)?;
     host.disable_agent_resume_on_restore()?;
-    // The first published address stays. A Worker that starts after Herdr found the agent
-    // publishes the Herdr address, which is the seat this scene needs.
     let pane = host.workspace_pane(world.root()).await?;
-    let original = host.start_member(&world, member, "inside", &pane).await?;
+    let (mut lead, team, original) = if terminal_first {
+        world.start_worker().await?;
+        let mut lead = coordinator.start(&world, "machine-lead").await?;
+        let team = starts_team(&mut lead, "machine").await?;
+        let mut original = host.start_member(&world, member, "inside", &pane).await?;
+        ready_target(&world, &mut original).await?;
+        let session = original
+            .session_id()
+            .ok_or_else(|| io::Error::other("original Member has no conversation"))?;
+        host.report_substitute_session(&pane, member, session)
+            .await?;
+        (lead, team, original)
+    } else {
+        // A Worker that starts after Herdr found the agent publishes the Herdr address.
+        let original = host.start_member(&world, member, "inside", &pane).await?;
+        host.detected_agent(&pane).await?;
+        world.start_worker().await?;
+        let mut lead = coordinator.start(&world, "machine-lead").await?;
+        let team = starts_team(&mut lead, "machine").await?;
+        (lead, team, original)
+    };
     host.invoke(&["pane", "rename", &pane, "inside"]).await?;
-    host.detected_agent(&pane).await?;
-    world.start_worker().await?;
-    let mut lead = coordinator.start(&world, "machine-lead").await?;
-    let team = starts_team(&mut lead, "machine").await?;
     let seat = lead.await_adapter_seating_target(&pane).await?;
-    assert!(!seat.starts_with("tty:"), "{seat} is not a Herdr address");
+    assert_eq!(
+        seat.starts_with("tty:"),
+        terminal_first,
+        "{seat} was published first"
+    );
     lead.await_seating_target(&seat).await?;
     let session = original
         .session_id()

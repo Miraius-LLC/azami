@@ -60,6 +60,7 @@ pub(super) struct Session {
     socket: PathBuf,
     deadline: SceneDeadline,
     foreground_helpers: bool,
+    late_session_report: bool,
 }
 
 impl Session {
@@ -192,6 +193,7 @@ impl Session {
             inherited: Vec::new(),
             deadline,
             foreground_helpers: false,
+            late_session_report: false,
         };
         session.socket = session.wait_ready().await?;
         Ok(session)
@@ -204,6 +206,12 @@ impl Session {
 
     pub(super) fn with_foreground_helpers(mut self) -> Self {
         self.foreground_helpers = true;
+        self
+    }
+
+    /// Leave it to the scene to tell Herdr which conversation a Claude Code window holds.
+    pub(super) fn with_late_session_report(mut self, late: bool) -> Self {
+        self.late_session_report = late;
         self
     }
 
@@ -331,7 +339,7 @@ impl Session {
         Ok((member, gate))
     }
 
-    async fn report_substitute_session(
+    pub(super) async fn report_substitute_session(
         &self,
         pane: &str,
         provider: &Provider,
@@ -379,7 +387,9 @@ impl Session {
                     .and_then(OsStr::to_str)
             })
         };
-        if let Some(session) = launch_value("CLAUDE_CODE_SESSION_ID") {
+        if let Some(session) =
+            launch_value("CLAUDE_CODE_SESSION_ID").filter(|_| !self.late_session_report)
+        {
             let source = launch_value("AZAMI_E2E_CLAUDE_SESSION_SOURCE")
                 .ok_or_else(|| io::Error::other("missing Claude fixture SessionStart source"))?;
             self.invoke(&[
