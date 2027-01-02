@@ -3900,6 +3900,31 @@ async fn replacement_starts_after_the_retired_child_exits_late() {
 }
 
 #[tokio::test]
+async fn child_that_exits_before_the_host_accepts_it_is_still_greeted() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("child.sock");
+    let socket = Socket::bind(path.clone()).unwrap();
+    let test = std::env::current_exe().unwrap();
+    let exit = Command::new(&test)
+        .args(["--exact", "managed_worker::tests::startup_fixture_child"])
+        .env(CHILD_SOCKET, &path)
+        .env(CHILD_TOKEN, "token")
+        .env(STARTUP_CHILD_IMAGE, &test)
+        .env(STARTUP_CHILD_MODE, "exits-before-ready")
+        .stdout(Stdio::null())
+        .status()
+        .await
+        .unwrap();
+    assert!(exit.success());
+    let mut stream = socket
+        .accept()
+        .await
+        .expect("the greeting was dropped because its sender had exited");
+    let hello: Hello = recv(&mut stream).await.unwrap();
+    assert_eq!(hello.token, "token");
+}
+
+#[tokio::test]
 async fn replacement_child_that_exits_before_ready_is_recovered() {
     verify_replacement_recovers(&format!(
         "[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=exits-before-ready"

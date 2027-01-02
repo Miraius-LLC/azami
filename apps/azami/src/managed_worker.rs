@@ -756,9 +756,12 @@ fn nonce() -> io::Result<String> {
 }
 
 fn same_user(stream: &UnixStream) -> bool {
-    stream
-        .peer_cred()
-        .is_ok_and(|peer| peer.uid() == nix::unistd::Uid::effective().as_raw())
+    // `peer_cred` also asks for the process ID, which macOS forgets when the peer exits.
+    #[cfg(target_os = "macos")]
+    let peer = nix::unistd::getpeereid(stream).map(|(uid, _)| uid.as_raw());
+    #[cfg(not(target_os = "macos"))]
+    let peer = stream.peer_cred().map(|peer| peer.uid());
+    peer.is_ok_and(|uid| uid == nix::unistd::Uid::effective().as_raw())
 }
 
 pub(crate) struct Socket {
