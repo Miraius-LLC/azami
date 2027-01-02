@@ -15,6 +15,7 @@ mod derived_team;
 mod direct_delivery;
 mod enrolled_summary;
 mod observe_reply;
+mod receiver_queue;
 mod seat_moves;
 mod window_seating;
 
