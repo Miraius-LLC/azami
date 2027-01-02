@@ -199,16 +199,6 @@
 - **Explain a Ledger that a newer Server has used.** Starting an earlier
   Server on it now reports `ledger_reader_incompatible` and asks you to
   update the Server. The Ledger is not changed.
-- **Find the configuration mistake that stops the Server.** Startup names a
-  missing or unreadable configuration file, and the line and setting to
-  correct, without showing values. It now reports
-  `server_configuration_invalid` and exits with status 78.
-- **See which port is taken when the Server cannot start.** The message names
-  the API or health check port and how to change it, and says when another
-  Server is already running. Unusable port settings are named too.
-- **Correct refused enrollment settings.** Startup says whether the
-  enrollment reset is unfinished, the bootstrap digest differs from the one
-  used for the reset, or the digest was used before.
 - **Recover the managed Worker on macOS and Linux.** It can recover its
   delivery process after a verified exit. Check `azami node show` for
   recovery guidance. A failed restart is reported even when plugin removal
@@ -226,11 +216,13 @@
   Server again. Node revocation stays confirmed when Team recovery guidance
   cannot be read. On the Server host, `azami server node` commands wait up to
   10 seconds while the Server is being replaced.
-- **Catch Server configuration errors before a replacement.**
-  `azami server show config` checks the Ledger URL, PostgreSQL CA file,
-  and enrollment socket path without opening the Ledger. If a second Server
-  tries to use the same enrollment directory, startup points you to
-  `azami server show`.
+- **Find out why the Server does not start.** `azami server show config`
+  checks the Ledger URL, PostgreSQL CA file, and enrollment socket path
+  without opening the Ledger. Startup names the configuration file, line, and
+  setting to correct without showing values, a port that is taken or
+  unusable, and the reason enrollment settings were refused. Rejected
+  settings now exit with status 78. If another Server is already running,
+  startup points you to `azami server show`.
 - **Run commands from your window while the machine is busy.** The managed
   Worker no longer runs at the reduced priority that macOS and Windows give
   background services by default. On a busy Mac, this kept it from verifying
