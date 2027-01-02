@@ -139,7 +139,10 @@
   continue when their windows are verified again, when a busy window becomes
   idle, when delivery slots free up, or when a Claude Code conversation
   reopens in another window. This
-  includes Nodes with long delivery histories. An unanswered check in one
+  includes Nodes with long delivery histories. A Task refused while its
+  window was busy is checked again when that turn ends, including in windows
+  that previously waited for the next scheduled retry. If the window still
+  cannot take it, the Task waits for that retry. An unanswered check in one
   window leaves work in other windows free to proceed. A Worker
   replacement that is called off no longer leaves a waiting Task idle for
   up to a minute. A Herdr window receives its first input only after its
