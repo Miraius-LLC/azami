@@ -1215,7 +1215,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
     assert!(terminal.contains(japanese), "{terminal}");
     #[cfg(any(unix, windows))]
     assert!(
-        terminal.contains("サーバー管理者に承認を依頼してください"),
+        terminal.contains("Server の管理者に承認を依頼してください"),
         "{terminal}"
     );
 }

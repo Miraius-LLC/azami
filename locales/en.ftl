@@ -157,7 +157,7 @@ cli-delivery-reason = { $reason ->
     [agent_working_or_unobserved] the agent is working or its window is not visible yet
     [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker delivery queue is full
-    [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
+    [operator_reported_unknown_outcome] the Server administrator recorded an unknown input outcome
     [coordinator_reported_unknown_outcome] the coordinator recorded an unknown input outcome
     [unspecified] the input outcome was recorded as unknown
    *[other] the reason is unknown
@@ -217,7 +217,7 @@ cli-error-server-api-port-in-use = API port { $port } is already in use. Stop th
 cli-error-server-health-port-in-use = Health check port { $port } is already in use. Stop the program that uses it, or choose another port with AZAMI_HEALTH_PORT or health_port in the configuration file.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
--cli-server-check-ready-location = Have the Operator run azami server show where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.
+-cli-server-check-ready-location = Have the Server administrator run azami server show where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.
 -cli-ledger-deployment-source = Check the effective database_url in the server deployment file selected by --config or AZAMI_CONFIG, and any AZAMI_DATABASE_URL override in the server environment.
 cli-error-ledger-connect-invalid-configuration = The Ledger URL is invalid. { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = The Ledger endpoint is unreachable. Check the network and the host and port in database_url, then retry with the same server settings. { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -278,7 +278,7 @@ cli-error-report-body-too-large = The Report exceeds the 64 KiB limit. Shorten t
 cli-error-report-body-size = The Report is { $bytes } bytes. The limit is 64 KiB. Shorten the text before submitting with the same Command ID.
 cli-error-report-input-over-limit = The Report exceeds 64 KiB. Shorten the text before submitting and reuse the Command ID if supplied.
 cli-error-ledger-invalid-command = The Ledger rejected this Command as invalid. Check the command arguments and input before submitting again.
-cli-error-ledger-invalid-event = The Ledger rejected an invalid Event. Inspect the current Team state and report the failure to the Operator before retrying.
+cli-error-ledger-invalid-event = The Ledger rejected an invalid Event. Inspect the current Team state and report the failure to the Server administrator before retrying.
 cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
@@ -481,7 +481,7 @@ cli-task-wait-timeout-open = The last check found open Tasks. No matching Report
 cli-task-wait-timeout-unchecked = The deadline passed before the open Tasks could be checked.
 cli-task-wait-coordinator = Waiting without Task IDs requires the current coordinator seat. To wait from this seat, name a Task whose Reports you can read.
 cli-task-wait-invalid-cursor = This cursor does not match the selected wait mode, Team, Member or Report filter. Use its original wait or restart without --after.
-cli-task-wait-unsupported = This Server does not support waiting without Task IDs. Wait with explicit Task IDs or ask the Operator to update the Server.
+cli-task-wait-unsupported = This Server does not support waiting without Task IDs. Wait with explicit Task IDs or ask the Server administrator to update the Server.
 cli-task-wait-review-and-close = After reviewing the Result, close the Task if appropriate.
 cli-task-wait-read-on = To leave this Task open and read on, run the following command.
 cli-error-task-wait-interrupted = Task report waiting was interrupted.
@@ -553,8 +553,8 @@ cli-error-team-actor-required = Use a credential authorized for this Team operat
 cli-error-task-read-actor-required = This seat cannot read the requested Task Reports. Ask the Task assignee or Team coordinator to run the command below from their seat and share the Report.
 
 cli-error-team-ended = The Team has already ended.
-cli-error-ledger-read = The server could not read the Team Ledger. Ask the Operator to check the storage connection. { -cli-server-check-ready-location }
-cli-error-ledger-history-unreadable = The server could not reconstruct the Team from its recorded history. Ask the Operator to check the server logs before trying again. { -cli-server-check-ready-location }
+cli-error-ledger-read = The server could not read the Team Ledger. Ask the Server administrator to check the storage connection. { -cli-server-check-ready-location }
+cli-error-ledger-history-unreadable = The server could not reconstruct the Team from its recorded history. Ask the Server administrator to check the server logs before trying again. { -cli-server-check-ready-location }
 cli-error-target-member-not-seated = The target has no usable seat. Check the Team before selecting a target again.
 cli-error-target-seat-unavailable = That window has no usable Member seat. Use azami pane list to check the available windows before choosing a target.
 cli-error-target-observation-stale = The window status has not refreshed yet. Wait for the Worker to refresh it before confirming a new selection.
@@ -943,7 +943,7 @@ cli-message-notice-short-binding-changed = Held: seat changed
 cli-message-notice-short-observation-unavailable = Held: observation unavailable
 cli-message-notice-short-retrying = Held: retry pending
 cli-message-notice-follow-up = Contact the recipient another way or ask their coordinator to check the seat with azami team show { $team }.
-cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.
+cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server administrator to check the ledger and its backup.
 cli-message-recorded-output = The Server recorded the Message, but its receipt could not be written to standard output. Use the lookup command to recover the receipt without sending again.
 cli-error-invalid-team-selector = Use an exact active Team name or an immutable Team ID beginning with run:.
 cli-error-team-create-inspect-owner = Check the original Team ID from a verified window on the Node that created it.
@@ -1053,7 +1053,7 @@ cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing
 cli-command-setup = Prepare local agent integrations and the Worker service.
 cli-details-setup =
     If this machine is enrolled, run azami node show to check the Worker. Otherwise run { -node-registration-command } SERVER to register it.
-    The administrator approves the code with azami server node add.
+    The Server administrator approves the code with azami server node add.
     Example origin: https://server.example.com:7420. Include the host and any non-default port, and omit the path.
 cli-option-setup-yes = Apply the local plan without prompting.
 cli-option-node-add-server = Register this machine with an approval code at this HTTPS origin.

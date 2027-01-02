@@ -228,7 +228,7 @@ and Member reports.
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config show` to inspect the resolved origin and settings. |
 | `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config show`. For Member connection enrollment guidance, see `azami setup --help`. |
-| `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
+| `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Server administrator to update the server before sending the request again. |
 | `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config show`. |
 | `team_actor_required` | 6 | No | Check the configured server with `azami config show` and use an actor authorized for the Team. |
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config show`. |
@@ -663,7 +663,7 @@ cost more than they protect.
 ### Team Messages
 
 An authorized read reports `message_body_missing` with exit 1 when the ledger
-contains a live Message but has lost its body. Ask the Server operator to
+contains a live Message but has lost its body. Ask the Server administrator to
 check the ledger and backup before trying again. Expired bodies are displayed
 as expired. Unavailable Message IDs use the separate `message_not_found` code.
 

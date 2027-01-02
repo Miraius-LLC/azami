@@ -142,7 +142,7 @@ Service. If Windows Credential Manager cannot save it, restore access in the
 interactive Windows session and resume the same enrollment.
 
 Use `azami node delete` to remove this machine's local Worker service and
-saved Node credential. To revoke the registration, an administrator runs
+saved Node credential. To revoke the registration, the Server administrator runs
 `azami server node delete NODE` on the Server host.
 
 Keep old Client credentials through cutover acceptance and rollback.
