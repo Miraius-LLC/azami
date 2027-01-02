@@ -126,7 +126,7 @@ impl<'a> Receiver<'a> {
                 azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY.into(),
             ],
         );
-        let offers = fixture
+        fixture
             .transport
             .subscribe_node_deliveries(
                 "node",
@@ -134,8 +134,7 @@ impl<'a> Receiver<'a> {
                 (&fixture.origin, digest("directory-worker")),
                 Duration::from_secs(5),
             )
-            .unwrap();
-        offers
+            .unwrap()
     }
 
     async fn connect(&mut self, generation: &str) {
@@ -696,7 +695,7 @@ async fn exercise_notices(fixture: &Fixture) {
             .count()
     };
     receiver.deliver().await;
-    assert_eq!(notices(&receiver), 20, "a notice takes a place as well");
+    assert_eq!(notices(&receiver), 25, "a notice takes a place as well");
     receiver.pass(60).await;
     receiver.deliver().await;
     assert_eq!(notices(&receiver), 30);

@@ -11,5 +11,6 @@ native_routes = ["session-socket"]
 [receiver_queue]
 unread = 30
 urgent_unread = 45
-per_minute = 20
-urgent_per_minute = 25
+burst = 25
+urgent_burst = 28
+refill_ms = 2400

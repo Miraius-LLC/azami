@@ -340,8 +340,8 @@ submission. The sender can check the latest outcome with `azami message list`.
 
 Claude Code drops input when its queue is full or input arrives too quickly,
 although its socket accepted the write. Azami therefore keeps Messages,
-Reports, and notices waiting when a conversation has 30 unread inputs or
-received 20 in the last minute. Tasks and cancellations wait at 45 and 25.
+Reports, and notices waiting when a conversation has 30 unread inputs, and
+spaces them out after a burst of 25. Tasks and cancellations wait at 45 unread.
 Waiting input is handed off in order as Claude Code reads. The limits are in
 the [Claude Code definition](../../packages/agent-runtime/definitions/claude-code.toml).
 

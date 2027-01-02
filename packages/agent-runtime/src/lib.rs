@@ -43,8 +43,11 @@ pub enum NativeRoute {
 pub struct ReceiverQueue {
     pub unread: usize,
     pub urgent_unread: usize,
-    pub per_minute: usize,
-    pub urgent_per_minute: usize,
+    /// Inputs accepted at once after a quiet period.
+    pub burst: u32,
+    pub urgent_burst: u32,
+    /// Time to regain room for one input after a burst.
+    pub refill_ms: u32,
 }
 
 /// One decoded, versioned agent runtime definition.

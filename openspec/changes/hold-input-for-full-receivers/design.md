@@ -14,9 +14,14 @@ and a question left open.
 
 Every Azami delivery counts as the same sender. The limits that Azami applies
 are in the Claude Code runtime definition, below both measured limits.
-Messages, Reports, and notices wait at 30 unread or 20 in a minute. Tasks and
-cancellations wait at 45 unread or 25 in a minute. The remaining room covers
-input from other tools and Tasks that have no outcome yet.
+Messages, Reports, and notices wait at 30 unread. They go out 25 at once, then
+one every 2.4 seconds. Tasks and cancellations wait at 45 unread and have three
+more places in a burst. The remaining room covers input from other tools and
+Tasks that have no outcome yet.
+
+The applied rate is slower than the measured one, so Claude Code regains its
+whole burst within six minutes of any handoff pattern that Azami allows. The
+Server can forget older handoffs without exceeding the measured limits.
 
 ## Counting
 

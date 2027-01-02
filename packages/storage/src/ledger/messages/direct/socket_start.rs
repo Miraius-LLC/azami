@@ -1,7 +1,7 @@
 //! Socket handoffs that have not started, and what their receiver still holds.
 //!
 //! Each handoff keeps its time in `outcome_ms` until its process exits. A started
-//! handoff stays readable for a minute, and the newest one stays longer as
+//! handoff stays readable for a few minutes, and the newest one stays longer as
 //! evidence that the receiver reports its starts.
 use super::*;
 
@@ -11,8 +11,10 @@ pub fn valid_socket_process(process: &str) -> bool {
     !process.is_empty() && process.len() <= 96 && !process.contains('/')
 }
 
-/// How long a handoff counts toward its receiver's rate limit.
-pub const RATE_WINDOW_MS: i64 = 60_000;
+/// How long a handoff counts toward its receiver's rate limit. The applied
+/// limit refills more slowly than the receiver's own, so the receiver has
+/// regained its whole burst before an older handoff is forgotten.
+pub const RATE_WINDOW_MS: i64 = 6 * 60_000;
 
 /// What one receiving process holds, from committed handoffs.
 #[derive(Debug, Default, Clone)]
