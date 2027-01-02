@@ -99,6 +99,7 @@
   seat recovery or a pane number change.
 - **Open Codex for seating on macOS and Linux.** Use
   `azami agent create codex` to open or resume a managed conversation.
+  If Codex is not installed, the command says so and asks you to install it.
   Explicit configuration overrides reach both the App Server and TUI.
   Open Codex directly to use a named profile. A managed Codex paused with
   Ctrl-Z no longer stops again right after `fg`. See
