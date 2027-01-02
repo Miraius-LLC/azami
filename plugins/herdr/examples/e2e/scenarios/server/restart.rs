@@ -141,10 +141,7 @@ async fn restart(
                     }
                     println!("Server restart {round}");
                 }
-                if mode == Restart::HerdrAutomatic {
-                    main.await_restored_windows(&team).await?;
-                    neighbor.await_restored_windows(&other).await?;
-                } else if mode == Restart::HerdrForegroundHelpers {
+                if mode == Restart::HerdrForegroundHelpers {
                     let result =
                         check_with_foreground_helpers(&host, &mut main, &team, restarted_at).await;
                     if let Err(error) = result {
@@ -152,10 +149,11 @@ async fn restart(
                         world.finish().await?;
                         return Err(error);
                     }
-                } else if mode == Restart::HerdrManual {
-                    main.await_seats(&team).await?;
-                    neighbor.await_seats(&other).await?;
                 } else {
+                    if mode != Restart::Server {
+                        main.await_seats(&team).await?;
+                        neighbor.await_seats(&other).await?;
+                    }
                     main.await_windows().await?;
                     neighbor.await_windows().await?;
                 }

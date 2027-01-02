@@ -80,19 +80,11 @@ impl TeamPanes {
         self.lead.member.await_target_labels(&labels).await
     }
 
-    pub(super) async fn await_restored_windows(&mut self, team: &FormedTeam) -> Result<()> {
-        self.await_restored(team, true).await
-    }
-
     /// Wait until every window has its own seat again. Listing a window does not show that.
     pub(super) async fn await_seats(&mut self, team: &FormedTeam) -> Result<()> {
-        self.await_restored(team, false).await
-    }
-
-    async fn await_restored(&mut self, team: &FormedTeam, allow_unseated: bool) -> Result<()> {
         use tokio::time::{Instant, timeout_at};
 
-        let signal = Signal::begin("restored Herdr windows");
+        let signal = Signal::begin("restored Herdr seats");
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut interval = tokio::time::interval(Duration::from_millis(25));
         let mut waiting = self.labels().map(str::to_owned).to_vec();
@@ -106,10 +98,7 @@ impl TeamPanes {
                     let (member, role) = index.checked_sub(1).map_or(("lead", "lead"), |i| {
                         (team.members[i].as_str(), MEMBER_ROLES[i])
                     });
-                    if !window
-                        .restored(&team.id, member, role, allow_unseated && index != 0)
-                        .await?
-                    {
+                    if !window.seated(&team.id, member, role).await? {
                         pending.push(window.label.clone());
                     }
                 }
@@ -123,14 +112,14 @@ impl TeamPanes {
         .await;
         match result {
             Ok(Ok(())) => {
-                signal.seen("the seats or windows are usable");
+                signal.seen("every window has its seat");
                 Ok(())
             }
             Ok(Err(error)) => Err(error),
             Err(_) => {
                 signal.missing();
                 Err(io::Error::other(format!(
-                    "restored Herdr window deadline; waiting for {waiting:?}"
+                    "restored Herdr seat deadline; waiting for {waiting:?}"
                 ))
                 .into())
             }
@@ -333,53 +322,31 @@ pub(super) struct Window {
 }
 
 impl Window {
-    async fn restored(
-        &mut self,
-        team: &str,
-        member: &str,
-        role: &str,
-        allow_unseated: bool,
-    ) -> Result<bool> {
+    async fn seated(&mut self, team: &str, member: &str, role: &str) -> Result<bool> {
         let show = self
             .member
             .cli_response(&["member", "show", "--team", team], None)
             .await?;
-        if show["status"] == 0 {
-            let body: Value = serde_json::from_str(show["stdout"].as_str().unwrap_or_default())?;
-            return Ok(body["result"]["contexts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|context| {
-                    context["actor"]["team_id"] == team
-                        && context["actor"]["member_id"] == member
-                        && context["result"]["member_overview"]["members"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|row| {
-                                row["member_id"] == member
-                                    && row["role_id"] == role
-                                    && row["seat"]["pane_id"].is_string()
-                            })
-                }));
-        }
-        if !allow_unseated {
+        if show["status"] != 0 {
             return Ok(false);
         }
-        let panes = self.member.cli_response(&["pane", "list"], None).await?;
-        if panes["status"] != 0 {
-            return Ok(false);
-        }
-        let body: Value = serde_json::from_str(panes["stdout"].as_str().unwrap_or_default())?;
-        Ok(body["result"]["targets"]
+        let body: Value = serde_json::from_str(show["stdout"].as_str().unwrap_or_default())?;
+        Ok(body["result"]["contexts"]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|target| {
-                target["target_id"] == self.pane
-                    && target["label"] == self.label
-                    && (target["seating"]["status"] == "ready" || target["is_self"] == true)
+            .any(|context| {
+                context["actor"]["team_id"] == team
+                    && context["actor"]["member_id"] == member
+                    && context["result"]["member_overview"]["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|row| {
+                            row["member_id"] == member
+                                && row["role_id"] == role
+                                && row["seat"]["pane_id"].is_string()
+                        })
             }))
     }
 
