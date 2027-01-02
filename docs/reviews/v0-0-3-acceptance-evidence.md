@@ -113,8 +113,8 @@ result.
 `42f88431e` replaced the Server and all four Workers later that day. The
 Server was ready 1.3 seconds after the stop was requested, all 75 seats were
 unchanged, no Message or Task was newly waiting or uncertain, and a Message
-round trip between two seated windows passed during the replacement. The full
-Windows suite for this build has not run yet.
+round trip between two seated windows passed after the new Server was
+ready. The full Windows suite for this build has not run yet.
 
 ## Installed Task cancellation
 
