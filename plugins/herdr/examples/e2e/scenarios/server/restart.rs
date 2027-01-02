@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
 use crate::{
-    formation::{FormedTeam, TeamPanes},
+    formation::{FormedTeam, TeamPanes, Window},
     real::Session,
 };
 
@@ -109,6 +109,10 @@ async fn restart(
             neighbor.await_windows().await?;
             let team = main.form("main").await?;
             let other = neighbor.form("neighbor").await?;
+            if mode == Restart::HerdrManual {
+                move_while_worker_stopped(&mut world, &host, &mut main, second).await?;
+                main.check(&team, &neighbor, Some(&other), &[], &[]).await?;
+            }
 
             for round in 1..=RESTART_ROUNDS {
                 let mut _screen = None;
@@ -163,6 +167,38 @@ async fn restart(
         }
     }
     Ok(())
+}
+
+/// Move one seat that only the saved records can explain, so a later Herdr restart must not
+/// offer its first window again.
+async fn move_while_worker_stopped(
+    world: &mut World,
+    host: &Session,
+    main: &mut TeamPanes,
+    provider: &Provider,
+) -> Result<()> {
+    let old = &mut main.members[0];
+    let session = old
+        .member
+        .session_id()
+        .ok_or_else(|| io::Error::other("original Member has no conversation"))?
+        .to_owned();
+    world.stop_worker().await?;
+    host.invoke(&["pane", "close", &old.pane]).await?;
+    let pane = host.workspace_pane(world.root()).await?;
+    let label = "main-moved".to_owned();
+    let member = host
+        .resume_member(world, provider, &label, &pane, &session)
+        .await?;
+    host.invoke(&["pane", "rename", &pane, &label]).await?;
+    println!("Moved {} to {pane} without a Worker", old.pane);
+    *old = Window {
+        pane,
+        label,
+        member,
+    };
+    world.start_worker().await?;
+    main.await_windows().await
 }
 
 async fn check_with_foreground_helpers(
