@@ -76,10 +76,12 @@
   that window's seat. Open the agent in its own window to give it a seat.
   A command that runs before its window reports the conversation now waits
   for that report.
-- **Continue a Member's work with a new agent in the same window.** After the
-  earlier agent ends, the next one you open there takes the Member's seat and
-  open Tasks, even if it is a different kind of agent. Input that the earlier
-  agent may have received is not sent again.
+- **Continue a Member's work with a new agent in the same window.** On macOS
+  and Linux, after the earlier agent ends, the next one you open there takes
+  the Member's seat and open Tasks, even if it is a different kind of agent.
+  You can also resume the earlier conversation there. Open Codex with
+  `azami agent create codex` so that it can take the seat. Input that the
+  earlier agent may have received is not sent again.
 - **Keep work moving to Antigravity windows.** When you reopen a conversation
   in another window and Azami verifies that the original agent has ended, the
   seat and its waiting work follow. If a window still looks busy a minute

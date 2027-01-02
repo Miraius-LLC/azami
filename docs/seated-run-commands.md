@@ -91,12 +91,16 @@ to the new conversation. A late start Receipt still belongs to the original
 conversation. Let in-flight Member commands finish before changing
 conversations.
 
-A Member's seat also follows a new agent that you open in the same window
-after the earlier one ends, even if it is a different kind of agent. Open
+On macOS and Linux, a Member's seat also follows a new agent that you open in
+the same window after the earlier one ends, even if it is a different kind of
+agent. You can also resume the earlier conversation there. Open
 Tasks stay with the Member. Input that the earlier agent may have received
 is not sent again. The seat waits if Azami cannot confirm that the earlier
-agent ended, if the window shows more than one conversation, or if the new
-conversation already has a seat.
+agent ended, if the window shows more than one conversation, if several
+conversations left seats there, or if the new conversation already has a seat.
+A Codex conversation takes the seat only if you opened it with
+`azami agent create codex`. A coordinator's seat does not follow a different
+kind of agent.
 
 In v0.0.3, stock Claude Code can return to the same conversation ID after
 a switch. Azami cannot always detect the intervening change. Input that

@@ -35,6 +35,27 @@ continuation. An explicit replacement SHALL use existing seating authority.
 - **WHEN** the earlier conversation reopens in another window
 - **THEN** the seat stays with the new conversation
 
+#### Scenario: The earlier conversation returns in the window it left
+
+- **WHEN** the agent that took the seat ends and the earlier conversation reopens in that same window
+- **THEN** the seat follows it there, wherever that conversation was seen before
+
+#### Scenario: Several ended conversations left seats in one window
+
+- **WHEN** a new agent opens in a window where more than one ended conversation still holds a seat
+- **THEN** every seat stays recorded for its own conversation
+- **AND** each coordinator with waiting work is told
+
+#### Scenario: An agent ends with a Message it may have received
+
+- **WHEN** a Member's seat follows a new agent and the earlier agent, which has ended, may have received a Message
+- **THEN** the sender is told that the delivery is unconfirmed, whatever kinds of agent are involved
+
+#### Scenario: The coordinator reserved a restart of the Member
+
+- **WHEN** a new agent opens in the Member's window while a coordinator's restart of that Member is pending
+- **THEN** the seat waits for the restart to settle
+
 #### Scenario: The earlier agent may still be running
 
 - **WHEN** an agent starts from inside the seated agent, or the Worker cannot confirm that the seated agent ended
