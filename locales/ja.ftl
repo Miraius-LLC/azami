@@ -742,7 +742,7 @@ cli-agent-footer =
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
-cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は、管理者に { $command } で記録の確認を頼んでください。打ち直すときは元の Team を指定してください。
+cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は、その Team のコーディネーターに { $command } で記録の確認を頼んでください。打ち直すときは元の Team を指定してください。
 
 cli-error-missing-target = { $flag } に空でない対象を指定してください。
 

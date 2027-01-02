@@ -742,7 +742,7 @@ cli-agent-footer =
       Seat unknown: azami member show
       Already loaded the relevant skill? You do not need to read it again.
 
-cli-error-explicit-team-seat-unavailable = No active seat matches. If the source Team ended, ask its administrator to inspect the record with { $command }. Keep the original Team on retry.
+cli-error-explicit-team-seat-unavailable = No active seat matches. If the source Team ended, ask its coordinator to inspect the record with { $command }. Keep the original Team on retry.
 
 cli-error-missing-target = Provide a nonempty target using { $flag }.
 
