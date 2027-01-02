@@ -109,7 +109,8 @@ async fn observed_rebind_reads_only_new_events(url: &str) {
         };
         let source = ObservedRebindSource::Native {
             continues: Some(|_, _, _| true),
-            replaced: None,
+            moved: None,
+            replaced: &[],
             current_windows: None,
             checked_snapshot: false,
         };
@@ -550,7 +551,8 @@ async fn unreadable_team_does_not_stop_other_rebinds(url: &str) {
     };
     let source = || ObservedRebindSource::Native {
         continues: Some(|_, _, _| true),
-        replaced: None,
+        moved: None,
+        replaced: &[],
         current_windows: None,
         checked_snapshot: false,
     };
@@ -671,7 +673,8 @@ async fn writer_sees_a_commit_made_while_it_waited(url: &str) {
     };
     let source = ObservedRebindSource::Native {
         continues: Some(|_, _, _| true),
-        replaced: None,
+        moved: None,
+        replaced: &[],
         current_windows: None,
         checked_snapshot: false,
     };
@@ -967,7 +970,8 @@ async fn first_rebind_reads_the_team_without_the_writer(url: &str) {
                 },
                 _ => ObservedRebindSource::Native {
                     continues: Some(|_, _, _| true),
-                    replaced: None,
+                    moved: None,
+                    replaced: &[],
                     current_windows: None,
                     checked_snapshot: true,
                 },
@@ -1043,7 +1047,8 @@ async fn repeated_writes_reuse_what_they_read(url: &str) {
         };
         let source = ObservedRebindSource::Native {
             continues: Some(|_, _, _| true),
-            replaced: None,
+            moved: None,
+            replaced: &[],
             current_windows: None,
             checked_snapshot: false,
         };

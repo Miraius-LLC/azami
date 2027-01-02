@@ -21,9 +21,18 @@ pub struct EndedWindow {
     pub window_id: String,
 }
 
+/// What the Worker proved about the windows behind one conversation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndedWindows {
+    /// Where this conversation was before.
+    pub predecessor: Option<EndedWindow>,
+    /// Other conversations that ended in this window, oldest first.
+    pub replaced: Vec<EndedWindow>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
-    pub ended_predecessor: Option<Box<EndedWindow>>,
+    pub ended_windows: Option<Box<EndedWindows>>,
     pub window_rebind_verified: bool,
     pub session_id: String,
     pub agent_runtime_id: Option<String>,
@@ -843,7 +852,7 @@ mod tests {
             owned_launch: None,
             window_seatable: false,
             session: Some(SessionObservation {
-                ended_predecessor: None,
+                ended_windows: None,
                 window_rebind_verified: false,
                 continuity_only: false,
                 foreground_launch: None,

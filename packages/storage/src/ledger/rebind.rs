@@ -186,14 +186,19 @@ impl ObservedWindowRebind {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum ObservedRebindSource<'a> {
+    /// The destination's conversation ended here and continues in its new window.
     Ended(&'a SeatBinding),
     Native {
         /// Whether one launch continues a seat's conversation. The last argument
         /// says that the seat belongs to the coordinator.
         continues: Option<fn(&str, &str, bool) -> bool>,
-        /// The conversation that the destination verifiably replaced in its window.
-        replaced: Option<&'a SeatBinding>,
+        /// Where the destination's conversation verifiably ended before. Its own
+        /// seat there comes before any seat that waits in the new window.
+        moved: Option<&'a SeatBinding>,
+        /// The conversations that verifiably ended in the destination's window.
+        replaced: &'a [SeatBinding],
         current_windows: Option<&'a HashSet<String>>,
         checked_snapshot: bool,
     },
@@ -203,32 +208,66 @@ pub enum ObservedRebindSource<'a> {
     },
 }
 
-/// Select the seats that an observed window can move, for its enrolled Worker.
-async fn observed_seats(
-    tx: &mut LedgerWriteTx,
-    (destination, source, replacement_window): (
-        &SeatBinding,
-        &ObservedRebindSource<'_>,
-        Option<&str>,
-    ),
-    (origin, credential): (&str, &[u8; 32]),
-) -> Result<Vec<enrolled_seats::CurrentSeat>, LedgerError> {
-    let replaced = match source {
-        ObservedRebindSource::Native { replaced, .. } => *replaced,
-        _ => None,
+/// The seats that an observed window can move, and the evidence that selects them.
+struct ObservedSeats<'a> {
+    source: ObservedRebindSource<'a>,
+    /// The ended conversation in the same window whose seat waits.
+    replaced: Option<&'a SeatBinding>,
+    /// Several ended conversations hold seats, so none of them is the successor's.
+    ambiguous: bool,
+    seats: Vec<enrolled_seats::CurrentSeat>,
+}
+
+/// Whether a seat still waits in the window where its conversation ended.
+fn waits_in(old: &SeatBinding, seat: &enrolled_seats::CurrentSeat) -> bool {
+    old.window_id.as_deref() == Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
+}
+
+async fn observed_seats<'a>(
+    tx: &mut LedgerTransaction,
+    destination: &SeatBinding,
+    source: ObservedRebindSource<'a>,
+    replacement_window: Option<&str>,
+) -> Result<ObservedSeats<'a>, LedgerError> {
+    let ended = match source {
+        ObservedRebindSource::Ended(old) => Some(old),
+        ObservedRebindSource::Native { moved, .. } => moved,
+        ObservedRebindSource::Owned { .. } => None,
     };
-    crate::workers::require_worker(tx, &destination.node_id, origin, credential).await?;
-    if let ObservedRebindSource::Ended(old) = source {
-        enrolled_seats::current_seats_at(&mut tx.0, old).await
-    } else {
-        enrolled_seats::seats_before_window_change(
-            &mut tx.0,
+    if let Some(old) = ended {
+        let seats = enrolled_seats::current_seats_at(tx, old).await?;
+        if matches!(source, ObservedRebindSource::Ended(_))
+            || seats.iter().any(|seat| waits_in(old, seat))
+        {
+            return Ok(ObservedSeats {
+                source: ObservedRebindSource::Ended(old),
+                replaced: None,
+                ambiguous: false,
+                seats,
+            });
+        }
+    }
+    let mut waiting = Vec::new();
+    if let ObservedRebindSource::Native { replaced, .. } = source {
+        for old in replaced {
+            if !enrolled_seats::current_seats_at(tx, old).await?.is_empty() {
+                waiting.push(old);
+            }
+        }
+    }
+    let replaced = waiting.last().copied();
+    Ok(ObservedSeats {
+        source,
+        replaced,
+        ambiguous: waiting.len() > 1,
+        seats: enrolled_seats::seats_before_window_change(
+            tx,
             destination,
             replacement_window,
             replaced,
         )
-        .await
-    }
+        .await?,
+    })
 }
 
 impl Storage {
@@ -253,10 +292,6 @@ impl Storage {
             } => current_windows,
             ObservedRebindSource::Owned { .. } | ObservedRebindSource::Ended(_) => None,
         };
-        let replaced = match source {
-            ObservedRebindSource::Native { replaced, .. } => replaced,
-            _ => None,
-        };
         let replacement_window = current_windows.and(window);
         let restores_window = |seat: &enrolled_seats::CurrentSeat| {
             current_windows.is_some_and(|windows| {
@@ -274,40 +309,41 @@ impl Storage {
                 }
         ) {
             let mut read = self.begin_ledger_read().await?;
-            let seats = enrolled_seats::seats_before_window_change(
-                &mut read.0,
-                destination,
-                replacement_window,
-                replaced,
-            )
-            .await;
-            if !read
-                .finish(seats)
-                .await?
-                .iter()
-                .any(|seat| seat.session_id != destination.session_id || restores_window(seat))
+            let observed =
+                observed_seats(&mut read.0, destination, source, replacement_window).await;
+            let observed = read.finish(observed).await?;
+            if !matches!(observed.source, ObservedRebindSource::Ended(_))
+                && !observed
+                    .seats
+                    .iter()
+                    .any(|seat| seat.session_id != destination.session_id || restores_window(seat))
             {
                 return Ok(ObservedWindowRebind::default());
             }
         }
         // The window marker of an unchanged conversation needs no Team history.
-        let may_move = |seat: &enrolled_seats::CurrentSeat| match source {
-            // An ordinary terminal can use its exact window identity as the pane ID.
-            ObservedRebindSource::Ended(old) => {
-                old.window_id.as_deref() == Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
-            }
-            ObservedRebindSource::Native { .. } => seat.session_id != destination.session_id,
-            ObservedRebindSource::Owned { ended_session, .. } => {
-                seat.session_id == ended_session && window == seat.window_id.as_deref()
-            }
-        };
+        let may_move =
+            |source: &ObservedRebindSource<'_>, seat: &enrolled_seats::CurrentSeat| match *source {
+                // An ordinary terminal can use its exact window identity as the pane ID.
+                ObservedRebindSource::Ended(old) => waits_in(old, seat),
+                ObservedRebindSource::Native { .. } => seat.session_id != destination.session_id,
+                ObservedRebindSource::Owned { ended_session, .. } => {
+                    seat.session_id == ended_session && window == seat.window_id.as_deref()
+                }
+            };
         let mut tx = crate::ledger::ledger_write!(self).await?;
-        let scope = (destination, &source, replacement_window);
-        let mut seats = observed_seats(&mut tx, scope, (origin, credential)).await;
-        let unread: Vec<_> = seats
+        let select = async |tx: &mut LedgerWriteTx| {
+            crate::workers::require_worker(tx, &destination.node_id, origin, credential).await?;
+            observed_seats(&mut tx.0, destination, source, replacement_window).await
+        };
+        let mut observed = select(&mut tx).await;
+        let unread: Vec<_> = observed
             .iter()
-            .flatten()
-            .filter(|seat| may_move(seat))
+            .flat_map(|observed| {
+                let movable =
+                    |seat: &&enrolled_seats::CurrentSeat| may_move(&observed.source, seat);
+                observed.seats.iter().filter(movable)
+            })
             .map(|seat| RunId(seat.team_id.clone()))
             .filter(|team| self.must_replay(team))
             .collect();
@@ -316,16 +352,21 @@ impl Storage {
             self.replay_before_writer(&unread).await;
             // The seats can change meanwhile, so the new writer selects them again.
             tx = crate::ledger::ledger_write!(self).await?;
-            seats = observed_seats(&mut tx, scope, (origin, credential)).await;
+            observed = select(&mut tx).await;
         }
         let mut guard = None;
         let result = async {
-            let seats = seats?;
+            let ObservedSeats {
+                source,
+                replaced,
+                ambiguous,
+                seats,
+            } = observed?;
             // A Member's seat follows a new agent only if nothing else competes:
             // the window holds no other seat, and the new conversation has none.
             let replaced = match replaced {
                 Some(old)
-                    if !enrolled_seats::takeover_has_competing_seat(
+                    if !ambiguous && !enrolled_seats::takeover_has_competing_seat(
                         &mut tx.0,
                         destination,
                         window,
@@ -368,7 +409,7 @@ impl Storage {
                     }
                     continue;
                 }
-                if !may_move(&seat) {
+                if !may_move(&source, &seat) {
                     continue;
                 }
                 let team = RunId(seat.team_id.clone());
@@ -440,6 +481,27 @@ impl Storage {
                         != Some(&old)
                 {
                     continue;
+                }
+                if replaced.is_some() {
+                    // A reserved restart seats its own new agent under a new Member.
+                    let holds = super::managed_restart::read_holds(
+                        &mut tx,
+                        &team,
+                        super::managed_restart::HoldSubject::Member(&member),
+                    )
+                    .await?;
+                    match super::managed_restart::reject_held_seat(
+                        &mut tx,
+                        run,
+                        history.events(),
+                        &member,
+                        holds,
+                    )
+                    .await
+                    {
+                        Err(LedgerError::ManagedRestartPending) => continue,
+                        held => held?,
+                    }
                 }
                 if !run.rebind_target_is_vacant(&member, destination) {
                     record_blocked_rebind_notices(&mut tx, run, &member, &mut outcome).await?;

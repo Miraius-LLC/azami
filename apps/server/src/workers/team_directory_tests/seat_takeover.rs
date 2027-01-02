@@ -33,10 +33,25 @@ fn pane(id: &str, window: &str, session: &str) -> ObservedPane {
 /// Report that the pane's agent replaced an earlier conversation there.
 fn replacing(mut pane: ObservedPane, old: (&str, &str)) -> ObservedPane {
     let window = pane.window_id.clone().unwrap();
+    pane.session
+        .as_option_mut()
+        .unwrap()
+        .replaced_conversations
+        .push(ContinuationBinding {
+            pane_id: old.0.into(),
+            session_id: old.1.into(),
+            window_id: window,
+            ..Default::default()
+        });
+    pane
+}
+
+/// Report that the pane's own conversation was in another window before.
+fn moved(mut pane: ObservedPane, (id, window, session): (&str, &str, &str)) -> ObservedPane {
     pane.session.as_option_mut().unwrap().ended_predecessor = ContinuationBinding {
-        pane_id: old.0.into(),
-        session_id: old.1.into(),
-        window_id: window,
+        pane_id: id.into(),
+        session_id: session.into(),
+        window_id: window.into(),
         ..Default::default()
     }
     .into();
@@ -310,9 +325,11 @@ async fn sqlite_new_agent_takes_the_ended_agents_member_seat() {
         // when the Worker names the window where each of them ended.
         let returned =
             |(team, old_pane, old, new_pane, new): &(&str, &str, String, &str, String)| {
-                let mut elsewhere = replacing(pane("moved", &window(team), old), (old_pane, old));
-                elsewhere.pane_id = format!("returned-{team}");
-                elsewhere.window_id = Some(format!("returned-{team}"));
+                let address = format!("returned-{team}");
+                let elsewhere = moved(
+                    pane(&address, &address, old),
+                    (old_pane, &window(team), old),
+                );
                 [pane(new_pane, &window(team), new), elsewhere]
             };
         windows
@@ -350,13 +367,7 @@ async fn sqlite_ended_agents_own_row_does_not_keep_its_seat() {
             if next.pane_id == row.pane_id {
                 next.pane_id = format!("tty-{team}");
             }
-            next.session
-                .as_option_mut()
-                .unwrap()
-                .ended_predecessor
-                .as_option_mut()
-                .unwrap()
-                .window_id = team.into();
+            next.session.as_option_mut().unwrap().replaced_conversations[0].window_id = team.into();
             windows.view(sequence, vec![row, next]).await;
             let place = windows.place(team, MEMBER).await;
             assert_eq!(place.1, if follows { new } else { old }, "{team}");
@@ -414,9 +425,7 @@ async fn sqlite_member_seat_waits_when_any_takeover_evidence_is_missing() {
             .session
             .as_option_mut()
             .unwrap()
-            .ended_predecessor
-            .as_option_mut()
-            .unwrap()
+            .replaced_conversations[0]
             .window_id = "reused".into();
         windows
             .view(
@@ -588,6 +597,154 @@ async fn sqlite_new_agent_receives_no_input_that_the_earlier_agent_may_have() {
         // The started Task stays open without a second delivery.
         assert!(run.task(&task).is_some_and(|state| !state.is_closed()));
         assert!(run.delivery_recovery_summaries().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_reserved_restart_seats_its_own_new_agent() {
+    use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
+    windows(async |windows| {
+        let (team, old, new) = ("restart", native(61, "before"), native(62, "after"));
+        windows.seat(team, "p", "p", &old).await;
+        let _reader = windows
+            .0
+            .transport
+            .storage
+            .register_ledger_reader()
+            .await
+            .unwrap();
+        let secret = digest("directory-worker");
+        let worker = (windows.0.origin.as_str(), &secret);
+        let run = RunId(team.into());
+        let lead = format!("{team}-lead");
+        let coordinator = SeatBinding {
+            node_id: "node".into(),
+            pane_id: lead.clone(),
+            session_id: lead,
+            window_id: None,
+        };
+        let replacement = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "p".into(),
+            session_id: new.clone(),
+            window_id: None,
+        };
+        let launch = ExitedLaunch {
+            parent: "10000000-0000-4000-8000-000000000001".into(),
+            session: old.clone(),
+        };
+        let storage = &windows.0.transport.storage;
+        storage
+            .managed_restart_request(
+                ("restart", &MemberId(MEMBER.into())),
+                (&run, &MemberId(LEAD.into()), &coordinator, worker),
+                Some(RestartIntent {
+                    origin: &windows.0.origin,
+                    successor_session: "after",
+                    successor_member: "successor",
+                }),
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let claimed = storage
+            .claim_managed_restart(("node", "p"), worker, &launch, |_, _| async { Some(()) })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.phase, "claimed");
+
+        // The Worker can report the new agent before the launcher settles its claim.
+        windows
+            .view(1, vec![replacing(pane("p", "p", &new), ("p", &old))])
+            .await;
+        assert_eq!(windows.place(team, MEMBER).await, ("p".into(), old));
+        let settled = storage
+            .complete_managed_restart(
+                "node",
+                worker,
+                ("restart", &launch),
+                (&replacement, "after"),
+                |_| async { Ok(()) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(settled.phase, "seated");
+        assert_eq!(windows.place(team, "successor").await, ("p".into(), new));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_resumed_conversation_takes_the_seat_waiting_in_its_window() {
+    windows(async |windows| {
+        // Each conversation returns where another agent had taken over its seat.
+        // The Worker also names where the conversation itself was before.
+        for (sequence, (team, before)) in (1..).zip([("back", "back"), ("visitor", "away")]) {
+            let (first, back) = (native(71, team), native(73, team));
+            let other = herdr("codex", team);
+            windows.seat(team, team, team, &other).await;
+            let pane = replacing(pane(team, team, &back), (team, &other));
+            windows
+                .view(sequence, vec![moved(pane, (before, before, &first))])
+                .await;
+            assert_eq!(windows.place(team, MEMBER).await, (team.into(), back));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_conversation_keeps_its_own_seat_over_one_waiting_in_its_new_window() {
+    windows(async |windows| {
+        let (old, new) = (native(81, "own"), native(82, "own"));
+        let waiting = herdr("codex", "waiting");
+        windows.seat("own", "before", "before", &old).await;
+        windows.seat("waiting", "after", "after", &waiting).await;
+        let pane = replacing(pane("after", "after", &new), ("after", &waiting));
+        windows
+            .view(1, vec![moved(pane, ("before", "before", &old))])
+            .await;
+        assert_eq!(windows.place("own", MEMBER).await, ("after".into(), new));
+        assert_eq!(windows.place("waiting", MEMBER).await.1, waiting);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_new_agent_finds_the_one_seat_among_ended_conversations() {
+    windows(async |windows| {
+        let session = |team: &str, name: &str| herdr("claude", &format!("{team}-{name}"));
+        for (sequence, team) in (1..).zip(["one", "several"]) {
+            let (seated, passing) = (session(team, "seated"), session(team, "passing"));
+            windows.seat(team, team, team, &seated).await;
+            let task = windows.issue(team, team).await;
+            if team == "several" {
+                windows.seat("second", team, team, &passing).await;
+            }
+            let new = session(team, "new");
+            let pane = replacing(
+                replacing(pane(team, team, &new), (team, &seated)),
+                (team, &passing),
+            );
+            let lead = format!("{team}-lead");
+            windows
+                .view(sequence, vec![self::pane(&lead, &lead, &lead), pane])
+                .await;
+            let place = windows.place(team, MEMBER).await.1;
+            if team == "one" {
+                assert_eq!(place, new);
+            } else {
+                // Two seats wait here, so the coordinator decides.
+                assert_eq!(place, seated);
+                assert_eq!(windows.place("second", MEMBER).await.1, passing);
+                assert_eq!(windows.notices(team, &task).await, 1);
+            }
+        }
     })
     .await;
 }

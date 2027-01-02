@@ -35,7 +35,7 @@ impl ObservedWindowWork {
         };
         // An ended predecessor can be on another pane. Owned rebind has its own
         // evidence; neither is excluded by this native placement snapshot.
-        work.rebind = window.follow.1.is_some()
+        work.rebind = !window.follow.1.is_empty()
             || azami_protocol::owned_session::ExternalSession::classify(session).is_owned_codex();
         let observed_window = window.window_id.as_deref();
         for seat in seats {
@@ -411,11 +411,13 @@ impl WorkerTransport {
         let mut redispatch = HashSet::new();
         let mut rebinds = ObservedWindowRebind::default();
         for (pane, window) in &windows {
-            let ((true, Some(old)), Some(session)) = (&window.follow, &window.session) else {
+            let ((true, ended), Some(session)) = (&window.follow, &window.session) else {
                 continue;
             };
             if pending.iter().any(|(pane, window, session)| {
-                pane == &old.pane_id && window == &old.window_id && session == &old.session_id
+                ended.iter().any(|old| {
+                    pane == &old.pane_id && window == &old.window_id && session == &old.session_id
+                })
             }) && rebound.insert(pane.clone())
             {
                 rebinds.extend(

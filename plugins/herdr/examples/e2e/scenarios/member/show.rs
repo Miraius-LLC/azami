@@ -400,15 +400,19 @@ pub(super) async fn replace_agents(
             && !unobserved
             && round == 1
         {
-            // Herdr still lists the ended Codex here. Behind the shell, the Claude Code
-            // that took the seat cannot prove its window and must not act as either agent.
+            // Behind the shell, the Claude Code that took the seat cannot prove its window
+            // and must not act as either agent. Herdr decides the reason: it can still list
+            // the ended Codex, or no agent at all.
             let Window { pane, member, .. } = &mut main.members[0];
             host.invoke(&["pane", "send-keys", pane, "ctrl+z"]).await?;
             await_shell(&host, pane, &world).await?;
             host.invoke(&["pane", "run", pane, "bg"]).await?;
             let refusal = member.invoke_failure(&["member", "show"], None).await?;
-            assert_eq!(
-                refusal["diagnostic"]["reason"], "member_caller_session_mismatch",
+            assert!(
+                matches!(
+                    refusal["diagnostic"]["reason"].as_str(),
+                    Some("member_caller_session_mismatch" | "member_observation_unavailable")
+                ),
                 "{refusal}"
             );
             host.invoke(&["pane", "run", pane, "fg"]).await?;

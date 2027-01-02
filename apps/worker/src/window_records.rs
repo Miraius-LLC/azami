@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     fs, io,
-    num::NonZeroU64,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -11,7 +10,7 @@ use std::{
 use azami_formation::PlainClaudeSession;
 use azami_plugin::{
     claude_process::worker_effective_uid,
-    unix_process::{LaunchState, launch_state},
+    unix_process::LaunchState,
     worker::{EndedWindow, RecordedProcess, RecordedWindow, WindowOccupant},
 };
 use serde::{Deserialize, Serialize};
@@ -27,26 +26,12 @@ const MAX_RECORDS: usize = 512;
 struct Record {
     /// The operating system's name for the terminal, which includes its session leader.
     terminal: String,
-    process: (u32, NonZeroU64),
-    pane: String,
-    session: String,
-    window: String,
+    occupant: WindowOccupant,
     /// Claude Code's own conversation ID, which every source of its windows shares.
     conversation: Option<String>,
 }
 
-impl Record {
-    fn address(&self) -> EndedWindow {
-        EndedWindow {
-            destination_alias: None,
-            pane_id: self.pane.clone(),
-            session_id: self.session.clone(),
-            window_id: self.window.clone(),
-        }
-    }
-}
-
-/// The last conversation published from each terminal, whichever agent ran there.
+/// What each terminal's foreground has shown, whichever agent ran there.
 #[derive(Default)]
 pub(crate) struct WindowRecords {
     directory: Option<PathBuf>,
@@ -74,7 +59,7 @@ impl WindowRecords {
         for entry in entries {
             let path = entry?.path();
             // A record this Worker cannot read says nothing about its window.
-            let Ok(record) = read_private_file(&path, uid, 8192).and_then(|bytes| {
+            let Ok(record) = read_private_file(&path, uid, 64 * 1024).and_then(|bytes| {
                 serde_json::from_slice::<Record>(&bytes).map_err(io::Error::other)
             }) else {
                 continue;
@@ -106,12 +91,11 @@ impl WindowRecords {
         Some(read(records, uid))
     }
 
-    /// Save the conversation that one process was verified to hold in this terminal.
+    /// Save what this terminal's foreground has shown, and the agent's own conversation ID.
     pub(crate) fn save(
         &self,
         terminal: &str,
-        process: (u32, NonZeroU64),
-        address: &EndedWindow,
+        occupant: &WindowOccupant,
         conversation: Option<&str>,
     ) {
         let Some(directory) = self.directory.as_deref() else {
@@ -119,26 +103,19 @@ impl WindowRecords {
         };
         let mut record = Record {
             terminal: terminal.into(),
-            process,
-            pane: address.pane_id.clone(),
-            session: address.session_id.clone(),
-            window: address.window_id.clone(),
+            occupant: occupant.clone(),
             conversation: conversation.map(str::to_owned),
         };
         self.with_known(|records, uid| {
             if let Some(saved) = records.get(terminal) {
                 // A brief fallback view reports the same conversation without its own ID.
                 if record.conversation.is_none()
-                    && saved.process == process
-                    && saved.session == record.session
+                    && saved.occupant.process == occupant.process
+                    && saved.occupant.conversation.session_id == occupant.conversation.session_id
                 {
                     record.conversation.clone_from(&saved.conversation);
                 }
-                // An agent opened from inside another does not replace it.
-                if *saved == record
-                    || (saved.process != process
-                        && launch_state(saved.process, uid) != LaunchState::Ended)
-                {
+                if *saved == record {
                     return;
                 }
             }
@@ -170,10 +147,7 @@ impl WindowRecords {
                     recorded_leader(&record.terminal, uid)
                         .is_some_and(|(_, state)| state == LaunchState::Alive)
                 })
-                .map(|record| {
-                    let occupant = WindowOccupant::new(record.process, record.address());
-                    (record.terminal.clone(), occupant)
-                })
+                .map(|record| (record.terminal.clone(), record.occupant.clone()))
                 .collect()
         })
         .unwrap_or_default()
@@ -192,7 +166,8 @@ impl WindowRecords {
             .values()
             .filter(|record| {
                 !seats.iter().any(|seat| {
-                    [&record.window, &record.terminal].contains(&&seat.window.window_id)
+                    [&record.occupant.conversation.window_id, &record.terminal]
+                        .contains(&&seat.window.window_id)
                 }) && recorded_leader(&record.terminal, uid)
                     .is_some_and(|(_, state)| state == LaunchState::Ended)
             })
@@ -231,12 +206,14 @@ impl WindowRecords {
         let same_window: Vec<_> = records
             .values()
             .filter(|record| {
-                record.window == window.window_id || record.terminal == window.window_id
+                record.occupant.conversation.window_id == window.window_id
+                    || record.terminal == window.window_id
             })
             .collect();
-        let held = same_window
-            .iter()
-            .find(|record| record.session == window.session_id && record.pane == window.pane_id);
+        let held = same_window.iter().find(|record| {
+            let held = &record.occupant.conversation;
+            held.session_id == window.session_id && held.pane_id == window.pane_id
+        });
         let plain = PlainClaudeSession::parse(&window.session_id);
         let conversation = held
             .and_then(|record| record.conversation.clone())
@@ -255,7 +232,7 @@ impl WindowRecords {
         let process = if !leaders.is_empty() && leaders.iter().all(ended) {
             RecordedProcess::Ended
         } else if let Some(record) = held {
-            RecordedProcess::Started(record.process)
+            RecordedProcess::Started(record.occupant.process)
         } else if let Some(plain) = plain {
             RecordedProcess::Started((plain.pid.get(), plain.start))
         } else if let [Some((shell, LaunchState::Alive))] = leaders.as_slice()
@@ -283,6 +260,8 @@ fn store_error(error: &io::Error) {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
     use super::*;
     use azami_plugin::claude_process::process_stamp;
 
@@ -322,6 +301,10 @@ mod tests {
         }
     }
 
+    fn occupant(process: (u32, NonZeroU64), conversation: &EndedWindow) -> WindowOccupant {
+        WindowOccupant::new(process, conversation.clone())
+    }
+
     fn seat(name: &str) -> RecordedWindow {
         RecordedWindow {
             window: address(name),
@@ -342,8 +325,16 @@ mod tests {
         let directory = root.path().join("data/window-records");
         let process = own_launch();
         let records = WindowRecords::new(directory.clone());
-        records.save(&open_terminal(1), process, &address("open"), None);
-        records.save(&ended_terminal(2), process, &address("ended"), Some("one"));
+        records.save(
+            &open_terminal(1),
+            &occupant(process, &address("open")),
+            None,
+        );
+        records.save(
+            &ended_terminal(2),
+            &occupant(process, &address("ended")),
+            Some("one"),
+        );
 
         // Reading again shows that the first restart did not use the records up.
         for _ in 0..2 {
@@ -373,48 +364,90 @@ mod tests {
         let records = WindowRecords::new(root.path().join("window-records"));
         let mut next = address("one");
         next.session_id = "session-two".into();
-        records.save(&open_terminal(1), own_launch(), &next, None);
+        records.save(&open_terminal(1), &occupant(own_launch(), &next), None);
         assert_eq!(identified(&records, &["one"]), [RecordedProcess::Unknown]);
 
         // Once the terminal is gone, no conversation can still be there.
         let root = tempfile::tempdir().unwrap();
         let records = WindowRecords::new(root.path().join("window-records"));
-        records.save(&ended_terminal(1), own_launch(), &next, None);
+        records.save(&ended_terminal(1), &occupant(own_launch(), &next), None);
         assert_eq!(identified(&records, &["one"]), [RecordedProcess::Ended]);
     }
 
+    /// Observe one conversation in a terminal, save it, and return what had ended there.
+    fn observe(
+        records: &WindowRecords,
+        terminal: &str,
+        process: (u32, NonZeroU64),
+        name: &str,
+    ) -> Vec<String> {
+        let mut occupants = records.occupants();
+        let ended = azami_plugin::worker::replaced_conversations(
+            &mut occupants,
+            terminal.into(),
+            process,
+            address(name),
+            (false, |_: &str, _: &str| false),
+            worker_effective_uid().unwrap(),
+        );
+        records.save(terminal, &occupants[terminal], None);
+        ended.into_iter().map(|old| old.session_id).collect()
+    }
+
     #[test]
-    fn an_agent_inside_another_does_not_replace_its_record() {
+    fn a_later_worker_still_knows_that_an_agent_was_opened_inside_another() {
         let root = tempfile::tempdir().unwrap();
-        let records = WindowRecords::new(root.path().join("window-records"));
-        let mut inner = std::process::Command::new("/bin/sleep")
+        let worker = || WindowRecords::new(root.path().join("window-records"));
+        let mut outer = std::process::Command::new("/bin/sleep")
             .arg("60")
             .spawn()
             .unwrap();
-        let (outer_process, inner_process) = (own_launch(), launch(inner.id()));
-        let open = open_terminal(1);
-        records.save(&open, outer_process, &address("outer"), None);
-        records.save(&open, inner_process, &address("inner"), None);
-        let nested = identified(&records, &["outer", "inner"]);
+        let (outer_process, inner_process) = (launch(outer.id()), own_launch());
+        let terminal = open_terminal(1);
+        assert!(observe(&worker(), &terminal, outer_process, "outer").is_empty());
+        let nested = observe(&worker(), &terminal, inner_process, "inner");
+        let held = identified(&worker(), &["outer", "inner"]);
 
-        // The next agent takes the terminal once the recorded one has ended.
-        let other = open_terminal(2);
-        records.save(&other, inner_process, &address("first"), None);
-        inner.kill().unwrap();
-        inner.wait().unwrap();
-        records.save(&other, outer_process, &address("second"), None);
+        // The outer agent ends while no Worker runs.
+        outer.kill().unwrap();
+        outer.wait().unwrap();
+        let after = observe(&worker(), &terminal, inner_process, "inner");
+        assert!(
+            nested.is_empty() && after.is_empty(),
+            "{nested:?} {after:?}"
+        );
         assert_eq!(
-            nested,
+            held,
             [
                 RecordedProcess::Started(outer_process),
                 RecordedProcess::Unknown,
             ]
         );
+    }
+
+    #[test]
+    fn a_later_worker_still_knows_every_conversation_that_ended_in_a_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let worker = || WindowRecords::new(root.path().join("window-records"));
+        let terminal = open_terminal(1);
+        let (pid, start) = own_launch();
+        let ended = |offset| (pid, start.checked_add(offset).unwrap());
+        assert!(observe(&worker(), &terminal, ended(1), "first").is_empty());
         assert_eq!(
-            identified(&records, &["first", "second"]),
+            observe(&worker(), &terminal, ended(2), "second"),
+            ["session-first"]
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                observe(&worker(), &terminal, own_launch(), "third"),
+                ["session-first", "session-second"]
+            );
+        }
+        assert_eq!(
+            identified(&worker(), &["second", "third"]),
             [
                 RecordedProcess::Unknown,
-                RecordedProcess::Started(outer_process),
+                RecordedProcess::Started(own_launch()),
             ]
         );
     }
@@ -425,7 +458,11 @@ mod tests {
         let directory = root.path().join("window-records");
         let records = WindowRecords::new(directory.clone());
         let process = own_launch();
-        records.save(&ended_terminal(0), process, &address("seated"), None);
+        records.save(
+            &ended_terminal(0),
+            &occupant(process, &address("seated")),
+            None,
+        );
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         fs::File::open(WindowRecords::path(&directory, &ended_terminal(0)))
             .unwrap()
@@ -433,11 +470,19 @@ mod tests {
             .unwrap();
         for device in 1..=8 {
             let name = format!("unused-{device}");
-            records.save(&ended_terminal(device), process, &address(&name), None);
+            records.save(
+                &ended_terminal(device),
+                &occupant(process, &address(&name)),
+                None,
+            );
         }
         for device in 9..=u32::try_from(MAX_RECORDS).unwrap() + 8 {
             let name = format!("open-{device}");
-            records.save(&open_terminal(device), process, &address(&name), None);
+            records.save(
+                &open_terminal(device),
+                &occupant(process, &address(&name)),
+                None,
+            );
         }
         let count = || fs::read_dir(&directory).unwrap().count();
         let saved = MAX_RECORDS + 9;
@@ -459,14 +504,18 @@ mod tests {
         let records = WindowRecords::new(root.path().join("window-records"));
         let (terminal, process) = (open_terminal(1), own_launch());
         let conversation = || records.identify(vec![seat("one")])[0].conversation.clone();
-        records.save(&terminal, process, &address("one"), Some("known"));
-        records.save(&terminal, process, &address("one"), None);
+        records.save(
+            &terminal,
+            &occupant(process, &address("one")),
+            Some("known"),
+        );
+        records.save(&terminal, &occupant(process, &address("one")), None);
         assert_eq!(conversation().as_deref(), Some("known"));
 
         // Another conversation in the same process has its own ID.
         let mut next = address("one");
         next.session_id = "session-two".into();
-        records.save(&terminal, process, &next, None);
+        records.save(&terminal, &occupant(process, &next), None);
         let mut two = seat("one");
         two.window = next;
         assert_eq!(records.identify(vec![two])[0].conversation, None);
@@ -478,7 +527,13 @@ mod tests {
         let directory = root.path().join("window-records");
         fs::write(&directory, "not a directory").unwrap();
         let records = WindowRecords::new(directory.clone());
-        let save = || records.save(&open_terminal(1), own_launch(), &address("one"), None);
+        let save = || {
+            records.save(
+                &open_terminal(1),
+                &occupant(own_launch(), &address("one")),
+                None,
+            )
+        };
         save();
         fs::remove_file(&directory).unwrap();
         save();
@@ -496,7 +551,11 @@ mod tests {
         let records = WindowRecords::new(directory.clone());
         for device in 0..=u32::try_from(MAX_RECORDS).unwrap() {
             let name = format!("unused-{device}");
-            records.save(&ended_terminal(device), own_launch(), &address(&name), None);
+            records.save(
+                &ended_terminal(device),
+                &occupant(own_launch(), &address(&name)),
+                None,
+            );
         }
         assert!(identified(&records, &[]).is_empty());
         assert_eq!(fs::read_dir(&directory).unwrap().count(), MAX_RECORDS);
