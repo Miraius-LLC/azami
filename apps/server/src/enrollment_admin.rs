@@ -23,9 +23,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{
-    ApiAdmission, ProcessAction, ProcessControl, ProcessExit, ServerPhase, config::EnrollmentAdmin,
-};
+use crate::{ApiAdmission, ProcessAction, ProcessControl, ProcessExit, config::EnrollmentAdmin};
 
 const SOCKET: &str = "enrollment.sock";
 const IDENTITY: &str = "enrollment.instance";
@@ -76,6 +74,9 @@ pub enum Error {
     LockHeld,
     #[error("The selected enrollment deployment or instance could not be verified")]
     WrongInstance,
+    /// No request was sent. The same deployment may still be starting or changing its process.
+    #[error("The selected Server is not accepting local administration")]
+    Unreachable,
     #[error("The preview endpoint changed. Start the approval again and review a fresh preview.")]
     ApprovalEndpointChanged,
     #[error("The enrollment administration exchange failed")]
@@ -198,6 +199,10 @@ impl Endpoint {
             if !stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid) {
                 continue;
             }
+            // Closing before naming this process tells the caller that nothing was sent.
+            if !admission.is_ready() {
+                continue;
+            }
             let identity = encode(&self.identity).map_err(io::Error::other)?;
             if !matches!(
                 timeout(DEADLINE, stream.write_all(&identity)).await,
@@ -213,8 +218,7 @@ impl Endpoint {
             }
             let (response, action) = {
                 let _admission = admission.active.read().await;
-                if *admission.phase.borrow() != ServerPhase::Ready || !admission.reader.is_current()
-                {
+                if !admission.is_ready() {
                     (
                         Response::Refused(enrollment::Refusal::RegistryUnavailable),
                         None,
@@ -321,12 +325,13 @@ impl SelectedEndpoint {
         })
     }
 
-    pub async fn request(&self, request: Request) -> Result<Response, Error> {
+    /// Verify the running instance before any request is sent.
+    async fn connect(&self) -> Result<UnixStream, Error> {
         let config =
             crate::Config::load(Some(&self.config_path), None, None).map_err(Error::Connection)?;
         let current = Self::select(&config)?;
         if current.identity != self.identity || current.directory != self.directory {
-            return Err(Error::WrongInstance);
+            return Err(Error::Unreachable);
         }
         let socket = self.directory.join(SOCKET);
         let matches_socket = || -> Result<bool, Error> {
@@ -334,21 +339,45 @@ impl SelectedEndpoint {
             Ok(metadata.dev() == self.identity.device && metadata.ino() == self.identity.inode)
         };
         if !matches_socket()? {
-            return Err(Error::WrongInstance);
+            return Err(Error::Unreachable);
         }
         let mut stream = timeout(DEADLINE, UnixStream::connect(&socket))
             .await
-            .map_err(|_| Error::WrongInstance)?
-            .map_err(Error::Connection)?;
-        if !stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid) || !matches_socket()? {
+            .map_err(|_| Error::Unreachable)?
+            .map_err(endpoint_error)?;
+        let peer = stream.peer_cred().map_err(|_| Error::Unreachable)?;
+        if peer.uid() != self.uid {
             return Err(Error::WrongInstance);
         }
+        if !matches_socket()? {
+            return Err(Error::Unreachable);
+        }
+        // A process that is leaving closes the connection before naming itself.
         let remote = timeout(DEADLINE, read_frame::<Identity>(&mut stream))
             .await
-            .map_err(|_| Error::WrongInstance)??;
+            .map_err(|_| Error::Unreachable)?
+            .map_err(|_| Error::Unreachable)?;
         if self.identity != remote {
-            return Err(Error::WrongInstance);
+            // A new process can reuse the inode of the socket that it replaced.
+            let replaced = Identity {
+                instance: remote.instance.clone(),
+                ..self.identity.clone()
+            };
+            return Err(if replaced == remote {
+                Error::Unreachable
+            } else {
+                Error::WrongInstance
+            });
         }
+        Ok(stream)
+    }
+
+    pub async fn request(&self, request: Request) -> Result<Response, Error> {
+        let stream = self.connect().await?;
+        self.send(stream, request).await
+    }
+
+    async fn send(&self, mut stream: UnixStream, request: Request) -> Result<Response, Error> {
         let frame = encode(&Frame {
             identity: self.identity.clone(),
             request,
@@ -361,6 +390,37 @@ impl SelectedEndpoint {
             .await
             .map_err(|_| Error::ResponseLost)?
             .map_err(|_| Error::ResponseLost)
+    }
+}
+
+/// A verified connection that has not carried a request yet.
+pub struct Connection {
+    endpoint: SelectedEndpoint,
+    stream: UnixStream,
+}
+
+impl Connection {
+    pub async fn open(config: &crate::Config) -> Result<Self, Error> {
+        let endpoint = SelectedEndpoint::select(config)?;
+        let stream = endpoint.connect().await?;
+        Ok(Self { endpoint, stream })
+    }
+
+    /// Send once. The endpoint stays available for requests bound to the same process.
+    pub async fn request(self, request: Request) -> (SelectedEndpoint, Result<Response, Error>) {
+        let response = self.endpoint.send(self.stream, request).await;
+        (self.endpoint, response)
+    }
+}
+
+/// An endpoint that is absent or closed belongs to a Server that stopped or is starting.
+fn endpoint_error(error: io::Error) -> Error {
+    match error.kind() {
+        ErrorKind::NotFound
+        | ErrorKind::ConnectionRefused
+        | ErrorKind::ConnectionReset
+        | ErrorKind::BrokenPipe => Error::Unreachable,
+        _ => Error::Connection(error),
     }
 }
 
@@ -433,7 +493,7 @@ pub(crate) fn verify_directory(path: &Path, uid: u32) -> Result<(), Error> {
 }
 
 fn socket_metadata(path: &Path, uid: u32) -> Result<Metadata, Error> {
-    let metadata = fs::symlink_metadata(path).map_err(Error::Connection)?;
+    let metadata = fs::symlink_metadata(path).map_err(endpoint_error)?;
     if !metadata.file_type().is_socket() || metadata.uid() != uid {
         return Err(Error::UnsafeEndpoint);
     }
@@ -445,12 +505,19 @@ fn identity_file(path: &Path, uid: u32) -> Result<Identity, Error> {
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
         .open(path)
-        .map_err(Error::Connection)?;
+        .map_err(endpoint_error)?;
     let metadata = file.metadata().map_err(Error::Connection)?;
     if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o600 {
         return Err(Error::UnsafeEndpoint);
     }
-    serde_json::from_reader(file.take(FRAME_LIMIT as u64)).map_err(|_| Error::WrongInstance)
+    serde_json::from_reader(file.take(FRAME_LIMIT as u64)).map_err(|error: serde_json::Error| {
+        // The Server creates this file before it writes the identity.
+        if error.is_eof() {
+            Error::Unreachable
+        } else {
+            Error::WrongInstance
+        }
+    })
 }
 
 fn remove_owned(path: &Path, uid: u32, socket: bool) -> Result<(), Error> {
@@ -591,6 +658,7 @@ fn change(result: Result<bool, LedgerError>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ServerPhase;
     use std::os::unix::fs::PermissionsExt as _;
 
     fn configuration(root: &Path, name: &str, origin: &str) -> crate::Config {
@@ -883,8 +951,8 @@ mod tests {
             ));
             phase.send_replace(ServerPhase::Draining);
             assert!(matches!(
-                request(&config, lookup()).await.unwrap(),
-                Response::Refused(enrollment::Refusal::RegistryUnavailable),
+                request(&config, lookup()).await,
+                Err(Error::Unreachable),
             ));
 
             let socket = runtime.join(SOCKET);
@@ -892,7 +960,7 @@ mod tests {
             let replacement = UnixListener::bind(&socket).unwrap();
             assert!(matches!(
                 request(&config, lookup()).await,
-                Err(Error::WrongInstance)
+                Err(Error::Unreachable)
             ));
             drop(replacement);
             (selected, preview.handle)
@@ -910,7 +978,7 @@ mod tests {
                     approve: false,
                 })
                 .await,
-            Err(Error::WrongInstance)
+            Err(Error::Unreachable)
         ));
         drop(replacement);
         assert!(!runtime.join(SOCKET).exists());

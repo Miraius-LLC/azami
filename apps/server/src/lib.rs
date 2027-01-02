@@ -203,6 +203,13 @@ struct ApiAdmission {
     active: Arc<RwLock<()>>,
 }
 
+impl ApiAdmission {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn is_ready(&self) -> bool {
+        *self.phase.borrow() == ServerPhase::Ready && self.reader.is_current()
+    }
+}
+
 #[derive(Clone, Default)]
 struct AdmittedRequest {
     _active: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,

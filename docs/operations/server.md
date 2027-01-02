@@ -40,6 +40,7 @@ requests and starts the executable installed at the original launch path,
 with the same arguments, environment and working directory. A replacement at
 that path is used. If the executable cannot start during the check before
 draining, the running Server keeps serving. The response acknowledges the request.
+If no Server is running, stop and restart report it without waiting for one to start.
 Check the process or logs for shutdown and use `azami server show` for readiness.
 If startup reports that another Server is already running, use
 `azami server show` with the same deployment configuration before starting
@@ -684,6 +685,10 @@ requests. Use `azami server node cancel ATTEMPT_ID --config server.toml` to
 cancel a registration request. Use `azami server node delete NODE --config server.toml`
 to revoke a Node. Run the printed `azami member move` commands from new windows
 on enrolled Nodes to recover the affected coordinator seats.
+
+During a Server replacement, the `azami server node` commands wait up to 10 seconds
+for the same deployment to return. If it does not, retry the command after
+`azami server show` reports that the Server is ready.
 
 ### Enrollment after Server replacement or restore
 

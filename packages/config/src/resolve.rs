@@ -27,7 +27,8 @@ const SERVER_URL_OPTION: &str = "--server-url";
 const UNARY_DEADLINE: &str = "client.unary_deadline_ms";
 const DELIVERY_DEADLINE: &str = "delivery.deadline_ms";
 const DEFAULT_UNARY_DEADLINE: NonZeroU64 = NonZeroU64::new(30_000).unwrap();
-const DEFAULT_NON_REPLAYABLE_UNARY_DEADLINE: NonZeroU64 = NonZeroU64::new(10_000).unwrap();
+/// The default budget for a call without an end-to-end replay guarantee.
+pub const DEFAULT_NON_REPLAYABLE_UNARY_DEADLINE: NonZeroU64 = NonZeroU64::new(10_000).unwrap();
 /// The Worker budget for one Delivery when no deadline is configured, in milliseconds.
 pub const DEFAULT_DELIVERY_DEADLINE_MS: NonZeroU64 = NonZeroU64::new(30_000).unwrap();
 
