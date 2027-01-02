@@ -2850,7 +2850,7 @@ fn japanese_review_cannot_apply_in_a_one_column_terminal() {
 fn setup_without_a_server_guides_worker_enrollment_only() {
     let root = setup_root();
     let output = env(root.path(), &["claude"])
-        .env(azami_config::CLIENT_TOKEN_ENV, "fixture-environment-token")
+        .env("AZAMI_TOKEN", "fixture-environment-token")
         .args(["setup", "--yes", "--json", "--agent", "claude"])
         .output()
         .unwrap();

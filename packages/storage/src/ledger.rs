@@ -953,22 +953,13 @@ impl Storage {
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
+        expected: &SeatBinding,
         admission: Option<MemberWriteAdmission<'_>>,
 
         notice: Option<ClosingNotice<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if entry.event.transition != RunTransition::End
-            || !matches!(
-                (actor, expected),
-                (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
-            )
-        {
+        if entry.event.transition != RunTransition::End {
             return Err(LedgerError::InvalidCommand);
-        }
-        if matches!(actor, SeatingActor::Operator { operator_id } if operator_id.trim().is_empty())
-        {
-            return Err(LedgerError::InvalidEvent);
         }
         append_command_with_admission(
             self,
@@ -976,8 +967,6 @@ impl Storage {
             CommandWrite::End {
                 actor,
                 expected,
-                confirm_lease: None,
-
                 notice,
             },
             || Ok(()),
@@ -994,15 +983,10 @@ impl Storage {
         &self,
         entry: &NewLedgerEvent,
         actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
+        expected: &SeatBinding,
         admission: Option<MemberWriteAdmission<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if !matches!(&entry.event.transition, RunTransition::CancelTask { .. })
-            || !matches!(
-                (actor, expected),
-                (SeatingActor::Member { .. }, Some(_)) | (SeatingActor::Operator { .. }, None)
-            )
-        {
+        if !matches!(&entry.event.transition, RunTransition::CancelTask { .. }) {
             return Err(LedgerError::InvalidCommand);
         }
         append_command_with_admission(
@@ -1011,8 +995,6 @@ impl Storage {
             CommandWrite::End {
                 actor,
                 expected,
-                confirm_lease: None,
-
                 notice: None,
             },
             || Ok(()),
@@ -1050,44 +1032,6 @@ impl Storage {
         }
         .await;
         tx.finish(result).await
-    }
-
-    /// Records an unknown input outcome after the input lease and grace period.
-    ///
-    /// # Errors
-    /// Returns a typed error if the caller is unauthorized or the Delivery
-    /// has no expired, unresolved admission.
-    pub async fn append_delivery_input_abandonment(
-        &self,
-        entry: &NewLedgerEvent,
-        actor: &SeatingActor,
-        expected: Option<&SeatBinding>,
-        confirm_lease: impl Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync,
-    ) -> Result<LedgerCommandResult, LedgerError> {
-        let valid_actor = match (actor, expected) {
-            (SeatingActor::Operator { operator_id }, None) => !operator_id.trim().is_empty(),
-            (SeatingActor::Member { .. }, Some(_)) => true,
-            _ => false,
-        };
-        if !valid_actor
-            || !matches!(
-                entry.event.transition,
-                RunTransition::AbandonDeliveryInput { .. }
-            )
-        {
-            return Err(LedgerError::InvalidCommand);
-        }
-        self.write_command(
-            std::slice::from_ref(entry),
-            CommandWrite::End {
-                actor,
-                expected,
-                confirm_lease: Some(&confirm_lease),
-
-                notice: None,
-            },
-        )
-        .await
     }
 
     /// Commits a seating command using its verified actor and observation preconditions.
@@ -2989,16 +2933,6 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
                 }
         }
         (
-            RunTransition::AbandonDeliveryInput {
-                delivery, reason, ..
-            },
-            RunTransition::AbandonDeliveryInput {
-                delivery: retry_delivery,
-                reason: retry_reason,
-                ..
-            },
-        ) => delivery == retry_delivery && reason == retry_reason,
-        (
             RunTransition::BindDeliverySession { .. }
             | RunTransition::RegisterDelivery { .. }
             | RunTransition::ConfirmDeliveryNoInput { .. },
@@ -3319,6 +3253,31 @@ pub async fn seed_unkeyed_operator_history(
     tx.finish(outcome).await
 }
 
+/// Seeds an input abandonment as a coordinator recorded it before automatic expiry.
+///
+/// # Errors
+/// Returns an error if the Event is unkeyed or cannot be appended.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub async fn seed_coordinator_input_abandonment(
+    storage: &Storage,
+    coordinator: &SeatingActor,
+    entry: &NewLedgerEvent,
+) -> Result<(), LedgerError> {
+    let command = entry
+        .command_id
+        .as_deref()
+        .ok_or(LedgerError::InvalidCommand)?;
+    let mut tx = ledger_write!(storage).await?;
+    let outcome = async {
+        let mut entry = entry.clone();
+        entry.occurred_at = database_time_ms(&mut tx).await?;
+        let sequence = append(tx.connection(), &entry, Some(coordinator), None, None).await?;
+        record_command_range(tx.connection(), command, &entry.event.run, &[sequence]).await
+    }
+    .await;
+    tx.finish(outcome).await
+}
+
 #[derive(FromRow)]
 struct CommandRange {
     run_id: String,
@@ -3369,7 +3328,6 @@ type WorkerDeferralEvidence<'a> = (
     Option<rebind::ReboundSeatSupport<'a>>,
 );
 
-type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError> + Sync);
 type CloseLeaseCheck<'a> =
     &'a (dyn Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync);
 
@@ -3439,9 +3397,7 @@ enum CommandWrite<'a> {
     },
     End {
         actor: &'a SeatingActor,
-        expected: Option<&'a SeatBinding>,
-        confirm_lease: Option<InputLeaseCheck<'a>>,
-
+        expected: &'a SeatBinding,
         notice: Option<ClosingNotice<'a>>,
     },
 }
@@ -3461,13 +3417,6 @@ impl<'a> CommandWrite<'a> {
             #[cfg(any(test, feature = "test-fixtures"))]
             Self::Regular => None,
             Self::WorkerEvidence { .. } | Self::BoundMember { .. } => None,
-        }
-    }
-
-    fn lease_check(&self) -> Option<InputLeaseCheck<'a>> {
-        match self {
-            Self::End { confirm_lease, .. } => *confirm_lease,
-            _ => None,
         }
     }
 
@@ -3573,22 +3522,17 @@ fn apply_command_event(run: &mut Run, entry: &NewLedgerEvent) -> Result<(), Ledg
 fn validate_end_actor(
     run: &Run,
     actor: &SeatingActor,
-    expected: Option<&SeatBinding>,
+    expected: &SeatBinding,
 ) -> Result<(), LedgerError> {
-    if run.is_ended() {
-        return Err(LedgerError::RunEnded);
-    }
-    if let (
-        SeatingActor::Member {
-            member,
-            role,
-            session_id,
-        },
-        Some(expected),
-    ) = (actor, expected)
-    {
-        require_member_binding(run, Some(member), Some(role), Some(session_id), expected)?;
-    }
+    let SeatingActor::Member {
+        member,
+        role,
+        session_id,
+    } = actor
+    else {
+        return Err(LedgerError::RunActorRequired);
+    };
+    require_member_binding(run, Some(member), Some(role), Some(session_id), expected)?;
     if !run.can_manage_seating(actor) {
         return Err(LedgerError::RunActorRequired);
     }
@@ -4224,17 +4168,6 @@ async fn append_in_transaction(
 
     let mut adjusted;
     let entries = match &first.event.transition {
-        RunTransition::AbandonDeliveryInput { .. } => {
-            let now = database_time_ms(transaction).await?;
-            adjusted = first.clone();
-            adjusted.occurred_at = now;
-            if let RunTransition::AbandonDeliveryInput { checked_at_ms, .. } =
-                &mut adjusted.event.transition
-            {
-                *checked_at_ms = now;
-            }
-            std::slice::from_ref(&adjusted)
-        }
         RunTransition::RecordDeliveryReceipt { .. } if entries.len() == 1 => {
             let ended =
                 run_contains_event(transaction.connection(), run, GatedEventKind::RunEnded).await?;
@@ -4610,30 +4543,6 @@ async fn project_command(
             .collect::<std::collections::HashMap<_, _>>(),
         _ => Default::default(),
     };
-    let lease = match (write.lease_check(), &first.event.transition) {
-        (
-            Some(check),
-            RunTransition::AbandonDeliveryInput {
-                delivery,
-                checked_at_ms,
-                ..
-            },
-        ) => rows
-            .iter()
-            .find_map(|row| match &row.entry.event.transition {
-                RunTransition::AdmitDeliveryInput {
-                    delivery: id,
-                    admission,
-                } if id == delivery => Some((
-                    check,
-                    row.entry.occurred_at,
-                    admission.abandon_after_ms,
-                    *checked_at_ms,
-                )),
-                _ => None,
-            }),
-        _ => None,
-    };
     if let RunTransition::IssueTask { by, task } = &first.event.transition
         && let Some(current) = projection.as_ref()
         && current.occupant(&current.start_facts().definition.coordinator) == Some(by)
@@ -4750,7 +4659,6 @@ async fn project_command(
             actor,
             expected,
             notice,
-            ..
         } => {
             let projection = projection.ok_or(LedgerError::InvalidEvent)?;
             validate_end_actor(&projection, actor, expected)?;
@@ -4774,19 +4682,7 @@ async fn project_command(
                 }
                 return Ok(ended);
             }
-            let outcome = apply_single(projection, first);
-            if let Some((check, admitted_at, deadline, now)) = lease
-                && (outcome.is_ok()
-                    || matches!(
-                        outcome,
-                        Err(LedgerError::DeliveryTransition(
-                            TransitionError::DeliveryInputLeaseActive { .. }
-                        ))
-                    ))
-            {
-                check(admitted_at, deadline, now)?;
-            }
-            outcome
+            apply_single(projection, first)
         }
         other => {
             if let CommandWrite::Seating(preconditions) = other {
@@ -7016,8 +6912,8 @@ mod core_contract {
         storage
             .append_run_end_with_admission(
                 &event("end", "end", RunTransition::End),
-                owner,
-                None,
+                &successor,
+                &successor_binding,
                 None,
                 None,
             )

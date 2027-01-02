@@ -104,7 +104,7 @@ async fn authorize(mut request: Request, next: Next) -> Result<Response, Respons
     {
         workers_for_member(extensions)
             .map_err(member_authorization_response)?
-            .context_principal(headers, true)
+            .authenticate_member(headers, true)
             .await
             .map_err(member_authorization_response)?
     } else {
@@ -153,7 +153,7 @@ async fn authenticated_principal(
     extensions: &axum::http::Extensions,
 ) -> Result<RunPrincipal, workers::MemberAuthFailure> {
     workers_for_member(extensions)?
-        .context_principal(headers, false)
+        .authenticate_member(headers, false)
         .await
 }
 

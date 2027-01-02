@@ -234,7 +234,7 @@ pub(super) async fn prepare_entry(
                         super::team_messages::task_recipient_failure(&actor.run, Vec::new())
                     }
                 }
-                "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
+                "team_name_not_found" => Failure::TeamNameNotFound,
                 "team_name_ambiguous" => ambiguous_team_ids(candidates),
                 "ledger_command_conflict"
                     if matches!(intent, Intent::MemberSeating(_)) && !actor.run.is_empty() =>

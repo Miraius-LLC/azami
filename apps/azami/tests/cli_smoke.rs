@@ -712,7 +712,7 @@ fn member_status_requires_a_verified_local_binding() {
         .azami()
         .args(["--json", "team", "show", "fixture-run"])
         .env("AZAMI_SERVER_URL", "http://127.0.0.1:1")
-        .env(azami_config::CLIENT_TOKEN_ENV, "fixture-operator")
+        .env("AZAMI_TOKEN", "fixture-operator")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(15), "{output:?}");
@@ -5035,7 +5035,6 @@ mod worker_connection {
             let mut explain = fixture.directory.azami();
             let output = explain
                 .env_remove("AZAMI_SERVER_URL")
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .args(["--json", "config", "show"])
                 .output()
                 .unwrap();
@@ -5379,7 +5378,6 @@ mod worker_connection {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "lead-pane")
                 .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -5427,7 +5425,6 @@ mod worker_connection {
                     let mut command = fixture.directory.azami();
                     command
                         .env_remove("AZAMI_SERVER_URL")
-                        .env_remove(azami_config::CLIENT_TOKEN_ENV)
                         .env("HERDR_PANE_ID", "lead-pane")
                         .env("XDG_RUNTIME_DIR", socket_dir.path())
                         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -5657,7 +5654,6 @@ mod worker_connection {
                 let mut command = fixture.directory.azami();
                 command
                     .env_remove("AZAMI_SERVER_URL")
-                    .env_remove(azami_config::CLIENT_TOKEN_ENV)
                     .env("HERDR_PANE_ID", "lead-pane")
                     .env("XDG_RUNTIME_DIR", socket_dir.path())
                     .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -5963,7 +5959,6 @@ mod worker_connection {
         let mut seated_directory = fixture.directory.azami();
         seated_directory
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "lead-pane")
             .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -5987,7 +5982,6 @@ mod worker_connection {
         let mut retained_show = fixture.directory.azami();
         retained_show
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "operator-pane")
             .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -6000,7 +5994,6 @@ mod worker_connection {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "lead-pane")
                 .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -6038,7 +6031,6 @@ mod worker_connection {
         let mut own_directory = fixture.directory.azami();
         own_directory
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "verify-pane")
             .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -6054,7 +6046,6 @@ mod worker_connection {
         let mut panes = fixture.directory.azami();
         panes
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "verify-pane")
             .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -6088,7 +6079,6 @@ mod worker_connection {
         ] {
             let mut show = fixture.directory.azami();
             show.env_remove("AZAMI_SERVER_URL")
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "verify-pane")
                 .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -6124,7 +6114,6 @@ mod worker_connection {
             let mut members = fixture.directory.azami();
             members
                 .env_remove("AZAMI_SERVER_URL")
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "verify-pane")
                 .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -6181,7 +6170,6 @@ mod worker_connection {
         let mut add_remote = fixture.directory.azami();
         add_remote
             .env_remove("AZAMI_SERVER_URL")
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "lead-pane")
             .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
@@ -6207,7 +6195,6 @@ mod worker_connection {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
-                .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("AZAMI_LANG", "ja")
                 .env("HERDR_PANE_ID", pane)
                 .env("XDG_RUNTIME_DIR", socket_dir.path())

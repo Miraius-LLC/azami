@@ -397,14 +397,6 @@ impl WorkerTransport {
         self
     }
 
-    pub(crate) async fn context_principal(
-        &self,
-        headers: &HeaderMap,
-        allow_ended: bool,
-    ) -> Result<RunPrincipal, MemberAuthFailure> {
-        self.authenticate_member(headers, allow_ended).await
-    }
-
     pub(crate) fn router(self: Arc<Self>, tls: bool) -> Router {
         let service = HandshakeServiceExt::register(Arc::clone(&self), connectrpc::Router::new());
         let service = WorkerServiceExt::register(Arc::clone(&self), service);
@@ -762,7 +754,7 @@ impl HandshakeService for WorkerTransport {
             {
                 // Negotiation carries no Run data. The ReadRunStatus route
                 // alone can use an ended coordinator credential afterward.
-                self.context_principal(ctx.headers(), true)
+                self.authenticate_member(ctx.headers(), true)
                     .await
                     .map_err(MemberAuthFailure::rpc_error)?;
             }

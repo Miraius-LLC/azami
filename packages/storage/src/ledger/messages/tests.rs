@@ -413,6 +413,7 @@ async fn writer_history_transactions(url: &str) {
 
 const ORIGIN: &str = "https://messages.example.test";
 
+#[derive(Clone)]
 pub(in crate::ledger) struct Seat {
     pub(in crate::ledger) placement: MemberPlacement,
     pub(in crate::ledger) binding: SeatBinding,
@@ -420,6 +421,14 @@ pub(in crate::ledger) struct Seat {
 }
 
 impl Seat {
+    fn actor(&self) -> SeatingActor {
+        SeatingActor::Member {
+            member: self.placement.seat.member.clone(),
+            role: self.placement.seat.role.clone(),
+            session_id: self.binding.session_id.clone(),
+        }
+    }
+
     fn scope(&self) -> MessageScope<'_> {
         MessageScope {
             team: &self.placement.seat.run,
@@ -1218,12 +1227,9 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
             transition: RunTransition::End,
         },
     };
-    let owner = SeatingActor::Operator {
-        operator_id: "owner".into(),
-    };
     assert!(
         storage
-            .append_run_end_with_admission(&end, &owner, None, None, None)
+            .append_run_end_with_admission(&end, &lead.actor(), &lead.binding, None, None)
             .await
             .unwrap()
             .projection
@@ -1266,9 +1272,6 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     )
     .await;
     let team = lead.team();
-    let owner = SeatingActor::Operator {
-        operator_id: "owner".into(),
-    };
     let command = "closure-review-end";
     let end = NewLedgerEvent {
         event_id: command.into(),
@@ -1331,8 +1334,8 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
         storage
             .append_run_end_with_admission(
                 &end,
-                &owner,
-                None,
+                &lead.actor(),
+                &lead.binding,
                 None,
                 Some(super::super::ClosingNotice {
                     confirmed_seating_revision: Some(revision),
@@ -1354,8 +1357,8 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
             storage
                 .append_run_end_with_admission(
                     &end,
-                    &owner,
-                    None,
+                    &lead.actor(),
+                    &lead.binding,
                     None,
                     Some(super::super::ClosingNotice {
                         confirmed_seating_revision: None,
@@ -2869,10 +2872,8 @@ async fn contract(storage: Storage) {
                     transition: RunTransition::End,
                 },
             },
-            &SeatingActor::Operator {
-                operator_id: "owner".into(),
-            },
-            None,
+            &closing.actor(),
+            &closing.binding,
             None,
             None,
         )
@@ -2992,9 +2993,6 @@ async fn contract(storage: Storage) {
 
 async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Seat) {
     const BODY: &str = "Private Message for the original Team.";
-    let actor = SeatingActor::Operator {
-        operator_id: "owner".into(),
-    };
     let seed = async |id: &str, name| {
         seed_team_with_name(storage, id, "owner", "node-a", 1, Some(name)).await
     };
@@ -3002,7 +3000,7 @@ async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Se
         let name = TeamName::parse_selector(selector).unwrap();
         let route = || MessageDestination::TeamName(name.clone());
         let original_id = format!("run:original-{selector}");
-        seed(&original_id, name.clone()).await;
+        let [coordinator, _] = seed(&original_id, name.clone()).await;
         let record = existing_prepare(storage, lead, route(), BODY).await;
         storage
             .submit_message(lead.scope(), &record.command_id, BODY)
@@ -3015,8 +3013,9 @@ async fn named_message_does_not_follow_reused_names(storage: &Storage, lead: &Se
             command_id: &format!("release-{selector}"),
             occurred_at: 2,
             name: &TeamName::parse(&format!("released-{selector}")).unwrap(),
-            actor: &actor,
-            member: None,
+            actor: &coordinator.actor(),
+            seat: &coordinator.binding,
+            placement_event_id: &coordinator.placement.event_id,
         };
         storage
             .rename_team_with_admission(rename, || Ok(()), None)
@@ -4509,6 +4508,10 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     tx.finish(Ok(())).await.unwrap();
 
     let recipient = &lead.placement.seat.member;
+    let authority = || RebindAuthority::EnrolledCoordinator {
+        origin: ORIGIN,
+        digest: &lead.digest,
+    };
     let destination = SeatBinding {
         window_id: None,
         session_id: "replacement".into(),
@@ -4516,12 +4519,12 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     };
     assert!(matches!(
         storage
-            .read_rebind_placement(&team, &RebindAuthority::Owner("another-owner"), recipient)
+            .read_rebind_placement(&team, &authority(), &member.placement.seat.member)
             .await,
         Err(LedgerError::RunActorRequired)
     ));
     let (before, _) = storage
-        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .read_rebind_placement(&team, &authority(), recipient)
         .await
         .unwrap();
     let retry = before.message_notice_attempt(&pending_id).unwrap();
@@ -4539,7 +4542,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         storage
             .rebind_member_with_delivery(
                 command("rejected-rebind"),
-                RebindAuthority::Owner("owner"),
+                authority(),
                 crate::RebindDelivery::Native,
                 {
                     let confirm = async |_| Ok(((), Err(LedgerError::TargetSessionIneligible)));
@@ -4552,11 +4555,10 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             .await,
         Err(LedgerError::TargetSessionIneligible)
     ));
-    let authority = RebindAuthority::Owner("owner");
     let outcome = storage
         .rebind_member_with_delivery(
             command("confirmed-rebind"),
-            authority,
+            authority(),
             crate::RebindDelivery::Native,
             async |_, _| Ok(((), Ok(None))),
         )
@@ -4707,7 +4709,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     };
     let middle_bind = reserve_and_bind(successor, "middle-generation", &destination).await;
     let (_, current_event) = storage
-        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .read_rebind_placement(&team, &authority(), recipient)
         .await
         .unwrap();
     let final_destination = SeatBinding {
@@ -4723,7 +4725,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 binding_revision: "final-revision",
                 ..command("final-rebind")
             },
-            RebindAuthority::Owner("owner"),
+            authority(),
             crate::RebindDelivery::Native,
             {
                 let confirm = async |_| Ok(((), Ok(())));
@@ -4845,9 +4847,19 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
     assert_eq!(message.notice, MessageNotice::State("turn_started"));
 
     storage.sweep_messages_dispatching(|_| {}).await.unwrap();
-    assert_eq!(
+    let recorded_in = async |team: &RunId,
+                             digest: &[u8; 32],
+                             destination: &SeatBinding,
+                             command_id: &str| {
         storage
-            .recorded_owner_rebind(&team, recipient, "owner", "confirmed-rebind")
+            .recorded_coordinator_move(team, recipient, (ORIGIN, digest), destination, command_id)
+            .await
+    };
+    let recorded = async |digest: &[u8; 32], destination: &SeatBinding, command_id: &str| {
+        recorded_in(&team, digest, destination, command_id).await
+    };
+    assert_eq!(
+        recorded(&lead.digest, &destination, "confirmed-rebind")
             .await
             .unwrap()
             .projection
@@ -4855,22 +4867,25 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         Some(retry)
     );
     assert!(matches!(
-        storage
-            .recorded_owner_rebind(&team, recipient, "another-owner", "confirmed-rebind")
-            .await,
+        recorded(&[0; 32], &destination, "confirmed-rebind").await,
+        Err(LedgerError::WorkerCredentialRejected)
+    ));
+    assert!(matches!(
+        recorded(&lead.digest, &final_destination, "confirmed-rebind").await,
         Err(LedgerError::RunActorRequired)
     ));
-    seed_team(storage, "run:private-rebind", "another-owner", node, 91).await;
-    for command_id in ["unrecorded-command", "run:private-rebind-start"] {
+    let [other, _] = seed_team(storage, "run:private-rebind", "another-owner", node, 91).await;
+    for (team, command_id) in [
+        (&team, "unrecorded-command"),
+        (&other.team(), "confirmed-rebind"),
+    ] {
         assert!(matches!(
-            storage
-                .recorded_owner_rebind(&team, recipient, "owner", command_id)
-                .await,
+            recorded_in(team, &lead.digest, &destination, command_id).await,
             Err(LedgerError::CommitUnknown)
         ));
     }
     let (_, current_event) = storage
-        .read_rebind_placement(&team, &RebindAuthority::Owner("owner"), recipient)
+        .read_rebind_placement(&team, &authority(), recipient)
         .await
         .unwrap();
     storage.revoke_worker_registration(node).await.unwrap();
@@ -4882,7 +4897,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                     destination: &lead.binding,
                     ..command("revoked-node")
                 },
-                RebindAuthority::Owner("owner"),
+                authority(),
                 crate::RebindDelivery::Native,
                 {
                     let confirm = async |_| Ok(((), Ok(())));
@@ -4893,7 +4908,7 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
                 }
             )
             .await,
-        Err(LedgerError::TargetSessionIneligible)
+        Err(LedgerError::WorkerCredentialRejected)
     ));
 }
 
@@ -8426,6 +8441,14 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .unwrap()
             .0
     );
+    let mut next_lead = lead.clone();
+    next_lead.placement.seat.member = MemberId("window-loss-next".into());
+    next_lead.binding = SeatBinding {
+        window_id: Some("next-window".into()),
+        pane_id: "next-pane".into(),
+        session_id: "next-session".into(),
+        node_id: node.into(),
+    };
     let rotate = event(
         "window-loss-rotate",
         RunTransition::ChangeSeat(SeatingChange::Transfer {
@@ -8433,13 +8456,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             outgoing: successor,
             successor: MemberId("window-loss-next".into()),
             tasks: vec![],
-
-            binding: SeatBinding {
-                window_id: Some("next-window".into()),
-                pane_id: "next-pane".into(),
-                session_id: "next-session".into(),
-                node_id: node.into(),
-            },
+            binding: next_lead.binding.clone(),
         }),
     );
     apply_seating(seating_plan(rotate)).await;
@@ -8862,8 +8879,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                         reason: "The work is stopped".into(),
                     },
                 ),
-                &owner,
-                None,
+                &next_lead.actor(),
+                &next_lead.binding,
                 None,
             ),
         )
@@ -8983,8 +9000,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                     reason: "The Team is closing".into(),
                 },
             ),
-            &owner,
-            None,
+            &next_lead.actor(),
+            &next_lead.binding,
             None,
         )
         .await
@@ -8993,8 +9010,8 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     let ended = storage
         .append_run_end_with_admission(
             &event("end-after-window-loss", RunTransition::End),
-            &owner,
-            None,
+            &next_lead.actor(),
+            &next_lead.binding,
             None,
             None,
         )

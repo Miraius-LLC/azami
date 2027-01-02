@@ -640,7 +640,7 @@ fn select_team_seats(
     ids.sort();
     ids.dedup();
     match ids.len() {
-        0 => Err(Failure::TeamNameNotFound { operator: false }),
+        0 => Err(Failure::TeamNameNotFound),
         1 => Ok(()),
         _ => Err(ambiguous_team_ids(ids)),
     }
@@ -2057,7 +2057,7 @@ async fn write_member_contexts(
                 .await
                 .map_err(|error| {
                     classify(if error.code() == "team_name_not_found" {
-                        Failure::TeamNameNotFound { operator: false }
+                        Failure::TeamNameNotFound
                     } else {
                         Failure::MemberConnection(error)
                     })

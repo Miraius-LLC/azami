@@ -18,9 +18,6 @@ use std::{env, marker::PhantomData};
 
 use crate::{protected_file, schema::parse_origin};
 
-/// Retired Client environment input, checked by credential-resolving commands.
-pub const CLIENT_TOKEN_ENV: &str = "AZAMI_TOKEN";
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialScope {
     Client,

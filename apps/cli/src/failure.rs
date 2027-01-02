@@ -90,9 +90,7 @@ pub enum Failure {
     TeamNameInvalid {
         subcommand: &'static str,
     },
-    TeamNameNotFound {
-        operator: bool,
-    },
+    TeamNameNotFound,
     TeamNameAmbiguous {
         candidates: String,
     },

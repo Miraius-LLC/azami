@@ -406,8 +406,12 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::CancelTask)
             .await?;
-        let expected = Some(&principal.binding);
-        let mut entry = command.event(RunTransition::CancelTask { task, reason }, &actor, expected);
+        let expected = &principal.binding;
+        let mut entry = command.event(
+            RunTransition::CancelTask { task, reason },
+            &actor,
+            Some(expected),
+        );
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage
@@ -586,8 +590,8 @@ impl RunLifecycle {
         let actor = self
             .authorize_command(command, principal, RunIntent::End)
             .await?;
-        let expected = Some(&principal.binding);
-        let mut entry = command.event(RunTransition::End, &actor, expected);
+        let expected = &principal.binding;
+        let mut entry = command.event(RunTransition::End, &actor, Some(expected));
         entry.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         Ok(self
             .storage

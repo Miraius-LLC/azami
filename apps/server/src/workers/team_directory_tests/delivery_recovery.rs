@@ -5700,3 +5700,134 @@ async fn refuse_task_after(
     .await;
     offer
 }
+
+#[tokio::test]
+async fn a_waiting_task_names_a_working_shared_agent_instead_of_a_missing_observation() {
+    use azami_protocol::azami::v1::{ReadInboxRequest, ReadRunStatusRequest};
+
+    Fixture::sqlite(async |fixture| {
+        let window = "agy-shared-window";
+        fixture
+            .seed_team("a", "owner", "a", "node", Some(window), None)
+            .await;
+        let run = RunId("a".into());
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        let generation = "agy-waiting-reason";
+        connect(
+            fixture,
+            generation,
+            &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+        )
+        .await;
+        let observe = |sequence: u64, session: Option<(&str, &str, &str)>| {
+            let panes = session
+                .map(|(session, agent, activity)| ObservedPane {
+                    pane_id: "a".into(),
+                    window_id: Some(window.into()),
+                    session: ObservedSession {
+                        session_id: session.into(),
+                        agent_runtime_id: Some(agent.into()),
+                        activity: Some(activity.into()),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect();
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes,
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        let mut caller = principal(&run);
+        caller.binding.window_id = Some(window.into());
+        observe(2, Some(("a", "agy", "working")));
+        crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            connections,
+            caller.clone(),
+            CreateAssignmentRequest {
+                run_id: run.0.clone(),
+                command_id: "waits-for-agy".into(),
+                member_id: "leader".into(),
+                summary: "Wait for the current turn".into(),
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap();
+
+        for (sequence, session, expected) in [
+            (3, Some(("a", "agy", "working")), "agent_working"),
+            (4, None, "observation_unavailable"),
+            (
+                5,
+                Some(("other", "agy", "working")),
+                "observation_unavailable",
+            ),
+            (
+                6,
+                Some(("a", "claude", "working")),
+                "observation_unavailable",
+            ),
+            (7, Some(("a", "agy", "working")), "agent_working"),
+        ] {
+            observe(sequence, session);
+            let status = crate::formation_reads::read_status_with_entry(
+                &transport.lifecycle,
+                connections,
+                &caller,
+                ReadRunStatusRequest {
+                    run_id: run.0.clone(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap()
+            .body;
+            let inbox = crate::formation_reads::read_inbox_with_entry(
+                &transport.lifecycle,
+                connections,
+                &caller,
+                ReadInboxRequest {
+                    run_id: run.0.clone(),
+                    member_id: "leader".into(),
+                    open_only: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .unwrap()
+            .body;
+            for recovery in [
+                &status.delivery_recovery[0],
+                &inbox.entries[0].delivery_recovery[0],
+            ] {
+                assert_eq!(
+                    (recovery.state.as_str(), recovery.reason_code.as_str()),
+                    ("waiting", expected),
+                    "{session:?}"
+                );
+            }
+        }
+    })
+    .await;
+}

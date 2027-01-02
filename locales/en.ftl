@@ -153,6 +153,8 @@ cli-delivery-reason = { $reason ->
     [awaiting_first_turn] the recipient has a seat and its conversation has not started
     [no_eligible_native_route] the Worker found no safe way to send input to the intended conversation
     [observation_unavailable] the pane observation is unavailable
+    [agent_working] the agent is working; the Task arrives automatically when it is free
+    [agent_working_or_unobserved] the agent is working or its window is not visible yet
     [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker delivery queue is full
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome

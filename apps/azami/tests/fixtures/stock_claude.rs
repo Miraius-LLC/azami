@@ -39,7 +39,6 @@ const REAL_HOME: &str = "AZAMI_TEST_STOCK_REAL_HOME";
 
 pub(super) fn spawn(root: &Path, mode: &str, database: &str, herdr: &Path) -> Child {
     fixture_command(root, &std::env::current_exe().unwrap())
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env(ACTION, "drive")
         .env(ROOT, root)
         .env(MODE, mode)
@@ -375,7 +374,6 @@ impl Window {
         let terminal = fixture_terminal::Terminal::new();
         let mut command = fixture_command(root, helper);
         command
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env(ACTION, "launch")
             .env(ROOT, root)
             .env(ROLE, role)

@@ -499,16 +499,15 @@ impl Run {
 }
 
 /// Current intent state for existing status and inbox readers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryRecoverySummary {
-    pub node_id: String,
+    pub destination: SeatBinding,
     pub task_id: String,
     pub root_delivery_id: String,
     pub current_delivery_id: String,
     pub attempt_count: u64,
     pub state: String,
     pub reason_code: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_detail: Option<DeliveryDeferralReason>,
     pub proof_kind: String,
 }
@@ -709,7 +708,7 @@ impl Run {
                 continue;
             };
             summaries.push(DeliveryRecoverySummary {
-                node_id: current.destination.node_id.clone(),
+                destination: current.destination.clone(),
                 task_id: task.0.clone(),
                 root_delivery_id: root.0.clone(),
                 current_delivery_id: head.0.clone(),

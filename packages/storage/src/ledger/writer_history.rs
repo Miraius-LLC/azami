@@ -1032,6 +1032,15 @@ mod tests {
         };
         member_discovery_tests::seed(&storage, &cold.0, &binding, false).await;
         member_discovery_tests::seed(&storage, &target.0, &binding, false).await;
+        let actor = SeatingActor::Member {
+            member: MemberId("member".into()),
+            role: RoleId("lead".into()),
+            session_id: binding.session_id.clone(),
+        };
+        let placement = storage
+            .team_rename_placement(&target, &actor, &binding)
+            .await
+            .unwrap();
         let cache = &storage.writer_histories;
         cache.forget_fixture_prefixes();
         let slots = cache.replay_slots.available_permits() as u32;
@@ -1051,9 +1060,6 @@ mod tests {
             assert_waiting(read.as_mut()).await;
             readers.push(read);
         }
-        let actor = SeatingActor::Operator {
-            operator_id: "operator".into(),
-        };
         let name = azami_formation::TeamName::parse("replay-pool-renamed").unwrap();
         let mut write = Box::pin(storage.rename_team_with_admission(
             team_names::TeamRename {
@@ -1062,7 +1068,8 @@ mod tests {
                 occurred_at: 2,
                 name: &name,
                 actor: &actor,
-                member: None,
+                seat: &binding,
+                placement_event_id: &placement,
             },
             || Ok(()),
             None,

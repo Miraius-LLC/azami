@@ -9,7 +9,8 @@ pub struct TeamRename<'a> {
     pub occurred_at: i64,
     pub name: &'a TeamName,
     pub actor: &'a SeatingActor,
-    pub member: Option<(&'a SeatBinding, &'a str)>,
+    pub seat: &'a SeatBinding,
+    pub placement_event_id: &'a str,
 }
 
 #[cfg(test)]
@@ -86,16 +87,10 @@ impl Storage {
             }
             let current = history.projection()?;
             let owner = current.operator_id().ok_or(LedgerError::RunActorRequired)?;
-            let placement_event_id = match (request.actor, request.member) {
-                (SeatingActor::Operator { operator_id }, None) if operator_id == owner => None,
-                (SeatingActor::Member { .. }, Some((binding, expected))) => {
-                    if placement(current, rows, request.actor, binding)? != expected {
-                        return Err(LedgerError::SeatBindingChanged);
-                    }
-                    Some(expected)
-                }
-                _ => return Err(LedgerError::RunActorRequired),
-            };
+            if placement(current, rows, request.actor, request.seat)? != request.placement_event_id
+            {
+                return Err(LedgerError::SeatBindingChanged);
+            }
             confirm_live()?;
             if let Some(range) = recorded_range(tx.connection(), request.command_id).await? {
                 if range.run_id != request.run.0 || range.first_sequence != range.last_sequence {
@@ -118,7 +113,7 @@ impl Storage {
                 {
                     return Err(LedgerError::CommandConflict);
                 }
-                if prior_placement.as_deref() != placement_event_id {
+                if prior_placement.as_deref() != Some(request.placement_event_id) {
                     return Err(LedgerError::SeatBindingChanged);
                 }
                 if name != request.name {
@@ -126,9 +121,6 @@ impl Storage {
                 }
                 confirm_live()?;
                 return Ok((name.clone(), false));
-            }
-            if current.is_ended() {
-                return Err(LedgerError::RunEnded);
             }
             let previous = current.name();
             if previous == Some(request.name) {
@@ -148,7 +140,7 @@ impl Storage {
                         operator_id: owner.to_owned(),
                         previous: previous.cloned(),
                         name: request.name.clone(),
-                        placement_event_id: placement_event_id.map(str::to_owned),
+                        placement_event_id: Some(request.placement_event_id.to_owned()),
                     },
                 },
             };
@@ -331,13 +323,24 @@ pub(super) async fn team_name_storage_contract(
         .unwrap();
     let original_history = storage.read_run_events(&first).await.unwrap();
 
+    let coordinator = SeatingActor::Member {
+        member: task.member.clone(),
+        role: start.definition.coordinator.clone(),
+        session_id: "start-names-first".into(),
+    };
+    let seat = create.projection.seat_binding(&task.member).unwrap();
+    let placement = storage
+        .team_rename_placement(&first, &coordinator, seat)
+        .await
+        .unwrap();
     let rename = || TeamRename {
         run: &first,
         command_id: "rename-names-first",
         occurred_at: 2,
         name: &new_name,
-        actor: &owner,
-        member: None,
+        actor: &coordinator,
+        seat,
+        placement_event_id: &placement,
     };
     let mut warm = storage.begin_ledger_write().await.unwrap();
     warm.0.current_writer_history(&first).await.unwrap();
@@ -381,6 +384,43 @@ pub(super) async fn team_name_storage_contract(
         )
         .await
         .unwrap();
+
+    // Ledgers can hold a rename that an Operator recorded without a seat.
+    let recorded_name = TeamName::parse("team-recorded").unwrap();
+    let recorded = entry(
+        &second,
+        "operator-rename-names-second",
+        RunTransition::TeamRenamed {
+            operator_id: "names-owner".into(),
+            previous: Some(old_name.clone()),
+            name: recorded_name.clone(),
+            placement_event_id: None,
+        },
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append(tx.connection(), &recorded, Some(&owner), None, None)
+        .await
+        .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let history = storage.read_run_events(&second).await.unwrap();
+    assert_eq!(history.last().unwrap().entry, recorded);
+    assert_eq!(projection(&history).unwrap().name(), Some(&recorded_name));
+    assert_eq!(
+        active_team_run_id(storage, "names-owner", &recorded_name).await,
+        Some(second.clone())
+    );
+    assert_eq!(
+        active_team_run_id(storage, "names-owner", &old_name).await,
+        None
+    );
+    assert!(
+        storage
+            .read_team_directory_snapshot()
+            .await
+            .unwrap()
+            .iter()
+            .any(|team| team.id() == &second && team.name() == Some(&recorded_name))
+    );
 }
 
 #[cfg(test)]
@@ -525,13 +565,27 @@ pub(super) async fn team_name_conflicts_and_replay(
         Some(cross.clone())
     );
 
+    let coordinator = SeatingActor::Member {
+        member: lead.clone(),
+        role: lead_role.clone(),
+        session_id: lead_binding.session_id.clone(),
+    };
+    let mut placements = HashMap::new();
+    for run in [first, second] {
+        let placement = storage
+            .team_rename_placement(run, &coordinator, &lead_binding)
+            .await
+            .unwrap();
+        placements.insert(run, placement);
+    }
     let rename = |run, command_id, name| TeamRename {
         run,
         command_id,
         occurred_at: 11,
         name,
-        actor: &owner,
-        member: None,
+        actor: &coordinator,
+        seat: &lead_binding,
+        placement_event_id: &placements[run],
     };
     let (left, right) = tokio::join!(
         storage.rename_team_with_admission(
@@ -562,22 +616,15 @@ pub(super) async fn team_name_conflicts_and_replay(
         Err(LedgerError::CommandConflict)
     );
 
-    let coordinator = SeatingActor::Member {
-        member: lead.clone(),
-        role: lead_role.clone(),
-        session_id: lead_binding.session_id.clone(),
-    };
-    let original_placement = storage
-        .team_rename_placement(winner, &coordinator, &lead_binding)
-        .await
-        .unwrap();
+    let original_placement = placements[winner].clone();
     let member_rename = |command_id, name, placement| TeamRename {
         run: winner,
         command_id,
         occurred_at: 12,
         name,
         actor: &coordinator,
-        member: Some((&lead_binding, placement)),
+        seat: &lead_binding,
+        placement_event_id: placement,
     };
     assert_eq!(
         storage
@@ -699,56 +746,57 @@ pub(super) async fn team_name_conflicts_and_replay(
     let unchanged = projection(&storage.read_run_events(winner).await.unwrap()).unwrap();
     assert_eq!(unchanged.name(), Some(&replacement));
     assert_eq!(unchanged.seat_binding(&lead), Some(&lead_binding));
+    assert_eq!(
+        storage
+            .rename_team_with_admission(
+                member_rename("rename-after-return", &final_name, &changed_placement),
+                || Ok(()),
+                None
+            )
+            .await
+            .unwrap(),
+        final_name
+    );
     storage
         .append_run_end_with_admission(
             &entry(winner, "close-names", "end", RunTransition::End),
-            &owner,
-            None,
+            &coordinator,
+            &lead_binding,
             None,
             None,
         )
         .await
         .unwrap();
     assert_eq!(
-        active_team_run_id(storage, "names-race", &replacement).await,
+        active_team_run_id(storage, "names-race", &final_name).await,
         None
     );
     assert_eq!(
         storage
-            .rename_team_with_admission(rename(loser, losing_id, &replacement), || Ok(()), None)
-            .await
-            .unwrap(),
-        replacement
-    );
-    assert_eq!(
-        storage
-            .rename_team_with_admission(rename(winner, winning_id, &final_name), || Ok(()), None)
+            .rename_team_with_admission(rename(loser, losing_id, &final_name), || Ok(()), None)
             .await
             .unwrap(),
         final_name
     );
+    // A closed Team has no current seat, even for a rename it already recorded.
+    for (command, name) in [
+        ("rename-after-return", &final_name),
+        ("rename-after-close", &replacement),
+        ("rename-by-member", &replacement),
+    ] {
+        assert_eq!(
+            storage
+                .rename_team_with_admission(
+                    member_rename(command, name, &changed_placement),
+                    || Ok(()),
+                    None
+                )
+                .await,
+            Err(LedgerError::SeatBindingChanged)
+        );
+    }
     assert_eq!(
-        storage
-            .rename_team_with_admission(
-                rename(winner, "uncommitted-rename-retry", &final_name),
-                || Ok(()),
-                None
-            )
-            .await,
-        Err(LedgerError::RunEnded)
-    );
-    assert_eq!(
-        storage
-            .rename_team_with_admission(
-                member_rename("rename-by-member", &replacement, &changed_placement),
-                || Ok(()),
-                None
-            )
-            .await,
-        Err(LedgerError::SeatBindingChanged)
-    );
-    assert_eq!(
-        active_team_run_id(storage, "names-race", &replacement).await,
+        active_team_run_id(storage, "names-race", &final_name).await,
         Some(loser.clone())
     );
 }
