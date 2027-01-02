@@ -2,8 +2,8 @@
 use super::*;
 use azami_formation::{ShortReference, message::MessageEndpoint};
 use azami_protocol::azami::v1::{
-    DeliveryAction, DeliveryPurpose, DirectDeliveryOutcome, DirectDeliveryRoute,
-    DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
+    DeliveryAction, DeliveryDeferralReason, DeliveryPurpose, DirectDeliveryOutcome,
+    DirectDeliveryRoute, DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
 use azami_storage::messages::{
@@ -18,7 +18,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::registry::{DirectOfferExpiry, DirectWindow};
+use super::{
+    receiver_queue::{Input, ReceiverRoom},
+    registry::{DirectOfferExpiry, DirectWindow},
+};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ObservedWindowWork {
@@ -530,7 +533,15 @@ impl DirectDispatcher {
         if work.is_some_and(|work| !work.attach) {
             return;
         }
+        let receiver_full = self
+            .connections
+            .receiver_hold(&self.storage, &binding, Input::Task)
+            .await
+            .is_some();
         let reserve = |destination: &azami_formation::SeatBinding| {
+            if receiver_full {
+                return None;
+            }
             let offer = self
                 .connections
                 .reserve_task_offer(destination, None)
@@ -682,6 +693,38 @@ impl WorkerTransport {
                 state.wake_window_notices |= dispatcher.window_notice_renderer.is_some();
             },
         );
+    }
+
+    /// Why a new Task must wait for room in the recipient's window, if it must.
+    pub(crate) async fn task_receiver_hold(
+        &self,
+        recipient: &MessageEndpoint,
+    ) -> Option<DeliveryDeferralReason> {
+        let (node, pane) = self
+            .storage
+            .direct_message_seat(recipient)
+            .await
+            .ok()
+            .flatten()?;
+        let destination = azami_formation::SeatBinding {
+            node_id: node,
+            pane_id: pane,
+            session_id: String::new(),
+            window_id: None,
+        };
+        let hold = self
+            .connections
+            .receiver_hold(&self.storage, &destination, Input::Task)
+            .await?;
+        if !hold.unread {
+            return Some(DeliveryDeferralReason::WorkerAtCapacity);
+        }
+        self.connections.mark_receiver_full(
+            &destination.node_id,
+            (&destination.pane_id, true),
+            None,
+        );
+        Some(DeliveryDeferralReason::ReceiverAtCapacity)
     }
 
     pub(super) fn direct_dispatcher(&self) -> DirectDispatcher {
@@ -957,6 +1000,16 @@ impl DirectDispatcher {
             .min()
         {
             self.retry_node_at(node, &generation, admission, at);
+        }
+    }
+
+    /// A receiver started or ended, so held input may have room again.
+    pub(super) fn wake_full_receiver(&self, node: &str) {
+        if let Some((generation, task)) = self.connections.take_receiver_full(node) {
+            if task.is_some() {
+                self.connections.wake_queued_task_recovery(node, task);
+            }
+            self.retry_node(node, &generation, None);
         }
     }
 
@@ -1469,6 +1522,7 @@ impl DirectDispatcher {
         let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
         let mut held_windows = std::collections::HashSet::new();
+        let mut rooms = HashMap::new();
         let mut held_until = None;
         let retry_as_of_ms = waiting.as_of_ms;
         #[cfg(test)]
@@ -1559,6 +1613,32 @@ impl DirectDispatcher {
                 }
                 if released.is_none() {
                     continue;
+                }
+                if !message.offered {
+                    if !rooms.contains_key(window) {
+                        match ReceiverRoom::read(&self.storage, node, observation).await {
+                            Ok(room) => {
+                                rooms.insert(window.to_owned(), room);
+                            }
+                            Err(error) => {
+                                tracing::debug!(%error, "Could not read the receiver's backlog");
+                                failed = true;
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(hold) = rooms[window]
+                        .as_ref()
+                        .and_then(|room| room.hold(input_kind(&message)))
+                    {
+                        if hold.unread {
+                            self.connections
+                                .mark_receiver_full(node, (pane, false), None);
+                        }
+                        let at = retry_sample + hold.wait;
+                        held_until = Some(held_until.map_or(at, |previous| at.min(previous)));
+                        continue;
+                    }
                 }
                 let reference = preferred_reference(&message);
                 let can_record_unsent = message.delivery_id.starts_with("delivery:message:")
@@ -1652,6 +1732,11 @@ impl DirectDispatcher {
                         continue;
                     }
                 };
+                if !message.offered
+                    && let Some(Some(room)) = rooms.get_mut(window)
+                {
+                    room.hand_off();
+                }
                 let unscoped_report = message.pane_id == *pane
                     && message
                         .report
@@ -1950,6 +2035,18 @@ fn default_report_header(
     }
 }
 
+/// An unread Message or Report notifies its sender when the process ends.
+fn input_kind(item: &DirectMessage) -> Input {
+    let sent = ["delivery:message:", "delivery:report:"]
+        .iter()
+        .any(|prefix| item.delivery_id.starts_with(prefix));
+    if sent && !item.source_member.is_empty() {
+        Input::Message
+    } else {
+        Input::Notice
+    }
+}
+
 fn preferred_reference(item: &DirectMessage) -> String {
     ShortReference::from_message_id(&item.message_id).map_or_else(
         || hex::encode(&Sha256::digest(item.delivery_id.as_bytes())[..4]),
@@ -2089,7 +2186,9 @@ impl DirectDeliveryService for WorkerTransport {
                         dispatch,
                     )
                     .await
-                    .map_err(team_messages::message_error)
+                    .map_err(team_messages::message_error)?;
+                dispatcher.wake_full_receiver(&node);
+                Ok::<_, ConnectError>(())
             })
             .await?;
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
@@ -2334,10 +2433,11 @@ impl DirectDeliveryService for WorkerTransport {
             outcome
         };
 
-        let original_handoff = (message || report)
-            && matches!(outcome, DirectMessageOutcome::HandedOff)
+        // A notice takes a place in the receiver like any other input.
+        let offered_handoff = matches!(outcome, DirectMessageOutcome::HandedOff)
             && request.direct_offer_reference.is_some();
-        let outcome = if original_handoff {
+        let original_handoff = (message || report) && offered_handoff;
+        let outcome = if offered_handoff {
             request
                 .socket_process
                 .as_deref()

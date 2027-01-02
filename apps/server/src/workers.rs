@@ -7,6 +7,7 @@ pub(crate) use input_expiry::InputExpirySweep;
 mod formation_entry;
 mod managed_restart;
 mod rebind;
+mod receiver_queue;
 mod reconnect;
 mod registry;
 mod team_messages;
@@ -2322,6 +2323,7 @@ impl WorkerService for WorkerTransport {
                 Ok(Some((delivery, true))) => {
                     drop(_admission);
                     self.withdraw_confirmed_direct_offer(&delivery, true).await;
+                    self.direct_dispatcher().wake_full_receiver(&node);
                     tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
                     return Response::ok(RecordDeliveryReceiptResponse {
                         event_id: format!("direct-started:{delivery}"),
@@ -2391,6 +2393,7 @@ impl WorkerService for WorkerTransport {
             drop(_admission);
             self.withdraw_confirmed_direct_offer(&delivery.0, false)
                 .await;
+            self.direct_dispatcher().wake_full_receiver(&node);
         }
         self.connections.forget_input_admission(&delivery);
         self.connections

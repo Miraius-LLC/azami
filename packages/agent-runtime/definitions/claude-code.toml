@@ -3,3 +3,14 @@ id = "claude-code"
 display_name = "Claude Code"
 invocation_env = "CLAUDE_CODE_SESSION_ID"
 native_routes = ["session-socket"]
+
+# The socket accepts input beyond Claude Code's limits and then drops it.
+# Claude Code 2.1.358 held 50 unread inputs and accepted a burst of 30, then one
+# every 2 seconds (five runs on 2027-01-02). Stay below both, with room for
+# Tasks and for input from other tools.
+[receiver_queue]
+unread = 30
+urgent_unread = 45
+burst = 25
+urgent_burst = 28
+refill_ms = 2400

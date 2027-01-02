@@ -338,6 +338,25 @@ provides evidence that the recipient started processing it. Without
 matching evidence, Azami keeps the outcome unknown and avoids a second
 submission. The sender can check the latest outcome with `azami message list`.
 
+Claude Code drops input when its queue is full or input arrives too quickly,
+although its socket accepted the write. Azami therefore keeps Messages,
+Reports, and notices waiting when a conversation has 30 unread inputs, and
+spaces them out after a burst of 25. Tasks and cancellations wait at 45 unread.
+Waiting input is handed off in order as Claude Code reads. The limits are in
+the [Claude Code definition](../../packages/agent-runtime/definitions/claude-code.toml).
+A Task can therefore arrive before Messages sent earlier, so put what it depends
+on in the Task body.
+
+If Azami sees no start for 30 minutes, it hands off one more waiting input to
+find out whether the window reads again. It does not do so while the terminal
+reports an open question. Ordinary windows report none, so a question left open
+there for about 10 hours starts losing one input every 30 minutes. Its sender is
+notified when the conversation ends.
+
+Messages, Reports, and Tasks go first because their loss is reported to a sender.
+A notice from Azami or a cancellation is used only after 60 minutes, when nothing
+else was handed off. Nobody is notified if Claude Code drops one of those.
+
 If the Server refuses to bind or begin a specific delivery, the Worker logs
 the delivery ID, kind, and reason and keeps serving other windows. The
 Server retains the outcome and determines what happens to the delivery.

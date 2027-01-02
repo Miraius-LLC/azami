@@ -18,6 +18,8 @@ use crate::{
 };
 
 const RECONCILIATION_OBSERVATION: Duration = Duration::from_millis(3_200);
+/// A Claude Code window that already received a burst gets one more input per interval.
+const PACED_INPUT_INTERVAL: Duration = Duration::from_millis(2_400);
 
 pub const EVENTS: [&str; 7] = [
     "active-turn",
@@ -196,8 +198,21 @@ pub(super) async fn burst(
         count,
         "{scene} merged separate sends under one Message ID"
     );
+    // Parallel sends have no order, so the first body checked may be the last to arrive.
+    let paced = PACED_INPUT_INTERVAL * u32::try_from(count)?;
+    let deadline = recipient.input_deadline(paced);
     for envelope in &envelopes {
-        check_delivery(recipient, envelope.body, &[sender, other]).await?;
+        let receipt = recipient
+            .await_input_before(
+                || super::has_message_input(recipient, envelope.body),
+                envelope.body,
+                deadline,
+            )
+            .await;
+        for window in [&*sender, other] {
+            window_has_no_input(window, envelope.body)?;
+        }
+        receipt?;
     }
     list::delivered_batch(sender, source.team, &ids).await?;
     if !parallel {

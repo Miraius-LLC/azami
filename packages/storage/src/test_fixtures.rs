@@ -255,6 +255,46 @@ pub async fn age_fixture_session_attachment(
     tx.finish(result).await
 }
 
+/// Count senders that will be told an ended process never started their input.
+///
+/// # Errors
+/// Returns a storage error if the notices cannot be read.
+pub async fn unconfirmed_start_notices(storage: &Storage) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT COUNT(*) FROM azami_direct_deliveries
+               WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%'
+                 AND offer_route IS NULL AND input_unknown = 0";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_scalar(sql).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_scalar(sql).fetch_one(conn).await,
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
+/// Move every recorded handoff and start into the past.
+///
+/// # Errors
+/// Returns a storage error if the recorded times cannot be updated.
+pub async fn age_direct_handoffs(storage: &Storage, elapsed_ms: i64) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let sql = "UPDATE azami_direct_deliveries
+               SET outcome_ms = outcome_ms - $1, started_ms = started_ms - $1
+               WHERE outcome_ms IS NOT NULL OR started_ms IS NOT NULL";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query(sql)
+            .bind(elapsed_ms)
+            .execute(conn)
+            .await
+            .map(|_| ()),
+        LedgerConnection::Postgres(conn) => sqlx::query(sql)
+            .bind(elapsed_ms)
+            .execute(conn)
+            .await
+            .map(|_| ()),
+    };
+    tx.finish(result.map_err(|_| LedgerError::Write)).await
+}
+
 /// Expire a fixture Message and return its previous deadline.
 ///
 /// # Errors

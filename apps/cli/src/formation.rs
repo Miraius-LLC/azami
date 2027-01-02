@@ -602,6 +602,7 @@ fn arrives_when_ready(reason: Option<DeliveryDeferralReason>) -> bool {
                 | DeliveryDeferralReason::WorkerUnavailable
                 | DeliveryDeferralReason::ObservationUnavailable
                 | DeliveryDeferralReason::WorkerAtCapacity
+                | DeliveryDeferralReason::ReceiverAtCapacity
         )
     )
 }
@@ -614,6 +615,7 @@ fn delivery_deferral_reason_code(reason: Option<DeliveryDeferralReason>) -> &'st
         Some(DeliveryDeferralReason::NoEligibleNativeRoute) => "no_eligible_native_route",
         Some(DeliveryDeferralReason::ObservationUnavailable) => "observation_unavailable",
         Some(DeliveryDeferralReason::WorkerAtCapacity) => "worker_at_capacity",
+        Some(DeliveryDeferralReason::ReceiverAtCapacity) => "receiver_at_capacity",
         Some(DeliveryDeferralReason::PayloadTooLarge) => "payload_too_large",
         Some(DeliveryDeferralReason::WorkerCancellationUnsupported) => {
             "worker_cancellation_unsupported"
@@ -877,7 +879,7 @@ impl RecoveryOutput<'_> {
             .map_or_else(|| "—".into(), |time| time.to_string());
         let next = if self.next_retry_at_unix_ms.is_none()
             && self.state == "waiting"
-            && reason_code == "worker_at_capacity"
+            && matches!(reason_code, "worker_at_capacity" | "receiver_at_capacity")
         {
             render_run_message(language, "cli-delivery-recovery-capacity", &[])
         } else {
@@ -4469,6 +4471,7 @@ mod tests {
             (DeliveryDeferralReason::ObservationUnavailable, true),
             (DeliveryDeferralReason::WorkerUnavailable, true),
             (DeliveryDeferralReason::WorkerAtCapacity, true),
+            (DeliveryDeferralReason::ReceiverAtCapacity, true),
             (DeliveryDeferralReason::PayloadTooLarge, false),
             (DeliveryDeferralReason::Unspecified, false),
         ] {
@@ -4634,6 +4637,48 @@ mod tests {
         }
         let json = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
         assert!(json.get("guidance").is_none() && json.get("next_commands").is_none());
+    }
+
+    #[test]
+    fn a_task_waiting_for_a_full_window_names_the_window() {
+        let summary = azami_client::DeliveryRecoverySummary {
+            state: "waiting".into(),
+            reason_code: "receiver_at_capacity".into(),
+            ..Default::default()
+        };
+        for (language, reason, next) in [
+            (
+                Language::English,
+                "waiting its turn because the recipient's window has many unread messages",
+                "Queued for automatic recovery.",
+            ),
+            (
+                Language::Japanese,
+                "受け手の窓に未読が多いため、順番を待っています",
+                "順番待ちです。元の配送を自動で再確認します。",
+            ),
+        ] {
+            let mut text = Vec::new();
+            RecoveryOutput::from(&summary)
+                .write(&mut text, language, true)
+                .unwrap();
+            write_task_create_result(
+                &mut text,
+                CreateAssignmentResponse {
+                    delivery_status: TaskCreateDeliveryStatus::Deferred.into(),
+                    delivery_deferral_reason: DeliveryDeferralReason::ReceiverAtCapacity.into(),
+                    ..Default::default()
+                },
+                "command".into(),
+                "azami task list",
+                false,
+                language,
+            )
+            .unwrap();
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains(next), "{text}");
+            assert_eq!(text.matches(reason).count(), 2, "{text}");
+        }
     }
 
     #[test]

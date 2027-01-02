@@ -127,7 +127,7 @@ impl WorkerTransport {
         })
     }
 
-    async fn read_message_action(
+    pub(super) async fn read_message_action(
         &self,
         scope: MessageScope<'_>,
         action: Action,
@@ -175,7 +175,7 @@ impl WorkerTransport {
                                     })
                                 });
                             let reason = reason.or_else(|| {
-                                self.unobserved_reason(
+                                self.skipped_reason(
                                     &mut windows,
                                     item.unoffered_node?,
                                     item.unoffered_window.as_deref()?,
@@ -334,20 +334,24 @@ impl WorkerTransport {
     }
 
     // Dispatch skips these windows without recording why.
-    fn unobserved_reason(
+    fn skipped_reason(
         &self,
         windows: &mut HashMap<String, Option<HashMap<String, DirectWindow>>>,
         node: String,
         window: &str,
     ) -> Option<String> {
         let observed = windows
-            .entry(node)
+            .entry(node.clone())
             .or_insert_with_key(|node| self.connections.direct_windows(node))
             .as_ref()?;
-        let target = *index_windows(observed).get(window)?;
-        target
-            .is_none_or(|(_, pane)| pane.session.is_none())
-            .then(|| "observation_unavailable".into())
+        let reason = match *index_windows(observed).get(window)? {
+            Some((pane, window)) if window.session.is_some() => self
+                .connections
+                .waits_for_receiver(&node, pane, false)
+                .then_some("receiver_at_capacity")?,
+            _ => "observation_unavailable",
+        };
+        Some(reason.into())
     }
 
     fn wire_write_receipt(

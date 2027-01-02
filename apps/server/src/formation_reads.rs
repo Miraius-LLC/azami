@@ -705,6 +705,15 @@ fn wire_recovery(
     {
         // The Ledger keeps one reason for both waits. Only this view tells them apart.
         summary.reason_code = "agent_working".into();
+    } else if summary.state == "waiting"
+        && summary.reason_code == "worker_at_capacity"
+        && connections.waits_for_receiver(
+            &summary.destination.node_id,
+            &summary.destination.pane_id,
+            true,
+        )
+    {
+        summary.reason_code = "receiver_at_capacity".into();
     }
     azami_protocol::azami::v1::DeliveryRecoverySummary {
         next_retry_at_unix_ms: (summary.state == "waiting")

@@ -1071,7 +1071,20 @@ pub(super) async fn create_task_with_authority(
         order_probe: Some(&order_probe),
         fence_commit: Some(&fence_commit),
     };
+    let receiver_hold = match dispatcher {
+        Some(dispatcher) => {
+            let recipient = azami_formation::message::MessageEndpoint {
+                team: run.clone(),
+                member: task.member.clone(),
+            };
+            dispatcher.task_receiver_hold(&recipient).await
+        }
+        None => None,
+    };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
+        if receiver_hold.is_some() {
+            return Err(DeliveryDeferralReason::WorkerQueueFull);
+        }
         let reserved = workers.reserve_tracked_task_offer(
             &delivery,
             destination,
@@ -1230,10 +1243,15 @@ pub(super) async fn create_task_with_authority(
         }
         None => (TaskCreateDeliveryStatus::Unspecified, None),
     };
+    // The Ledger records one reason for every full queue. Only this reply names the window.
+    let reason = match reason {
+        Some(DeliveryDeferralReason::WorkerQueueFull) if receiver_hold.is_some() => receiver_hold,
+        reason => reason.map(wire_deferral_reason),
+    };
     Ok(Response::new(CreateAssignmentResponse {
         assignment_id: id,
         delivery_status: status.into(),
-        delivery_deferral_reason: reason.map(wire_deferral_reason).unwrap_or_default().into(),
+        delivery_deferral_reason: reason.unwrap_or_default().into(),
         ..Default::default()
     }))
 }

@@ -52,6 +52,7 @@ struct WaitingRow {
     require_loaded_codex: bool,
     waiting_for_codex_load: bool,
     message_needs_reconciliation: bool,
+    offered: bool,
     agent_unavailable_ms: Option<i64>,
     expires_ms: Option<i64>,
 }
@@ -75,6 +76,8 @@ pub struct DirectMessage {
     pub require_loaded_codex: bool,
     pub waiting_for_codex_load: bool,
     pub message_needs_reconciliation: bool,
+    /// Its input was already offered and may have arrived.
+    pub offered: bool,
     pub agent_unavailable_ms: Option<i64>,
     pub expires_ms: Option<i64>,
 }
@@ -232,6 +235,7 @@ impl WaitingRow {
             require_loaded_codex: self.require_loaded_codex,
             waiting_for_codex_load: self.waiting_for_codex_load,
             message_needs_reconciliation: self.message_needs_reconciliation,
+            offered: self.offered,
             agent_unavailable_ms: self.agent_unavailable_ms,
             expires_ms: self.expires_ms,
         })
@@ -1160,7 +1164,7 @@ impl Storage {
                 suppress_unoffered_notice(&mut tx, &notice).await?;
             }
             if found.is_some() {
-                socket_start::suppress(&mut tx, &delivery).await?;
+                socket_start::started(&mut tx, &delivery).await?;
             }
             Ok(found.is_some())
         }
@@ -2495,7 +2499,8 @@ pub(super) async fn notice_expired_messages(
         "UPDATE azami_direct_deliveries SET state = 'handed_off', offer_route = 'suppressed'
          WHERE delivery_id IN (
              SELECT delivery_id FROM azami_direct_deliveries WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%'
-               AND (offer_route = 'suppressed' OR outcome_ms <= $1)
+               AND ((offer_route = 'suppressed' AND outcome_ms IS NULL)
+                 OR (offer_route IS DISTINCT FROM 'socket_start_pending' AND outcome_ms <= $1))
              ORDER BY team_id, member_id, delivery_id LIMIT $2)"
     )
     .bind(now.saturating_sub(crate::ledger::report_content::REPORT_RETENTION_MS))
@@ -2832,6 +2837,7 @@ fn waiting_statement(postgres: bool) -> String {
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
                         COALESCE(d.kind = 'message' AND d.offer_route = 'direct' AND d.input_unknown <> 2, FALSE)
                              AS message_needs_reconciliation,
+                        COALESCE(d.offer_route = 'direct' AND d.input_unknown <> 2, FALSE) AS offered,
                         CASE WHEN d.kind IN ('message', 'report') AND d.input_unknown = 2 AND d.reason IN ($9, $10)
                              THEN d.outcome_ms END AS agent_unavailable_ms,
                         CASE WHEN s.notice_deadline_ms IS NOT NULL THEN s.notice_deadline_ms

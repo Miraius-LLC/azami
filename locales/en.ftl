@@ -157,6 +157,7 @@ cli-delivery-reason = { $reason ->
     [agent_working_or_unobserved] the agent is working or its window is not visible yet
     [payload_too_large] the rendered message exceeds the Codex queue limit
     [worker_at_capacity] the Worker delivery queue is full
+    [receiver_at_capacity] waiting its turn because the recipient's window has many unread messages
     [operator_reported_unknown_outcome] the Operator recorded an unknown input outcome
     [coordinator_reported_unknown_outcome] the coordinator recorded an unknown input outcome
     [unspecified] the input outcome was recorded as unknown
@@ -896,6 +897,7 @@ cli-message-connection = The operation could not obtain a valid server reply. Ch
 cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
 cli-message-delivery-waiting = Waiting
+cli-message-delivery-receiver-full = Waiting its turn because the recipient's window has many unread messages.
 cli-message-write-unconfirmed = Window delivery is unconfirmed.
 cli-message-history-unconfirmed = Window delivery unconfirmed
 cli-message-delivery-agent-unavailable = Azami could not verify the agent in the recipient's window.
