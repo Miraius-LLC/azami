@@ -1071,7 +1071,21 @@ pub(super) async fn create_task_with_authority(
         order_probe: Some(&order_probe),
         fence_commit: Some(&fence_commit),
     };
+    let receiver_full = match dispatcher {
+        Some(dispatcher) => {
+            dispatcher
+                .task_receiver_is_full(&azami_formation::message::MessageEndpoint {
+                    team: run.clone(),
+                    member: task.member.clone(),
+                })
+                .await
+        }
+        None => false,
+    };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
+        if receiver_full {
+            return Err(DeliveryDeferralReason::WorkerQueueFull);
+        }
         let reserved = workers.reserve_tracked_task_offer(
             &delivery,
             destination,

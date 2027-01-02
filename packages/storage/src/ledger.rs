@@ -4262,10 +4262,16 @@ async fn append_in_transaction(
                     check_delivery_route,
                 )?;
                 if let Some(process) = socket_process
-                    && !projection.is_cancellation_delivery(delivery)
-                    && let Some((task, _)) = projection.delivery_binding(delivery)
-                    && let Some(coordinator) =
-                        projection.occupant(&projection.start_facts().definition.coordinator)
+                    && let Some((task, sender)) = projection
+                        .cancellation_notice_target(delivery)
+                        // A lost cancellation has nobody to notify.
+                        .map(|(task, _)| (task, ""))
+                        .or_else(|| {
+                            let (task, _) = projection.delivery_binding(delivery)?;
+                            let coordinator = projection
+                                .occupant(&projection.start_facts().definition.coordinator)?;
+                            Some((task, coordinator.0.as_str()))
+                        })
                     && projection.delivery_receipts(delivery).len() == 1
                 {
                     messages::direct::socket_start::remember(
@@ -4273,7 +4279,7 @@ async fn append_in_transaction(
                         &delivery.0,
                         &destination.node_id,
                         process,
-                        Some((&run.0, &task.0, &coordinator.0)),
+                        Some((&run.0, &task.0, sender)),
                     )
                     .await
                     .map_err(|_| LedgerError::Write)?;

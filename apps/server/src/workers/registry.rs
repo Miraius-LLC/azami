@@ -3422,6 +3422,14 @@ impl DeliveryRecovery {
                     self.candidates.push_back(candidate);
                     continue;
                 }
+                if self
+                    .connections
+                    .receiver_is_full(&self.storage, destination)
+                    .await
+                {
+                    self.candidates.push_back(candidate);
+                    continue;
+                }
                 let confirm = || {
                     (self
                         .connections

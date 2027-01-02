@@ -85,9 +85,21 @@ impl<'a> Receiver<'a> {
                 WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
                 WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
                 WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                WORKER_DELIVERY_INPUT_CAPABILITY.into(),
+                WORKER_DELIVERY_REOFFER_CAPABILITY.into(),
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.into(),
+                azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY.into(),
             ],
         );
-        let offers = connections.subscribe("node", generation).unwrap();
+        let offers = fixture
+            .transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, digest("directory-worker")),
+                Duration::from_secs(5),
+            )
+            .unwrap();
         fixture
             .rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
@@ -416,6 +428,174 @@ async fn a_process_that_ends_unread_still_notifies_each_sender() {
             30,
             "every Message without a start, and not the one that started"
         );
+    })
+    .await;
+}
+
+impl Receiver<'_> {
+    fn principal(&self) -> RunPrincipal {
+        RunPrincipal {
+            placement_event: None,
+            run: RunId(TEAM.into()),
+            member: MemberId("leader".into()),
+            role: RoleId("lead".into()),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: TEAM.into(),
+                session_id: SESSION.into(),
+                window_id: Some(WINDOW.into()),
+            },
+        }
+    }
+
+    async fn assign(&self, command: &str) {
+        let transport = &self.fixture.transport;
+        crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            &transport.connections,
+            self.principal(),
+            azami_protocol::azami::v1::CreateAssignmentRequest {
+                run_id: TEAM.into(),
+                command_id: command.into(),
+                member_id: "leader".into(),
+                summary: command.into(),
+                acceptance_criteria: vec!["One result".into()],
+                ..Default::default()
+            },
+            None,
+            Some(transport),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn cancel(&self, task: &str) {
+        self.fixture
+            .transport
+            .lifecycle
+            .cancel_task_with_entry(
+                &azami_application::RunCommand {
+                    run: &RunId(TEAM.into()),
+                    command_id: "cancel",
+                    occurred_at: now_ms().unwrap(),
+                },
+                &self.principal(),
+                azami_formation::TaskId(format!("task:{task}")),
+                "No longer needed.".into(),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The next Task or cancellation, skipping direct deliveries.
+    async fn next_task(&mut self, within: Duration) -> Option<Delivery> {
+        tokio::time::timeout(within, async {
+            loop {
+                let offer = self.offers.next().await.unwrap().unwrap();
+                if !offer.assignment_id.is_empty() {
+                    return offer;
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
+    /// Report that the socket accepted this Task or cancellation.
+    async fn hand_off_task(&self, offer: &Delivery) {
+        let response = self
+            .fixture
+            .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+            .body(
+                encode_proto(&RecordDeliveryReceiptRequest {
+                    command_id: format!("received:{}", offer.delivery_id),
+                    connection_generation: Some(self.generation.clone()),
+                    receipt: DeliveryReceipt {
+                        delivery_id: offer.delivery_id.clone(),
+                        stage: ReceiptStage::Received.into(),
+                        source: ReceiptSource::Worker.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    socket_process: Some(format!("123:456:{LAUNCH}")),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        assert!(status.is_success(), "{}", response.text().await.unwrap());
+    }
+
+    async fn unread(&self) -> usize {
+        let storage = &self.fixture.transport.storage;
+        storage
+            .receiver_backlog("node", WINDOW, Some(LAUNCH))
+            .await
+            .unwrap()
+            .unread
+    }
+
+    /// Leave a question open until the receiver holds this many Messages.
+    async fn pile_up(&mut self, unread: usize) {
+        self.write(1).await;
+        self.deliver().await;
+        self.read_queue(true).await;
+        self.write(unread).await;
+        while self.queue.len() < unread {
+            self.pass(30 * 60).await;
+            self.deliver().await;
+        }
+        self.pass(60).await;
+        assert_eq!(self.unread().await, unread);
+    }
+}
+
+const ARRIVES: Duration = Duration::from_secs(5);
+/// Longer than one recovery scan.
+const WAITS: Duration = Duration::from_millis(2_500);
+
+#[tokio::test]
+async fn a_task_and_its_cancellation_pass_waiting_messages() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.pile_up(30).await;
+
+        receiver.assign("urgent").await;
+        let task = receiver.next_task(ARRIVES).await.expect("the Task arrives");
+        receiver.hand_off_task(&task).await;
+        assert_eq!(receiver.unread().await, 31, "a Task takes a place");
+
+        receiver.cancel("urgent").await;
+        let notice = receiver
+            .next_task(ARRIVES)
+            .await
+            .expect("the cancellation arrives");
+        receiver.hand_off_task(&notice).await;
+        assert_eq!(receiver.unread().await, 32, "a cancellation takes a place");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_task_waits_for_a_full_receiver_and_arrives_once_it_reads() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.pile_up(45).await;
+
+        receiver.assign("held").await;
+        assert!(
+            receiver.next_task(WAITS).await.is_none(),
+            "handed to a receiver that would drop it"
+        );
+
+        receiver.read_queue(true).await;
+        receiver.pass(60).await;
+        let task = receiver.next_task(ARRIVES).await.expect("the Task arrives");
+        assert_eq!(task.delivery_id, "delivery:held");
     })
     .await;
 }

@@ -998,6 +998,16 @@ impl DeliveryRecovery {
                 due.at = now + RECOVERY_RETRY_MAX;
                 continue;
             }
+            if self
+                .connections
+                .receiver_is_full(&self.storage, &candidate.destination)
+                .await
+            {
+                // Revisit this position on the next scan.
+                due.at = now + RECOVERY_RETRY_MAX;
+                next_cursor = next_cursor.min(candidate.registration_sequence - 1);
+                continue;
+            }
             // The response settles one registration. Resume with the remaining page.
             next_cursor = next_cursor.min(candidate.registration_sequence);
             self.deferred.checks += 1;

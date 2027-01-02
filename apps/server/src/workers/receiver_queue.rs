@@ -1,5 +1,5 @@
 //! Hold input back before an agent runtime drops it without telling the sender.
-use super::*;
+use super::{registry::DirectWindow, *};
 use azami_agent_runtime::ReceiverQueue;
 use azami_storage::messages::{MessageError, RATE_WINDOW_MS, ReceiverBacklog};
 
@@ -69,6 +69,38 @@ impl ReceiverRoom {
         }
         self.backlog.hand_off();
         Ok(())
+    }
+}
+
+impl WorkerConnections {
+    /// Whether a Task or cancellation must wait for room in this window.
+    pub(crate) async fn receiver_is_full(
+        &self,
+        storage: &Storage,
+        destination: &azami_formation::SeatBinding,
+    ) -> bool {
+        let node = &destination.node_id;
+        let observed = match destination.window_id.as_deref() {
+            Some(window) => self.direct_window(node, window),
+            None => self
+                .direct_windows(node)
+                .and_then(|mut windows| windows.remove(&destination.pane_id)),
+        };
+        let Some(DirectWindow {
+            window_id: Some(window),
+            receiver_queue: Some((limits, launch)),
+            ..
+        }) = observed
+        else {
+            return false;
+        };
+        match ReceiverRoom::read(storage, node, &window, (limits, launch.as_deref())).await {
+            Ok(mut room) => room.take(InputPriority::Urgent).is_err(),
+            Err(error) => {
+                tracing::debug!(%error, "Could not read the receiver's backlog");
+                false
+            }
+        }
     }
 }
 

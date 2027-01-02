@@ -533,7 +533,14 @@ impl DirectDispatcher {
         if work.is_some_and(|work| !work.attach) {
             return;
         }
+        let receiver_full = self
+            .connections
+            .receiver_is_full(&self.storage, &binding)
+            .await;
         let reserve = |destination: &azami_formation::SeatBinding| {
+            if receiver_full {
+                return None;
+            }
             let offer = self
                 .connections
                 .reserve_task_offer(destination, None)
@@ -685,6 +692,22 @@ impl WorkerTransport {
                 state.wake_window_notices |= dispatcher.window_notice_renderer.is_some();
             },
         );
+    }
+
+    /// Whether the recipient's window has no room for a Task.
+    pub(crate) async fn task_receiver_is_full(&self, recipient: &MessageEndpoint) -> bool {
+        let Ok(Some((node, pane))) = self.storage.direct_message_seat(recipient).await else {
+            return false;
+        };
+        let destination = azami_formation::SeatBinding {
+            node_id: node,
+            pane_id: pane,
+            session_id: String::new(),
+            window_id: None,
+        };
+        self.connections
+            .receiver_is_full(&self.storage, &destination)
+            .await
     }
 
     pub(super) fn direct_dispatcher(&self) -> DirectDispatcher {

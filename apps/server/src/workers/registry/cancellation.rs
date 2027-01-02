@@ -100,6 +100,16 @@ impl DeliveryRecovery {
                 LedgerError::DeliveryObservationUnavailable,
             ));
         };
+        if self
+            .connections
+            .receiver_is_full(&self.storage, &candidate.destination)
+            .await
+        {
+            return Err((
+                "cancellation_receiver_full",
+                LedgerError::DeliveryObservationUnavailable,
+            ));
+        }
         let confirm = || {
             (self
                 .connections
