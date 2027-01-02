@@ -104,20 +104,13 @@ impl World {
             "foreign_db",
         ];
         let before = self.restore_tool("pg_dump", &dump).await?;
-        self.refuse_foreign_ledger(&self.restore_postgres_url("foreign_db"))
+        self.refuse_foreign_ledger(&super::postgres_url(self.root(), "foreign_db")?)
             .await?;
         assert!(
             before == self.restore_tool("pg_dump", &dump).await?,
             "refusal changed the PostgreSQL database"
         );
-        Ok(self.restore_postgres_url("restored"))
-    }
-
-    fn restore_postgres_url(&self, database: &str) -> String {
-        format!(
-            "postgresql://postgres@localhost/{database}?host={}&sslmode=disable",
-            self.root().join("pg-socket").display()
-        )
+        Ok(super::postgres_url(self.root(), "restored")?)
     }
 
     async fn refuse_foreign_ledger(&self, url: &str) -> Result<()> {
@@ -152,7 +145,11 @@ impl World {
             command
                 .env_clear()
                 .env("PGHOST", self.root().join("pg-socket"))
-                .env("PGUSER", "postgres");
+                .env("PGUSER", "postgres")
+                .env(
+                    "PGPASSWORD",
+                    fs::read_to_string(self.root().join("pg-password"))?,
+                );
             command
         } else {
             let mut command = Command::new(program);
