@@ -112,10 +112,7 @@ pub(super) fn draw(
         } else if is_coordinator(pane) {
             Some(view::SeatMark::Coordinator)
         } else {
-            popup
-                .draft
-                .choice(pane.vacancy()?)
-                .map(|_| view::SeatMark::Member)
+            popup.draft.choice(pane).map(|_| view::SeatMark::Member)
         }
     };
     let planned_seat = |pane: &super::Pane| {
@@ -128,7 +125,7 @@ pub(super) fn draw(
             file.roles
                 .iter()
                 .filter(|role| **role != file.coordinator)
-                .nth(popup.draft.choice(pane.vacancy()?)?)
+                .nth(popup.draft.choice(pane)?)
                 .map(String::as_str)
         }
     };
