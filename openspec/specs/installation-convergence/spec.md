@@ -33,25 +33,22 @@ or uncertain input.
 
 ### Requirement: Keep trying to start the first delivery child
 
-The service managers do not restart a managed Worker host, so a host SHALL retry
-a first delivery child when the failure can pass without any change. This covers
-a version check or greeting that exceeds the start budget, a process ended by a
-signal, a temporary lack of processes or memory, and an executable replaced
-during the attempt. The first version check SHALL have the whole start budget.
-Waits between attempts SHALL grow to a fixed limit, and attempts SHALL continue
-until a child starts or the host is asked to stop. Each attempt SHALL use the
-executable selected at that time. Every other start failure, including an exit
-with a status code and another build, SHALL end the host with its reason.
-
-Before the first attempt, the host SHALL validate its service registration from
-the owned files alone. It SHALL wait a few seconds for a process that is
-briefly checking the receipt lock before it reports that another Worker is running.
+The service managers do not restart a managed Worker host. The host SHALL retry a
+first delivery child whose failure can pass without any change, using the
+executable selected at each attempt. Waits SHALL grow to a fixed limit, and
+attempts SHALL continue until a child starts or the host is asked to stop. Every
+other start failure SHALL end the host with its reason.
 
 #### Scenario: The machine is too busy just after booting
 
-- **WHEN** the version check or the first child exceeds its start budget
+- **WHEN** the version check or the first child exceeds the whole start budget, or the system has no process or memory to spare
 - **THEN** the host stops that process, keeps running, and starts another child after a short wait
 - **AND** the log records the delay and the next attempt, and no operator action is needed once a child can answer in time
+
+#### Scenario: The executable is replaced during an attempt
+
+- **WHEN** the selected executable changes before its copy is verified
+- **THEN** the host starts the newly selected executable after a short wait
 
 #### Scenario: The system ends the first child
 
@@ -68,3 +65,20 @@ briefly checking the receipt lock before it reports that another Worker is runni
 - **WHEN** an operator requests stop or activation while the host waits to try again
 - **THEN** stop ends the host without another attempt
 - **AND** activation is told that no child is available
+
+### Requirement: Reach the first child on a busy machine
+
+A managed Worker host SHALL validate its service registration from the owned
+files alone. It SHALL allow a process that briefly checks the receipt lock a few
+seconds to finish before it reports that another Worker is running.
+
+#### Scenario: The service manager is slow to answer
+
+- **WHEN** the service manager starts the host but does not answer queries in time
+- **THEN** the host continues with valid owned files and refuses edited ones
+
+#### Scenario: A check holds the receipt lock
+
+- **WHEN** a process pauses while it checks whether a Worker is running
+- **THEN** the host starts once that check ends
+- **AND** the host still refuses to start beside another running Worker
