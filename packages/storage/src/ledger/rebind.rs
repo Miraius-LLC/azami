@@ -712,11 +712,8 @@ impl Storage {
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
-            if !authority.relocates_coordinator()
-                && old.pane_id == request.destination.pane_id
-                && old.session_id == request.destination.session_id
-            {
-                // The seat already followed its conversation to this window.
+            // A recorded move cannot repeat the current seat. Only its window marker can be stale.
+            if !authority.relocates_coordinator() && &old == request.destination {
                 let recorded = enrolled_seats::current_seats_at(&mut tx.0, &old)
                     .await?
                     .into_iter()
