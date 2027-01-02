@@ -1102,6 +1102,8 @@ async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child
     let data = root.join("pg-data");
     let socket = root.join("pg-socket");
     fs::create_dir(&socket)?;
+    let password = root.join("pg-password");
+    fs::write(&password, uuid::Uuid::new_v4().simple().to_string())?;
     let database_command = |program: &Path| {
         let mut command = Command::new(program);
         command
@@ -1116,7 +1118,10 @@ async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child
     let init = timeout_at(
         deadline,
         database_command(&bindir.join("initdb"))
-            .args(["-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8"])
+            .args(["-U", "postgres", "--auth=scram-sha-256"])
+            .arg("--pwfile")
+            .arg(&password)
+            .args(["--no-locale", "-E", "UTF8"])
             .output(),
     )
     .await??;
@@ -1142,12 +1147,15 @@ async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child
     )
     .await?;
     require_postgres_password(&bindir.join("psql"), &socket, deadline).await?;
-    Ok((
-        format!(
-            "postgresql://postgres@localhost/postgres?host={}&sslmode=disable",
-            socket.display()
-        ),
-        child,
+    Ok((postgres_url(root, "postgres")?, child))
+}
+
+/// The password stays in private files and the Server configuration, never in arguments or logs.
+fn postgres_url(root: &Path, database: &str) -> io::Result<String> {
+    Ok(format!(
+        "postgresql://postgres:{}@localhost/{database}?host={}&sslmode=disable",
+        fs::read_to_string(root.join("pg-password"))?,
+        root.join("pg-socket").display()
     ))
 }
 
