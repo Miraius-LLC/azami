@@ -252,7 +252,28 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
     let mut renamed = std::collections::HashMap::new();
     advance(&mut renamed, ended, "old", true);
     assert!(advance(&mut renamed, live, "new", true).is_some());
-    assert!(advance(&mut renamed, live, "renamed", true).is_none());
+    let renumbered = follow_window(
+        &mut renamed,
+        "conversation",
+        live,
+        || EndedWindow {
+            window_id: "renumbered".into(),
+            ..window("new")
+        },
+        true,
+        uid,
+    );
+    assert!(renumbered.is_none());
+
+    // While a host closes, it can outlast the terminal of a running agent and list that
+    // agent at its own address. The seat is still at the address published first.
+    let mut closing = std::collections::HashMap::new();
+    advance(&mut closing, ended, "terminal", true);
+    advance(&mut closing, ended, "host", true);
+    assert_eq!(
+        advance(&mut closing, live, "next", true),
+        Some(Box::new(window("terminal")))
+    );
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
