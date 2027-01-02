@@ -674,7 +674,7 @@ pub fn draw(
                 .filter(|_| popup.review.show_message)
                 .into_iter()
                 .flat_map(|key| (canvas.display.wrap)(&t(key), p.w - 4))
-                .take(usize::from(p.h.saturating_sub(3)).min(2))
+                .take(usize::from(p.h.saturating_sub(3)))
                 .collect();
             let content_height = usize::from(p.h - 2) - warning.len();
             if let Some(ReviewBody {
@@ -2008,6 +2008,30 @@ mod tests {
         });
         for expected in ["Prior name", "Current name", "review", "Stale"] {
             assert!(frame.contains(expected), "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_review_shows_its_whole_notice_and_every_seat() {
+        const NOTICE: &str = "herdr picker create unchecked";
+        let mut popup = empty_view();
+        popup.message = Some(NOTICE);
+        popup.review.render = &|_, _| {
+            Some(ReviewBody {
+                lines: vec!["name".into(), "lead".into(), "builder".into()],
+                help: String::new(),
+                first_heading: None,
+            })
+        };
+        let display = Display {
+            wrap: |text, _| text.split(' ').map(str::to_owned).collect(),
+            ..test_display()
+        };
+        let mut output = Vec::new();
+        draw(&mut output, &popup, 40, 15, &display).unwrap();
+        let frame = String::from_utf8(output).unwrap();
+        for expected in NOTICE.split(' ').chain(["lead", "builder"]) {
+            assert!(frame.contains(expected), "{expected}: {frame:?}");
         }
     }
 

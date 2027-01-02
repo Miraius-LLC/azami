@@ -2315,7 +2315,9 @@ mod tests {
                 .unread
                 .swap(false, std::sync::atomic::Ordering::Relaxed)
             {
-                return Err(CreateError::NotSent(reads::READ_TIMEOUT));
+                return Err(CreateError::NotSent(
+                    reads::BackendNotice::CreationUnchecked.label(),
+                ));
             }
             self.submitted.lock().unwrap().push(intent.name.clone());
             if self.refuse {
@@ -2500,7 +2502,10 @@ mod tests {
         });
         popup.key(KeyCode::Enter).await;
         popup.key(KeyCode::Enter).await;
-        assert_eq!(popup.message, Some(Notice::Label(reads::READ_TIMEOUT)));
+        assert_eq!(
+            popup.message,
+            Some(Notice::Label("herdr-picker-create-unchecked"))
+        );
         assert!(popup.review.is_some(), "an unsent Team lost its review");
         assert!(popup.backend.submitted.lock().unwrap().is_empty());
 

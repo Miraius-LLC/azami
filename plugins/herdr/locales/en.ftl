@@ -87,6 +87,7 @@ herdr-picker-create-name-conflict = Team creation refused. The name is in use. P
 herdr-picker-create-changed = Team creation refused. A selected window changed or is occupied. Press R and review the seats again.
 herdr-picker-create-denied = Team creation refused. The Worker or launching window is no longer authorized. Check azami node show, then reopen Picker.
 herdr-picker-create-connection = Could not connect to the server. Check azami node show, then press R.
+herdr-picker-create-unchecked = Could not check the selected windows in time. No Team was created. Press Enter to try again or R to return to the list.
 herdr-picker-create-refused = The server refused this draft. Check the Formation and window choices, then review again.
 herdr-picker-created = Team created
 herdr-picker-prompt-unconfirmed = If the guide does not arrive, ask the coordinator to run azami skills read coordinator.

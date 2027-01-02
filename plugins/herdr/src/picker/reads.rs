@@ -63,6 +63,8 @@ pub enum BackendNotice {
     SourceUnavailable,
     AdjustmentRefused,
     CreationChanged,
+    /// The reviewed windows could not be checked in time, so nothing was sent.
+    CreationUnchecked,
     ReadError,
     ReadDenied,
 }
@@ -83,6 +85,7 @@ impl BackendNotice {
             Self::SourceUnavailable => "herdr-picker-source-unavailable",
             Self::AdjustmentRefused => "herdr-picker-adjust-refused",
             Self::CreationChanged => "herdr-picker-create-changed",
+            Self::CreationUnchecked => "herdr-picker-create-unchecked",
             Self::ReadError => "herdr-picker-read-error",
             Self::ReadDenied => "herdr-picker-denied",
         }

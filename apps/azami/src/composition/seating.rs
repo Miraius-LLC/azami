@@ -540,7 +540,7 @@ impl Backend for PopupBackend {
     async fn create(&self, intent: &Intent) -> Result<Outcome<create::Unconfirmed>, CreateError> {
         if !verify_reviewed_windows(intent.seats.iter().map(|seat| &seat.binding))
             .await
-            .map_err(CreateError::NotSent)?
+            .map_err(creation_not_sent)?
         {
             return Err(CreateError::ReviewAgain(
                 BackendNotice::CreationChanged.label(),
@@ -721,6 +721,14 @@ fn node_setup_message(error: Failure, settings_readable: bool) -> &'static str {
         Failure::MemberConnection(_) => BackendNotice::EndpointUnavailable.label(),
         _ => BackendNotice::SettingsUnavailable.label(),
     }
+}
+
+fn creation_not_sent(error: &'static str) -> CreateError {
+    CreateError::NotSent(if error == READ_TIMEOUT {
+        BackendNotice::CreationUnchecked.label()
+    } else {
+        error
+    })
 }
 
 fn picker_connection_error(error: &Failure) -> &'static str {
@@ -919,6 +927,17 @@ mod tests {
         ObservedPane, ObservedSession, PickerPaneObservation, SeatingIssue, SeatingIssueReason,
     };
     use picker::{Activity, PickerAgent, PickerWindow, panes::place_windows, terminal::PaneState};
+
+    #[test]
+    fn an_unchecked_creation_says_that_no_team_was_created() {
+        let notice = |error| match creation_not_sent(error) {
+            CreateError::NotSent(notice) => notice,
+            error => panic!("{error:?}"),
+        };
+        assert_eq!(notice(READ_TIMEOUT), "herdr-picker-create-unchecked");
+        let unavailable = BackendNotice::Connect.label();
+        assert_eq!(notice(unavailable), unavailable);
+    }
 
     #[test]
     fn node_picker_keeps_an_observed_occupied_window_distinct_from_missing_observations() {
