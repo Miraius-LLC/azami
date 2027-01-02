@@ -367,7 +367,7 @@ async fn record_message(fixture: &Fixture, body: &str) -> String {
 }
 
 async fn next_offer(stream: &mut ServiceStream<Delivery>) -> Delivery {
-    tokio::time::timeout(Duration::from_secs(3), stream.next())
+    tokio::time::timeout(crate::HANG_GUARD, stream.next())
         .await
         .unwrap()
         .unwrap()

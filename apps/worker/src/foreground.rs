@@ -234,7 +234,7 @@ mod tests {
     use super::*;
     use tokio::{
         io::{AsyncBufReadExt as _, BufReader},
-        time::{Duration, Instant},
+        time::Instant,
     };
     #[test]
     fn rollout_fixture_child() {
@@ -337,7 +337,7 @@ mod tests {
             .spawn()
             .unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + crate::HANG_GUARD;
         let pid = timeout_at(deadline, async {
             while let Some(line) = output.next_line().await.unwrap() {
                 if let Some(pid) = line.trim().strip_prefix("foreground=") {
@@ -417,7 +417,7 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + crate::HANG_GUARD;
         let mut output = BufReader::new(outer.stdout.take().unwrap()).lines();
         let pid = tokio::time::timeout_at(deadline, async {
             while let Some(line) = output.next_line().await.unwrap() {

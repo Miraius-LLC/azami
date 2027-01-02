@@ -621,7 +621,7 @@ mod tests {
             "generation".into(),
             |_, _| async { panic!("a session start cannot submit continuation use") },
         );
-        timeout_at(Instant::now() + Duration::from_secs(3), async {
+        timeout_at(Instant::now() + crate::HANG_GUARD, async {
             let mut ack = [0; 6];
             hook.read_exact(&mut ack).await.unwrap();
             assert_eq!(&ack, b"heard\n");

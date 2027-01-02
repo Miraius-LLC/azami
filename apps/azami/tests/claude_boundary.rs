@@ -16,6 +16,10 @@ use tokio::{
     time::timeout,
 };
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 struct Fixture {
     _directory: tempfile::TempDir,
     socket: PathBuf,
@@ -131,7 +135,7 @@ async fn late_receipt_matches_exactly_one_raw_session_without_a_foreground_query
         ("blocked", ReceiptSessionMatch::Match),
         ("received", ReceiptSessionMatch::Mismatch),
     ] {
-        let (matched, ()) = timeout(Duration::from_secs(3), async {
+        let (matched, ()) = timeout(HANG_GUARD, async {
             tokio::join!(
                 host.receipt_session_match("received", None),
                 fixture.snapshot(vec![

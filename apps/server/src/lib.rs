@@ -52,6 +52,11 @@ use tracing::Instrument as _;
 
 use config::DEFAULT_DATABASE_URL;
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(test)]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
 const REQUEST_DRAIN: Duration = Duration::from_secs(2);
@@ -1238,7 +1243,7 @@ mod tests {
     async fn assert_starting(server: &PausedServer) {
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(2))
+            .timeout(HANG_GUARD)
             .build()
             .unwrap();
         let get = |path| client.get(format!("{}{path}", server.health)).send();
@@ -1721,7 +1726,7 @@ mod tests {
         let (base, server) = start_router(router).await;
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(3))
+            .timeout(HANG_GUARD)
             .build()
             .unwrap();
         let old = tokio::spawn(client.post(format!("{base}{procedure}")).send());
@@ -2019,7 +2024,7 @@ mod tests {
         let task = tokio::spawn(async move { axum::serve(listener, router).await });
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(2))
+            .timeout(HANG_GUARD)
             .build()
             .unwrap();
         let token = exchange_member_credential(

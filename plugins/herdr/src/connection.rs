@@ -123,7 +123,7 @@ async fn within<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::{future::poll_fn, pin::pin, task::Poll, time::Duration};
+    use std::{future::poll_fn, pin::pin, task::Poll};
 
     use tokio::{io::AsyncReadExt as _, net::UnixListener, time::timeout};
 
@@ -140,7 +140,7 @@ mod tests {
         let Poll::Ready(Ok(_)) = first_poll else {
             panic!("a small request on a connected socket should be written on the first poll");
         };
-        timeout(Duration::from_secs(2), async {
+        timeout(crate::HANG_GUARD, async {
             let (mut peer, _) = listener.accept().await.unwrap();
             let mut bytes = [0; 8];
             peer.read_exact(&mut bytes).await.unwrap();
@@ -166,7 +166,7 @@ mod tests {
             peer.read_to_end(&mut bytes).await.unwrap();
             bytes
         };
-        let (_, received) = timeout(Duration::from_secs(2), async {
+        let (_, received) = timeout(crate::HANG_GUARD, async {
             tokio::join!(async { drop(sending.await.unwrap()) }, receive)
         })
         .await

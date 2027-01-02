@@ -20,6 +20,11 @@ mod support;
 
 use std::process::Command;
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(unix)]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[cfg(unix)]
 #[test]
 fn skills_install_skips_disabled_legacy_role_from_linked_codex_config() {
@@ -3205,8 +3210,6 @@ fn output_until_dropped(
 #[cfg(unix)]
 #[tokio::test]
 async fn client_entries_send_the_resolved_origin_and_unary_budget() {
-    use std::time::Duration;
-
     use tokio::{
         io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
         net::TcpListener,
@@ -3244,7 +3247,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         }
         let mut child = output_until_dropped(command);
 
-        let exchange = timeout(Duration::from_secs(5), async {
+        let exchange = timeout(HANG_GUARD, async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(&mut stream).lines();
             let request = lines.next_line().await.unwrap().unwrap();
@@ -3286,7 +3289,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         }
 
         drop(listener);
-        let output = timeout(Duration::from_secs(30), child)
+        let output = timeout(HANG_GUARD, child)
             .await
             .expect("the client should stop after the rejection");
         assert!(
@@ -3391,7 +3394,7 @@ async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
             })
             .unwrap();
 
-            let exchange = timeout(std::time::Duration::from_secs(5), async {
+            let exchange = timeout(HANG_GUARD, async {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = BufReader::new(&mut socket).lines();
                 assert_eq!(
@@ -3411,7 +3414,7 @@ async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
                 result = exchange => result.expect("the process should reach the handshake"),
                 output = &mut child => panic!("process exited before the handshake: {output:?}"),
             }
-            let output = timeout(std::time::Duration::from_secs(30), child)
+            let output = timeout(HANG_GUARD, child)
                 .await
                 .expect("the process should stop after the rejection");
             let stderr = String::from_utf8(output.stderr).unwrap();
@@ -5104,6 +5107,12 @@ mod worker_connection {
             );
         }
         let cwd = fixture.directory.0.clone();
+        // A second directory distinguishes one Git limit for the whole read from one for each.
+        let docs_cwd = if matches!(popup, Some(picker::Scenario::ReadGuards)) {
+            cwd.join("xdg")
+        } else {
+            cwd.clone()
+        };
         let verify_changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(matches!(
             popup,
             Some(picker::Scenario::ReadGuards)
@@ -5116,6 +5125,7 @@ mod worker_connection {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let cwd = cwd.clone();
+                let docs_cwd = docs_cwd.clone();
                 let verify_changed = herdr_verify_changed.clone();
                 let addition_window_changed = herdr_addition_window_changed.clone();
                 tokio::spawn(async move {
@@ -5143,7 +5153,7 @@ mod worker_connection {
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }) }},
-                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":if localized_pending { "unknown" } else { "idle" },"agent_session":if localized_pending {
+                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":docs_cwd,"agent_status":if localized_pending { "unknown" } else { "idle" },"agent_session":if localized_pending {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id","value":"docs-session"

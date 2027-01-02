@@ -1,5 +1,10 @@
 //! Node Worker application surface for azami.
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(test)]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 mod catalog;
 #[path = "claude/qualified/session_start.rs"]
 mod claude_session_start;

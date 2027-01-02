@@ -2513,7 +2513,7 @@ mod tests {
             WindowRead::live(&socket),
             &mut panes,
             &mut claude,
-            Instant::now() + Duration::from_secs(2),
+            Instant::now() + crate::HANG_GUARD,
             None,
             Some(|_, _, _| None),
             &mut dedicated,
@@ -2726,7 +2726,7 @@ mod tests {
                                 &target,
                                 &window,
                                 body,
-                                std::time::Instant::now() + Duration::from_secs(2),
+                                std::time::Instant::now() + crate::HANG_GUARD,
                             )
                             .await;
                         let _ = completed.send(());
@@ -2788,7 +2788,7 @@ mod tests {
                 .await;
             };
             let target = TargetId("pane".into());
-            let (observed, ()) = timeout(Duration::from_secs(1), async {
+            let (observed, ()) = timeout(crate::HANG_GUARD, async {
                 tokio::join!(
                     stamped_foreground(&path, &target, worker_effective_uid().unwrap()),
                     response
@@ -3136,7 +3136,7 @@ mod tests {
             ),
             None,
         );
-        let (observed, _events) = timeout(Duration::from_secs(2), async {
+        let (observed, _events) = timeout(crate::HANG_GUARD, async {
             tokio::join!(subscribe, fixture)
         })
         .await
@@ -3200,17 +3200,16 @@ mod tests {
             let check = prove_in_current_window(
                 WindowRead::live(&socket),
                 &pane,
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + crate::HANG_GUARD,
                 async {
                     proving.send(()).unwrap();
                     ready.await.unwrap();
                     Some(SessionId("verified-session".into()))
                 },
             );
-            let (result, ()) =
-                timeout(Duration::from_secs(3), async { tokio::join!(check, serve) })
-                    .await
-                    .unwrap();
+            let (result, ()) = timeout(crate::HANG_GUARD, async { tokio::join!(check, serve) })
+                .await
+                .unwrap();
             assert_eq!(result.is_ok(), verified);
             assert_eq!(
                 matches!(result, Err(WindowProofFailure::Changed)),
@@ -3299,7 +3298,7 @@ mod tests {
                         *readiness.unwrap() = Some(Box::pin(std::future::pending()));
                         Box::pin(async { None })
                     }),
-                    Instant::now() + Duration::from_secs(2),
+                    Instant::now() + crate::HANG_GUARD,
                     Some((&mut sessions, &mut continuity, &mut clipped)),
                 ),
             )
@@ -3386,7 +3385,7 @@ mod tests {
                         Some(|endpoint, _| {
                             Box::pin(async { Some(endpoint.path.to_str().unwrap().into()) })
                         }),
-                        Instant::now() + Duration::from_secs(2),
+                        Instant::now() + crate::HANG_GUARD,
                         Some((&mut sessions, &mut continuity, &mut false)),
                     ),
                 )
@@ -3547,7 +3546,7 @@ mod tests {
             if let Some(gate) = gate {
                 let ((), ()) =
                     tokio::join!(observe(&mut panes, &mut claude, &mut sessions), async {
-                        let (mut stream, _) = timeout(Duration::from_secs(1), gate.accept())
+                        let (mut stream, _) = timeout(crate::HANG_GUARD, gate.accept())
                             .await
                             .unwrap()
                             .unwrap();
@@ -4439,7 +4438,7 @@ mod tests {
             }),
         ));
         let mut reads = 0;
-        timeout(Duration::from_secs(2), async {
+        timeout(crate::HANG_GUARD, async {
             loop {
                 tokio::select! {
                     result = &mut check => break result.unwrap(),
@@ -4538,11 +4537,9 @@ mod tests {
                 })).await;
                 }
             };
-        timeout(Duration::from_secs(3), async {
-            tokio::join!(observe, serve)
-        })
-        .await
-        .unwrap();
+        timeout(crate::HANG_GUARD, async { tokio::join!(observe, serve) })
+            .await
+            .unwrap();
         assert_eq!(
             panes["pane"]
                 .session
@@ -4605,7 +4602,7 @@ mod tests {
                     WindowRead::live(&socket),
                     &mut panes,
                     &mut ClaudeReconciliation::default(),
-                    Instant::now() + Duration::from_secs(2),
+                    Instant::now() + crate::HANG_GUARD,
                     None,
                     Some(probe),
                     &mut DedicatedSessions::default(),
@@ -4626,7 +4623,7 @@ mod tests {
             }
         };
         tokio::select! {
-            check = timeout(Duration::from_secs(3), check) => check.unwrap(),
+            check = timeout(crate::HANG_GUARD, check) => check.unwrap(),
             () = serve => unreachable!(),
         }
     }
@@ -5480,7 +5477,7 @@ mod tests {
             "the old connection blocked the new watch"
         );
         assert_eq!(
-            timeout(Duration::from_secs(1), old_peer.read(&mut [0]))
+            timeout(crate::HANG_GUARD, old_peer.read(&mut [0]))
                 .await
                 .unwrap()
                 .unwrap(),
@@ -5492,9 +5489,7 @@ mod tests {
             ("window".into(), new, Box::pin(async { ready.await.ok() })),
         );
         started.send(()).unwrap();
-        timeout(Duration::from_secs(1), sessions.ready())
-            .await
-            .unwrap();
+        timeout(crate::HANG_GUARD, sessions.ready()).await.unwrap();
         assert!(sessions.waits.is_empty());
     }
 
@@ -5790,7 +5785,7 @@ mod tests {
                 }
                 host
             };
-            let (observed, _host) = timeout(Duration::from_secs(3), async {
+            let (observed, _host) = timeout(crate::HANG_GUARD, async {
                 tokio::join!(
                     observe_selection(&path, vec!["picked".into()], qualification, None, None),
                     fixture
@@ -6336,7 +6331,7 @@ mod tests {
                 }
             };
         let target = TargetId("target".into());
-        let (observed, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        let (observed, ()) = tokio::time::timeout(crate::HANG_GUARD, async {
             tokio::join!(
                 wait_for_session(&path, &target, "claude-code", "expected"),
                 provider

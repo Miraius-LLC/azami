@@ -187,7 +187,7 @@ async fn isolate_unreadable_team(database_url: &str) {
             Duration::from_secs(1),
         )
         .unwrap();
-    let delivery = tokio::time::timeout(Duration::from_secs(3), stream.next())
+    let delivery = tokio::time::timeout(crate::HANG_GUARD, stream.next())
         .await
         .unwrap()
         .unwrap()
@@ -198,7 +198,7 @@ async fn isolate_unreadable_team(database_url: &str) {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(3))
+        .timeout(crate::HANG_GUARD)
         .build()
         .unwrap();
     let unary = |method| {

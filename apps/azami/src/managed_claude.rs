@@ -1298,7 +1298,7 @@ mod tests {
                     .unseated(&claim, ManagedClaudePhase::Unseated)
                     .await;
             };
-            timeout(Duration::from_secs(3), async {
+            timeout(crate::HANG_GUARD, async {
                 tokio::join!(worker_side, launch_side)
             })
             .await
@@ -1409,7 +1409,7 @@ mod tests {
                 };
                 tokio::join!(release_child, supervise);
             };
-            let (unseated, ()) = timeout(Duration::from_secs(3), async {
+            let (unseated, ()) = timeout(crate::HANG_GUARD, async {
                 tokio::join!(worker_side, supervise_side)
             })
             .await

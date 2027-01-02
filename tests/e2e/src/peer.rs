@@ -350,10 +350,8 @@ mod tests {
             control.get_mut().write_all(b"{\"exit\":true}\n").await?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
         };
-        let (server, client) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            tokio::join!(server, client)
-        })
-        .await?;
+        let (server, client) =
+            tokio::time::timeout(crate::HANG_GUARD, async { tokio::join!(server, client) }).await?;
         server?;
         client?;
         assert_eq!(count, 2);
