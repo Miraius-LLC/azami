@@ -83,6 +83,13 @@ A person's own prompt would show sooner that a window reads again. Its hook
 reaches the Worker, which forwards it to the Server only for one Claude Code
 version in Herdr windows. Using it needs a new path, which this change leaves out.
 
+## Telling the sender
+
+Dispatch remembers each pane whose unread input holds Messages or Tasks. The
+existing reason fields read that memory, so the Ledger does not change. A start
+clears it and the next pass restores it for panes that are still full. A wait for
+the rate limit lasts seconds and gives no reason.
+
 ## Alternatives
 
 - **Submit dropped input again.** Nothing on the socket distinguishes dropped

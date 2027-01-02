@@ -157,6 +157,7 @@ cli-delivery-reason = { $reason ->
     [agent_working_or_unobserved] 担当者が作業中か、窓の状態をまだ確認できません
     [payload_too_large] 組み立てたメッセージが Codex キューの上限を超えています
     [worker_at_capacity] Worker の配送キューが満杯です
+    [receiver_at_capacity] 受け手の窓に未読が多いため、順番を待っています
     [operator_reported_unknown_outcome] Operator が入力結果を不明として記録しました
     [coordinator_reported_unknown_outcome] コーディネーターが不明な入力結果を記録しました
     [unspecified] 入力結果を不明として記録しました
@@ -894,6 +895,7 @@ cli-message-connection = 有効なサーバー応答を確認できませんで�
 cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
 cli-message-delivery-waiting = 待っている
+cli-message-delivery-receiver-full = 受け手の窓に未読が多いため、順番を待っています。
 cli-message-write-unconfirmed = 窓への配送は未確認です。
 cli-message-history-unconfirmed = 窓への配送未確認
 cli-message-delivery-agent-unavailable = 宛先の窓でエージェントを確認できませんでした。

@@ -23,6 +23,12 @@ When an agent runtime declares input limits, the Server SHALL keep new input wai
 - **THEN** the Task or cancellation is handed off without waiting for those Messages
 - **AND** it waits when the receiver has reached the urgent limit
 
+#### Scenario: A sender checks waiting input
+
+- **WHEN** a Message or Task waits because its receiver has too much unread input
+- **THEN** the sender's list or the Task's status gives `receiver_at_capacity` as the reason until the input is handed off
+- **AND** input that waits for the rate limit or another cause does not give that reason
+
 #### Scenario: One window is full
 
 - **WHEN** input waits for a full receiver, or a seat no longer matches the conversation in its window

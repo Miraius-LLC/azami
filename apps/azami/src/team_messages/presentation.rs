@@ -98,6 +98,9 @@ pub(super) fn write_sent(
                     "observation_unavailable" => {
                         render(language, "cli-message-notice-observation-unavailable", &[])
                     }
+                    "receiver_at_capacity" => {
+                        render(language, "cli-message-delivery-receiver-full", &[])
+                    }
                     "legacy_pending" => render(language, "cli-message-notice-short-pending", &[]),
                     "unconfirmed" => render(language, "cli-message-sent-unconfirmed", &[]),
                     "skipped_capacity" | "suppressed" => {
@@ -117,8 +120,12 @@ pub(super) fn write_sent(
                     write!(output, "  {line}")?;
                 }
             }
-            if reason.is_some_and(|reason| !matches!(reason, "codex_queued" | "worker_offline"))
-                && matches!(stage, "waiting" | "unknown")
+            if reason.is_some_and(|reason| {
+                !matches!(
+                    reason,
+                    "codex_queued" | "worker_offline" | "receiver_at_capacity"
+                )
+            }) && matches!(stage, "waiting" | "unknown")
             {
                 let key = if agent_unavailable {
                     "cli-message-delivery-action-agent-unavailable"
@@ -539,6 +546,44 @@ fn sent_list_explains_an_unobserved_recipient_without_changing_json() {
     write_sent(&mut json, &page, true, Language::Japanese).unwrap();
     let list: Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(list["messages"][0]["reason"], "observation_unavailable");
+}
+
+#[cfg(test)]
+#[test]
+fn sent_list_explains_a_full_recipient_without_asking_for_action() {
+    let page = SentTeamMessagePage {
+        messages: vec![azami_protocol::azami::v1::SentTeamMessage {
+            receipt: TeamMessageReceipt {
+                delivery_stage: Some("waiting".into()),
+                notice_reason: Some("receiver_at_capacity".into()),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (language, reason) in [
+        (
+            Language::Japanese,
+            "受け手の窓に未読が多いため、順番を待っています。",
+        ),
+        (
+            Language::English,
+            "Waiting its turn because the recipient's window has many unread messages.",
+        ),
+    ] {
+        let mut text = Vec::new();
+        write_sent(&mut text, &page, false, language).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        let (_, rest) = text.split_once(reason).expect(&text);
+        assert_eq!(rest.trim(), message_display_id(""), "{text}");
+    }
+
+    let mut json = Vec::new();
+    write_sent(&mut json, &page, true, Language::Japanese).unwrap();
+    let list: Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(list["messages"][0]["reason"], "receiver_at_capacity");
 }
 
 #[cfg(any(test, unix, windows))]

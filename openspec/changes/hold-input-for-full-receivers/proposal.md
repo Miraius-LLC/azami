@@ -14,6 +14,7 @@ process ended, in one burst of start-unconfirmed notices.
 - Keep Messages, Reports, and notices waiting while their receiver has little
   room, and hand them off as it reads.
 - Let Tasks and cancellations pass waiting Messages, up to a higher limit.
+- Tell the sender when the recipient's unread input is what a Message or Task waits for.
 - Keep a lost start Receipt from holding later input forever.
 
 ## Capabilities
@@ -29,5 +30,5 @@ None.
 ## Impact
 
 Changes Server dispatch and the Claude Code runtime definition. Uses the
-existing Ledger schema, commands, and wire messages. Waiting input keeps the
-existing waiting status. Codex and Antigravity delivery is unchanged.
+existing Ledger schema and commands. Waiting input keeps the existing waiting
+status, with one new reason code, `receiver_at_capacity`. Codex and Antigravity delivery is unchanged.

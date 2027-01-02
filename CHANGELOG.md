@@ -128,7 +128,9 @@
   and notices wait while the conversation holds many unread inputs, such as
   during an open question, and arrive in order as it reads. Previously
   Claude Code silently dropped input past its limit. Tasks and cancellations
-  pass the waiting Messages.
+  pass the waiting Messages. The sender's list and the Task status say when the
+  recipient's window has many unread messages. Delivery resumes by itself once
+  the window reads again.
 - **Check a copied Member ID when a Message recipient cannot be found.**
   The CLI reports the digit count for a likely copying error and points to
   `azami member list`. Valid custom IDs still work.

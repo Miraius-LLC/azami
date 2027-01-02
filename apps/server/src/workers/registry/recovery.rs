@@ -1008,7 +1008,7 @@ impl DeliveryRecovery {
                 if hold.unread {
                     self.connections.mark_receiver_full(
                         &self.node,
-                        &self.generation,
+                        (&candidate.destination.pane_id, true),
                         Some(candidate.registration_sequence),
                     );
                 }

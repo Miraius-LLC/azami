@@ -8,6 +8,7 @@
 - [x] Cover lost starts, missing hooks, unknown outcomes, reconnects, and process exit.
 - [x] Resume by itself after every start was lost, at any number of unread inputs.
 - [x] Use room only after a successful claim, and keep other windows' Tasks moving.
+- [x] Name the recipient's full window as the reason in the sender's list and Task status.
 - [x] Verify delivery across an open question with a current Claude Code window.
 
 Input that a reconnecting Worker finds in the conversation is recorded as handed

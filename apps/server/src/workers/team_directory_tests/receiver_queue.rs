@@ -43,6 +43,42 @@ fn pane(id: &str, window: &str, session: &str, launch: Option<&str>) -> Observed
     }
 }
 
+struct Writer<'a> {
+    origin: &'a str,
+    team: RunId,
+    member: MemberId,
+    binding: SeatBinding,
+    credential: [u8; 32],
+}
+
+impl<'a> Writer<'a> {
+    fn new(fixture: &'a Fixture) -> Self {
+        Self {
+            origin: &fixture.origin,
+            team: RunId(WRITER.into()),
+            member: MemberId("leader".into()),
+            binding: SeatBinding {
+                node_id: "node".into(),
+                pane_id: WRITER.into(),
+                session_id: WRITER.into(),
+                window_id: None,
+            },
+            credential: digest("directory-worker"),
+        }
+    }
+
+    fn scope(&self) -> MessageScope<'_> {
+        MessageScope {
+            team: &self.team,
+            member: &self.member,
+            binding: &self.binding,
+            credential: (self.origin, &self.credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        }
+    }
+}
+
 struct Receiver<'a> {
     fixture: &'a Fixture,
     offers: ServiceStream<Delivery>,
@@ -152,22 +188,8 @@ impl<'a> Receiver<'a> {
 
     async fn write_to(&self, recipient: &str, count: usize) -> Vec<String> {
         let storage = &self.fixture.transport.storage;
-        let credential = digest("directory-worker");
-        let (team, member) = (RunId(WRITER.into()), MemberId("leader".into()));
-        let binding = SeatBinding {
-            node_id: "node".into(),
-            pane_id: WRITER.into(),
-            session_id: WRITER.into(),
-            window_id: None,
-        };
-        let scope = MessageScope {
-            team: &team,
-            member: &member,
-            binding: &binding,
-            credential: (&self.fixture.origin, &credential),
-            confirm_live: &|_| Ok(()),
-            commit_gate: None,
-        };
+        let writer = Writer::new(self.fixture);
+        let scope = writer.scope();
         let mut deliveries = Vec::new();
         for index in 0..count {
             let body = format!("Message {index} to {recipient}");
@@ -594,7 +616,7 @@ impl Receiver<'_> {
         }
     }
 
-    async fn assign(&self, command: &str) {
+    async fn assign(&self, command: &str) -> azami_protocol::azami::v1::CreateAssignmentResponse {
         let transport = &self.fixture.transport;
         crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
@@ -612,7 +634,8 @@ impl Receiver<'_> {
             Some(transport),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .body
     }
 
     async fn cancel(&self, task: &str) {
@@ -964,6 +987,127 @@ async fn an_unobserved_launch_uses_the_process_that_last_accepted_input() {
             30,
             "every seat of one process shares its queue"
         );
+    })
+    .await;
+}
+
+impl Receiver<'_> {
+    /// What the sender's list says about each undelivered Message.
+    async fn waiting_reasons(&self) -> Vec<Option<String>> {
+        use azami_protocol::azami::v1::{
+            ListSentTeamMessages, team_message_request::Action,
+            team_message_response::Result as WireResult,
+        };
+        let request = Action::ListSent(Box::new(ListSentTeamMessages {
+            undelivered: true,
+            ..Default::default()
+        }));
+        let writer = Writer::new(self.fixture);
+        let transport = &self.fixture.transport;
+        let result = transport
+            .read_message_action(writer.scope(), request)
+            .await
+            .unwrap();
+        let WireResult::Sent(page) = result else {
+            panic!("expected sent Messages")
+        };
+        page.messages
+            .into_iter()
+            .filter(|item| item.receipt.delivery_stage.as_deref() == Some("waiting"))
+            .map(|item| item.receipt.notice_reason.clone())
+            .collect()
+    }
+
+    async fn task_reasons(&self) -> Vec<String> {
+        let transport = &self.fixture.transport;
+        let request = azami_protocol::azami::v1::ReadRunStatusRequest {
+            run_id: TEAM.into(),
+            ..Default::default()
+        };
+        crate::formation_reads::read_status_with_entry(
+            &transport.lifecycle,
+            &transport.connections,
+            &self.principal(),
+            request,
+            None,
+        )
+        .await
+        .unwrap()
+        .body
+        .delivery_recovery
+        .into_iter()
+        .filter(|recovery| recovery.state == "waiting")
+        .map(|recovery| recovery.reason_code)
+        .collect()
+    }
+}
+
+const FULL: &str = "receiver_at_capacity";
+
+#[tokio::test]
+async fn a_message_waiting_for_a_full_receiver_says_so_until_it_is_handed_off() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.pile_up(30).await;
+        receiver.write(2).await;
+        receiver.deliver().await;
+        assert_eq!(
+            receiver.waiting_reasons().await,
+            [Some(FULL.into()), Some(FULL.into())]
+        );
+
+        receiver.read_queue(true).await;
+        receiver.deliver().await;
+        assert!(receiver.waiting_reasons().await.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn messages_waiting_for_another_reason_do_not_blame_the_receiver() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        // The burst limit lets the last Message go within seconds.
+        receiver.write(26).await;
+        receiver.deliver().await;
+        for reason in receiver.waiting_reasons().await {
+            assert_eq!(reason, None);
+        }
+
+        receiver.read_queue(true).await;
+        receiver.pile_up(30).await;
+        receiver.write(1).await;
+        receiver.deliver().await;
+        let mut hidden = pane(TEAM, WINDOW, SESSION, None);
+        hidden.session = None.into();
+        receiver.report_panes(2, vec![hidden]).await;
+        let reasons = receiver.waiting_reasons().await;
+        assert!(!reasons.is_empty());
+        for reason in reasons {
+            assert_eq!(reason.as_deref(), Some("observation_unavailable"));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn tasks_waiting_for_a_full_receiver_say_so() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.pile_up(45).await;
+        for command in ["first", "second"] {
+            let created = receiver.assign(command).await;
+            assert_eq!(
+                created.delivery_deferral_reason.as_known(),
+                Some(azami_protocol::azami::v1::DeliveryDeferralReason::ReceiverAtCapacity)
+            );
+        }
+        assert_eq!(receiver.task_reasons().await, [FULL, FULL]);
+
+        receiver.read_queue(true).await;
+        receiver.pass(60).await;
+        receiver.next_task(ARRIVES).await.expect("the Task arrives");
+        assert!(!receiver.task_reasons().await.contains(&FULL.to_owned()));
     })
     .await;
 }

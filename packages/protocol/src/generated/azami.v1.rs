@@ -1032,6 +1032,7 @@ pub enum DeliveryDeferralReason {
     DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE = 6i32,
     DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED = 7i32,
     DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN = 8i32,
+    DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY = 9i32,
 }
 impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -1061,6 +1062,9 @@ impl DeliveryDeferralReason {
     ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const AwaitingFirstTurn: Self = Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN;
+    ///Idiomatic alias for [`Self::DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const ReceiverAtCapacity: Self = Self::DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY;
 }
 impl ::core::default::Default for DeliveryDeferralReason {
     fn default() -> Self {
@@ -1113,6 +1117,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
                 )
             }
+            9i32 => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1147,6 +1156,9 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             }
             Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN => {
                 "DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN"
+            }
+            Self::DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY => {
+                "DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY"
             }
         }
     }
@@ -1195,6 +1207,11 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
                     Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
                 )
             }
+            "DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY" => {
+                ::core::option::Option::Some(
+                    Self::DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -1209,6 +1226,7 @@ impl ::buffa::Enumeration for DeliveryDeferralReason {
             Self::DELIVERY_DEFERRAL_REASON_PAYLOAD_TOO_LARGE,
             Self::DELIVERY_DEFERRAL_REASON_WORKER_CANCELLATION_UNSUPPORTED,
             Self::DELIVERY_DEFERRAL_REASON_AWAITING_FIRST_TURN,
+            Self::DELIVERY_DEFERRAL_REASON_RECEIVER_AT_CAPACITY,
         ]
     }
 }

@@ -2,8 +2,8 @@
 use super::*;
 use azami_formation::{ShortReference, message::MessageEndpoint};
 use azami_protocol::azami::v1::{
-    DeliveryAction, DeliveryPurpose, DirectDeliveryOutcome, DirectDeliveryRoute,
-    DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
+    DeliveryAction, DeliveryDeferralReason, DeliveryPurpose, DirectDeliveryOutcome,
+    DirectDeliveryRoute, DirectDeliveryService, Message, ReportDirectDeliveryOutcomeRequest,
     ReportDirectDeliveryOutcomeResponse,
 };
 use azami_storage::messages::{
@@ -695,21 +695,36 @@ impl WorkerTransport {
         );
     }
 
-    /// Whether the recipient's window has no room for a Task.
-    pub(crate) async fn task_receiver_is_full(&self, recipient: &MessageEndpoint) -> bool {
-        let Ok(Some((node, pane))) = self.storage.direct_message_seat(recipient).await else {
-            return false;
-        };
+    /// Why a new Task must wait for room in the recipient's window, if it must.
+    pub(crate) async fn task_receiver_hold(
+        &self,
+        recipient: &MessageEndpoint,
+    ) -> Option<DeliveryDeferralReason> {
+        let (node, pane) = self
+            .storage
+            .direct_message_seat(recipient)
+            .await
+            .ok()
+            .flatten()?;
         let destination = azami_formation::SeatBinding {
             node_id: node,
             pane_id: pane,
             session_id: String::new(),
             window_id: None,
         };
-        self.connections
+        let hold = self
+            .connections
             .receiver_hold(&self.storage, &destination, Input::Task)
-            .await
-            .is_some()
+            .await?;
+        if !hold.unread {
+            return Some(DeliveryDeferralReason::WorkerAtCapacity);
+        }
+        self.connections.mark_receiver_full(
+            &destination.node_id,
+            (&destination.pane_id, true),
+            None,
+        );
+        Some(DeliveryDeferralReason::ReceiverAtCapacity)
     }
 
     pub(super) fn direct_dispatcher(&self) -> DirectDispatcher {
@@ -1617,7 +1632,8 @@ impl DirectDispatcher {
                         .and_then(|room| room.hold(input_kind(&message)))
                     {
                         if hold.unread {
-                            self.connections.mark_receiver_full(node, generation, None);
+                            self.connections
+                                .mark_receiver_full(node, (pane, false), None);
                         }
                         let at = retry_sample + hold.wait;
                         held_until = Some(held_until.map_or(at, |previous| at.min(previous)));
