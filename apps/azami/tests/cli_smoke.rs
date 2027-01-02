@@ -3998,6 +3998,16 @@ fn publish_fixture_terminal(
     config: &std::path::Path,
     socket: &std::path::Path,
 ) -> receipt_socket::FixtureTargets {
+    publish_adopted_fixture_terminal(config, socket, &[])
+}
+
+#[cfg(unix)]
+#[cfg(feature = "bundled-herdr")]
+fn publish_adopted_fixture_terminal(
+    config: &std::path::Path,
+    socket: &std::path::Path,
+    adopted: &'static [(&'static str, &'static str)],
+) -> receipt_socket::FixtureTargets {
     azami_config::prepare_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
         .unwrap()()
     .unwrap();
@@ -4005,7 +4015,7 @@ fn publish_fixture_terminal(
     let receipt = azami_worker::hook_receipts::socket_path_for_runtime(socket.parent()).unwrap();
     let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
     worker.publish_provider_socket(socket).unwrap();
-    receipt_socket::serve_fixture_targets(worker, socket)
+    receipt_socket::serve_adopted_fixture_targets(worker, socket, adopted)
 }
 
 #[cfg(unix)]
@@ -5273,7 +5283,9 @@ mod worker_connection {
                 "[[roles]]\nid = 'shell'\n[[roles]]\nid = 'public'\n[[roles]]\nid = 'named'\n",
             );
         }
-        let localized_pending = matches!(popup, Some(picker::Scenario::PendingConversation));
+        let opened_window = matches!(popup, Some(picker::Scenario::OpenedWindow));
+        let localized_pending =
+            opened_window || matches!(popup, Some(picker::Scenario::PendingConversation));
         let disband = matches!(popup, Some(picker::Scenario::Disband(_)));
         if test_pending_seats
             || matches!(
@@ -5454,8 +5466,18 @@ mod worker_connection {
         } else {
             None
         };
-        let _member_terminal = (!matches!(popup, Some(picker::Scenario::ReadGuards)))
-            .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket));
+        let _member_terminal = (!matches!(popup, Some(picker::Scenario::ReadGuards))).then(|| {
+            let adopted: &[_] = if opened_window {
+                &[("verify-pane", picker::OPENED_ADDRESS)]
+            } else {
+                &[]
+            };
+            crate::publish_adopted_fixture_terminal(
+                &fixture.directory.0.join("xdg"),
+                &socket,
+                adopted,
+            )
+        });
         if popup.is_some() {
             assert!(
                 std::process::Command::new("git")
@@ -5507,7 +5529,7 @@ mod worker_connection {
                             "tabs":[{"tab_id":"team","workspace_id":"work","number":1,"label":"Team"}],
                             "panes":[
                                 {"pane_id":"lead-pane","workspace_id":"work","tab_id":"team","label":"lead desk","cwd":cwd,"agent_status":"idle","terminal_id":"fixture-lead-terminal","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"lead-session"}},
-                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":"verify desk","cwd":cwd,"agent_status":if localized_pending { "idle" } else { "working" },"terminal_id":"fixture-verify-terminal","agent":localized_pending.then_some("codex"),"agent_session":if localized_pending {
+                                {"pane_id":"verify-pane","workspace_id":"work","tab_id":"team","label":if opened_window && verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "settled desk" } else { "verify desk" },"cwd":cwd,"agent_status":if localized_pending { "idle" } else { "working" },"terminal_id":"fixture-verify-terminal","agent":localized_pending.then_some("codex"),"agent_session":if localized_pending && !(opened_window && verify_changed.load(std::sync::atomic::Ordering::Relaxed)) {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id",
@@ -5634,6 +5656,12 @@ mod worker_connection {
                 }
                 picker::Scenario::PendingConversation => {
                     picker::exercise_pending_conversation(&fixture, &socket, &worker).await;
+                }
+                picker::Scenario::OpenedWindow => {
+                    picker::exercise_opened_window(&fixture, &socket, &worker, || {
+                        verify_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    })
+                    .await;
                 }
                 picker::Scenario::Disband(missing) => {
                     picker::exercise_disband(&fixture, &socket, &worker, missing).await;

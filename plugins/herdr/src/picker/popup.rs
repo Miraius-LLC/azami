@@ -96,14 +96,11 @@ impl<T> TeamView<T> {
     fn mark(&self, pane: &Pane) -> Option<SeatMark> {
         let observed = pane.unobserved_member.is_none();
         if observed
-            && self.draft.additions.iter().any(|binding| {
-                pane.matches_window(
-                    &binding.node,
-                    &binding.pane,
-                    binding.window_id(),
-                    &binding.session,
-                )
-            })
+            && self
+                .draft
+                .additions
+                .iter()
+                .any(|binding| binding.is_shown_by(pane))
         {
             Some(SeatMark::Member)
         } else if observed
@@ -151,14 +148,12 @@ impl<T> TeamView<T> {
             .changed
             .retain(|(node, id)| *node != pane.node || *id != pane.id);
         let Some(member) = self.member_at(pane) else {
-            if let Some(index) = self.draft.additions.iter().position(|binding| {
-                pane.matches_window(
-                    &binding.node,
-                    &binding.pane,
-                    binding.window_id(),
-                    &binding.session,
-                )
-            }) {
+            if let Some(index) = self
+                .draft
+                .additions
+                .iter()
+                .position(|binding| binding.is_shown_by(pane))
+            {
                 self.draft.additions.remove(index);
             } else if let Some(binding) = pane.vacancy() {
                 self.draft.additions.push(binding.clone());
@@ -232,12 +227,6 @@ impl<T> TeamView<T> {
     fn reconcile(&mut self, panes: &[Pane]) -> bool {
         let mut draft = std::mem::take(&mut self.draft);
         let mut changed = Vec::new();
-        let current_pane = |node: &str, id: &str, window: Option<&str>, session: &str| {
-            panes
-                .iter()
-                .filter(|pane| pane.unobserved_member.is_none())
-                .find(|pane| pane.matches_window(node, id, window, session))
-        };
         // A session mismatch badge also covers a missing adoption. Use the
         // verified binding or the seat record to tell that a mark changed.
         let pane_changed = |pane: &Pane, binding: Option<&Binding>| {
@@ -279,18 +268,27 @@ impl<T> TeamView<T> {
                                 ) == panes::WindowMatch::Different)
                     })
         };
-        draft.additions.retain(|binding| {
-            let differs = current_pane(
-                &binding.node,
-                &binding.pane,
-                binding.window_id(),
-                &binding.session,
-            )
-            .is_none_or(|pane| self.member_at(pane).is_some() || pane_changed(pane, Some(binding)));
-            if differs {
-                changed.push((binding.node.clone(), binding.pane.clone()));
+        draft.additions.retain_mut(|binding| {
+            let pane = panes.iter().find(|pane| binding.is_shown_by(pane));
+            if let Some(pane) = pane.filter(|pane| self.member_at(pane).is_none()) {
+                if let Some(current) = pane
+                    .vacancy()
+                    .filter(|current| binding.continues_as(current))
+                {
+                    // Submit the evidence that the Server holds now.
+                    binding.clone_from(current);
+                    return true;
+                }
+                if !pane_changed(pane, Some(binding)) {
+                    return true;
+                }
             }
-            !differs
+            // The badge belongs to the row on screen, whose address may be newer.
+            changed.push(pane.map_or_else(
+                || (binding.node.clone(), binding.pane.clone()),
+                |pane| (pane.node.clone(), pane.id.clone()),
+            ));
+            false
         });
         draft.removals.retain(|row| {
             let differs = seat_changed(row);
@@ -1346,6 +1344,7 @@ impl<B: Backend> Popup<B> {
                     } else if pane
                         .vacancy()
                         .is_some_and(|binding| binding.local.is_some())
+                        || self.draft.choice(pane).is_some()
                     {
                         let count = self
                             .draft
@@ -1593,7 +1592,7 @@ mod tests {
         Pane {
             node: "node".into(),
             id: "pane".into(),
-            host_window: None,
+            terminal: None,
             unobserved_member: None,
             window_id: Some(window.into()),
             session: session.into(),
@@ -1607,6 +1606,7 @@ mod tests {
                 local: Some(panes::LocalWindow {
                     source: "pane".into(),
                     window: window.into(),
+                    terminal: Some(window.into()),
                 }),
             }),
             activity: Activity::Unknown,
@@ -1624,7 +1624,7 @@ mod tests {
         let current = picker_pane("original", "conversation");
         assert!(!draft.reconcile(std::slice::from_ref(&current)));
         let binding = current.vacancy().unwrap();
-        assert_eq!(draft.choice(binding), Some(0));
+        assert_eq!(draft.choice(&current), Some(0));
 
         draft.select_coordinator(binding);
 
@@ -2116,7 +2116,7 @@ mod tests {
         let pane = |name: &str| Pane {
             node: "node".into(),
             id: name.into(),
-            host_window: None,
+            terminal: None,
             unobserved_member: None,
             window_id: Some("window".into()),
             session: "conversation".into(),
@@ -2374,10 +2374,7 @@ mod tests {
         popup.draft.focus = 1;
         for expected in [Some(0), Some(1), None, Some(0)] {
             popup.key(KeyCode::Char(' ')).await;
-            assert_eq!(
-                popup.draft.choice(popup.panes[1].vacancy().unwrap()),
-                expected
-            );
+            assert_eq!(popup.draft.choice(&popup.panes[1]), expected);
         }
         for tab in [Tab::Teams, Tab::Settings, Tab::Picker] {
             popup.key(KeyCode::Right).await;
@@ -2398,6 +2395,242 @@ mod tests {
         popup.key(KeyCode::Esc).await;
         assert!(popup.review.is_none());
         assert!(popup.backend.submitted.lock().unwrap().is_empty());
+    }
+
+    /// One complete reading of the window that the user marked.
+    #[derive(Clone, Copy, Debug)]
+    enum Reading {
+        /// The adopted terminal is seatable before the agent reports a conversation.
+        Opened,
+        /// The Server knows the conversation, but the Worker has not resolved it.
+        Unresolved,
+        /// Neither side reports an address other than the Herdr window.
+        Missing,
+        Conversation(&'static str),
+        NewRevision,
+        HerdrAddress,
+    }
+
+    fn read_chosen_window(popup: &mut Popup<CreationFixture>, terminal: &str, reading: Reading) {
+        let (address, session, resolved, revision) = match reading {
+            Reading::Opened => ("tty", "", Some(""), "opened"),
+            Reading::Unresolved => ("tty", "talk", None, "resolved"),
+            Reading::Missing => ("", "", None, ""),
+            Reading::Conversation(session) => ("tty", session, Some(session), "resolved"),
+            Reading::NewRevision => ("tty", "talk", Some("talk"), "renewed"),
+            Reading::HerdrAddress => ("chosen", "talk", Some("talk"), "addressed"),
+        };
+        let window = |id: &str, terminal: &str| crate::picker::PickerWindow {
+            adopted: None,
+            id: id.into(),
+            name: id.into(),
+            group: String::new(),
+            group_id: String::new(),
+            nearby: true,
+            activity: Activity::Unknown,
+            agent: Some(crate::picker::PickerAgent::Claude),
+            agent_reported: true,
+            window_id: Some(terminal.into()),
+            repo_unverified: false,
+        };
+        let mut chosen = window("chosen", terminal);
+        chosen.adopted = resolved.map(|session| {
+            let session = (!session.is_empty()).then(|| session.to_owned());
+            (address.to_owned(), session)
+        });
+        let mut source = window("source", "source-terminal");
+        source.adopted = Some(("source".into(), Some("source-talk".into())));
+        let mut observed = vec![
+            panes::ObservedPane {
+                node: "node".into(),
+                pane: "source".into(),
+                window: Some("source-terminal".into()),
+                session: "source-talk".into(),
+                binding_revision: Some("source-revision".into()),
+                freshness: panes::ObservationFreshness::Current,
+                ..Default::default()
+            }
+            .into_row(true),
+        ];
+        observed.extend((!address.is_empty()).then(|| {
+            panes::ObservedPane {
+                node: "node".into(),
+                pane: address.into(),
+                window: Some(
+                    if address == "tty" {
+                        "tty-window"
+                    } else {
+                        terminal
+                    }
+                    .into(),
+                ),
+                session: session.into(),
+                binding_revision: Some(revision.into()),
+                freshness: panes::ObservationFreshness::Current,
+                ..Default::default()
+            }
+            .into_row(true)
+        }));
+        popup.update_panes(Update::Windows(vec![source, chosen], true));
+        popup.update_panes(Update::Panes("node".into(), observed));
+        popup.update_panes(Update::Finished(None));
+    }
+
+    fn chosen(popup: &Popup<CreationFixture>) -> Pane {
+        popup
+            .panes
+            .iter()
+            .find(|pane| pane.label == "chosen")
+            .unwrap()
+            .clone()
+    }
+
+    fn popup_with_an_opened_window(team: bool) -> Popup<CreationFixture> {
+        let mut popup = creation_popup(false);
+        popup.button = None;
+        popup.origin.pane = Some("source".into());
+        if team {
+            let mut lead = picker_pane("lead-window", "lead-session");
+            lead.id = "lead".into();
+            popup.team = Some(team_with_seat(&lead));
+        } else {
+            popup.draft.formation = Some(CreationFixture::parse("").unwrap());
+        }
+        read_chosen_window(&mut popup, "terminal", Reading::Opened);
+        popup.draft.focus = popup
+            .panes
+            .iter()
+            .position(|pane| pane.label == "chosen")
+            .unwrap();
+        popup
+    }
+
+    /// Return the selected binding and whether the row displays the selection.
+    fn selection(popup: &Popup<CreationFixture>) -> Option<Binding> {
+        if let Some(team) = &popup.team {
+            let binding = team.draft.additions.first().cloned();
+            assert!(
+                team.draft.additions.len() < 2,
+                "one window was marked twice"
+            );
+            assert_eq!(
+                binding.is_some(),
+                team.mark(&chosen(popup)) == Some(SeatMark::Member),
+                "the row disagrees with the pending addition"
+            );
+            return binding;
+        }
+        assert!(
+            popup.draft.placements.len() < 2,
+            "one window held two Roles"
+        );
+        popup
+            .draft
+            .placements
+            .first()
+            .map(|(binding, _)| binding.clone())
+    }
+
+    #[tokio::test]
+    async fn a_mark_on_a_just_opened_window_survives_every_later_detail() {
+        use Reading::{Conversation, HerdrAddress, Missing, NewRevision, Opened, Unresolved};
+
+        let mut failures = Vec::new();
+        for team in [true, false] {
+            for order in [
+                vec![Opened],
+                vec![Conversation("talk")],
+                vec![HerdrAddress],
+                vec![Conversation("talk"), NewRevision],
+                vec![Conversation("talk"), HerdrAddress],
+                vec![Conversation("talk"), NewRevision, HerdrAddress],
+                vec![HerdrAddress, Conversation("talk")],
+                vec![HerdrAddress, Conversation("talk"), NewRevision],
+                vec![Unresolved, Conversation("talk")],
+                vec![Missing, Conversation("talk")],
+                vec![Missing, HerdrAddress],
+                vec![Conversation("talk"), Unresolved, HerdrAddress],
+                vec![Conversation("talk"), Missing, NewRevision],
+            ] {
+                let mut popup = popup_with_an_opened_window(team);
+                popup.key(KeyCode::Char(' ')).await;
+                assert!(selection(&popup).is_some(), "Space did not mark the window");
+                for reading in &order {
+                    read_chosen_window(&mut popup, "terminal", *reading);
+                    if selection(&popup).is_none() {
+                        failures.push(format!("team={team} {order:?} lost it at {reading:?}"));
+                        break;
+                    }
+                }
+                if selection(&popup).is_none() {
+                    continue;
+                }
+                assert_eq!(
+                    selection(&popup).as_ref(),
+                    chosen(&popup).vacancy(),
+                    "{order:?} would submit outdated evidence"
+                );
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[tokio::test]
+    async fn a_mark_added_after_the_window_settles_stays() {
+        use Reading::{Conversation, HerdrAddress, NewRevision};
+
+        for team in [true, false] {
+            for (settled, later) in [
+                (Conversation("talk"), NewRevision),
+                (Conversation("talk"), HerdrAddress),
+                (HerdrAddress, Conversation("talk")),
+            ] {
+                let mut popup = popup_with_an_opened_window(team);
+                read_chosen_window(&mut popup, "terminal", settled);
+                popup.key(KeyCode::Char(' ')).await;
+                assert!(selection(&popup).is_some(), "{settled:?} refused Space");
+                read_chosen_window(&mut popup, "terminal", later);
+                assert!(selection(&popup).is_some(), "{later:?} cleared the mark");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replaced_window_or_conversation_still_clears_its_mark() {
+        use Reading::{Conversation, HerdrAddress, Missing, Opened};
+
+        for team in [true, false] {
+            for (before, terminal, after) in [
+                (Opened, "another-terminal", Conversation("talk")),
+                (Opened, "another-terminal", HerdrAddress),
+                (
+                    Conversation("talk"),
+                    "another-terminal",
+                    Conversation("talk"),
+                ),
+                (
+                    Conversation("talk"),
+                    "terminal",
+                    Conversation("another talk"),
+                ),
+                (Conversation("talk"), "terminal", Opened),
+            ] {
+                for gap in [false, true] {
+                    let mut popup = popup_with_an_opened_window(team);
+                    read_chosen_window(&mut popup, "terminal", before);
+                    popup.key(KeyCode::Char(' ')).await;
+                    assert!(selection(&popup).is_some());
+                    if gap {
+                        read_chosen_window(&mut popup, "terminal", Missing);
+                    }
+                    read_chosen_window(&mut popup, terminal, after);
+                    assert!(
+                        selection(&popup).is_none(),
+                        "team={team} gap={gap} {before:?} kept its mark on {terminal} {after:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -2443,7 +2676,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_creation_draft_clears_a_role_when_only_the_window_revision_changes() {
+    async fn a_creation_draft_follows_a_newer_revision_of_the_same_window() {
         let mut popup = creation_popup(false);
         popup.button = None;
         let source = popup.panes[0].clone();
@@ -2484,10 +2717,8 @@ mod tests {
         popup.update_panes(Update::Panes("node".into(), updated));
 
         assert_eq!(popup.panes[popup.draft.focus].vacancy(), Some(&current));
-        assert!(popup.draft.placements.is_empty());
-        assert_eq!(popup.message, Some(Notice::Label("herdr-picker-changed")));
-        popup.key(KeyCode::Char(' ')).await;
         assert_eq!(popup.draft.placements, [(current, 0)]);
+        assert_eq!(popup.message, None);
         assert!(popup.backend.submitted.lock().unwrap().is_empty());
     }
 

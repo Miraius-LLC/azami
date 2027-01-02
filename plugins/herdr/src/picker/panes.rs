@@ -23,17 +23,36 @@ impl Binding {
         self.window_id().filter(|_| self.session.is_empty())
     }
 
-    pub(super) fn matches_selection(&self, current: &Self) -> bool {
+    fn terminal(&self) -> Option<&str> {
+        self.local.as_ref()?.terminal.as_deref()
+    }
+
+    /// Decide whether newer evidence describes the window and conversation selected here.
+    ///
+    /// A new window learns its conversation, address and revision at different times.
+    /// The Herdr terminal proves that it is still the same window.
+    pub(super) fn continues_as(&self, current: &Self) -> bool {
         self == current
-            || (self.pending_window().is_some()
-                && self.node == current.node
-                && self.pane == current.pane
-                && self.local == current.local)
+            || (self.node == current.node
+                && self.terminal().is_some()
+                && self.terminal() == current.terminal()
+                && (self.session.is_empty() || self.session == current.session))
+    }
+
+    pub(super) fn is_shown_by(&self, pane: &Pane) -> bool {
+        pane.unobserved_member.is_none()
+            && pane.is_window(
+                self.terminal(),
+                &self.node,
+                &self.pane,
+                self.window_id(),
+                &self.session,
+            )
     }
 
     pub(super) fn disagrees_with(&self, observed: &Self) -> bool {
         if self.pending_window().is_some() {
-            return !self.matches_selection(observed);
+            return !self.continues_as(observed);
         }
         self.session != observed.session
             || (!self.revision.is_empty()
@@ -51,6 +70,8 @@ impl Binding {
 pub struct LocalWindow {
     pub source: String,
     pub window: String,
+    /// The Herdr terminal, which outlives every address reported for the window.
+    pub terminal: Option<String>,
 }
 
 /// Freshness of the Server's observation, before Picker display classification.
@@ -91,6 +112,7 @@ impl ObservedPane {
             self.window.clone().map(|window| LocalWindow {
                 source: self.pane.clone(),
                 window,
+                terminal: None,
             })
         } else {
             None
@@ -138,8 +160,8 @@ impl ObservedPane {
 pub struct Pane {
     pub node: String,
     pub id: String,
-    /// Keep the Herdr address and terminal so the cursor survives an adopted address.
-    pub host_window: Option<(String, String)>,
+    /// The Herdr terminal keeps the cursor and marks on a window whose address changes.
+    pub terminal: Option<String>,
     pub unobserved_member: Option<String>,
     pub window_id: Option<String>,
     pub session: String,
@@ -170,6 +192,23 @@ impl Pane {
         } else {
             PaneState::Unavailable
         };
+    }
+
+    /// Decide whether this row shows the window that a cursor or mark refers to.
+    ///
+    /// Two known Herdr terminals settle it. Other rows compare their reported address.
+    fn is_window(
+        &self,
+        terminal: Option<&str>,
+        node: &str,
+        pane: &str,
+        window: Option<&str>,
+        session: &str,
+    ) -> bool {
+        self.terminal.as_deref().zip(terminal).map_or_else(
+            || self.matches_window(node, pane, window, session),
+            |(current, selected)| current == selected,
+        )
     }
 
     pub(super) fn matches_window(
@@ -352,7 +391,7 @@ pub fn place_windows(
                 ..Pane::default()
             }
         };
-        pane.host_window = window.window_id.clone().map(|id| (window.id.clone(), id));
+        pane.terminal.clone_from(&window.window_id);
         if pane.binding.as_ref().is_some_and(|binding| {
             let native_alias = window.id != binding.pane
                 && adopted_id == Some(binding.pane.as_str())
@@ -394,6 +433,7 @@ pub fn place_windows(
             binding.local = window.window_id.as_deref().map(|id| LocalWindow {
                 source: window.id,
                 window: binding.pending_window().unwrap_or(id).to_owned(),
+                terminal: Some(id.to_owned()),
             });
             if binding.local.is_none() {
                 pane.binding = None;
@@ -482,19 +522,14 @@ pub fn restore_focus(
                     } else {
                         &previous.node
                     };
-                    pane.matches_window(
+                    pane.is_window(
+                        previous.terminal.as_deref(),
                         node,
                         &previous.id,
                         previous.window_id.as_deref(),
                         &previous.session,
                     )
                 })
-                .map(|(index, _)| index)
-        })
-        .or_else(|| {
-            let host_window = previous?.host_window.as_ref()?;
-            visible(panes, include)
-                .find(|(_, pane)| pane.host_window.as_ref() == Some(host_window))
                 .map(|(index, _)| index)
         })
         .unwrap_or_else(|| focus_place(panes, include))
@@ -640,7 +675,7 @@ mod initial_window_tests {
             .map(|id| Pane {
                 node: "node".into(),
                 id: id.into(),
-                host_window: None,
+                terminal: None,
                 unobserved_member: None,
                 window_id: Some(id.into()),
                 session: String::new(),
@@ -654,6 +689,7 @@ mod initial_window_tests {
                     local: Some(LocalWindow {
                         source: id.into(),
                         window: id.into(),
+                        terminal: Some(id.into()),
                     }),
                 }),
                 activity: Activity::Unknown,

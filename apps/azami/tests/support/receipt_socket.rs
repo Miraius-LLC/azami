@@ -46,6 +46,16 @@ pub(super) fn serve_fixture_targets(
     listener: azami_worker::hook_receipts::Listener,
     terminal: &Path,
 ) -> FixtureTargets {
+    serve_adopted_fixture_targets(listener, terminal, &[])
+}
+
+/// Report each listed Herdr pane under the terminal address that the Worker adopted.
+#[cfg(feature = "bundled-herdr")]
+pub(super) fn serve_adopted_fixture_targets(
+    listener: azami_worker::hook_receipts::Listener,
+    terminal: &Path,
+    adopted: &'static [(&'static str, &'static str)],
+) -> FixtureTargets {
     use azami_plugin::WorkerHost as _;
     use azami_worker::{hook_receipts::LocalHookReport, target_resolution};
 
@@ -77,7 +87,7 @@ pub(super) fn serve_fixture_targets(
             let host = host.clone();
             let windows = windows.clone();
             requests.spawn(async move {
-                let targets = if request.sources.is_empty() {
+                let mut targets: Vec<target_resolution::Target> = if request.sources.is_empty() {
                     let Ok(subscription) = host.observe().await else {
                         return;
                     };
@@ -138,6 +148,13 @@ pub(super) fn serve_fixture_targets(
                     }
                     targets
                 };
+                for target in &mut targets {
+                    if let Some((_, address)) =
+                        adopted.iter().find(|(source, _)| *source == target.source)
+                    {
+                        target.target = (*address).into();
+                    }
+                }
                 target_resolution::reply(peer, targets).await;
             });
         }

@@ -35,8 +35,12 @@ pub(super) enum Scenario {
     ReadGuards,
     LegacyLanguage(Option<&'static str>),
     PendingConversation,
+    OpenedWindow,
     Disband(Disband),
 }
+
+/// The Worker address of a window before Herdr can identify its agent's conversation.
+pub(super) const OPENED_ADDRESS: &str = "tty::opened";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Disband {
@@ -1810,6 +1814,15 @@ async fn picker_reviews_a_window_without_a_conversation_but_excludes_a_shell() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_seats_a_just_opened_window_that_settles_after_it_was_marked() {
+    enrolled_team_create_fixture(
+        ServerFixture::new("picker-opened-window"),
+        Some(Scenario::OpenedWindow),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn picker_announces_after_disbanding() {
     enrolled_team_create_fixture(
         ServerFixture::new("picker-disband"),
@@ -2287,6 +2300,87 @@ pub(super) async fn exercise_pending_conversation(
             .await
             .is_err()
     );
+}
+
+pub(super) async fn exercise_opened_window(
+    fixture: &ServerFixture,
+    socket: &Path,
+    worker: &ConnectedWorker,
+    settle: impl FnOnce(),
+) {
+    const CONVERSATION: &str = r#"["fixture","codex","replacement-session"]"#;
+    let observed = |conversation: Option<&str>| {
+        let session = |id: &str| {
+            ObservedSession {
+                session_id: id.into(),
+                ..Default::default()
+            }
+            .into()
+        };
+        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+            panes: vec![
+                ObservedPane {
+                    pane_id: "lead-pane".into(),
+                    label: Some("lead desk".into()),
+                    session: session(r#"["fixture","codex","lead-session"]"#),
+                    ..Default::default()
+                },
+                ObservedPane {
+                    alternate_target_id: Some("verify-pane".into()),
+                    pane_id: OPENED_ADDRESS.into(),
+                    window_id: Some(OPENED_ADDRESS.into()),
+                    window_seatable: conversation.is_none(),
+                    session: conversation.map(session).unwrap_or_default(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }))
+    };
+    worker.report_observations(2, observed(None)).await.unwrap();
+    let mut popup = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| popup.ready_pane("verify desk"));
+    popup.press(b"ndemo\r\t\r");
+    tokio::task::block_in_place(|| popup.frame("Review initial seating"));
+    popup.press(b"\r");
+    tokio::task::block_in_place(|| popup.frame("Team created"));
+    drop(popup);
+
+    let mut popup = Popup::open(fixture, socket, "en");
+    tokio::task::block_in_place(|| popup.ready_pane("verify desk"));
+    focus_next(&mut popup, "verify desk");
+    popup.press(b" ");
+    let marked = |frame: &str, name: &str| {
+        frame
+            .lines()
+            .any(|row| row.contains('❯') && row.contains(name) && row.contains("→ Member"))
+    };
+    tokio::task::block_in_place(|| {
+        popup.wait_for_frame("a marked new window", |frame| marked(frame, "verify desk"))
+    });
+
+    // The agent reports its conversation only after the window was marked.
+    settle();
+    worker
+        .report_observations(3, observed(Some(CONVERSATION)))
+        .await
+        .unwrap();
+    popup.press(b"r");
+    let settled = tokio::task::block_in_place(|| popup.settled_frame("settled desk"));
+    assert!(marked(&settled, "settled desk"), "{settled}");
+    assert!(!settled.contains("Seat changed"), "{settled}");
+
+    popup.press(b"\t\r");
+    tokio::task::block_in_place(|| popup.frame("Review"));
+    popup.press(b"\r");
+    tokio::task::block_in_place(|| popup.frame("Seat changes applied."));
+    let [run]: [_; 1] = active_teams(fixture).await.try_into().unwrap();
+    let seats = run
+        .effective_roles()
+        .filter_map(|role| run.seat_binding(run.occupant(&role.id)?))
+        .map(|seat| (seat.pane_id.as_str(), seat.session_id.as_str()))
+        .collect::<Vec<_>>();
+    assert!(seats.contains(&(OPENED_ADDRESS, CONVERSATION)), "{seats:?}");
 }
 
 pub(super) async fn exercise_legacy_language(

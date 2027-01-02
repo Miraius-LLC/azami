@@ -1,13 +1,15 @@
 //! File selection and window choices for a draft.
 
 use std::{
-    collections::HashSet,
     fs,
     io::{self, Read as _},
     path::Path,
 };
 
-use super::panes::{Binding, Pane};
+use super::{
+    panes::{Binding, Pane},
+    terminal::PaneState,
+};
 
 pub struct Draft<F> {
     pub path: String,
@@ -43,43 +45,60 @@ impl<F: PartialEq> Draft<F> {
         self.placements.clear();
     }
 
-    pub fn choice(&self, binding: &Binding) -> Option<usize> {
+    pub fn choice(&self, pane: &Pane) -> Option<usize> {
         self.placements
             .iter()
-            .find(|(target, _)| target.matches_selection(binding))
+            .find(|(target, _)| target.is_shown_by(pane))
             .map(|(_, role)| *role)
     }
 
     pub(super) fn select_coordinator(&mut self, binding: &Binding) {
         self.placements
-            .retain(|(target, _)| !target.matches_selection(binding));
+            .retain(|(target, _)| !target.continues_as(binding));
         self.coordinator = Some(binding.clone());
     }
 
     pub fn cycle(&mut self, panes: &[Pane], count: usize) {
-        let Some(binding) = panes.get(self.focus).and_then(Pane::vacancy) else {
+        let Some(pane) = panes.get(self.focus) else {
             return;
         };
-        let current = self.choice(binding).map_or(0, |role| role + 1);
+        let current = self.choice(pane).map_or(0, |role| role + 1);
         let next = (current + 1) % (count + 1);
         self.placements
-            .retain(|(target, _)| !target.matches_selection(binding));
-        if let Some(role) = next.checked_sub(1) {
+            .retain(|(target, _)| !target.is_shown_by(pane));
+        if let Some(role) = next.checked_sub(1)
+            && let Some(binding) = pane.vacancy()
+        {
             self.placements.push((binding.clone(), role));
         }
     }
 
     pub fn reconcile(&mut self, panes: &[Pane]) -> bool {
-        let available: HashSet<_> = panes.iter().filter_map(Pane::vacancy).collect();
         let before = self.placements.len();
-        self.placements.retain(|(target, _)| {
-            available
-                .iter()
-                .any(|current| target.matches_selection(current))
-        });
+        self.placements
+            .retain_mut(|(target, _)| follow(target, panes));
+        if let Some(coordinator) = &mut self.coordinator {
+            follow(coordinator, panes);
+        }
         self.focus = self.focus.min(panes.len().saturating_sub(1));
         before != self.placements.len()
     }
+}
+
+/// Carry newer evidence for the selected window, or report that the choice ended.
+fn follow(target: &mut Binding, panes: &[Pane]) -> bool {
+    let Some(pane) = panes.iter().find(|pane| target.is_shown_by(pane)) else {
+        return false;
+    };
+    let Some(current) = pane.vacancy() else {
+        // An incomplete read says nothing about the window until evidence returns.
+        return !matches!(pane.state, PaneState::Seated | PaneState::NoAgent);
+    };
+    let continues = target.continues_as(current);
+    if continues {
+        target.clone_from(current);
+    }
+    continues
 }
 
 impl<F> Default for Draft<F> {
