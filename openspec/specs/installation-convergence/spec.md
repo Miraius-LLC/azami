@@ -30,3 +30,29 @@ or uncertain input.
 
 - **WHEN** an operator requests stop, restart, or replacement before recovery starts
 - **THEN** the host follows the requested operation without using unexpected-exit recovery
+
+### Requirement: Keep trying to start the first delivery child
+
+The service managers do not restart a managed Worker host, so a host SHALL retry
+a first delivery child that does not answer within its start budget. This covers
+both the version check and the child's greeting. Waits between attempts SHALL grow
+to a fixed limit, and attempts SHALL continue until a child starts or the host is
+asked to stop. Each attempt SHALL use the executable selected at that time. Every
+other start failure SHALL end the host with its reason.
+
+#### Scenario: The machine is too busy just after booting
+
+- **WHEN** the version check or the first child exceeds its start budget
+- **THEN** the host stops that process, keeps running, and starts another child after a short wait
+- **AND** the log records the delay and the next attempt, and no operator action is needed once a child can answer in time
+
+#### Scenario: The first child cannot run
+
+- **WHEN** the first child exits before it connects, or belongs to another build
+- **THEN** the host ends at once and the log gives the reason
+
+#### Scenario: A request arrives between attempts
+
+- **WHEN** an operator requests stop or activation while the host waits to try again
+- **THEN** stop ends the host without another attempt
+- **AND** activation is told that no child is available

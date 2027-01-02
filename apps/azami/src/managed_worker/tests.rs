@@ -3198,3 +3198,191 @@ async fn late_open_survives_receipt_flush_deadline() {
     }).await.expect("Receipt flush did not reach the Ready boundary");
     assert_late_open_is_served(&fixture, child, &mut peer, true).await;
 }
+
+const STARTUP_CHILD_IMAGE: &str = "AZAMI_TEST_STARTUP_CHILD_IMAGE";
+const STARTUP_CHILD_SILENT: &str = "AZAMI_TEST_STARTUP_CHILD_SILENT";
+
+#[derive(Clone, Copy)]
+enum SlowStart {
+    Probe,
+    Greeting,
+}
+
+/// Stand in for the delivery child started by `first_start_fixture`.
+#[test]
+fn startup_fixture_child() {
+    use std::io::{Read as _, Write as _};
+
+    let Some(image) = std::env::var_os(STARTUP_CHILD_IMAGE) else {
+        return;
+    };
+    let socket = std::env::var_os(CHILD_SOCKET).unwrap();
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    if std::env::var_os(STARTUP_CHILD_SILENT).is_some() {
+        // The second connection is still queued when the host gives up.
+        let _queued = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let (size, hello) = encode_frame(&Hello {
+        version: CHILD_VERSION,
+        token: std::env::var(CHILD_TOKEN).unwrap(),
+        fingerprint: fingerprint(Path::new(&image)).unwrap(),
+        build: "azami fixture".into(),
+    })
+    .unwrap();
+    stream.write_all(&size).unwrap();
+    stream.write_all(&hello).unwrap();
+    // The host's Stop frame, or its exit, ends this child.
+    let _ = stream.read(&mut [0]);
+}
+
+/// The executable counts its launches beside itself and runs `probe` or `child`
+/// for the matching phase. Shell text sees the launch number in `$count`.
+fn first_start_fixture(probe: &str, child: &str) -> Fixture {
+    let fixture = Fixture::new();
+    let root = fixture.plan.state.display();
+    let test = std::env::current_exe().unwrap();
+    std::fs::remove_file(&fixture.plan.executable).unwrap();
+    crate::executable_fixture::write_executable(
+        &fixture.plan.executable,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = {PROBE} ]; then phase=probe; else phase=child; fi\n\
+             echo launch >> '{root}'/$phase\n\
+             count=$(($(/usr/bin/wc -l < '{root}'/$phase)))\n\
+             if [ $phase = probe ]; then\n\
+             {probe}\n\
+             printf 'azami-managed-worker:{CHILD_VERSION}\\n'\n\
+             exit\n\
+             fi\n\
+             export {STARTUP_CHILD_IMAGE}=\"$0\"\n\
+             {child}\n\
+             exec '{}' --exact managed_worker::tests::startup_fixture_child\n",
+            test.display()
+        ),
+        0o500,
+    );
+    fixture
+}
+
+impl Fixture {
+    fn launches(&self, phase: &str) -> usize {
+        std::fs::read_to_string(self.plan.state.join(phase))
+            .map_or(0, |launches| launches.lines().count())
+    }
+
+    /// Supervise from the first launch. `act` drives the running host.
+    async fn supervise(
+        &self,
+        act: impl AsyncFnOnce(&mpsc::Sender<(Install, UnixStream)>),
+    ) -> Result<(), Error> {
+        let (installs, mut requests) = mpsc::channel(1);
+        let (_seat_sender, mut seat) = mpsc::channel(1);
+        let (_hint_sender, mut hints) = mpsc::channel(1);
+        let (_lookups, mut targets) = TargetLookups::new();
+        let activation = self.activation();
+        let mut host = std::pin::pin!(supervise_host(
+            &mut requests,
+            &mut seat,
+            &mut targets,
+            &mut hints,
+            &activation,
+        ));
+        tokio::select! {
+            result = &mut host => return result,
+            () = act(&installs) => {}
+        }
+        self.stop.send_replace(true);
+        host.await
+    }
+
+    async fn until_child_attached(&self) {
+        while self.status.lock().unwrap().delivery.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+async fn verify_slow_first_start(slow: SlowStart) {
+    let fixture = match slow {
+        SlowStart::Probe => first_start_fixture("[ $count -gt 1 ] || exec /bin/sleep 60", ""),
+        SlowStart::Greeting => first_start_fixture(
+            "",
+            &format!("[ $count -gt 1 ] || export {STARTUP_CHILD_SILENT}=1"),
+        ),
+    };
+    let phase = match slow {
+        SlowStart::Probe => "probe",
+        SlowStart::Greeting => "child",
+    };
+    timeout(
+        Duration::from_secs(40),
+        fixture.supervise(async |_| fixture.until_child_attached().await),
+    )
+    .await
+    .expect("the host neither started a child nor gave up")
+    .expect("a slow first start must not end the host");
+    assert_eq!(fixture.launches(phase), 2);
+}
+
+#[tokio::test]
+async fn slow_first_probe_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::Probe).await;
+}
+
+#[tokio::test]
+async fn silent_first_child_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::Greeting).await;
+}
+
+#[tokio::test]
+async fn first_child_that_exits_before_greeting_ends_the_host_at_once() {
+    let fixture = first_start_fixture("", "exit 78");
+    let error = timeout(
+        START_BUDGET / 2,
+        fixture.supervise(async |_| std::future::pending().await),
+    )
+    .await
+    .expect("an exited child must not use up the start budget")
+    .unwrap_err();
+    assert!(error.to_string().contains("exit status: 78"), "{error}");
+    assert_eq!(fixture.launches("child"), 1);
+}
+
+#[tokio::test]
+async fn first_child_from_another_build_ends_the_host_at_once() {
+    let fixture = first_start_fixture("echo azami-managed-worker:0; exit", "");
+    assert!(matches!(
+        fixture
+            .supervise(async |_| std::future::pending().await)
+            .await,
+        Err(Error::ChildProtocolMismatch)
+    ));
+    assert_eq!(fixture.launches("probe"), 1);
+}
+
+#[tokio::test]
+async fn start_retry_answers_an_installer_and_stops_when_asked() {
+    let fixture = first_start_fixture("exec /bin/sleep 60", "");
+    timeout(
+        Duration::from_secs(20),
+        fixture.supervise(async |installs| {
+            let (installer, mut peer) = UnixStream::pair().unwrap();
+            let request = Install {
+                version: HOST_VERSION,
+                host_pid: std::process::id(),
+                target: "another build".into(),
+                inspect: false,
+            };
+            installs.send((request, installer)).await.unwrap();
+            assert_eq!(
+                recv::<InstallResult>(&mut peer).await.unwrap(),
+                InstallResult::ChildUnavailable
+            );
+        }),
+    )
+    .await
+    .expect("the installer or the stop request waited for the start to succeed")
+    .unwrap();
+}

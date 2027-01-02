@@ -79,6 +79,8 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(26);
 const RECEIPT_REPLY_BUDGET: Duration = Duration::from_secs(5);
 const EXIT_BUDGET: Duration = Duration::from_secs(8);
 const ACTIVATE_BUDGET: Duration = Duration::from_secs(60);
+const START_RETRY_MIN: Duration = Duration::from_secs(1);
+const START_RETRY_MAX: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -92,6 +94,8 @@ pub(crate) enum Error {
     ChildProtocolMismatch,
     #[error("managed Worker phase timed out")]
     Timeout,
+    #[error("delivery child exited before it connected to its host ({0})")]
+    ChildExited(std::process::ExitStatus),
     #[error("managed Worker replacement was refused")]
     Refused,
     #[error("managed Worker retirement was refused")]
@@ -756,6 +760,12 @@ impl Socket {
         }
         Ok(stream)
     }
+
+    /// Drop connections queued by a child that has been reaped. The next child
+    /// must not be greeted through them.
+    fn discard_waiting(&self) {
+        while rustix::net::accept(&self.listener).is_ok() {}
+    }
 }
 
 impl Drop for Socket {
@@ -1029,20 +1039,37 @@ async fn spawn_child(
         command.arg("--config").arg(config);
     }
     let mut process = command.spawn()?;
-    let greeting = timeout(START_BUDGET, async {
-        let mut stream = control.accept().await?;
-        let hello: Hello = recv(&mut stream).await?;
-        if hello.version != CHILD_VERSION || hello.token != token || hello.fingerprint != selected {
-            return Err(Error::Protocol);
+    let greeting = {
+        let mut greeting = std::pin::pin!(timeout(START_BUDGET, async {
+            let mut stream = control.accept().await?;
+            let hello: Hello = recv(&mut stream).await?;
+            if hello.version != CHILD_VERSION
+                || hello.token != token
+                || hello.fingerprint != selected
+            {
+                return Err(Error::Protocol);
+            }
+            Ok((stream, hello.build))
+        }));
+        tokio::select! {
+            biased;
+            greeting = &mut greeting => greeting,
+            exit = process.wait() => {
+                let exit = exit?;
+                // The child may have connected just before it exited.
+                match timeout(Duration::from_millis(100), greeting).await {
+                    Ok(greeting) => greeting,
+                    Err(_) => Ok(Err(Error::ChildExited(exit))),
+                }
+            }
         }
-        Ok((stream, hello.build))
-    })
-    .await;
+    };
     let (stream, build) = match greeting {
         Ok(Ok(greeting)) => greeting,
         result => {
             // No Open was sent. This child could not have submitted input.
             let _ = process.kill().await;
+            control.discard_waiting();
             return match result {
                 Ok(Err(error)) => Err(error),
                 _ => Err(Error::Timeout),
@@ -2203,6 +2230,59 @@ async fn serve_control(
     }
 }
 
+/// Start the first child, retrying while the machine is too busy to answer.
+///
+/// The service manager does not restart this host. A machine that has just
+/// booted can take longer than one budget to run a new image. Every other
+/// failure, such as an exited child or another build, ends the host with its reason.
+async fn start_first_child(
+    requests: &mut mpsc::Receiver<(Install, UnixStream)>,
+    activation: &Activation<'_>,
+) -> Result<Option<DeliveryChild>, Error> {
+    let plan = activation.plan;
+    let mut delay = START_RETRY_MIN;
+    loop {
+        // Read the selection again because an update can arrive between attempts.
+        let attempt = async {
+            let selected = fingerprint(&plan.executable)?;
+            let image = tokio::select! {
+                biased;
+                () = stopping(&activation.stop) => return Ok(None),
+                image = pin_image(plan, &selected) => image?,
+            };
+            // Once spawned, keep ownership of the child through the handshake,
+            // even when a stop request races startup.
+            spawn_child(plan, activation.child_socket, &selected, image, false)
+                .await
+                .map(Some)
+        };
+        match attempt.await {
+            Err(Error::Timeout) => {}
+            outcome => return outcome,
+        }
+        emit(
+            Priority::Important,
+            format_args!(
+                "Managed Worker delivery child did not start in time. Trying again in {} seconds.",
+                delay.as_secs()
+            ),
+        );
+        let mut wait = std::pin::pin!(tokio::time::sleep(delay));
+        loop {
+            tokio::select! {
+                biased;
+                () = stopping(&activation.stop) => return Ok(None),
+                () = &mut wait => break,
+                Some((_, mut installer)) = requests.recv() => {
+                    let reply = send(&mut installer, &InstallResult::ChildUnavailable);
+                    let _ = timeout(Duration::from_millis(250), reply).await;
+                }
+            }
+        }
+        delay = (delay * 2).min(START_RETRY_MAX);
+    }
+}
+
 async fn supervise_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
@@ -2210,17 +2290,10 @@ async fn supervise_host(
     session_starts: &mut mpsc::Receiver<SessionStartHint>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
-    let plan = activation.plan;
-    let selected = fingerprint(&plan.executable)?;
-    let image = tokio::select! {
-        biased;
-        () = stopping(&activation.stop) => return Ok(()),
-        image = pin_image(plan, &selected) => image?,
+    let Some(child) = start_first_child(requests, activation).await? else {
+        return Ok(());
     };
-    // Once spawned, keep ownership of the child through the handshake, even
-    // when a stop request races startup.
-    let mut child =
-        Some(spawn_child(plan, activation.child_socket, &selected, image, false).await?);
+    let mut child = Some(child);
     let outcome = serve_host(
         requests,
         continuation_uses,
