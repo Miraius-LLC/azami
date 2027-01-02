@@ -177,7 +177,11 @@ impl WorkerTransport {
         revision: &str,
         source_revoked: bool,
     ) -> Result<Option<String>, LedgerError> {
-        if relocate {
+        // Naming the current seat relocates nothing, even if its window marker is stale.
+        let already_seated = old.node_id == destination.node_id
+            && old.pane_id == destination.pane_id
+            && old.session_id == destination.session_id;
+        if relocate && !already_seated {
             return self.connections.check_recovery_target(
                 old,
                 destination,

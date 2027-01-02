@@ -81,7 +81,8 @@ the same Node and canonical pane.
 
 An enrolled coordinator using `member move` to restore the same session ID on
 the same Node SHALL use a current observation that reports the session only at
-the destination pane. The prior pane ID and recorded window ID SHALL be absent.
+the destination pane. The prior pane ID and recorded window ID SHALL be absent
+when the destination is a different pane.
 The Server SHALL verify the existing coordinator authority and destination revision.
 
 #### Scenario: The same conversation appears at only the new address
@@ -94,6 +95,12 @@ The Server SHALL verify the existing coordinator authority and destination revis
 - **WHEN** the observations are stale, the previous address is still present, or the session appears at another pane
 - **THEN** the same-session move is refused and the old placement remains recorded
 - **AND** moving to a different conversation still requires the enrolled recovery checks, including that the old session is no longer observed on an active source Node
+
+#### Scenario: The coordinator already occupies the caller's window
+
+- **WHEN** the seat already followed the same conversation to the caller's pane and the current enrolled Worker confirms it there
+- **THEN** the command reports the current seat as restored and the Server records no Ledger event
+- **AND** it corrects a stale recorded window unless that window is still present at another pane
 
 ### Requirement: Give the caller a specific next action
 

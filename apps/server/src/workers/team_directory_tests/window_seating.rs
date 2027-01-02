@@ -1543,6 +1543,168 @@ async fn a_continued_conversation_moves_its_seat_without_waiting_for_an_unrelate
     .await;
 }
 
+#[tokio::test]
+async fn sqlite_coordinator_can_name_the_window_its_seat_already_followed() {
+    Fixture::sqlite(async |fixture| {
+        exercise_coordinator_move_to_its_current_window(fixture).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_coordinator_can_name_the_window_its_seat_already_followed() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| exercise_coordinator_move_to_its_current_window(fixture).await)
+        .await;
+}
+
+async fn exercise_coordinator_move_to_its_current_window(fixture: &mut Fixture) {
+    use azami_protocol::azami::v1::{MemberRebindResult, MoveCoordinatorRequest};
+    use futures_util::StreamExt as _;
+
+    let seat = "run:coordinator-stays";
+    let team = RunId(seat.into());
+    let original = r#"["herdr:claude","claude","original"]"#;
+    let other = r#"["herdr:claude","claude","other"]"#;
+    fixture.seed_at_session(seat, "operator", original).await;
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let pane = |id: &str, window: &str, session: &str| ObservedPane {
+        pane_id: id.into(),
+        window_id: Some(window.into()),
+        session: ObservedSession {
+            session_id: session.into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    // Recording observations directly leaves the seat's window marker unchanged.
+    let observe = |sequence, panes| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    let move_seat = async |command: &str| {
+        let response = fixture
+            .rpc("WorkerService/MoveCoordinator", "directory-worker")
+            .body(
+                encode_proto(&MoveCoordinatorRequest {
+                    team_id: seat.into(),
+                    member_id: "lead".into(),
+                    pane_id: seat.into(),
+                    session_id: original.into(),
+                    command_id: command.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.bytes().await.unwrap())
+    };
+    let window = async || {
+        let seats = transport.storage.direct_seats_for_team(&team).await;
+        seats.unwrap()["leader"].2.clone()
+    };
+    let sequence = async || {
+        let latest = transport.storage.read_run_latest_sequence(&team).await;
+        latest.unwrap()
+    };
+    let accept = async |command: &str| {
+        let (status, body) = move_seat(command).await;
+        assert!(
+            status.is_success(),
+            "{command}: {status}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let moved: MemberRebindResult = decode_proto(&body).unwrap();
+        assert_eq!(moved.restored.pane_id, seat);
+        assert!(moved.unsent_task_ids.is_empty());
+    };
+
+    observe(1, vec![pane(seat, "first-window", original)]);
+    let recorded = sequence().await;
+    accept("already-seated").await;
+    assert_eq!(window().await.as_deref(), Some("first-window"));
+    assert_eq!(sequence().await, recorded, "the seat did not move");
+
+    let message = write_window_message(
+        fixture,
+        &team,
+        &MemberId("leader".into()),
+        (seat, original),
+        "Deliver after the recorded window is corrected.",
+    )
+    .await;
+    for (report, panes) in [
+        (2, vec![pane(seat, "first-window", other)]),
+        (
+            3,
+            vec![
+                pane(seat, "reopened-window", original),
+                pane("another-pane", "first-window", other),
+            ],
+        ),
+    ] {
+        observe(report, panes);
+        let (status, body) = move_seat(&format!("refused-{report}")).await;
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            status.is_client_error() && body.contains("target_session_ineligible"),
+            "{report}: {status}: {body}"
+        );
+        assert_eq!(window().await.as_deref(), Some("first-window"));
+    }
+
+    let mut deliveries = connections.subscribe("node", "generation").unwrap();
+    observe(4, vec![pane(seat, "reopened-window", original)]);
+    let recorded = sequence().await;
+    accept("reopened-window").await;
+    assert_eq!(window().await.as_deref(), Some("reopened-window"));
+    assert_eq!(
+        sequence().await,
+        recorded,
+        "correcting the window must not record a move"
+    );
+    let offered = tokio::time::timeout(crate::HANG_GUARD, deliveries.next())
+        .await
+        .expect("the waiting Message must reach the corrected window")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        offered.delivery_id,
+        format!("delivery:{}", message.message_id)
+    );
+    assert_eq!(offered.window_id.as_deref(), Some("reopened-window"));
+}
+
 async fn exercise_enrolled_coordinator_address_recovery(fixture: &mut Fixture, restart: bool) {
     use azami_protocol::{
         WORKER_NATIVE_INPUT_CAPABILITIES,
