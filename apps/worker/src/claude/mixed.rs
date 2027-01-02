@@ -1729,6 +1729,74 @@ mod tests {
         assert_eq!(ended.pane_id, "tty:old", "the seat never left the terminal");
     }
 
+    #[test]
+    fn a_reopened_agent_follows_the_window_number_that_was_published() {
+        use azami_plugin::worker::{WindowFollow, follow_window};
+
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let live = process_stamp(pid, uid).unwrap().0;
+        let windows = Windows {
+            plain: Some(PlainClaude::default()),
+            ..Windows::default()
+        };
+        let binding = r#"["fixture","claude","conversation"]"#;
+        // The adapter keeps its own history of the windows it lists.
+        let mut history = HashMap::<&str, WindowFollow>::new();
+        let mut listed = |id: &str, window: &str, tty: &str, start| {
+            let (target, mut pane) = pane(id, window, pid);
+            pane.process = Some((pid, start));
+            pane.terminal = Some((TargetId(tty.into()), Leader(pid, start)));
+            let session = pane.observation.session.as_mut().unwrap();
+            session.id = SessionId(binding.into());
+            session.window_rebind_verified = true;
+            session.ended_predecessor = follow_window(
+                &mut history,
+                binding,
+                (pid, start),
+                || EndedWindow {
+                    destination_alias: None,
+                    pane_id: id.into(),
+                    session_id: binding.into(),
+                    window_id: window.into(),
+                },
+                true,
+                uid,
+            );
+            Panes::from([(target, pane)])
+        };
+        let merge = |native: &Panes, adapter: &Panes, start| {
+            let mut published = windows.merge(native, adapter, None, |_| {
+                Some((
+                    Leader(pid, start),
+                    ProcessConversation {
+                        pid,
+                        generation: start,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            });
+            assert_eq!(published.len(), 1);
+            published.drain().next().unwrap().1.observation
+        };
+
+        let ended = NonZeroU64::MIN;
+        let (tty, mut native) = pane("tty:old", "tty:old", pid);
+        native.process = Some((pid, ended));
+        let native = Panes::from([(tty, native)]);
+        merge(
+            &native,
+            &listed("pane-a", "before", "tty:old", ended),
+            ended,
+        );
+        let running = merge(&native, &listed("pane-a", "after", "tty:old", ended), ended);
+        assert_eq!(running.window_id.as_deref(), Some("before"));
+        let next = listed("pane-b", "next", "tty:new", live);
+        let reopened = merge(&Panes::new(), &next, live);
+        let old = reopened.session.unwrap().ended_predecessor.unwrap();
+        assert_eq!(Some(old.window_id), running.window_id);
+    }
+
     fn recovery_predecessor(
         native_first: bool,
         reopened_adapter: bool,

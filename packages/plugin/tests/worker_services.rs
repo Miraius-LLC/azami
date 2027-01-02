@@ -248,23 +248,6 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
         Some(Box::new(window("old")))
     );
 
-    // A host can rename the window of a running agent. The earlier move is over then.
-    let mut renamed = std::collections::HashMap::new();
-    advance(&mut renamed, ended, "old", true);
-    assert!(advance(&mut renamed, live, "new", true).is_some());
-    let renumbered = follow_window(
-        &mut renamed,
-        "conversation",
-        live,
-        || EndedWindow {
-            window_id: "renumbered".into(),
-            ..window("new")
-        },
-        true,
-        uid,
-    );
-    assert!(renumbered.is_none());
-
     // While a host closes, it can outlast the terminal of a running agent and list that
     // agent at its own address. The seat is still at the address published first.
     let mut closing = std::collections::HashMap::new();
