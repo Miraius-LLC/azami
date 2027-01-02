@@ -1682,8 +1682,8 @@ impl Activation<'_> {
             return;
         }
         let error = match result {
-            // The installer was turned away. Nothing was attempted.
-            Ok(InstallResult::ChildUnavailable) => return,
+            // The installer was turned away, or the operator stopped the service.
+            Ok(InstallResult::ChildUnavailable) | Err(Error::Stopping) => return,
             Ok(_) => &Error::TargetChanged,
             Err(error) => error,
         };
@@ -2574,7 +2574,7 @@ async fn serve_host(
                             let result = finish_retirement(&transition, (outcome, refusal), child, &mut recovery, activation, None).await;
                             activation.follow_up_replacement(child.as_ref(), recovery.as_ref(), &result, &mut pending_replacement);
                             if let Err(error) = result {
-                                        emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
+                                emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
                             }
                         }
                         Some(message @ FromChild::Ready { .. }) if current.committing.is_none() && current.link.writer.is_some() => {

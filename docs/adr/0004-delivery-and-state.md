@@ -91,9 +91,10 @@ for migration and readiness checks.
   evidence or explicit Operator reconciliation resolves it. Operator access was
   later removed, so only evidence resolves it now. A live managed
   Worker host can recover its delivery child after the OS confirms and reaps
-  the old process. It does so once until a child has kept running for
-  ten minutes after it first became ready, which prevents a crash loop. A start that times out on a busy
-  machine is tried again and does not count. The next child uses a verified executable and the
+  the old process. It does so once until a child has kept running for ten
+  minutes after it first became ready, which prevents a crash loop. A start
+  that times out, is ended by a signal, or lacks a process or memory is tried
+  again and does not count. The next child uses a verified executable and the
   same Node, then opens a fresh connection generation. The child's exit
   provides no non-submission evidence.
 - **Deferred Delivery recovery.** A deferred Delivery remains terminal. The

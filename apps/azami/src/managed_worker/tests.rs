@@ -4006,3 +4006,27 @@ async fn replacing_a_steady_child_makes_recovery_available_again() {
     .unwrap()
     .unwrap();
 }
+
+#[tokio::test]
+async fn stop_during_a_replacement_is_not_a_failed_replacement() {
+    let fixture = Fixture::new();
+    let (child, _peer) = fixture.child();
+    let recovery = Recovery {
+        transition: "transition".into(),
+        target: "next-build".into(),
+        old: child.identity.clone().unwrap(),
+    };
+    let mut pending = None;
+    fixture.activation().follow_up_replacement(
+        None,
+        Some(&recovery),
+        &Err(Error::Stopping),
+        &mut pending,
+    );
+    assert!(pending.is_none());
+    assert_eq!(
+        fixture.status.lock().unwrap().admission.snapshot().state,
+        AdmissionState::AwaitingChild,
+        "the log asks for a restart after an ordinary stop"
+    );
+}

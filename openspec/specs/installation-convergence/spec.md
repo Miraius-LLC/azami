@@ -109,7 +109,8 @@ delivery with guidance to run `azami worker restart`.
 #### Scenario: The replacement exits before it opens
 
 - **WHEN** the replacement connects and then exits before delivery opens
-- **THEN** the host starts it once more, and reports that delivery stopped if it exits again
+- **THEN** the host starts it once more, which uses up the recovery
+- **AND** if the recovery was already used and no child has run for ten minutes since, or the replacement exits again, the host reports that delivery stopped
 
 #### Scenario: A newer executable is installed during the wait
 
