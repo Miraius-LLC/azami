@@ -9,7 +9,8 @@ Restore delivery after an unexpected managed Worker child exit while preserving 
 ### Requirement: Recover an unexpectedly exited delivery child without a crash loop
 
 A live managed Worker host SHALL start at most one recovery child until a child
-has stayed ready for ten minutes. Recovery requires OS-confirmed exit and reaping of the former child,
+has kept running for ten minutes after it first became ready. Recovery requires
+OS-confirmed exit and reaping of the former child,
 the same registration, and verification of the same executable. A stop, restart,
 or replacement request SHALL take precedence. Recovery SHALL retain queued Receipts and use
 verified admission. It SHALL NOT authorize repetition of admitted, in-progress,
@@ -27,14 +28,14 @@ or uncertain input.
 - **THEN** the host tries again after a growing wait, and the attempt does not count as the recovery
 - **AND** a stop or replacement request during the wait takes precedence
 
-#### Scenario: The recovered child delivers steadily
+#### Scenario: The recovered child keeps running
 
 - **WHEN** a child exits unexpectedly ten minutes or more after it first became ready
 - **THEN** the host can recover again, even if it already recovered once
 
 #### Scenario: The recovery attempt fails or the child exits again
 
-- **WHEN** recovery fails for another reason, or the recovered child exits before it has stayed ready for ten minutes
+- **WHEN** recovery fails for another reason, or the recovered child exits within those ten minutes
 - **THEN** delivery stays stopped, and the log and existing `azami node show` diagnostics give the reason and direct the operator to `azami worker restart`
 
 #### Scenario: A deliberate action supersedes recovery

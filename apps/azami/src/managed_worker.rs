@@ -81,7 +81,8 @@ const EXIT_BUDGET: Duration = Duration::from_secs(8);
 const ACTIVATE_BUDGET: Duration = Duration::from_secs(60);
 // An installer waits for this check while the old child still delivers.
 const ACTIVATION_PROBE_BUDGET: Duration = Duration::from_secs(3);
-/// A child that delivered this long was not part of a crash loop.
+/// A child still running this long after it first became ready was not part of
+/// a crash loop, even if the Server was away for a while.
 const STEADY_CHILD: Duration = Duration::from_secs(10 * 60);
 const CHILD_EXIT_GRACE: Duration = Duration::from_millis(100);
 const START_RETRY_MIN: Duration = Duration::from_secs(1);
@@ -1661,20 +1662,30 @@ impl Activation<'_> {
             .record(state);
     }
 
-    /// The old child is gone. Keep trying to start its replacement only when
-    /// the machine was too busy.
-    fn retry_replacement(
+    /// Decide what follows an attempt that left no child after the old one
+    /// retired: wait for the machine, or report that delivery stopped.
+    fn follow_up_replacement(
         &self,
         child: Option<&DeliveryChild>,
         recovery: Option<&Recovery>,
-        error: &Error,
-        retry: ChildRetry,
-    ) -> Option<ChildRetry> {
-        (child.is_none() && recovery.is_some() && error.machine_busy())
-            .then(|| self.postpone_start(retry, error))
-    }
-
-    fn fail_replacement(&self, error: &Error) {
+        result: &Result<InstallResult, Error>,
+        pending: &mut Option<ChildRetry>,
+    ) {
+        if child.is_some() || recovery.is_none() {
+            *pending = None;
+            return;
+        }
+        let error = match result {
+            // The installer was turned away. Nothing was attempted.
+            Ok(InstallResult::ChildUnavailable) => return,
+            Ok(_) => &Error::TargetChanged,
+            Err(error) => error,
+        };
+        let retry = pending.take().unwrap_or_else(ChildRetry::now);
+        if error.machine_busy() {
+            *pending = Some(self.postpone_start(retry, error));
+            return;
+        }
         self.record_start(AdmissionState::ChildRecoveryFailed);
         emit(
             Priority::Important,
@@ -2479,19 +2490,19 @@ async fn serve_host(
             () = stopping(&activation.stop) => break,
             request = requests.recv(), if receipt_deadline.is_none() && !ready_deferred => {
                 let Some((request, mut connection)) = request else { break; };
-                let result = match activate(request, &connection, child, &mut recovery, activation).await {
+                let result = activate(request, &connection, child, &mut recovery, activation).await;
+                activation.follow_up_replacement(child.as_ref(), recovery.as_ref(), &result, &mut pending_replacement);
+                let result = match result {
                     Ok(result) => result,
                     Err(Error::Stopping) => break,
                     Err(Error::InstallerDisconnected) => continue,
                     Err(error) => {
-                        pending_replacement = activation.retry_replacement(child.as_ref(), recovery.as_ref(), &error, ChildRetry::now());
                         emit(Priority::Important, format_args!("Managed Worker activation could not be verified: {error}"));
                         InstallResult::ChildUnavailable
                     }
                 };
                 if child.is_some() {
                     pending_child_recovery = None;
-                    pending_replacement = None;
                 }
                 let _ = timeout(Duration::from_millis(250), send(&mut connection, &result)).await;
             }
@@ -2521,26 +2532,14 @@ async fn serve_host(
                 }
             }
             () = tokio::time::sleep_until(replace_at.unwrap_or_else(Instant::now)), if replace_at.is_some() => {
-                let retry = pending_replacement.take().ok_or(Error::Protocol)?;
-                let result = if activation.intake_fault.load(Ordering::Acquire) {
-                    Err(Error::Refused)
-                } else {
-                    replace_child(child, &mut recovery, activation, None).await
-                };
-                match result {
-                    Err(Error::Stopping) => break,
-                    // The child's own messages finish its admission from here.
-                    Ok(_) if child.is_some() => {}
-                    Err(error) if child.is_some() => emit(Priority::Important, format_args!(
-                        "Managed Worker activation could not be verified: {error}"
-                    )),
-                    Ok(_) => activation.fail_replacement(&Error::TargetChanged),
-                    Err(error) => {
-                        pending_replacement = activation.retry_replacement(child.as_ref(), recovery.as_ref(), &error, retry);
-                        if pending_replacement.is_none() {
-                            activation.fail_replacement(&error);
-                        }
-                    }
+                let result = replace_child(child, &mut recovery, activation, None).await;
+                if matches!(result, Err(Error::Stopping)) {
+                    break;
+                }
+                activation.follow_up_replacement(child.as_ref(), recovery.as_ref(), &result, &mut pending_replacement);
+                // The child's own messages finish its admission from here.
+                if let (Some(_), Err(error)) = (child.as_ref(), &result) {
+                    emit(Priority::Important, format_args!("Managed Worker activation could not be verified: {error}"));
                 }
             }
             () = tokio::time::sleep_until(receipt_deadline.unwrap_or_else(Instant::now)), if receipt_deadline.is_some() => {
@@ -2563,9 +2562,10 @@ async fn serve_host(
                             }
                         }
                         Some(FromChild::Retired { transition, outcome, refusal }) => {
-                            if let Err(error) = finish_retirement(&transition, (outcome, refusal), child, &mut recovery, activation, None).await {
-                                pending_replacement = activation.retry_replacement(child.as_ref(), recovery.as_ref(), &error, ChildRetry::now());
-                                emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
+                            let result = finish_retirement(&transition, (outcome, refusal), child, &mut recovery, activation, None).await;
+                            activation.follow_up_replacement(child.as_ref(), recovery.as_ref(), &result, &mut pending_replacement);
+                            if let Err(error) = result {
+                                        emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
                             }
                         }
                         Some(message @ FromChild::Ready { .. }) if current.committing.is_none() && current.link.writer.is_some() => {
@@ -2624,7 +2624,8 @@ async fn serve_host(
                     (LocalSeatRequest::Continuation(evidence), Some(current)) =>
                     {
                         if current.link.send(&ToChild::Continuation(Box::new(evidence))).await.is_err() {
-                            // The child exits when it loses the link. Recovery starts from there.
+                            // The child exits when it sees the link close. Recovery starts from there.
+                            current.link.writer = None;
                             current.disconnect(activation.receipts);
                         }
                     }

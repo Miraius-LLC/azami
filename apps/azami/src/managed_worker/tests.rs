@@ -3202,6 +3202,7 @@ async fn late_open_survives_receipt_flush_deadline() {
 
 const STARTUP_CHILD_IMAGE: &str = "AZAMI_TEST_STARTUP_CHILD_IMAGE";
 const STARTUP_CHILD_SILENT: &str = "AZAMI_TEST_STARTUP_CHILD_SILENT";
+const STARTUP_CHILD_RETIRES_LATE: &str = "AZAMI_TEST_STARTUP_CHILD_RETIRES_LATE";
 
 #[derive(Clone, Copy)]
 enum SlowStart {
@@ -3263,6 +3264,9 @@ fn startup_fixture_child() {
                 refusal: None,
             }),
             Some(ToChild::Commit { transition }) => {
+                if std::env::var_os(STARTUP_CHILD_RETIRES_LATE).is_some() {
+                    std::thread::sleep(EXIT_BUDGET + Duration::from_secs(1));
+                }
                 let (size, frame) = encode_frame(&FromChild::Retired {
                     transition,
                     outcome: RetirementOutcome::Retired,
@@ -3338,6 +3342,15 @@ impl Fixture {
         host.await
     }
 
+    /// Select another executable that behaves the same and return its fingerprint.
+    fn select_next_build(&self) -> String {
+        let mut next = std::fs::read(&self.plan.executable).unwrap();
+        next.extend_from_slice(b"# the next build\n");
+        std::fs::remove_file(&self.plan.executable).unwrap();
+        crate::executable_fixture::write_executable(&self.plan.executable, next, 0o500);
+        fingerprint(&self.plan.executable).unwrap()
+    }
+
     /// Wait for delivery through a child other than `previous`.
     async fn until_open(&self, previous: u32) -> u32 {
         loop {
@@ -3372,6 +3385,21 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+}
+
+async fn request_install(
+    installs: &mpsc::Sender<(Install, UnixStream)>,
+    target: &str,
+) -> InstallResult {
+    let (host, mut installer) = UnixStream::pair().unwrap();
+    let request = Install {
+        version: HOST_VERSION,
+        host_pid: std::process::id(),
+        target: target.into(),
+        inspect: false,
+    };
+    assert!(installs.send((request, host)).await.is_ok());
+    recv(&mut installer).await.unwrap()
 }
 
 async fn verify_slow_first_start(slow: SlowStart) {
@@ -3441,16 +3469,8 @@ async fn start_retry_answers_an_installer_and_stops_when_asked() {
     timeout(
         Duration::from_secs(20),
         fixture.supervise(async |installs| {
-            let (installer, mut peer) = UnixStream::pair().unwrap();
-            let request = Install {
-                version: HOST_VERSION,
-                host_pid: std::process::id(),
-                target: "another build".into(),
-                inspect: false,
-            };
-            installs.send((request, installer)).await.unwrap();
             assert_eq!(
-                recv::<InstallResult>(&mut peer).await.unwrap(),
+                request_install(installs, "another build").await,
                 InstallResult::ChildUnavailable
             );
         }),
@@ -3489,10 +3509,21 @@ async fn first_probe_may_use_the_whole_start_budget() {
 
 #[tokio::test]
 async fn failed_continuation_keeps_the_host_for_child_recovery() {
-    let fixture = Fixture::new();
-    let (mut initial, _peer) = fixture.child();
     // An earlier partial write leaves the host without a writer.
-    initial.link.writer = None;
+    verify_failed_continuation(true, "test-session").await;
+}
+
+#[tokio::test]
+async fn oversized_continuation_closes_the_link_of_its_child() {
+    verify_failed_continuation(false, &"s".repeat(2 * FRAME_LIMIT)).await;
+}
+
+async fn verify_failed_continuation(writer_lost: bool, session: &str) {
+    let fixture = Fixture::new();
+    let (mut initial, mut peer) = fixture.child();
+    if writer_lost {
+        initial.link.writer = None;
+    }
     let mut child = Some(initial);
     let (_installs, mut requests) = mpsc::channel(1);
     let (seats, mut seat) = mpsc::channel(1);
@@ -3505,7 +3536,7 @@ async fn failed_continuation_keeps_the_host_for_child_recovery() {
         "source_process": [1, 1], "source_transcript": [1, 2, 3, 4],
         "target_transcript": [5, 6, 7, 8], "source_pane": "source-pane",
         "source_binding": "source-binding", "target_pane": "target-pane",
-        "target_binding": "target-binding", "target_session": "test-session",
+        "target_binding": "target-binding", "target_session": session,
         "target_pid": 1, "target_process": 1,
     }))
     .unwrap();
@@ -3535,6 +3566,16 @@ async fn failed_continuation_keeps_the_host_for_child_recovery() {
             reached.expect("the host kept a child it could no longer reach");
         }
     }
+    assert_eq!(
+        timeout(
+            crate::HANG_GUARD,
+            tokio::io::AsyncReadExt::read(&mut peer, &mut [0])
+        )
+        .await
+        .expect("the child cannot learn that the host left it")
+        .unwrap(),
+        0
+    );
     fixture.stop.send_replace(true);
     host.await.unwrap();
 }
@@ -3673,24 +3714,14 @@ async fn slow_replacement_child_is_retried_without_help() {
         Duration::from_secs(60),
         fixture.supervise(async |installs| {
             let first = fixture.until_open(0).await;
-            let mut next = std::fs::read(&fixture.plan.executable).unwrap();
-            next.extend_from_slice(b"# the next build\n");
-            std::fs::remove_file(&fixture.plan.executable).unwrap();
-            crate::executable_fixture::write_executable(&fixture.plan.executable, next, 0o500);
-            let target = fingerprint(&fixture.plan.executable).unwrap();
-            let (host, mut installer) = UnixStream::pair().unwrap();
-            let request = Install {
-                version: HOST_VERSION,
-                host_pid: std::process::id(),
-                target: target.clone(),
-                inspect: false,
-            };
-            assert!(installs.send((request, host)).await.is_ok());
+            let target = fixture.select_next_build();
             assert_eq!(
-                recv::<InstallResult>(&mut installer).await.unwrap(),
+                request_install(installs, &target).await,
                 InstallResult::ChildUnavailable
             );
             fixture.until_message("admission-start-retrying").await;
+            // One hook report that loses its child leaves this set until the next one.
+            fixture.intake_fault.store(true, Ordering::Release);
             fixture.until_open(first).await;
             let status = fixture
                 .status
@@ -3749,16 +3780,8 @@ async fn recovery_wait_answers_an_installer_and_stops_when_asked() {
             kill_child(fixture.until_open(0).await);
             fixture.until_message("admission-start-retrying").await;
             asked = Some(Instant::now());
-            let (installer, mut peer) = UnixStream::pair().unwrap();
-            let request = Install {
-                version: HOST_VERSION,
-                host_pid: std::process::id(),
-                target: "another build".into(),
-                inspect: false,
-            };
-            installs.send((request, installer)).await.unwrap();
             assert_eq!(
-                recv::<InstallResult>(&mut peer).await.unwrap(),
+                request_install(installs, "another build").await,
                 InstallResult::ChildUnavailable
             );
         }),
@@ -3767,4 +3790,59 @@ async fn recovery_wait_answers_an_installer_and_stops_when_asked() {
     .expect("the installer or the stop request waited for the recovery")
     .unwrap();
     assert!(asked.unwrap().elapsed() < START_BUDGET);
+}
+
+/// The retired child's replacement fails for a reason that waiting cannot fix.
+async fn verify_refused_replacement(probe: &str, child: &str, installs_again: bool) {
+    let fixture = first_start_fixture(probe, child);
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            fixture.until_open(0).await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::ChildUnavailable
+            );
+            if installs_again {
+                fixture.until_message("admission-start-retrying").await;
+                assert_eq!(
+                    request_install(installs, &target).await,
+                    InstallResult::ChildUnavailable
+                );
+            }
+            timeout(
+                Duration::from_secs(15),
+                fixture.until_message(AdmissionState::ChildRecoveryFailed.message()),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                let status = fixture.status.lock().unwrap();
+                panic!("status still says {:?}", status.admission.snapshot().state)
+            });
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_install_during_a_retry_reports_that_delivery_stopped() {
+    verify_refused_replacement(
+        "[ $count -le 2 ] || exit 1",
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_SILENT}=1"),
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_replacement_after_a_late_retirement_reports_that_delivery_stopped() {
+    verify_refused_replacement(
+        "[ $count -le 2 ] || exit 1",
+        &format!("export {STARTUP_CHILD_RETIRES_LATE}=1"),
+        false,
+    )
+    .await;
 }
