@@ -50,6 +50,14 @@ pub enum CoordinatorRecoveryFailure {
     Unknown,
 }
 
+/// The Server port that is taken, and whether another Server holds it.
+#[derive(Clone, Copy, Debug)]
+pub enum ServerListenerKind {
+    Api,
+    Health,
+    AnotherServer,
+}
+
 /// Failure categories shared by CLI commands.
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
@@ -257,15 +265,40 @@ pub enum Failure {
         diagnostic: String,
         check_command: String,
     },
+    /// A Server configuration file is missing, unreadable, or has an invalid setting.
+    ServerConfigurationFile {
+        error: azami_config::ConfigError,
+        check_command: String,
+    },
     ServerFailed,
-    ServerEnrollmentAdminBusy,
+    ServerEnrollmentAdminBusy {
+        show_command: String,
+    },
+    /// The enrollment settings do not fit the registry in the Ledger.
+    ServerEnrollmentRefused {
+        cause: &'static str,
+        start_command: String,
+    },
+    /// Another program already listens on a port that the Server needs.
+    ServerPortInUse {
+        listener: ServerListenerKind,
+        port: u16,
+        next_command: String,
+    },
     LedgerUnavailable {
         cause: &'static str,
         retry_safe: bool,
         retry_command: Option<String>,
     },
-    ServerListener {
-        log_code: &'static str,
+    /// A Server port setting is not a usable port number.
+    ServerPortInvalid {
+        setting: &'static str,
+        check_command: String,
+    },
+    /// The API and health checks are configured with the same port.
+    ServerPortConflict {
+        port: u16,
+        check_command: String,
     },
     ServerMigrationRequired {
         migration_command: Option<String>,
@@ -497,15 +530,6 @@ pub struct FailureReport<'a> {
     terminal_message: Option<String>,
     #[serde(skip)]
     terminal_details: bool,
-    #[serde(skip)]
-    log_code: &'static str,
-}
-
-impl FailureReport<'_> {
-    /// Specific server log classification, with the command code as the default.
-    pub fn log_code(&self) -> &'static str {
-        self.log_code
-    }
 }
 
 impl Failure {
@@ -655,10 +679,6 @@ impl Failure {
         let retry_after_seconds = input_lease_deadline
             .and_then(|deadline| input_lease_remaining_seconds(deadline, SystemTime::now()));
         let code = task_code(code);
-        let log_code = match self {
-            Self::ServerListener { log_code } => *log_code,
-            _ => code,
-        };
         let observation_stage = match self.member_binding_stage() {
             Some(MemberBindingFailure::ObservationUnavailable(Some(stage))) => Some(stage.as_str()),
             _ => None,
@@ -754,10 +774,10 @@ impl Failure {
             next_cursor: None,
             failed_task_id: None,
             code,
-            log_code,
             message,
             cause: match self {
-                Self::LedgerUnavailable { cause, .. } => Some(cause),
+                Self::LedgerUnavailable { cause, .. }
+                | Self::ServerEnrollmentRefused { cause, .. } => Some(cause),
                 Self::ServerMigrationTimedOut { .. } => Some("startup_deadline_exceeded"),
                 Self::ServerMigrationBudgetInsufficient { .. } => {
                     Some("startup_budget_insufficient")
@@ -1368,6 +1388,23 @@ impl Failure {
         if let Self::Skills(error) = self {
             return error.message(language);
         }
+        if let Self::ServerPortInvalid { setting, .. } = self {
+            return crate::diagnostics::render(
+                language,
+                "cli-error-invalid-port",
+                &[("setting", MessageValue::Text(setting))],
+            );
+        }
+        if let Self::ServerPortConflict { port, .. } = self {
+            return crate::diagnostics::render(
+                language,
+                "cli-error-port-conflict",
+                &[("port", MessageValue::Text(&port.to_string()))],
+            );
+        }
+        if let Self::ServerPortInUse { listener, port, .. } = self {
+            return server_port_message(*listener, *port, language);
+        }
         if let Some((key, values)) = self.contextual_message() {
             let render = |language| cached_product_catalog(language)?.render(key, &values).ok();
             if let Some(message) = render(language).or_else(|| render(Language::English)) {
@@ -1403,6 +1440,16 @@ impl Failure {
                 );
                 format!("{message} {reason}")
             }
+            Self::ServerEnrollmentRefused { cause, .. } => {
+                let key = message_key_for_code(cause);
+                format!(
+                    "{message} {}",
+                    crate::diagnostics::render(language, &key, &[])
+                )
+            }
+            Self::ServerConfigurationFile { error, .. } => {
+                format!("{message} {}", server_file_message(error, language))
+            }
             Self::InvalidConfiguration { diagnostic }
             | Self::ServerConfiguration { diagnostic, .. }
             | Self::AgentLaunch { diagnostic } => {
@@ -1420,6 +1467,63 @@ impl Failure {
             _ => message,
         }
     }
+}
+
+fn server_port_message(listener: ServerListenerKind, port: u16, language: Language) -> String {
+    let port = port.to_string();
+    let render =
+        |key| crate::diagnostics::render(language, key, &[("port", MessageValue::Text(&port))]);
+    match listener {
+        ServerListenerKind::Api => render("cli-error-server-api-port-in-use"),
+        ServerListenerKind::Health => render("cli-error-server-health-port-in-use"),
+        ServerListenerKind::AnotherServer => format!(
+            "{} {}",
+            render("cli-error-server-enrollment-admin-busy"),
+            render("cli-server-running-health-port"),
+        ),
+    }
+}
+
+/// Point to the file, line, and setting to correct without repeating its value.
+fn server_file_message(error: &azami_config::ConfigError, language: Language) -> String {
+    use azami_config::{ConfigError, InvalidConfig};
+
+    let (key, path, location) = match error {
+        ConfigError::Read { path, kind } if *kind == std::io::ErrorKind::NotFound => {
+            ("cli-server-config-file-missing", path, None)
+        }
+        ConfigError::Read { path, .. } => ("cli-server-config-file-unreadable", path, None),
+        ConfigError::Invalid {
+            path,
+            kind: InvalidConfig::Schema,
+            line,
+            setting,
+            ..
+        } => match setting {
+            Some(setting) => (
+                "cli-server-config-file-setting",
+                path,
+                Some((line, setting.as_str())),
+            ),
+            None => ("cli-server-config-file-syntax", path, Some((line, ""))),
+        },
+        ConfigError::Invalid { path, .. } => ("cli-server-config-file-version", path, None),
+        ConfigError::DuplicateRepositoryFiles { .. } => return error.to_string(),
+    };
+    let path = azami_config::diagnostic_path(path);
+    let path = crate::formation::escape_terminal_text(&path.to_string_lossy(), false);
+    let (line, setting) = location.map_or_else(Default::default, |(line, setting)| {
+        (line.to_string(), setting)
+    });
+    crate::diagnostics::render(
+        language,
+        key,
+        &[
+            ("path", MessageValue::Text(&path)),
+            ("line", MessageValue::Text(&line)),
+            ("setting", MessageValue::Text(setting)),
+        ],
+    )
 }
 
 fn message_key_for_code(code: &str) -> String {

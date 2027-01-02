@@ -217,6 +217,15 @@ async fn exercise_local_server_restart(replace_executable: bool) {
         }
     };
     let first = wait_for_ready(None).await;
+    let second = command("start", &config).output().await.unwrap();
+    assert_eq!(second.status.code(), Some(1), "{second:?}");
+    let stderr = String::from_utf8(second.stderr).unwrap();
+    let diagnostic: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(diagnostic["code"], "server_enrollment_admin_busy");
+    assert_eq!(
+        diagnostic["next_commands"],
+        serde_json::json!([format!("azami server show --config '{}'", config.display())])
+    );
     let other = path.join("other.toml");
     fs::copy(&config, &other).unwrap();
     let refused = command("stop", &other).output().await.unwrap();
@@ -417,6 +426,102 @@ async fn only_a_read_is_repeated_after_its_reply_is_lost(
             .is_err(),
         "a change is sent once"
     );
+}
+
+#[tokio::test]
+async fn server_start_explains_each_enrollment_registry_refusal() {
+    use azami_storage::{MigrationMode, Storage};
+
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let ca = FixtureCa::new();
+    let configured: [u8; 32] = Sha256::digest(BOOTSTRAP).into();
+    let fresh = [90; 32];
+    for (name, cause, english, japanese) in [
+        (
+            "awaiting",
+            "enrollment_reset_required",
+            "waiting for an enrollment reset",
+            "リセットが済んでいません",
+        ),
+        (
+            "mismatch",
+            "enrollment_reset_bootstrap_mismatch",
+            "not the one used for the last enrollment reset",
+            "リセットに使った値と違います",
+        ),
+        (
+            "reused",
+            "enrollment_bootstrap_reused",
+            "already used with this Ledger",
+            "以前に使われた値です",
+        ),
+    ] {
+        let path = scratch.path().join(name);
+        let (ports, config, database) = server_fixture(&path, &ca, false).await;
+        drop(ports);
+        let storage = Storage::open_ledger(&database, MigrationMode::Explicit)
+            .await
+            .unwrap();
+        storage
+            .configure_enrollment_registry(Some(&configured), None, false)
+            .await
+            .unwrap();
+        storage
+            .configure_enrollment_registry(Some(&fresh), None, true)
+            .await
+            .unwrap();
+        if name != "awaiting" {
+            assert!(storage.reset_enrollment_registry(&fresh).await.unwrap());
+        }
+        if name == "reused" {
+            storage
+                .configure_enrollment_registry(Some(&fresh), None, false)
+                .await
+                .unwrap();
+        }
+        drop(storage);
+        let digest = hex::encode(configured);
+        for (flags, expected) in [
+            (&["--lang", "en"][..], english),
+            (&["--lang", "ja"][..], japanese),
+            (&["--lang", "ja", "--json"][..], english),
+        ] {
+            let output = Command::from(azami_command(scratch.path()))
+                .kill_on_drop(true)
+                .args(flags)
+                .args(["server", "start", "--config"])
+                .arg(&config)
+                .output()
+                .await
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(78), "{stderr}\n{stdout}");
+            assert!(stderr.contains(expected), "{expected}: {stderr}");
+            for text in [&stdout, &stderr] {
+                assert!(!text.contains(&digest), "{text}");
+                assert!(!text.contains(&database), "{text}");
+            }
+            assert!(
+                stdout.contains(&format!(r#""cause":"{cause}""#)),
+                "{stdout}"
+            );
+            assert!(!stdout.contains("Server listening"), "{stdout}");
+            if flags.contains(&"--json") {
+                let report: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+                assert_eq!(report["code"], "server_configuration_invalid");
+                assert_eq!(report["cause"], cause);
+                assert_eq!(report["retry_safe"], false);
+                assert_eq!(
+                    report["next_commands"],
+                    serde_json::json!([format!(
+                        "azami server start --config '{}'",
+                        config.display()
+                    )])
+                );
+            }
+        }
+    }
 }
 
 fn import(home: &Path, bundle: &Value, origin: &str) {

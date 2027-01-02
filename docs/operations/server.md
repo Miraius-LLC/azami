@@ -739,6 +739,15 @@ against a shared Ledger is outside the scope of the initial release.
    and record the result before re-enrolling devices. Previously retired
    bootstrap authorities are refused on subsequent resets.
 
+If startup refuses the enrollment settings, the message gives the setting
+to correct and JSON reports one of these causes.
+
+| Cause | What to do |
+| --- | --- |
+| `enrollment_reset_required` | Complete the steps above from step 1. |
+| `enrollment_reset_bootstrap_mismatch` | Restore the `bootstrap_sha256` used for the reset. |
+| `enrollment_bootstrap_reused` | Restore the current `bootstrap_sha256`, or set the digest of a new credential. |
+
 ### Build and run from source
 
 Before a release image is published, build from a clean checkout on a

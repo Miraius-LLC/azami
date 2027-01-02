@@ -53,7 +53,7 @@ pub use schema::{
     ServerFileConfig, ShippingDefaults, SystemConfig, UserConfig, WorkerAdapterConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
-use toml::Spanned;
+use toml::{Spanned, de::DeTable};
 pub use worker_deployment::{
     WorkerDeployment, WorkerTiming, apply_saved_worker_origin, canonical_worker_origin,
     load_worker_origin, remove_worker_origin, save_worker_origin, valid_worker_display_name,
@@ -115,7 +115,7 @@ pub struct ConfigFile<T> {
 }
 
 /// File errors contain locations and fixed descriptions, never TOML text or values.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ConfigError {
     Read {
         path: PathBuf,
@@ -130,6 +130,8 @@ pub enum ConfigError {
         kind: InvalidConfig,
         line: usize,
         column: usize,
+        /// The dotted name of the setting at this location, never its value.
+        setting: Option<String>,
     },
 }
 
@@ -176,6 +178,7 @@ impl fmt::Display for ConfigError {
                 kind,
                 line,
                 column,
+                setting: _,
             } => {
                 let message = match kind {
                     InvalidConfig::MissingVersion => "Add the required integer version = 1",
@@ -303,16 +306,9 @@ fn retired_server_tls_ca(source: &str, shared: bool) -> Option<io::Error> {
 }
 
 impl ServerFileConfig {
-    fn decode_deployment(source: &str) -> io::Result<Self> {
-        toml::from_str(source).map_err(|error: toml::de::Error| {
-            if let Some(retired) = retired_server_tls_ca(source, false) {
-                return retired;
-            }
-            let message = error.span().map_or_else(
-                || "Invalid server TOML settings".to_owned(),
-                |span| format!("Invalid server TOML settings at byte {}", span.start),
-            );
-            io::Error::new(io::ErrorKind::InvalidInput, message)
+    fn decode_deployment(path: &Path, source: &str) -> io::Result<Self> {
+        decode(path, source).map_err(|error| {
+            retired_server_tls_ca(source, false).unwrap_or_else(|| server_file_error(error))
         })
     }
 
@@ -320,11 +316,10 @@ impl ServerFileConfig {
         let source = match std::fs::read_to_string(path) {
             Ok(source) => source,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(server_file_read_error(error)),
+            Err(error) => return Err(server_file_error(read_error(path, error))),
         };
         match parse_global_server_config(path, &source, layer).map_err(|error| {
-            retired_server_tls_ca(&source, true)
-                .unwrap_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, error))
+            retired_server_tls_ca(&source, true).unwrap_or_else(|| server_file_error(error))
         })? {
             GlobalServerConfig::Legacy(file) => Ok(file),
             GlobalServerConfig::Versioned(None) => Ok(Self::default()),
@@ -349,8 +344,9 @@ impl ServerFileConfig {
             file.overlay(Self::read_global(path, GlobalFileLayer::User)?);
         }
         if let Some(path) = deployment {
-            let source = std::fs::read_to_string(path).map_err(server_file_read_error)?;
-            let deployment = Self::decode_deployment(&source)?;
+            let source = std::fs::read_to_string(path)
+                .map_err(|error| server_file_error(read_error(path, error)))?;
+            let deployment = Self::decode_deployment(path, &source)?;
             file.overlay(deployment);
         }
         Ok(file)
@@ -396,8 +392,12 @@ impl ServerFileConfig {
     }
 }
 
-fn server_file_read_error(error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), "Could not read server settings")
+fn server_file_error(error: ConfigError) -> io::Error {
+    let kind = match &error {
+        ConfigError::Read { kind, .. } => *kind,
+        _ => io::ErrorKind::InvalidInput,
+    };
+    io::Error::new(kind, error)
 }
 
 /// Load the user file. Missing files and legacy server-only files provide no settings.
@@ -813,7 +813,35 @@ fn invalid(path: &Path, source: &str, offset: usize, kind: InvalidConfig) -> Con
         kind,
         line,
         column,
+        setting: setting_at(source, offset),
     }
+}
+
+/// Name the setting at a byte offset. Only bare key names are returned, so text
+/// pasted into a quoted key stays private.
+fn setting_at(source: &str, offset: usize) -> Option<String> {
+    fn find(table: &DeTable<'_>, offset: usize) -> Option<String> {
+        table.iter().find_map(|(key, value)| {
+            let name = key.get_ref();
+            let bare = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte));
+            if !bare {
+                return None;
+            }
+            if let Some(nested) = value
+                .get_ref()
+                .as_table()
+                .and_then(|table| find(table, offset))
+            {
+                return Some(format!("{name}.{nested}"));
+            }
+            (key.span().contains(&offset) || value.span().contains(&offset))
+                .then(|| name.to_string())
+        })
+    }
+    find(DeTable::parse(source).ok()?.get_ref(), offset)
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, ConfigError> {

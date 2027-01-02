@@ -95,35 +95,34 @@ pub(crate) struct EnrollmentAdmin {
 #[error("Could not generate the enrollment code key")]
 struct EnrollmentKeyGeneration;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ListenerConfigError {
-    InvalidPort,
-    PortConflict,
+    #[error("Configure {0} with a port from 1 to 65535")]
+    InvalidPort(&'static str),
+    #[error("The API and health checks both use port {0}")]
+    PortConflict(u16),
 }
-
-impl ListenerConfigError {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::InvalidPort => "invalid_port",
-            Self::PortConflict => "port_conflict",
-        }
-    }
-}
-
-impl std::fmt::Display for ListenerConfigError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::InvalidPort => "Configure a port from 1 to 65535",
-            Self::PortConflict => "The API and health ports must differ",
-        })
-    }
-}
-
-impl std::error::Error for ListenerConfigError {}
 
 impl From<ListenerConfigError> for io::Error {
     fn from(error: ListenerConfigError) -> Self {
         Self::new(io::ErrorKind::InvalidInput, error)
+    }
+}
+
+/// A port that startup could not bind because a process already listens on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ListenerInUse {
+    #[error("API port {0} is already in use")]
+    Api(u16),
+    #[error("Health check port {0} is already in use")]
+    Health(u16),
+    #[error("Another Server already uses health check port {0}")]
+    AnotherServer(u16),
+}
+
+impl From<ListenerInUse> for io::Error {
+    fn from(error: ListenerInUse) -> Self {
+        Self::new(io::ErrorKind::AddrInUse, error)
     }
 }
 
@@ -139,10 +138,10 @@ fn env_value(name: &'static str) -> io::Result<Option<String>> {
     }
 }
 
-fn parse_port(value: &str) -> io::Result<NonZeroU16> {
+fn parse_port(setting: &'static str, value: &str) -> io::Result<NonZeroU16> {
     value
         .parse()
-        .map_err(|_| ListenerConfigError::InvalidPort.into())
+        .map_err(|_| ListenerConfigError::InvalidPort(setting).into())
 }
 
 impl Config {
@@ -275,20 +274,23 @@ impl Config {
     ) -> io::Result<Self> {
         use ConfigurationIssue as Issue;
 
-        let port = env("PORT")?.as_deref().map(parse_port).transpose()?;
+        let port = env("PORT")?
+            .as_deref()
+            .map(|value| parse_port("PORT", value))
+            .transpose()?;
         let listen = listen
             .or(env("AZAMI_LISTEN")?)
             .or(file.listen)
             .unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
         let health_port = env("AZAMI_HEALTH_PORT")?
             .as_deref()
-            .map(parse_port)
+            .map(|value| parse_port("AZAMI_HEALTH_PORT", value))
             .transpose()?
             .map(NonZeroU16::get)
             .or(file.health_port)
             .unwrap_or(DEFAULT_HEALTH_PORT);
         if health_port == 0 {
-            return Err(ListenerConfigError::InvalidPort.into());
+            return Err(ListenerConfigError::InvalidPort("health_port").into());
         }
         let cert = env("AZAMI_TLS_CERT")?.map(PathBuf::from).or(file.tls_cert);
         let key = env("AZAMI_TLS_KEY")?.map(PathBuf::from).or(file.tls_key);
@@ -411,13 +413,17 @@ impl Config {
     }
 
     pub(crate) async fn api_addresses(&self) -> io::Result<Vec<SocketAddr>> {
-        let (host, configured_port) = self
-            .listen
-            .rsplit_once(':')
-            .ok_or_else(|| invalid("Configure the API listener with an address and port"))?;
+        let (host, configured_port) = self.listen.rsplit_once(':').ok_or_else(|| {
+            // Without a host, adding only a port would not correct the value.
+            if self.listen.is_empty() || self.listen.parse::<u16>().is_ok() {
+                invalid("Configure the API listener with an address and port")
+            } else {
+                ListenerConfigError::InvalidPort("listen").into()
+            }
+        })?;
         let port = match self.port {
             Some(port) => port.get(),
-            None => parse_port(configured_port)?.get(),
+            None => parse_port("listen", configured_port)?.get(),
         };
         if let Some(ip) = self.bind_address {
             return Ok(vec![SocketAddr::new(ip, port)]);
@@ -603,9 +609,8 @@ mod tests {
             .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(
-            error
-                .to_string()
-                .starts_with("Invalid server TOML settings at byte ")
+            error.to_string().contains("deployment.toml:1:23: "),
+            "{error}"
         );
         assert!(!format!("{error:?} {error}").contains("fixture-private-value"));
         for path in [system, user, deployment] {
@@ -668,15 +673,43 @@ mod tests {
         assert_eq!(config.health_address().port(), 8121);
     }
 
+    #[tokio::test]
+    async fn only_a_listener_host_without_a_port_is_a_port_problem() {
+        for (listen, port_problem) in [
+            ("localhost", true),
+            ("localhost:", true),
+            ("[::1]", true),
+            ("7420", false),
+            ("", false),
+        ] {
+            let config = Config::resolve(
+                ServerFileConfig::default(),
+                Some(listen.into()),
+                None,
+                |_| Ok(None),
+            )
+            .unwrap();
+            let error = config.api_addresses().await.unwrap_err();
+            assert_eq!(
+                error
+                    .get_ref()
+                    .and_then(|error| error.downcast_ref::<ListenerConfigError>())
+                    == Some(&ListenerConfigError::InvalidPort("listen")),
+                port_problem,
+                "{listen}"
+            );
+        }
+    }
+
     #[test]
     fn invalid_runtime_ports_are_rejected() {
         for value in ["0", "65536", "invalid"] {
             assert_eq!(
-                parse_port(value)
+                parse_port("PORT", value)
                     .unwrap_err()
                     .get_ref()
                     .and_then(|error| error.downcast_ref::<ListenerConfigError>()),
-                Some(&ListenerConfigError::InvalidPort)
+                Some(&ListenerConfigError::InvalidPort("PORT"))
             );
         }
     }

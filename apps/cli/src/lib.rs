@@ -41,8 +41,8 @@ pub use config::{
 };
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    CoordinatorRecoveryFailure, Failure, FailureReport, ServiceFailure, WindowRead,
-    WorkerRetirementReason,
+    CoordinatorRecoveryFailure, Failure, FailureReport, ServerListenerKind, ServiceFailure,
+    WindowRead, WorkerRetirementReason,
 };
 pub use formation::escape_terminal_text;
 #[cfg(windows)]
