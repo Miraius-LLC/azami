@@ -85,6 +85,16 @@ impl Windows<'_> {
 
     /// Seat one Member at a window, with its coordinator elsewhere.
     async fn seat(&self, team: &str, pane: &str, window: &str, session: &str) {
+        let lead = format!("{team}-lead");
+        self.seat_with(team, (pane, window, session), &lead).await;
+    }
+
+    async fn seat_with(
+        &self,
+        team: &str,
+        (pane, window, session): (&str, &str, &str),
+        lead_session: &str,
+    ) {
         let seat = |member: &str, pane: &str, session: &str| SeatingChange::Add {
             role: RoleId(member.into()),
             member: MemberId(member.into()),
@@ -123,13 +133,13 @@ impl Windows<'_> {
                     operator_id: "owner".into(),
                     communication_tag: None,
                     source_run: None,
-                    seats: vec![seat(LEAD, &lead, &lead), seat(MEMBER, pane, session)],
+                    seats: vec![seat(LEAD, &lead, lead_session), seat(MEMBER, pane, session)],
                 },
                 |_| true,
             )
             .await
             .unwrap();
-        self.remember(&lead, &lead, &lead).await;
+        self.remember(&lead, lead_session, &lead).await;
         self.remember(pane, session, window).await;
     }
 
@@ -746,32 +756,97 @@ async fn sqlite_conversation_keeps_its_own_seat_over_one_waiting_in_its_new_wind
 async fn sqlite_new_agent_finds_the_one_seat_among_ended_conversations() {
     windows(async |windows| {
         let session = |team: &str, name: &str| herdr("claude", &format!("{team}-{name}"));
-        for (sequence, team) in (1..).zip(["one", "several"]) {
+        for (sequence, team) in (1..).zip(["one", "several", "split"]) {
             let (seated, passing) = (session(team, "seated"), session(team, "passing"));
             windows.seat(team, team, team, &seated).await;
             let task = windows.issue(team, team).await;
-            if team == "several" {
-                windows.seat("second", team, team, &passing).await;
+            let second = format!("second-{team}");
+            // One window can keep two addresses for the agents it has shown.
+            let address = if team == "split" { "tty-split" } else { team };
+            if team != "one" {
+                windows.seat(&second, address, address, &passing).await;
             }
             let new = session(team, "new");
-            let pane = replacing(
-                replacing(pane(team, team, &new), (team, &seated)),
-                (team, &passing),
-            );
-            let lead = format!("{team}-lead");
-            windows
-                .view(sequence, vec![self::pane(&lead, &lead, &lead), pane])
-                .await;
+            let mut panes = vec![];
+            for team in [team, &second] {
+                let lead = format!("{team}-lead");
+                panes.push(pane(&lead, &lead, &lead));
+            }
+            let mut taken = replacing(pane(team, team, &new), (address, &passing));
+            let ended = &mut taken
+                .session
+                .as_option_mut()
+                .unwrap()
+                .replaced_conversations;
+            ended[0].window.as_option_mut().unwrap().window_id = address.into();
+            panes.push(replacing(taken, (team, &seated)));
+            let other = if team == "one" {
+                None
+            } else {
+                Some(windows.issue(&second, &second).await)
+            };
+            windows.view(sequence, panes).await;
             let place = windows.place(team, MEMBER).await.1;
             if team == "one" {
                 assert_eq!(place, new);
             } else {
-                // Two seats wait here, so the coordinator decides.
+                // Two seats wait here, so each coordinator decides.
                 assert_eq!(place, seated);
-                assert_eq!(windows.place("second", MEMBER).await.1, passing);
-                assert_eq!(windows.notices(team, &task).await, 1);
+                assert_eq!(windows.place(&second, MEMBER).await.1, passing);
+                assert_eq!(windows.notices(team, &task).await, 1, "{team}");
+                assert_eq!(
+                    windows.notices(&second, &other.unwrap()).await,
+                    1,
+                    "{second}"
+                );
             }
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_sender_learns_that_a_coordinators_ended_agent_may_have_had_a_message() {
+    windows(async |windows| {
+        let (old, new) = (herdr("claude", "old"), herdr("claude", "new"));
+        windows
+            .seat_with("team", ("sender", "sender", "sender"), &old)
+            .await;
+        let sender = || pane("sender", "sender", "sender");
+        windows
+            .view(1, vec![sender(), pane("team-lead", "team-lead", &old)])
+            .await;
+        let message = super::window_seating::write_window_message(
+            windows.0,
+            &RunId("team".into()),
+            &MemberId(LEAD.into()),
+            ("sender", "sender"),
+            "offered",
+        )
+        .await;
+        let delivery = format!("delivery:{}", message.message_id);
+        let store = &windows.0.transport.storage;
+        let lead = MemberId(LEAD.into());
+        assert!(
+            store
+                .claim_direct_offer(&delivery, "node", "team-lead", &old, &lead, "20000001")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let next = replacing(pane("team-lead", "team-lead", &new), ("team-lead", &old));
+        windows.view(2, vec![sender(), next]).await;
+        assert_eq!(windows.place("team", LEAD).await.1, new);
+        let notices = store
+            .waiting_direct_messages_for_window("node", Some("sender"), Some("sender"))
+            .await
+            .unwrap()
+            .ready;
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.delivery_id == format!("non-delivery:{delivery}"))
+        );
     })
     .await;
 }
