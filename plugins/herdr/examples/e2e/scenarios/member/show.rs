@@ -236,7 +236,7 @@ async fn resume_shared(
         .session_id()
         .ok_or_else(|| io::Error::other("original Member has no conversation"))?
         .to_owned();
-    let selection = format!("reviewer={old_target}");
+    let selection = format!("reviewer@{old_target}");
     let added = lead
         .member
         .invoke(
