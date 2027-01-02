@@ -84,6 +84,10 @@ from inside another never takes its seat, and an earlier conversation that
 returns elsewhere does not take it back. The kind of agent does not matter.
 Coordinator seats keep their own continuation rule.
 
+A window can be seen both as a terminal and through a host plugin. It keeps
+the address that was published first while its agent runs, because its seat
+and deliveries continue there.
+
 Other code receives the answer and never works it out again. An answer that
 is still pending differs from one that was checked and remains unknown.
 

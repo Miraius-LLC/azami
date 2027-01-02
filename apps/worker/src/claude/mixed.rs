@@ -1616,7 +1616,7 @@ mod tests {
         let session = native.observation.session.as_mut().unwrap();
         session.id = SessionId(PlainClaudeSession::binding(pid, start, "conversation").unwrap());
         session.window_rebind_verified = true;
-        let (adapter_id, mut adapter) = pane("pane-after", "window-after", pid);
+        let (adapter_id, mut adapter) = pane("pane-before", "window-after", pid);
         adapter.process = Some((pid, start));
         adapter.terminal = Some((native_id.clone(), Leader(pid, start)));
         let session = adapter.observation.session.as_mut().unwrap();
@@ -1640,6 +1640,7 @@ mod tests {
                     },
                 ))
             });
+            assert_eq!(current.len(), 1, "the first published address stays");
             published = current[&native_id]
                 .observation
                 .session

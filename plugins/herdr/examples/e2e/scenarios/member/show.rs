@@ -298,20 +298,22 @@ async fn resume_shared(
 }
 
 /// End Herdr, its windows and the Worker together, as a machine restart does, then resume
-/// the Member in an ordinary terminal that Herdr never lists.
-pub(super) async fn resume_outside_host(
+/// the Member in its restored pane, or in an ordinary terminal that Herdr never lists.
+pub(super) async fn resume_after_machine_restart(
     binary: &Path,
     peer: &Path,
     herdr: &Path,
     coordinator: &Provider,
     member: &Provider,
+    restored: bool,
 ) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
     let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
+    host.disable_agent_resume_on_restore()?;
     world.start_worker().await?;
-    let mut lead = coordinator.start(&world, "outside-lead").await?;
-    let team = starts_team(&mut lead, "outside").await?;
+    let mut lead = coordinator.start(&world, "machine-lead").await?;
+    let team = starts_team(&mut lead, "machine").await?;
     let pane = host.workspace_pane(world.root()).await?;
     let original = host.start_member(&world, member, "inside", &pane).await?;
     host.invoke(&["pane", "rename", &pane, "inside"]).await?;
@@ -335,13 +337,28 @@ pub(super) async fn resume_outside_host(
     original.conversation_shows_once(body).await?;
 
     world.stop_worker().await?;
-    host.stop().await?;
-    let mut reopened = member.resume(&world, "outside", None, &session).await?;
-    world.start_worker().await?;
+    let (host, mut reopened) = if restored {
+        let host = host.restart_after(world.start_worker()).await?;
+        await_shell(&host, &pane, &world).await?;
+        host.invoke(&["pane", "rename", &pane, "restored"]).await?;
+        let reopened = host
+            .resume_member(&world, member, "restored", &pane, &session)
+            .await?;
+        (Some(host), reopened)
+    } else {
+        host.stop().await?;
+        let reopened = member.resume(&world, "outside", None, &session).await?;
+        world.start_worker().await?;
+        (None, reopened)
+    };
+    // Either source can publish a restored window first, and its address then stays.
     let target = ready_target(&world, &mut reopened).await?;
-    assert!(target.starts_with("tty:"), "{target} is not a terminal");
+    assert!(
+        restored || target.starts_with("tty:"),
+        "{target} is not a terminal"
+    );
     println!("OBSERVED after every window ended: {seat} -> {target}");
-    let body = "Message for the conversation outside Herdr.";
+    let body = "Message after every window ended.";
     let message = lead.sends_to(&recipient, body).await?;
     verify_reopened_member(
         &mut lead,
@@ -360,6 +377,9 @@ pub(super) async fn resume_outside_host(
         ],
     )
     .await?;
+    if let Some(host) = host {
+        host.stop().await?;
+    }
     world.finish().await
 }
 

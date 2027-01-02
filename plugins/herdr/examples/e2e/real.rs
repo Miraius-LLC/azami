@@ -622,13 +622,22 @@ impl Session {
         .await?
     }
 
-    pub(super) async fn restart(self) -> io::Result<Self> {
+    pub(super) async fn restart(self) -> Result<Self> {
+        self.restart_after(async { Ok(()) }).await
+    }
+
+    /// Run one step while the host is down, as when another service starts first.
+    pub(super) async fn restart_after(
+        self,
+        step: impl Future<Output = Result<()>>,
+    ) -> Result<Self> {
         let executable = self.executable.clone();
         let root = self.root.clone();
         let fixture = self.fixture.clone();
         let deadline = self.deadline.clone();
         self.stop().await?;
-        Self::start_server(executable, root, fixture, deadline).await
+        step.await?;
+        Ok(Self::start_server(executable, root, fixture, deadline).await?)
     }
 
     pub(super) async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
