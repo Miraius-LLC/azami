@@ -87,7 +87,6 @@ impl Terminals {
         &mut self,
         pane: &PaneObservation,
         _process: Option<(u32, std::num::NonZeroU64)>,
-        _conversation: Option<&str>,
     ) -> Vec<azami_plugin::worker::ReplacedConversation> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(process) = _process
@@ -112,10 +111,7 @@ impl Terminals {
                 uid,
             );
             if let Some(occupant) = occupants.get(&terminal) {
-                // An agent opened inside another leaves the recorded conversation in place.
-                let conversation = _conversation
-                    .filter(|_| occupant.process == process && occupant.conversation == published);
-                self.records.save(&terminal, occupant, conversation);
+                self.records.save(&terminal, occupant);
             }
             return ended;
         }
@@ -123,20 +119,23 @@ impl Terminals {
     }
 }
 
+/// The Claude Code conversation that a binding names, at either kind of address.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn claude_conversation(binding: &str) -> Option<String> {
+    use azami_formation::PlainClaudeSession;
+    PlainClaudeSession::parse(binding).map_or_else(
+        || {
+            let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(binding).ok()?;
+            (agent == PlainClaudeSession::ADAPTER_AGENT).then_some(conversation)
+        },
+        |native| Some(native.conversation.to_owned()),
+    )
+}
+
 /// Whether two bindings are addresses of one Claude Code conversation.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn same_claude_conversation(left: &str, right: &str) -> bool {
-    use azami_formation::PlainClaudeSession;
-    let conversation = |binding: &str| {
-        PlainClaudeSession::parse(binding).map_or_else(
-            || {
-                let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(binding).ok()?;
-                (agent == PlainClaudeSession::ADAPTER_AGENT).then_some(conversation)
-            },
-            |native| Some(native.conversation.to_owned()),
-        )
-    };
-    conversation(left).is_some_and(|left| conversation(right) == Some(left))
+    claude_conversation(left).is_some_and(|left| claude_conversation(right) == Some(left))
 }
 
 #[derive(Clone, Copy)]
@@ -388,10 +387,9 @@ impl ObservationReports {
                 .ok_or(ContinuityLost::Gap)?
                 .map(|pane| {
                     let process = observations.conversation_process(&pane.target);
-                    let conversation = observations.claude_conversation(&pane.target);
                     observed_pane(
                         pane,
-                        self.terminals.observe(pane, process, conversation),
+                        self.terminals.observe(pane, process),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),
@@ -408,10 +406,9 @@ impl ObservationReports {
             match observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
                     let process = observations.conversation_process(&pane.target);
-                    let conversation = observations.claude_conversation(&pane.target);
                     ObservationPayload::PaneUpdated(Box::new(observed_pane(
                         &pane,
-                        self.terminals.observe(&pane, process, conversation),
+                        self.terminals.observe(&pane, process),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),

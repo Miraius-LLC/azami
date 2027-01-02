@@ -90,12 +90,6 @@ impl WorkerObservations {
         updates.conversation_process(target)
     }
 
-    /// Claude Code's own ID for the last reported conversation at this pane.
-    pub(crate) fn claude_conversation(&self, target: &TargetId) -> Option<&str> {
-        let updates = self.updates.as_ref().ok()?;
-        updates.foreground_claude_conversation(target)
-    }
-
     pub(crate) fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
         self.updates.as_ref().ok()?.owned_launch(target)
     }

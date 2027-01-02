@@ -18,6 +18,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::claude::recorded_leader;
 use crate::hook_receipts::{ensure_private_directory, read_private_file};
+use crate::host::claude_conversation;
 
 /// Terminals to remember before the unused ones are removed.
 const MAX_RECORDS: usize = 512;
@@ -27,8 +28,6 @@ struct Record {
     /// The operating system's name for the terminal, which includes its session leader.
     terminal: String,
     occupant: WindowOccupant,
-    /// Claude Code's own conversation ID, which every source of its windows shares.
-    conversation: Option<String>,
 }
 
 /// What each terminal's foreground has shown, whichever agent ran there.
@@ -91,33 +90,18 @@ impl WindowRecords {
         Some(read(records, uid))
     }
 
-    /// Save what this terminal's foreground has shown, and the agent's own conversation ID.
-    pub(crate) fn save(
-        &self,
-        terminal: &str,
-        occupant: &WindowOccupant,
-        conversation: Option<&str>,
-    ) {
+    /// Save what this terminal's foreground has shown.
+    pub(crate) fn save(&self, terminal: &str, occupant: &WindowOccupant) {
         let Some(directory) = self.directory.as_deref() else {
             return;
         };
-        let mut record = Record {
+        let record = Record {
             terminal: terminal.into(),
             occupant: occupant.clone(),
-            conversation: conversation.map(str::to_owned),
         };
         self.with_known(|records, uid| {
-            if let Some(saved) = records.get(terminal) {
-                // A brief fallback view reports the same conversation without its own ID.
-                if record.conversation.is_none()
-                    && saved.occupant.process == occupant.process
-                    && saved.occupant.conversation.session_id == occupant.conversation.session_id
-                {
-                    record.conversation.clone_from(&saved.conversation);
-                }
-                if *saved == record {
-                    return;
-                }
+            if records.get(terminal) == Some(&record) {
+                return;
             }
             match Self::write(directory, &record, uid) {
                 Ok(()) => {
@@ -217,9 +201,7 @@ impl WindowRecords {
             held.session_id == window.session_id && held.pane_id == window.pane_id
         });
         let plain = PlainClaudeSession::parse(&window.session_id);
-        let conversation = held
-            .and_then(|record| record.conversation.clone())
-            .or_else(|| Some(plain.as_ref()?.conversation.to_owned()));
+        let conversation = claude_conversation(&window.session_id);
         // A terminal window names its own leader. Others need a record of their terminal.
         let leaders: Vec<_> = if window.window_id.starts_with("tty:") {
             vec![recorded_leader(&window.window_id, uid)]
@@ -327,16 +309,8 @@ mod tests {
         let directory = root.path().join("data/window-records");
         let process = own_launch();
         let records = WindowRecords::new(directory.clone());
-        records.save(
-            &open_terminal(1),
-            &occupant(process, &address("open")),
-            None,
-        );
-        records.save(
-            &ended_terminal(2),
-            &occupant(process, &address("ended")),
-            Some("one"),
-        );
+        records.save(&open_terminal(1), &occupant(process, &address("open")));
+        records.save(&ended_terminal(2), &occupant(process, &address("ended")));
 
         // Reading again shows that the first restart did not use the records up.
         for _ in 0..2 {
@@ -349,15 +323,23 @@ mod tests {
                     RecordedProcess::Unknown,
                 ]
             );
-            let conversations: Vec<_> = later
-                .identify(vec![seat("open"), seat("ended")])
-                .into_iter()
-                .map(|seat| seat.conversation)
-                .collect();
-            assert_eq!(conversations, [None, Some("one".to_owned())]);
             let open: Vec<_> = later.occupants().into_keys().collect();
             assert_eq!(open, [open_terminal(1)]);
         }
+    }
+
+    #[test]
+    fn a_seat_keeps_its_conversation_after_another_one_used_its_window() {
+        let root = tempfile::tempdir().unwrap();
+        let records = WindowRecords::new(root.path().join("window-records"));
+        let mut seated = seat("one");
+        seated.window.session_id = r#"["host","claude","seated"]"#.into();
+        let mut next = seated.window.clone();
+        next.session_id = r#"["host","claude","next"]"#.into();
+        records.save(&ended_terminal(1), &occupant(own_launch(), &next));
+        let identified = records.identify(vec![seated]).remove(0);
+        assert_eq!(identified.process, RecordedProcess::Ended);
+        assert_eq!(identified.conversation.as_deref(), Some("seated"));
     }
 
     #[test]
@@ -366,13 +348,13 @@ mod tests {
         let records = WindowRecords::new(root.path().join("window-records"));
         let mut next = address("one");
         next.session_id = "session-two".into();
-        records.save(&open_terminal(1), &occupant(own_launch(), &next), None);
+        records.save(&open_terminal(1), &occupant(own_launch(), &next));
         assert_eq!(identified(&records, &["one"]), [RecordedProcess::Unknown]);
 
         // Once the terminal is gone, no conversation can still be there.
         let root = tempfile::tempdir().unwrap();
         let records = WindowRecords::new(root.path().join("window-records"));
-        records.save(&ended_terminal(1), &occupant(own_launch(), &next), None);
+        records.save(&ended_terminal(1), &occupant(own_launch(), &next));
         assert_eq!(identified(&records, &["one"]), [RecordedProcess::Ended]);
     }
 
@@ -392,7 +374,7 @@ mod tests {
             (true, |_: &str, _: &str| false),
             worker_effective_uid().unwrap(),
         );
-        records.save(terminal, &occupants[terminal], None);
+        records.save(terminal, &occupants[terminal]);
         let named = |old: azami_plugin::worker::ReplacedConversation| {
             (old.window.session_id, old.launch_ended)
         };
@@ -467,11 +449,7 @@ mod tests {
         let directory = root.path().join("window-records");
         let records = WindowRecords::new(directory.clone());
         let process = own_launch();
-        records.save(
-            &ended_terminal(0),
-            &occupant(process, &address("seated")),
-            None,
-        );
+        records.save(&ended_terminal(0), &occupant(process, &address("seated")));
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         fs::File::open(WindowRecords::path(&directory, &ended_terminal(0)))
             .unwrap()
@@ -479,19 +457,11 @@ mod tests {
             .unwrap();
         for device in 1..=8 {
             let name = format!("unused-{device}");
-            records.save(
-                &ended_terminal(device),
-                &occupant(process, &address(&name)),
-                None,
-            );
+            records.save(&ended_terminal(device), &occupant(process, &address(&name)));
         }
         for device in 9..=u32::try_from(MAX_RECORDS).unwrap() + 8 {
             let name = format!("open-{device}");
-            records.save(
-                &open_terminal(device),
-                &occupant(process, &address(&name)),
-                None,
-            );
+            records.save(&open_terminal(device), &occupant(process, &address(&name)));
         }
         let count = || fs::read_dir(&directory).unwrap().count();
         let saved = MAX_RECORDS + 9;
@@ -508,41 +478,12 @@ mod tests {
     }
 
     #[test]
-    fn a_brief_fallback_view_keeps_the_known_conversation_id() {
-        let root = tempfile::tempdir().unwrap();
-        let records = WindowRecords::new(root.path().join("window-records"));
-        let (terminal, process) = (open_terminal(1), own_launch());
-        let conversation = || records.identify(vec![seat("one")])[0].conversation.clone();
-        records.save(
-            &terminal,
-            &occupant(process, &address("one")),
-            Some("known"),
-        );
-        records.save(&terminal, &occupant(process, &address("one")), None);
-        assert_eq!(conversation().as_deref(), Some("known"));
-
-        // Another conversation in the same process has its own ID.
-        let mut next = address("one");
-        next.session_id = "session-two".into();
-        records.save(&terminal, &occupant(process, &next), None);
-        let mut two = seat("one");
-        two.window = next;
-        assert_eq!(records.identify(vec![two])[0].conversation, None);
-    }
-
-    #[test]
     fn a_failed_write_is_tried_again() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("window-records");
         fs::write(&directory, "not a directory").unwrap();
         let records = WindowRecords::new(directory.clone());
-        let save = || {
-            records.save(
-                &open_terminal(1),
-                &occupant(own_launch(), &address("one")),
-                None,
-            )
-        };
+        let save = || records.save(&open_terminal(1), &occupant(own_launch(), &address("one")));
         save();
         fs::remove_file(&directory).unwrap();
         save();
@@ -563,7 +504,6 @@ mod tests {
             records.save(
                 &ended_terminal(device),
                 &occupant(own_launch(), &address(&name)),
-                None,
             );
         }
         assert!(identified(&records, &[]).is_empty());
