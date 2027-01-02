@@ -112,6 +112,14 @@ the existing recovery and input admission rules.
 - **THEN** the Server can issue the first read-only check before the scheduled retry for that seat
 - **AND** the same existing input admission checks apply to the resulting offer
 
+#### Scenario: A refused Task waits on a seat without a saved window ID
+
+- **WHEN** a Task is refused before input and its seat has no saved window ID
+- **AND** before the scheduled retry, the Worker verifies the same pane and conversation with a new binding revision or that conversation finishes a turn in the pane
+- **THEN** the Server can issue one read-only check before that retry
+- **AND** a different pane or conversation does not advance the check
+- **AND** later observations do not advance another check for that Delivery before that retry
+
 #### Scenario: A capacity check ends with an unavailable observation
 
 - **WHEN** a read-only capacity check ends because its destination observation is unavailable

@@ -5318,15 +5318,62 @@ async fn verify_refused_tasks_slow_down(
 /// turn, names no window. A turn that ends must still wake its refused Task.
 #[tokio::test]
 async fn a_finished_turn_wakes_a_refused_task_whose_seat_names_no_window() {
-    for busy_at_refusal in [false, true] {
+    use azami_formation::DeliveryRecoveryOutcome::{ObservationUnavailable, Ready, Unavailable};
+    for (busy_at_refusal, outcome) in [
+        (false, Ready),
+        (true, Ready),
+        (false, Unavailable),
+        (true, ObservationUnavailable),
+    ] {
         Fixture::sqlite(async |fixture| {
-            verify_wake_without_a_saved_window(fixture, busy_at_refusal).await;
+            verify_wake_without_a_saved_window(fixture, busy_at_refusal, outcome).await;
         })
         .await;
     }
 }
 
-async fn verify_wake_without_a_saved_window(fixture: &Fixture, busy_at_refusal: bool) {
+/// Report the only agy window of the node.
+fn observe_agy(
+    connections: &WorkerConnections,
+    generation: &str,
+    sequence: u64,
+    (pane, session): (&str, &str),
+    activity: &str,
+) {
+    connections
+        .report_observations(
+            "node",
+            ReportObservationsRequest {
+                connection_generation: generation.into(),
+                sequence,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: pane.into(),
+                            window_id: Some("observed-window".into()),
+                            session: ObservedSession {
+                                session_id: session.into(),
+                                agent_runtime_id: Some("agy".into()),
+                                activity: Some(activity.into()),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+async fn verify_wake_without_a_saved_window(
+    fixture: &Fixture,
+    busy_at_refusal: bool,
+    outcome: azami_formation::DeliveryRecoveryOutcome,
+) {
     use azami_protocol::azami::v1::{DeliveryNativeRoute, DeliveryNonSubmissionReason};
 
     fixture
@@ -5342,38 +5389,14 @@ async fn verify_wake_without_a_saved_window(fixture: &Fixture, busy_at_refusal: 
         &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
     )
     .await;
-    let observe = |sequence: u64, activity: &str| {
-        connections
-            .report_observations(
-                "node",
-                ReportObservationsRequest {
-                    connection_generation: generation.into(),
-                    sequence,
-                    report: Some(report_observations_request::Report::Snapshot(Box::new(
-                        ObservationSnapshot {
-                            panes: vec![ObservedPane {
-                                pane_id: "a".into(),
-                                window_id: Some("observed-window".into()),
-                                session: ObservedSession {
-                                    session_id: "a".into(),
-                                    agent_runtime_id: Some("agy".into()),
-                                    activity: Some(activity.into()),
-                                    ..Default::default()
-                                }
-                                .into(),
-                                ..Default::default()
-                            }],
-                            ..Default::default()
-                        },
-                    ))),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+    let seat = ("a", "a");
+    let observe = |sequence, window, activity| {
+        observe_agy(connections, generation, sequence, window, activity);
     };
     // With the clock stopped, only the end of a turn can bring the Task back.
-    *connections.recovery_clock.lock().unwrap() = Some(Instant::now());
-    observe(2, "idle");
+    let now = Instant::now();
+    *connections.recovery_clock.lock().unwrap() = Some(now);
+    observe(2, seat, "idle");
     let mut stream = transport
         .subscribe_node_deliveries(
             "node",
@@ -5415,19 +5438,32 @@ async fn verify_wake_without_a_saved_window(fixture: &Fixture, busy_at_refusal: 
         refusal,
         async || {
             if busy_at_refusal {
-                observe(3, "working");
+                observe(3, seat, "working");
             }
         },
     )
     .await;
     await_scheduled(connections, &mut stream, &refused).await;
     if !busy_at_refusal {
-        observe(3, "working");
+        observe(3, seat, "working");
     }
+
+    // Another conversation in the pane, or the conversation in another pane,
+    // is not the seat.
+    for (sequence, window) in [(4, ("a", "other")), (5, ("other", "a"))] {
+        observe(sequence, window, "idle");
+        assert!(
+            timeout(Duration::from_millis(300), stream.next())
+                .await
+                .is_err(),
+            "checked the Task for {window:?}"
+        );
+    }
+    observe(6, seat, "working");
 
     let reads = &connections.deferred_page_reads;
     let before = reads.load(std::sync::atomic::Ordering::Relaxed);
-    observe(4, "idle");
+    observe(7, seat, "idle");
     let woken = timeout(Duration::from_millis(300), stream.next()).await;
     let idle_reads = reads.load(std::sync::atomic::Ordering::Relaxed) - before;
     let woken = woken
@@ -5440,11 +5476,45 @@ async fn verify_wake_without_a_saved_window(fixture: &Fixture, busy_at_refusal: 
         .unwrap();
     assert_eq!(woken.action.as_known(), Some(DeliveryAction::CheckRecovery));
     assert_eq!(woken.delivery_id, refused.delivery_id);
-    assert!(idle_reads < 10, "read {idle_reads} pages for one check");
+    assert!(idle_reads <= 2, "read {idle_reads} pages for one check");
 
     // One turn gives one early check. The next attempt waits for its time.
-    let refused = refuse_task(fixture, generation, &mut stream, woken, refusal).await;
-    await_scheduled(connections, &mut stream, &refused).await;
+    if outcome == azami_formation::DeliveryRecoveryOutcome::Ready {
+        let refused = refuse_task(fixture, generation, &mut stream, woken, refusal).await;
+        await_scheduled(connections, &mut stream, &refused).await;
+    } else {
+        connections
+            .complete_recovery_check(
+                &transport.storage,
+                "node",
+                (generation, &woken.recovery_check_id, &woken.delivery_id),
+                outcome,
+                (&fixture.origin, &credential),
+            )
+            .await
+            .unwrap();
+        await_scheduled(connections, &mut stream, &refused).await;
+        observe(8, seat, "working");
+        observe(9, seat, "idle");
+        assert!(
+            timeout(Duration::from_millis(300), stream.next())
+                .await
+                .is_err(),
+            "{outcome:?}: a second turn advanced the check again"
+        );
+        *connections.recovery_clock.lock().unwrap() = Some(now + Duration::from_secs(1));
+        connections.wake_delivery_recovery("node", Some(generation));
+        let scheduled = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .expect("the scheduled check is kept")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            scheduled.action.as_known(),
+            Some(DeliveryAction::CheckRecovery)
+        );
+        assert_eq!(scheduled.delivery_id, refused.delivery_id);
+    }
     assert_recovery_parked(connections, &mut stream).await;
 }
 
