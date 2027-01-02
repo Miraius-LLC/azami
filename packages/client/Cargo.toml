@@ -32,7 +32,7 @@ nix = { version = "0.32", default-features = false, features = ["time"] }
 rustls-platform-verifier = "0.7.1"
 
 [target.'cfg(windows)'.dependencies]
-winsafe = { version = "0.0.29", features = ["kernel"] }
+winsafe = { version = "0.1.0", features = ["kernel"] }
 
 [dev-dependencies]
 axum.workspace = true
