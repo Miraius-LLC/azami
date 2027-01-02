@@ -6,4 +6,4 @@
 - [x] Hold Messages, Reports, and notices, and wake them when the receiver reads.
 - [x] Hold Tasks and cancellations at the higher limit.
 - [x] Cover lost starts, missing hooks, unknown outcomes, reconnects, and process exit.
-- [ ] Verify delivery across an open question with a current Claude Code window.
+- [x] Verify delivery across an open question with a current Claude Code window.
