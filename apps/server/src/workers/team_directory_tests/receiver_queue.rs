@@ -638,6 +638,43 @@ impl Receiver<'_> {
         .body
     }
 
+    /// Record a Task for another Team's coordinator, seated on the sender's conversation.
+    async fn assign_elsewhere(&self, team: &str, command: &str) -> Option<i64> {
+        let run = RunId(team.into());
+        let mut source = self.principal();
+        source.run = run.clone();
+        source.binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: team.into(),
+            session_id: SENDER_SESSION.into(),
+            window_id: Some(SENDER_WINDOW.into()),
+        };
+        let created = self
+            .fixture
+            .transport
+            .lifecycle
+            .create_task_with_fenced_delivery_ordered(
+                &azami_application::RunCommand {
+                    run: &run,
+                    command_id: command,
+                    occurred_at: now_ms().unwrap(),
+                },
+                &source,
+                azami_formation::Task {
+                    id: azami_formation::TaskId(format!("task:{command}")),
+                    member: source.member.clone(),
+                    summary: command.into(),
+                    touching: Vec::new(),
+                    acceptance: Vec::new(),
+                },
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| Err(azami_formation::DeliveryDeferralReason::WorkerQueueFull),
+            )
+            .await
+            .unwrap();
+        created.sequences.first().copied()
+    }
+
     async fn cancel(&self, task: &str) {
         self.fixture
             .transport
@@ -788,46 +825,59 @@ async fn a_full_receiver_does_not_hold_another_windows_task() {
         for index in 0..33 {
             receiver.assign(&format!("held-{index}")).await;
         }
-        let run = RunId("sender-pane".into());
-        let mut source = receiver.principal();
-        source.run = run.clone();
-        source.binding = SeatBinding {
-            node_id: "node".into(),
-            pane_id: run.0.clone(),
-            session_id: SENDER_SESSION.into(),
-            window_id: Some(SENDER_WINDOW.into()),
-        };
-        let created = fixture
-            .transport
-            .lifecycle
-            .create_task_with_fenced_delivery_ordered(
-                &azami_application::RunCommand {
-                    run: &run,
-                    command_id: "other",
-                    occurred_at: now_ms().unwrap(),
-                },
-                &source,
-                azami_formation::Task {
-                    id: azami_formation::TaskId("task:other".into()),
-                    member: source.member.clone(),
-                    summary: "other".into(),
-                    touching: Vec::new(),
-                    acceptance: Vec::new(),
-                },
-                azami_storage::TaskOfferChecks::default(),
-                |_, _| Err(azami_formation::DeliveryDeferralReason::WorkerQueueFull),
-            )
-            .await
-            .unwrap();
+        let other = receiver.assign_elsewhere("sender-pane", "other").await;
         fixture
             .transport
             .connections
-            .wake_queued_task_recovery("node", created.sequences.first().copied());
+            .wake_queued_task_recovery("node", other);
         let task = receiver
             .next_task(ARRIVES)
             .await
             .expect("the other window's Task arrives");
         assert_eq!(task.delivery_id, "delivery:other");
+    })
+    .await;
+}
+
+/// Later registrations take far longer to scan than the receiver's next place takes to open.
+#[tokio::test]
+async fn a_task_that_only_waits_for_the_pace_does_not_wait_for_a_whole_scan() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        fixture
+            .seed_team(
+                "closed-pane",
+                "operator",
+                SENDER_SESSION,
+                "node",
+                Some(SENDER_WINDOW),
+                None,
+            )
+            .await;
+        receiver.write(25).await;
+        receiver.deliver().await;
+        for index in 0..3 {
+            receiver.assign(&format!("urgent-{index}")).await;
+            let task = receiver.next_task(ARRIVES).await.expect("room for a Task");
+            receiver.hand_off_task(&task).await;
+        }
+
+        let paced = receiver.assign("paced").await;
+        assert_eq!(
+            paced.delivery_deferral_reason.as_known(),
+            Some(azami_protocol::azami::v1::DeliveryDeferralReason::WorkerAtCapacity),
+            "the burst is used up"
+        );
+        for index in 0..320 {
+            receiver
+                .assign_elsewhere("closed-pane", &format!("later-{index}"))
+                .await;
+        }
+        let task = receiver
+            .next_task(ARRIVES)
+            .await
+            .expect("the paced Task arrives once there is room");
+        assert_eq!(task.delivery_id, "delivery:paced");
     })
     .await;
 }

@@ -1003,7 +1003,8 @@ impl DeliveryRecovery {
                 .receiver_hold(&self.storage, &candidate.destination, Input::Task)
                 .await
             {
-                // Later scans return here, and so does the receiver's next start.
+                // A full receiver returns here on its next start. A place in the pace opens
+                // within seconds, so that wait keeps the scan position.
                 due.at = now + RECOVERY_RETRY_MAX;
                 if hold.unread {
                     self.connections.mark_receiver_full(
@@ -1011,6 +1012,8 @@ impl DeliveryRecovery {
                         (&candidate.destination.pane_id, true),
                         Some(candidate.registration_sequence),
                     );
+                } else {
+                    next_cursor = next_cursor.min(candidate.registration_sequence - 1);
                 }
                 continue;
             }

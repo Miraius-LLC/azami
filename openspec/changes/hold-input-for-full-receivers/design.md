@@ -55,8 +55,9 @@ Input whose outcome is unknown counts as well. It may be in the queue.
 
 A recorded start wakes held input. The rate limit and the 30 minutes reserve
 one time in the Node's existing dispatch retry. A held Task is checked by the
-existing one-second recovery scan. It does not keep that scan at its position,
-so Tasks for other windows continue.
+existing one-second recovery scan. A full window does not keep that scan at its
+position, so Tasks for other windows continue. A wait for the rate limit does,
+because it ends within seconds and a whole scan can take minutes.
 
 Room is checked before the claim and used after it succeeds. A seat whose
 conversation no longer matches the window cannot use the room of another Team.
