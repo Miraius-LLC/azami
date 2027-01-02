@@ -88,6 +88,12 @@ A window can be seen both as a terminal and through a host plugin. It keeps
 the address that was published first while its agent runs, because its seat
 and deliveries continue there.
 
+When that agent has ended, the seat moves to the verified window where the same
+conversation was reopened, without waiting for the host plugin to list it. In
+the rare case that two windows reopen one conversation and only one can be
+verified, the seat moves to that one, once. This includes a coordinator. Close
+the window you do not need, and the seat follows the one that is left.
+
 Other code receives the answer and never works it out again. An answer that
 is still pending differs from one that was checked and remains unknown.
 
