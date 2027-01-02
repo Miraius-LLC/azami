@@ -618,6 +618,51 @@ pub(in crate::ledger) async fn moved_message_senders(
         .collect())
 }
 
+/// Tell the authors of Reports whose input was in progress at a window the recipient left.
+/// `include_former` also covers Reports still addressed to an earlier coordinator.
+async fn notify_reports_in_progress(
+    tx: &mut LedgerWriteTx,
+    team: &RunId,
+    recipient: &MemberId,
+    include_former: bool,
+) -> Result<Vec<MessageEndpoint>, LedgerError> {
+    let cutoff = crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Write)?;
+    let withheld = query!(tx, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT d.delivery_id FROM azami_direct_deliveries d
+             JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+             JOIN azami_report_content body ON body.event_sequence = e.sequence
+             WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
+               AND e.occurred_at > $2 AND d.started_ms IS NULL
+               AND d.offer_route = 'direct' AND d.input_unknown <> 2
+               AND (d.member_id = $3 OR $5)
+               AND (d.member_id <> $3 OR NOT EXISTS (
+                   SELECT 1 FROM azami_delivery_references r
+                   JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
+                     AND s.node_id = r.direct_node AND s.window_id = r.direct_window
+                     AND s.session_id = r.direct_session
+                   WHERE r.delivery_id = d.delivery_id AND r.direct_reference IS NOT NULL))
+               AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
+                   WHERE n.delivery_id = $4 || d.delivery_id)",
+        )
+        .bind(&team.0)
+        .bind(cutoff)
+        .bind(&recipient.0)
+        .bind(NON_DELIVERY_PREFIX)
+        .bind(include_former)
+        .fetch_all(conn)
+    }).map_err(|_| LedgerError::Write)?;
+    let mut authors = Vec::new();
+    for delivery in withheld {
+        authors.extend(
+            register_non_delivery(tx, &delivery, reason::SEAT_MOVED)
+                .await
+                .map_err(|_| LedgerError::Write)?,
+        );
+    }
+    Ok(authors)
+}
+
 /// Move eligible Reports and Task failure notices under the coordinator's placement fence.
 pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     tx: &mut LedgerWriteTx,
@@ -628,34 +673,7 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
     };
     let cutoff = crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Write)?;
     let now = database_time_ms(tx).await.map_err(|_| LedgerError::Write)?;
-    let withheld = query!(tx, |conn| {
-        sqlx::query_scalar::<_, String>(
-            "SELECT d.delivery_id FROM azami_direct_deliveries d
-             JOIN azami_ledger_events e ON e.sequence = d.event_sequence
-             JOIN azami_report_content body ON body.event_sequence = e.sequence
-             WHERE d.team_id = $1 AND d.kind = 'report' AND d.state = 'waiting'
-               AND e.occurred_at > $2 AND d.started_ms IS NULL
-               AND d.offer_route = 'direct' AND d.input_unknown <> 2
-               AND (d.member_id <> $3 OR NOT EXISTS (
-                   SELECT 1 FROM azami_delivery_references r
-                   JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
-                     AND s.node_id = r.direct_node AND s.window_id = r.direct_window
-                     AND s.session_id = r.direct_session
-                   WHERE r.delivery_id = d.delivery_id AND r.direct_reference IS NOT NULL))
-               AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries n
-                   WHERE n.delivery_id = $4 || d.delivery_id)",
-        )
-        .bind(&run.id().0)
-        .bind(cutoff)
-        .bind(&coordinator.0)
-        .bind(NON_DELIVERY_PREFIX)
-        .fetch_all(conn)
-    }).map_err(|_| LedgerError::Write)?;
-    for delivery in withheld {
-        register_non_delivery(tx, &delivery, reason::SEAT_MOVED)
-            .await
-            .map_err(|_| LedgerError::Write)?;
-    }
+    notify_reports_in_progress(tx, run.id(), coordinator, true).await?;
     const MOVABLE: &str = "d.team_id = $1 AND d.state = 'waiting'
         AND (d.delivery_id NOT LIKE 'start-unconfirmed:%'
              OR d.offer_route IS NULL OR d.offer_route = 'socket_start_pending') AND (
@@ -2539,7 +2557,10 @@ pub(in crate::ledger) async fn record_restored_window_notices(
     member: &MemberId,
     window: &str,
 ) -> Result<Vec<MessageEndpoint>, LedgerError> {
-    record_moved_message_outcomes(tx, team, Some(member), Some(window), true, false).await
+    let mut senders =
+        record_moved_message_outcomes(tx, team, Some(member), Some(window), true, false).await?;
+    senders.extend(notify_reports_in_progress(tx, team, member, false).await?);
+    Ok(senders)
 }
 
 pub(in crate::ledger) async fn record_moved_message_outcomes(

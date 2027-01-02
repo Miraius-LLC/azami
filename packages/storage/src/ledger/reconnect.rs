@@ -34,11 +34,13 @@ pub enum ReconnectOutcome {
 
 impl Storage {
     /// Restore one stale placement after the Worker proves same-pane recovery.
+    /// A caller that already holds its seat succeeds without recording a move.
+    /// `confirm` receives the recorded seat and returns its verified window, if any.
     pub async fn reconnect_member<G: Send + 'static>(
         &self,
         credential: (&str, &[u8; 32]),
         request: ReconnectWrite<'_>,
-        confirm: impl AsyncFnOnce() -> (G, Result<(), LedgerError>),
+        confirm: impl AsyncFnOnce(SeatBinding) -> (G, Result<Option<String>, LedgerError>),
     ) -> Result<ReconnectOutcome, LedgerError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
@@ -50,6 +52,7 @@ impl Storage {
                 return Err(LedgerError::CommandConflict);
             }
             let mut eligible = Vec::new();
+            let mut current = Vec::new();
             let mut blocked = None;
             let mut missing = false;
             let teams = member_entry::placement_candidates(
@@ -76,8 +79,11 @@ impl Storage {
                 };
                 if source.node_id != request.destination.node_id
                     || source.pane_id != request.destination.pane_id
-                    || source.session_id == request.destination.session_id
                 {
+                    continue;
+                }
+                if source == request.destination {
+                    current.push((run.id().clone(), member.clone()));
                     continue;
                 }
                 match request.sources.get(&source.session_id) {
@@ -92,6 +98,30 @@ impl Storage {
                     None => missing = true,
                 }
             }
+            if eligible.is_empty() && blocked.is_none() && !missing {
+                match current.as_slice() {
+                    [] => {}
+                    [(team, member)] => {
+                        let (corrected, guard) = rebind::confirm_current_seat(
+                            &mut tx,
+                            team,
+                            member,
+                            request.destination.clone(),
+                            async |seat| Ok(confirm(seat).await),
+                        )
+                        .await?;
+                        let outcome = corrected.map(|_| ReconnectOutcome::Moved {
+                            team: team.clone(),
+                            member: member.clone(),
+                        });
+                        return Ok((outcome, Some(guard)));
+                    }
+                    _ => {
+                        let teams = current.into_iter().map(|(team, _)| team);
+                        return Ok((Ok(ambiguous(teams)), None));
+                    }
+                }
+            }
             let [(team, member, previous)] = eligible.as_slice() else {
                 let outcome = if eligible.is_empty() {
                     blocked.map_or(
@@ -103,11 +133,7 @@ impl Storage {
                         ReconnectOutcome::Source,
                     )
                 } else {
-                    let teams = eligible
-                        .into_iter()
-                        .map(|(team, _, _)| team.0)
-                        .collect::<BTreeSet<_>>();
-                    ReconnectOutcome::Ambiguous(teams.into_iter().map(RunId).collect())
+                    ambiguous(eligible.into_iter().map(|(team, _, _)| team))
                 };
                 return Ok((Ok(outcome), None));
             };
@@ -148,9 +174,9 @@ impl Storage {
                 (rebind::RebindDelivery::Native, true, None),
             )
             .await?;
-            let (guard, checked) = confirm().await;
+            let (guard, checked) = confirm(old).await;
             Ok((
-                checked.map(|()| ReconnectOutcome::Moved {
+                checked.map(|_| ReconnectOutcome::Moved {
                     team: team.clone(),
                     member: member.clone(),
                 }),
@@ -237,6 +263,11 @@ impl Storage {
         .await;
         tx.finish(result).await
     }
+}
+
+fn ambiguous(teams: impl Iterator<Item = RunId>) -> ReconnectOutcome {
+    let teams = teams.map(|team| team.0).collect::<BTreeSet<_>>();
+    ReconnectOutcome::Ambiguous(teams.into_iter().map(RunId).collect())
 }
 
 fn event_id(command: &str) -> String {

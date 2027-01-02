@@ -5226,7 +5226,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
 
     Fixture::with_database(url).await.run(async |fixture| {
     let transport = &fixture.transport;
-    let team = RunId("reports".into());
+    let team = RunId("run:reports".into());
     let operator = SeatingActor::Operator {
         operator_id: "owner".into(),
     };
@@ -5427,6 +5427,17 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
             .await
     };
     if let DirectReportCase::WindowNotice(case) = case {
+        if let WindowNoticeCase::Corrected(correction) = case {
+            let delivery = if correction.report {
+                submit(command, body).await.unwrap().error_for_status().unwrap();
+                format!("delivery:report:{command}")
+            } else {
+                window_notice::send_message(fixture, &team, &author, body).await
+            };
+            window_notice::check_correction(fixture, snapshot, subscription, &delivery, correction)
+                .await;
+            return;
+        }
         let delivery = if case == WindowNoticeCase::MessageRestored {
             window_notice::send_message(fixture, &team, &author, body).await
         } else {
@@ -5830,7 +5841,7 @@ async fn exercise_direct_reports(url: &str, case: DirectReportCase<'_>) {
                 .send().await.unwrap().error_for_status().unwrap();
             assert_eq!(
                 storage.socket_start_page(&Default::default()).await.unwrap(),
-                vec![("reports".into(), "author".into(), notice_id.clone(), format!("node/{proof}"))],
+                vec![("run:reports".into(), "author".into(), notice_id.clone(), format!("node/{proof}"))],
                 "the accepted Report must remain eligible for start confirmation"
             );
             let mut wakes = Vec::new();

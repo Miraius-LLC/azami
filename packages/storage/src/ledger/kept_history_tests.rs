@@ -769,7 +769,7 @@ async fn writer_sees_a_commit_made_while_it_waited(url: &str) {
             sources: &sources,
             occurred_at: 3,
         },
-        async || ((), Ok(())),
+        async |_| ((), Ok(None)),
     );
     let ending = ("ended".into(), RunTransition::End);
     let refused = commit_while_waiting(&other, &ended, ending, reconnect).await;
