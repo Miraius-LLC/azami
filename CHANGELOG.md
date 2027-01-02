@@ -212,7 +212,8 @@
 - **Recover registration.** Use `azami node delete` when registration was
   interrupted and then revoked, so this machine can register with the same
   Server again. Node revocation stays confirmed when Team recovery guidance
-  cannot be read.
+  cannot be read. On the Server host, `azami server node` commands wait up to
+  10 seconds while the Server is being replaced.
 - **Catch Server configuration errors before a replacement.**
   `azami server show config` checks the Ledger URL, PostgreSQL CA file,
   and enrollment socket path without opening the Ledger. If a second Server
