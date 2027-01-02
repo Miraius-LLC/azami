@@ -617,15 +617,26 @@ impl Receiver<'_> {
     }
 
     async fn assign(&self, command: &str) -> azami_protocol::azami::v1::CreateAssignmentResponse {
+        self.assign_as(self.principal(), "leader", command).await
+    }
+
+    /// Assign a Task to the coordinator itself.
+    async fn assign_as(
+        &self,
+        principal: RunPrincipal,
+        recipient: &str,
+        command: &str,
+    ) -> azami_protocol::azami::v1::CreateAssignmentResponse {
         let transport = &self.fixture.transport;
+        let run_id = principal.run.0.clone();
         crate::run_commands::create_task_with_authority(
             &transport.lifecycle,
             &transport.connections,
-            self.principal(),
+            principal,
             azami_protocol::azami::v1::CreateAssignmentRequest {
-                run_id: TEAM.into(),
+                run_id,
                 command_id: command.into(),
-                member_id: "leader".into(),
+                member_id: recipient.into(),
                 summary: command.into(),
                 acceptance_criteria: vec!["One result".into()],
                 ..Default::default()
@@ -1145,8 +1156,11 @@ async fn tasks_waiting_for_a_full_receiver_say_so() {
     Fixture::sqlite(async |fixture| {
         let mut receiver = Receiver::open(fixture).await;
         receiver.pile_up(45).await;
-        for command in ["first", "second"] {
-            let created = receiver.assign(command).await;
+        // A short Member ID selects the same window.
+        for (recipient, command) in [("lead", "first"), ("leader", "second")] {
+            let created = receiver
+                .assign_as(receiver.principal(), recipient, command)
+                .await;
             assert_eq!(
                 created.delivery_deferral_reason.as_known(),
                 Some(azami_protocol::azami::v1::DeliveryDeferralReason::ReceiverAtCapacity)
@@ -1160,4 +1174,203 @@ async fn tasks_waiting_for_a_full_receiver_say_so() {
         assert!(!receiver.task_reasons().await.contains(&FULL.to_owned()));
     })
     .await;
+}
+
+/// Move a seat through another process, so this Server still remembers the old one.
+async fn move_seat(url: &str, team: &str, destination: &SeatBinding) {
+    let storage = azami_storage::Storage::connect(url).await.unwrap();
+    let (team, member) = (RunId(team.into()), MemberId("leader".into()));
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = storage
+        .read_rebind_placement(&team, &authority, &member)
+        .await
+        .unwrap();
+    storage
+        .rebind_member_with_delivery(
+            azami_storage::MemberRebind {
+                run: &team,
+                member: &member,
+                previous_placement: &previous,
+                destination,
+                binding_revision: "moved",
+                command_id: "move",
+                occurred_at: 2,
+            },
+            authority,
+            azami_storage::RebindDelivery::Native,
+            async |_, _| Ok(((), Ok(destination.window_id.clone()))),
+        )
+        .await
+        .unwrap();
+}
+
+/// Assign a Task just after the Member moved between an empty and a full window.
+async fn assign_after_a_move(moves_to_full: bool) {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| {
+            let mut receiver = Receiver::open(fixture).await;
+            let full = receiver.principal().binding;
+            let empty = SeatBinding {
+                node_id: "node".into(),
+                pane_id: "sender-pane".into(),
+                session_id: SENDER_SESSION.into(),
+                window_id: Some(SENDER_WINDOW.into()),
+            };
+            fixture
+                .seed_team(
+                    "sender-pane",
+                    "operator",
+                    SENDER_SESSION,
+                    "node",
+                    Some(SENDER_WINDOW),
+                    None,
+                )
+                .await;
+            receiver.pile_up(45).await;
+            let (team, from, to) = if moves_to_full {
+                ("sender-pane", empty, full)
+            } else {
+                (TEAM, full, empty)
+            };
+            // The pane address stays, and the other window takes it over.
+            let to = SeatBinding {
+                pane_id: from.pane_id.clone(),
+                ..to
+            };
+            let run = RunId(team.into());
+            fixture.transport.lifecycle.load_run(&run).await.unwrap();
+            move_seat(database.url(), team, &to).await;
+            let swapped = vec![
+                pane("sender-pane", WINDOW, SESSION, Some(LAUNCH)),
+                pane(TEAM, SENDER_WINDOW, SENDER_SESSION, Some(SENDER_LAUNCH)),
+            ];
+            receiver.report_panes(2, swapped).await;
+            let mut principal = receiver.principal();
+            principal.run = RunId(team.into());
+            principal.binding = to.clone();
+            let remembered = fixture
+                .transport
+                .storage
+                .last_read_team(&principal.run)
+                .unwrap();
+            let remembered = remembered.seat_binding(&principal.member).unwrap();
+            assert_eq!(remembered.window_id, from.window_id, "the old seat");
+
+            receiver.assign_as(principal, "leader", "moved").await;
+            if moves_to_full {
+                assert!(
+                    receiver.next_task(WAITS).await.is_none(),
+                    "handed to a receiver that would drop it"
+                );
+                receiver.read_queue(true).await;
+                receiver.pass(60).await;
+            }
+            let task = receiver.next_task(ARRIVES).await.expect("the Task arrives");
+            assert_eq!(task.delivery_id, "delivery:moved");
+            assert_eq!(task.expected_session_id, to.session_id);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_task_does_not_wait_for_the_full_window_its_member_left() {
+    assign_after_a_move(false).await;
+}
+
+#[tokio::test]
+async fn a_task_waits_for_the_full_window_its_member_moved_to() {
+    assign_after_a_move(true).await;
+}
+
+/// Counts logged statements and commits inside the `receiver_check` span.
+#[derive(Clone, Default)]
+struct CheckSql(Arc<std::sync::Mutex<(usize, usize)>>);
+
+impl<S> tracing_subscriber::Layer<S> for CheckSql
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        struct Summary(String);
+        impl tracing::field::Visit for Summary {
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "summary" {
+                    self.0 = value.to_owned();
+                }
+            }
+        }
+        let inside = ctx
+            .event_scope(event)
+            .is_some_and(|mut scope| scope.any(|span| span.name() == "receiver_check"));
+        if !inside || event.metadata().target() != "sqlx::query" {
+            return;
+        }
+        let mut summary = Summary(String::new());
+        event.record(&mut summary);
+        let mut counts = self.0.lock().unwrap();
+        match summary.0.split_whitespace().next() {
+            Some("BEGIN") => {}
+            Some("COMMIT") => counts.1 += 1,
+            _ => counts.0 += 1,
+        }
+    }
+}
+
+/// Creating a Task reads the backlog only for a recipient that declares limits.
+async fn exercise_check_cost(fixture: &Fixture) {
+    use tracing::Instrument as _;
+    use tracing_subscriber::prelude::*;
+
+    let receiver = Receiver::open(fixture).await;
+    fixture
+        .seed_team(
+            "sender-pane",
+            "operator",
+            SENDER_SESSION,
+            "node",
+            Some(SENDER_WINDOW),
+            None,
+        )
+        .await;
+    let mut unlimited = pane("sender-pane", SENDER_WINDOW, SENDER_SESSION, None);
+    unlimited.session.get_or_insert_default().agent_runtime_id = Some("codex".into());
+    let limited = pane(TEAM, WINDOW, SESSION, Some(LAUNCH));
+    receiver.report_panes(2, vec![limited, unlimited]).await;
+
+    let sql = CheckSql::default();
+    let _every_thread = crate::workers::tests::keep_log_statements_enabled();
+    let _capture =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(sql.clone()));
+    for (team, cost) in [("sender-pane", (0, 0)), (TEAM, (3, 1))] {
+        let team_id = RunId(team.into());
+        fixture
+            .transport
+            .lifecycle
+            .load_run(&team_id)
+            .await
+            .unwrap();
+        *sql.0.lock().unwrap() = (0, 0);
+        let (seat, hold) = fixture
+            .transport
+            .task_receiver_hold(&team_id, "leader")
+            .instrument(tracing::info_span!("receiver_check"))
+            .await;
+        assert!(seat.is_some() && hold.is_none());
+        assert_eq!(*sql.0.lock().unwrap(), cost, "{team}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_creation_reads_only_a_limited_receivers_backlog() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| exercise_check_cost(fixture).await)
+        .await;
 }

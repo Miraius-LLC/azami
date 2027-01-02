@@ -579,6 +579,11 @@ impl WriterHistory {
 }
 
 impl Storage {
+    /// The Team as of the last Event this process read, without a query.
+    pub fn last_read_team(&self, team: &RunId) -> Option<Arc<Run>> {
+        self.writer_histories.prefix(team, i64::MAX)?.run.clone()
+    }
+
     /// Whether a writer would have to read this Team from its first Event.
     pub(super) fn must_replay(&self, team: &RunId) -> bool {
         !self.writer_histories.keeps(Some(team), None)

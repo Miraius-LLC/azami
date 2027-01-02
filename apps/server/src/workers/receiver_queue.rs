@@ -135,19 +135,27 @@ impl WorkerConnections {
         destination: &azami_formation::SeatBinding,
         input: Input,
     ) -> Option<Hold> {
-        let node = &destination.node_id;
-        let observed = match destination.window_id.as_deref() {
-            Some(window) => self.direct_window(node, window),
-            None => self
-                .direct_windows(node)
-                .and_then(|mut windows| windows.remove(&destination.pane_id)),
-        }?;
-        match ReceiverRoom::read(storage, node, &observed).await {
+        let observed = self.receiver_window(destination)?;
+        match ReceiverRoom::read(storage, &destination.node_id, &observed).await {
             Ok(room) => room?.hold(input),
             Err(error) => {
                 tracing::debug!(%error, "Could not read the receiver's backlog");
                 None
             }
+        }
+    }
+
+    /// Whether the agent in this window declares input limits.
+    pub(crate) fn limits_input(&self, destination: &azami_formation::SeatBinding) -> bool {
+        self.receiver_window(destination)
+            .is_some_and(|window| window.receiver_queue.is_some())
+    }
+
+    fn receiver_window(&self, destination: &azami_formation::SeatBinding) -> Option<DirectWindow> {
+        let node = &destination.node_id;
+        match destination.window_id.as_deref() {
+            Some(window) => self.direct_window(node, window),
+            None => self.direct_windows(node)?.remove(&destination.pane_id),
         }
     }
 }

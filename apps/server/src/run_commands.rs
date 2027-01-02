@@ -1071,19 +1071,25 @@ pub(super) async fn create_task_with_authority(
         order_probe: Some(&order_probe),
         fence_commit: Some(&fence_commit),
     };
-    let receiver_hold = match dispatcher {
-        Some(dispatcher) => {
-            let recipient = azami_formation::message::MessageEndpoint {
-                team: run.clone(),
-                member: task.member.clone(),
-            };
-            dispatcher.task_receiver_hold(&recipient).await
-        }
-        None => None,
+    let (checked, mut receiver_hold) = match dispatcher {
+        Some(dispatcher) => dispatcher.task_receiver_hold(&run, &task.member.0).await,
+        None => (None, None),
     };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
-        if receiver_hold.is_some() {
-            return Err(DeliveryDeferralReason::WorkerQueueFull);
+        if checked
+            .as_ref()
+            .is_some_and(|seat| seat.same_delivery_window(destination))
+        {
+            if receiver_hold.is_some() {
+                return Err(DeliveryDeferralReason::WorkerQueueFull);
+            }
+        } else {
+            // The seat moved after the check, so the result is about another window.
+            receiver_hold = None;
+            if dispatcher.is_some() && workers.limits_input(destination) {
+                // Recovery checks the new window at once.
+                return Err(DeliveryDeferralReason::WorkerQueueFull);
+            }
         }
         let reserved = workers.reserve_tracked_task_offer(
             &delivery,

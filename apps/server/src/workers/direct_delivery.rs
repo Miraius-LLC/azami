@@ -697,26 +697,44 @@ impl WorkerTransport {
         );
     }
 
-    /// Why a new Task must wait for room in the recipient's window, if it must.
+    /// The recipient's seat, and why a new Task must wait for room in its window.
     pub(crate) async fn task_receiver_hold(
         &self,
-        recipient: &MessageEndpoint,
-    ) -> Option<DeliveryDeferralReason> {
-        let (node, pane) = self
-            .storage
-            .direct_message_seat(recipient)
-            .await
-            .ok()
-            .flatten()?;
-        let destination = azami_formation::SeatBinding {
-            node_id: node,
-            pane_id: pane,
-            session_id: String::new(),
-            window_id: None,
+        team: &azami_formation::RunId,
+        recipient: &str,
+    ) -> (
+        Option<azami_formation::SeatBinding>,
+        Option<DeliveryDeferralReason>,
+    ) {
+        // Authorization has just read this Team, so finding the seat needs no query.
+        let run = match self.storage.last_read_team(team) {
+            Some(run) => Some(run),
+            None => self
+                .lifecycle
+                .load_run(team)
+                .await
+                .ok()
+                .flatten()
+                .map(Arc::new),
         };
+        let seat = run.and_then(|run| {
+            let member = run.select_seated_member(recipient)?;
+            run.seat_binding(member).cloned()
+        });
+        let hold = match &seat {
+            Some(seat) => self.hold_task(seat).await,
+            None => None,
+        };
+        (seat, hold)
+    }
+
+    async fn hold_task(
+        &self,
+        destination: &azami_formation::SeatBinding,
+    ) -> Option<DeliveryDeferralReason> {
         let hold = self
             .connections
-            .receiver_hold(&self.storage, &destination, Input::Task)
+            .receiver_hold(&self.storage, destination, Input::Task)
             .await?;
         if !hold.unread {
             return Some(DeliveryDeferralReason::WorkerAtCapacity);
