@@ -186,6 +186,14 @@ impl ObservedWindowRebind {
     }
 }
 
+/// A conversation that verifiably ended in an observed window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplacedSeat {
+    pub binding: SeatBinding,
+    /// Its process ended too, rather than continuing with another conversation.
+    pub launch_ended: bool,
+}
+
 #[derive(Clone, Copy)]
 pub enum ObservedRebindSource<'a> {
     /// The destination's conversation ended here and continues in its new window.
@@ -198,7 +206,7 @@ pub enum ObservedRebindSource<'a> {
         /// seat there comes before any seat that waits in the new window.
         moved: Option<&'a SeatBinding>,
         /// The conversations that verifiably ended in the destination's window.
-        replaced: &'a [SeatBinding],
+        replaced: &'a [ReplacedSeat],
         current_windows: Option<&'a HashSet<String>>,
         checked_snapshot: bool,
     },
@@ -212,7 +220,7 @@ pub enum ObservedRebindSource<'a> {
 struct ObservedSeats<'a> {
     source: ObservedRebindSource<'a>,
     /// The ended conversation in the same window whose seat waits.
-    replaced: Option<&'a SeatBinding>,
+    replaced: Option<&'a ReplacedSeat>,
     /// Several ended conversations hold seats, so none of them is the successor's.
     ambiguous: bool,
     seats: Vec<enrolled_seats::CurrentSeat>,
@@ -250,7 +258,10 @@ async fn observed_seats<'a>(
     let mut waiting = Vec::new();
     if let ObservedRebindSource::Native { replaced, .. } = source {
         for old in replaced {
-            if !enrolled_seats::current_seats_at(tx, old).await?.is_empty() {
+            if !enrolled_seats::current_seats_at(tx, &old.binding)
+                .await?
+                .is_empty()
+            {
                 waiting.push(old);
             }
         }
@@ -264,7 +275,7 @@ async fn observed_seats<'a>(
             tx,
             destination,
             replacement_window,
-            replaced,
+            replaced.map(|old| &old.binding),
         )
         .await?,
     })
@@ -370,7 +381,7 @@ impl Storage {
                         &mut tx.0,
                         destination,
                         window,
-                        old,
+                        &old.binding,
                     )
                     .await? =>
                 {
@@ -444,15 +455,14 @@ impl Storage {
                                 verify(&seat.session_id, &destination.session_id, coordinator)
                             })
                         };
-                        let replaced = !coordinator
-                            && replaced.is_some_and(|old| {
-                                old.pane_id == seat.pane_id
-                                    && old.window_id.as_deref()
-                                        == Some(seat.window_id.as_deref().unwrap_or(&seat.pane_id))
-                            });
-                        window_matches |= replaced;
-                        reopened = replaced && !continued(true);
-                        (replaced || continued(coordinator), RebindDelivery::Native)
+                        let replaced = replaced.filter(|old| {
+                            !coordinator
+                                && old.binding.pane_id == seat.pane_id
+                                && waits_in(&old.binding, &seat)
+                        });
+                        window_matches |= replaced.is_some();
+                        reopened = replaced.is_some_and(|old| old.launch_ended);
+                        (replaced.is_some() || continued(coordinator), RebindDelivery::Native)
                     }
                     ObservedRebindSource::Owned { delivery, .. } => (true, delivery),
                 };

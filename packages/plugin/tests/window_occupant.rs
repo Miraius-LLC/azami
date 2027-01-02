@@ -37,7 +37,7 @@ impl Terminal {
             self.uid,
         )
         .into_iter()
-        .map(|old| old.session_id)
+        .map(|old| old.window.session_id)
         .collect()
     }
 }
@@ -186,4 +186,18 @@ fn an_unreadable_moment_does_not_mark_the_next_launch_as_nested() {
     assert_eq!(terminal.see(this_process(), "new", false), NOTHING);
     terminal.uid = uid;
     assert_eq!(terminal.see(this_process(), "new", false), ["old"]);
+}
+
+#[test]
+fn a_switched_conversation_ends_for_good_with_its_launch() {
+    let mut terminal = Terminal::new();
+    terminal.see(ended(1), "old", true);
+    terminal.see(ended(1), "switched", true);
+    let states = |terminal: &Terminal| {
+        let ended = &terminal.seen["terminal"].ended;
+        ended.iter().map(|old| old.launch_ended).collect::<Vec<_>>()
+    };
+    assert_eq!(states(&terminal), [false]);
+    terminal.see(this_process(), "next", false);
+    assert_eq!(states(&terminal), [true, true]);
 }

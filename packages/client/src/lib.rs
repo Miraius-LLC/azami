@@ -56,7 +56,8 @@ use azami_protocol::azami::v1::{
 };
 pub use azami_protocol::azami::v1::{
     ClaimContinuationSeatRequest, ContinuationBinding, ReconnectMemberSeatRequest,
-    claim_continuation_seat_request, reconnect_member_seat_request, reconnect_member_seat_response,
+    ReplacedConversation, claim_continuation_seat_request, reconnect_member_seat_request,
+    reconnect_member_seat_response,
 };
 pub use azami_protocol::azami::v1::{CodexDeliveryCheck, codex_delivery_check};
 pub use azami_protocol::azami::v1::{

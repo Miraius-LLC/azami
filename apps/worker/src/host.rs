@@ -85,7 +85,7 @@ impl Terminals {
         &mut self,
         pane: &PaneObservation,
         _process: Option<(u32, std::num::NonZeroU64)>,
-    ) -> Vec<azami_plugin::worker::EndedWindow> {
+    ) -> Vec<azami_plugin::worker::ReplacedConversation> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(process) = _process
             && let Some(window) = &pane.window_id
@@ -469,7 +469,7 @@ fn continuation_binding(
 
 fn observed_pane(
     pane: &PaneObservation,
-    replaced: Vec<azami_plugin::worker::EndedWindow>,
+    replaced: Vec<azami_plugin::worker::ReplacedConversation>,
     catalog: &AgentCatalog,
     continuity_only: bool,
     launch: Option<(u32, std::num::NonZeroU64)>,
@@ -547,7 +547,14 @@ fn observed_pane(
         .as_ref()
         .map(|session| ObservedSession {
             window_rebind_verified: session.window_rebind_verified || !replaced.is_empty(),
-            replaced_conversations: replaced.iter().map(continuation_binding).collect(),
+            replaced_conversations: replaced
+                .iter()
+                .map(|old| azami_client::ReplacedConversation {
+                    window: continuation_binding(&old.window).into(),
+                    launch_ended: old.launch_ended,
+                    ..Default::default()
+                })
+                .collect(),
             session_id: session.id.0.clone(),
             agent_runtime_id: session
                 .agent_label

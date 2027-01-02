@@ -686,7 +686,13 @@ message ObservedSession {
   ContinuationBinding ended_predecessor = 8;
   // Other conversations that ended in this window, oldest first. The Ledger
   // decides which of them still holds a seat.
-  repeated ContinuationBinding replaced_conversations = 9;
+  repeated ReplacedConversation replaced_conversations = 9;
+}
+
+message ReplacedConversation {
+  ContinuationBinding window = 1;
+  // Its process ended too, rather than continuing with another conversation.
+  bool launch_ended = 2;
 }
 
 message OwnedLaunchObservation {

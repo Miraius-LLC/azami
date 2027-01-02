@@ -2453,7 +2453,10 @@ impl WorkerConnections {
     ///
     /// The Worker proved that each earlier agent ended, or changed conversations
     /// within one launch. Neither conversation may be visible anywhere else.
-    pub(super) fn replaced_conversations(&self, destination: &SeatBinding) -> Vec<SeatBinding> {
+    pub(super) fn replaced_conversations(
+        &self,
+        destination: &SeatBinding,
+    ) -> Vec<azami_storage::ReplacedSeat> {
         self.with_active_projection(&destination.node_id, |_, view| {
             if !view.is_current() {
                 return None;
@@ -2503,17 +2506,21 @@ impl WorkerConnections {
                 .replaced
                 .iter()
                 .filter(|old| {
+                    let old = &old.window;
                     old.session_id != destination.session_id
                         && !others()
                             .any(|other| seen_as(other, &old.session_id) && !ended_row(other, old))
                 });
             Some(
                 replaced
-                    .map(|old| SeatBinding {
-                        node_id: destination.node_id.clone(),
-                        pane_id: old.pane_id.clone(),
-                        session_id: old.session_id.clone(),
-                        window_id: Some(old.window_id.clone()),
+                    .map(|old| azami_storage::ReplacedSeat {
+                        binding: SeatBinding {
+                            node_id: destination.node_id.clone(),
+                            pane_id: old.window.pane_id.clone(),
+                            session_id: old.window.session_id.clone(),
+                            window_id: Some(old.window.window_id.clone()),
+                        },
+                        launch_ended: old.launch_ended,
                     })
                     .collect(),
             )
@@ -3148,7 +3155,12 @@ fn projectable_pane(
         let replaced: Vec<_> = session
             .replaced_conversations
             .into_iter()
-            .filter_map(ended)
+            .filter_map(|old| {
+                Some(crate::observations::ReplacedConversation {
+                    window: old.window.into_option().and_then(ended)?,
+                    launch_ended: old.launch_ended,
+                })
+            })
             .collect();
         projection.session = Some(SessionObservation {
             ended_windows: (predecessor.is_some() || !replaced.is_empty()).then(|| {

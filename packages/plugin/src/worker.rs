@@ -965,6 +965,14 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
     ended.clone()
 }
 
+/// A conversation that ended in a terminal before the current one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplacedConversation {
+    pub window: EndedWindow,
+    /// Its process ended too, rather than continuing with another conversation.
+    pub launch_ended: bool,
+}
+
 /// What one terminal's foreground has shown. Its owner can save and restore it.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -972,7 +980,7 @@ pub struct WindowOccupant {
     pub process: (u32, std::num::NonZeroU64),
     pub conversation: EndedWindow,
     /// Conversations known to have ended here, oldest first.
-    pub ended: Vec<EndedWindow>,
+    pub ended: Vec<ReplacedConversation>,
     /// Conversations the current launch left without proof. They end with it.
     pub left: Vec<EndedWindow>,
     /// Launches first seen while an earlier one was still running.
@@ -993,12 +1001,16 @@ impl WindowOccupant {
         }
     }
 
-    fn remember(windows: &mut Vec<EndedWindow>, window: EndedWindow) {
-        windows.retain(|old| old.session_id != window.session_id);
-        if windows.len() == Self::MAX_ENDED {
-            windows.remove(0);
+    fn remember(&mut self, window: EndedWindow, launch_ended: bool) {
+        self.ended
+            .retain(|old| old.window.session_id != window.session_id);
+        if self.ended.len() == Self::MAX_ENDED {
+            self.ended.remove(0);
         }
-        windows.push(window);
+        self.ended.push(ReplacedConversation {
+            window,
+            launch_ended,
+        });
     }
 }
 
@@ -1016,7 +1028,7 @@ pub fn replaced_conversations(
     conversation: EndedWindow,
     (can_switch, same_conversation): (bool, impl Fn(&str, &str) -> bool),
     uid: u32,
-) -> Vec<EndedWindow> {
+) -> Vec<ReplacedConversation> {
     use crate::unix_process::{LaunchState, launch_state};
     use std::collections::hash_map::Entry;
     if terminals.len() >= 512 && !terminals.contains_key(&terminal) {
@@ -1045,24 +1057,34 @@ pub fn replaced_conversations(
             }
             LaunchState::Unknown => return Vec::new(),
         }
+        for old in &mut occupant.ended {
+            old.launch_ended = true;
+        }
         for left in std::mem::take(&mut occupant.left) {
-            WindowOccupant::remember(&mut occupant.ended, left);
+            occupant.remember(left, true);
         }
         occupant.process = process;
     }
     let current = conversation.session_id.clone();
     let old = std::mem::replace(&mut occupant.conversation, conversation);
     if !same_launch {
-        WindowOccupant::remember(&mut occupant.ended, old);
+        occupant.remember(old, true);
     } else if old.session_id != current && !same_conversation(&old.session_id, &current) {
-        let windows = if can_switch {
-            &mut occupant.ended
+        if can_switch {
+            occupant.remember(old, false);
         } else {
-            &mut occupant.left
-        };
-        WindowOccupant::remember(windows, old);
+            occupant
+                .left
+                .retain(|left| left.session_id != old.session_id);
+            if occupant.left.len() == WindowOccupant::MAX_ENDED {
+                occupant.left.remove(0);
+            }
+            occupant.left.push(old);
+        }
     }
-    occupant.ended.retain(|old| old.session_id != current);
+    occupant
+        .ended
+        .retain(|old| old.window.session_id != current);
     occupant.left.retain(|old| old.session_id != current);
     occupant.ended.clone()
 }
