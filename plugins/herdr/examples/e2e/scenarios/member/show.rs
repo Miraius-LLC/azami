@@ -9,7 +9,11 @@ use azami_e2e::{
     scenarios::{agy, verify_reopened_member},
     team::{Seat, TeamCheck, assert_team_alive, await_task_delivery},
     trace::Signal,
-    world::{AgentMode, departure::wait_for_departure, formation::starts_team},
+    world::{
+        AgentMode,
+        departure::{ready_target, wait_for_departure},
+        formation::starts_team,
+    },
 };
 use tokio::time::timeout_at;
 
@@ -290,6 +294,72 @@ async fn resume_shared(
     )
     .await?;
     host.stop().await?;
+    world.finish().await
+}
+
+/// End Herdr, its windows and the Worker together, as a machine restart does, then resume
+/// the Member in an ordinary terminal that Herdr never lists.
+pub(super) async fn resume_outside_host(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    coordinator: &Provider,
+    member: &Provider,
+) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    let host = Session::start(herdr, &world).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let mut lead = coordinator.start(&world, "outside-lead").await?;
+    let team = starts_team(&mut lead, "outside").await?;
+    let pane = host.workspace_pane(world.root()).await?;
+    let original = host.start_member(&world, member, "inside", &pane).await?;
+    host.invoke(&["pane", "rename", &pane, "inside"]).await?;
+    let seat = lead.await_adapter_seating_target(&pane).await?;
+    assert!(!seat.starts_with("tty:"), "{seat} is not a Herdr address");
+    lead.await_seating_target(&seat).await?;
+    let session = original
+        .session_id()
+        .ok_or_else(|| io::Error::other("original Member has no conversation"))?
+        .to_owned();
+    let selection = format!("reviewer@{seat}");
+    let args = ["member", "add", "--team", &team, "--new-role", &selection];
+    let added = lead.invoke(&args, None).await?;
+    let member_id = added["result"]["added"][0]["member_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other(format!("missing Member ID: {added}")))?
+        .to_owned();
+    let recipient = format!("id={member_id}");
+    let body = "Message before every window ended.";
+    lead.sends_to(&recipient, body).await?;
+    original.conversation_shows_once(body).await?;
+
+    world.stop_worker().await?;
+    host.stop().await?;
+    let mut reopened = member.resume(&world, "outside", None, &session).await?;
+    world.start_worker().await?;
+    let target = ready_target(&world, &mut reopened).await?;
+    assert!(target.starts_with("tty:"), "{target} is not a terminal");
+    println!("OBSERVED after every window ended: {seat} -> {target}");
+    let body = "Message for the conversation outside Herdr.";
+    let message = lead.sends_to(&recipient, body).await?;
+    verify_reopened_member(
+        &mut lead,
+        &mut reopened,
+        &team,
+        &member_id,
+        &target,
+        (&message, body),
+    )
+    .await?;
+    assert_team_alive(
+        TeamCheck::new(&team),
+        [
+            Seat::new("lead", "lead", &mut lead),
+            Seat::new(&member_id, "reviewer", &mut reopened),
+        ],
+    )
+    .await?;
     world.finish().await
 }
 
