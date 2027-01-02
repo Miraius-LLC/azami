@@ -201,3 +201,16 @@ fn a_switched_conversation_ends_for_good_with_its_launch() {
     terminal.see(this_process(), "next", false);
     assert_eq!(states(&terminal), [true, true]);
 }
+
+#[test]
+fn every_address_of_an_ended_conversation_is_named() {
+    for can_switch in [false, true] {
+        let mut terminal = Terminal::new();
+        terminal.see(ended(1), "host:same", can_switch);
+        terminal.see(ended(1), "tty:same", can_switch);
+        assert_eq!(
+            terminal.see(this_process(), "next", false),
+            ["host:same", "tty:same"]
+        );
+    }
+}

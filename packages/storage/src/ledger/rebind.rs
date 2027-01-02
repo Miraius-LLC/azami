@@ -258,26 +258,35 @@ async fn observed_seats<'a>(
     let mut waiting = Vec::new();
     if let ObservedRebindSource::Native { replaced, .. } = source {
         for old in replaced {
-            if !enrolled_seats::current_seats_at(tx, &old.binding)
-                .await?
-                .is_empty()
-            {
-                waiting.push(old);
+            let held = enrolled_seats::current_seats_at(tx, &old.binding).await?;
+            if !held.is_empty() {
+                waiting.push((old, held));
             }
         }
     }
-    let replaced = waiting.last().copied();
+    let replaced = waiting.last().map(|(old, _)| *old);
+    let ambiguous = waiting.len() > 1;
+    let mut seats = enrolled_seats::seats_before_window_change(
+        tx,
+        destination,
+        replacement_window,
+        replaced.map(|old| &old.binding),
+    )
+    .await?;
+    // Seats at another address of the window wait too, and their Teams are told.
+    for seat in waiting.into_iter().flat_map(|(_, held)| held) {
+        if !seats
+            .iter()
+            .any(|known| known.team_id == seat.team_id && known.member_id == seat.member_id)
+        {
+            seats.push(seat);
+        }
+    }
     Ok(ObservedSeats {
         source,
         replaced,
-        ambiguous: waiting.len() > 1,
-        seats: enrolled_seats::seats_before_window_change(
-            tx,
-            destination,
-            replacement_window,
-            replaced.map(|old| &old.binding),
-        )
-        .await?,
+        ambiguous,
+        seats,
     })
 }
 
@@ -456,13 +465,12 @@ impl Storage {
                             })
                         };
                         let replaced = replaced.filter(|old| {
-                            !coordinator
-                                && old.binding.pane_id == seat.pane_id
-                                && waits_in(&old.binding, &seat)
+                            old.binding.pane_id == seat.pane_id && waits_in(&old.binding, &seat)
                         });
-                        window_matches |= replaced.is_some();
                         reopened = replaced.is_some_and(|old| old.launch_ended);
-                        (replaced.is_some() || continued(coordinator), RebindDelivery::Native)
+                        let takes_over = !coordinator && replaced.is_some();
+                        window_matches |= takes_over;
+                        (takes_over || continued(coordinator), RebindDelivery::Native)
                     }
                     ObservedRebindSource::Owned { delivery, .. } => (true, delivery),
                 };

@@ -1029,7 +1029,8 @@ pub struct WindowOccupant {
     pub conversation: EndedWindow,
     /// Conversations known to have ended here, oldest first.
     pub ended: Vec<ReplacedConversation>,
-    /// Conversations the current launch left without proof. They end with it.
+    /// Conversations the current launch left without proof, and earlier addresses
+    /// of its own. They end with it.
     pub left: Vec<EndedWindow>,
     /// Launches first seen while an earlier one was still running.
     pub nested: Vec<(u32, std::num::NonZeroU64)>,
@@ -1117,8 +1118,9 @@ pub fn replaced_conversations(
     let old = std::mem::replace(&mut occupant.conversation, conversation);
     if !same_launch {
         occupant.remember(old, true);
-    } else if old.session_id != current && !same_conversation(&old.session_id, &current) {
-        if can_switch {
+    } else if old.session_id != current {
+        // Another address of the same conversation still ends with its launch.
+        if can_switch && !same_conversation(&old.session_id, &current) {
             occupant.remember(old, false);
         } else {
             occupant
