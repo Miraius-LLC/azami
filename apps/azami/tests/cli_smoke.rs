@@ -1514,6 +1514,83 @@ fn server_startup_reports_unavailable_ledger_before_readiness() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Server listening"));
 }
 
+async fn assert_newer_ledger_is_refused(url: &str) {
+    use azami_storage::{MigrationMode, Storage, test_fixtures};
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    test_fixtures::activate_future_event_version(&storage)
+        .await
+        .unwrap();
+    let active = test_fixtures::fixture_active_event_versions(&storage)
+        .await
+        .unwrap();
+    let fixture = ServerConfigFixture::new("newer-ledger");
+    for (args, guidance) in [
+        (&["--lang", "en"][..], "Update this Server"),
+        (&["--lang", "ja"][..], "Server をその版以降に更新"),
+        (&["--lang", "ja", "--json"][..], "Update this Server"),
+    ] {
+        let output = failed_server_output(
+            fixture
+                .azami()
+                .args(args)
+                .args(["server", "start"])
+                .env("AZAMI_DATABASE_URL", url),
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(guidance),
+            "{stderr}\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(stderr.contains("azami --version"), "{stderr}");
+        assert!(!stderr.contains(url), "{stderr}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(r#""code":"ledger_reader_incompatible""#),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("Server listening"), "{stdout}");
+        if args.contains(&"--json") {
+            let report: serde_json::Value =
+                serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "ledger_reader_incompatible");
+            assert_eq!(report["retry_safe"], false);
+            assert_eq!(report["recovery_action"], "use_compatible_release");
+            assert_eq!(
+                report["next_commands"],
+                serde_json::json!(["azami --version"])
+            );
+        } else {
+            assert!(stderr.contains("ledger_reader_incompatible: "), "{stderr}");
+            assert!(stderr.contains("retry_safe: false"), "{stderr}");
+        }
+    }
+    assert_eq!(
+        test_fixtures::fixture_active_event_versions(&storage)
+            .await
+            .unwrap(),
+        active
+    );
+}
+
+#[tokio::test]
+async fn sqlite_ledger_used_by_a_newer_server_is_explained() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("newer.db");
+    assert_newer_ledger_is_refused(&format!("sqlite://{}?mode=rwc", path.display())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_ledger_used_by_a_newer_server_is_explained() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    assert_newer_ledger_is_refused(database.url()).await;
+}
+
 fn postgres_failure_fixture_url(
     database: &azami_storage::PostgresDatabase,
     replaced_options: &[&str],

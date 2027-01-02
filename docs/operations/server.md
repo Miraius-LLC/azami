@@ -134,6 +134,10 @@ initialization and runtime. In the standard default search path an
 accessible same-named role schema takes precedence over `public`. If an
 explicitly selected schema is missing or inaccessible, correct the
 connection settings before retrying.
+For `ledger_reader_incompatible`, a newer Server has activated records that
+this version cannot read. Start that Server version or a later one on the same
+Ledger. The refused startup does not change the Ledger.
+
 For `ledger_generation_incompatible`, open the old Ledger with the Server
 release that wrote it. Select a separate empty destination for v0.0.3. For `ledger_history_invalid`, verify the database setting and
 recover from a verified backup if the history has changed. SQLite performs
