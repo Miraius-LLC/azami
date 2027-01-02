@@ -110,6 +110,10 @@ impl WorkerHost for QualifiedHost {
             ))))
     }
 
+    fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
+        self.context.terminal.seed_recorded_windows(recorded);
+    }
+
     fn supports_owned_observations(&self) -> bool {
         self.context.terminal.supports_owned_observations()
     }
@@ -167,15 +171,17 @@ impl WorkerHost for QualifiedHost {
             {
                 return Ok(inventory.sessions);
             }
-            Ok(self
-                .context
-                .resolve(target)
-                .await
-                .ok()
-                .filter(|observed| !observed.continuity_only)
-                .map(|observed| observed.identity)
-                .into_iter()
-                .collect())
+            if let Ok(observed) = self.context.resolve(target).await {
+                return Ok((!observed.continuity_only)
+                    .then_some(observed.identity)
+                    .into_iter()
+                    .collect());
+            }
+            // The terminal can still list a Claude Code that ended in this window. It
+            // identifies the agent in front, but only this layer qualifies Claude Code.
+            let mut sessions = self.provider.native_sessions_at(target).await?;
+            sessions.retain(|identity| identity.agent_label != "claude-code");
+            Ok(sessions)
         })
     }
 
@@ -1764,6 +1770,109 @@ mod tests {
         macos_foreground_fixture(&[0o600], false, &["A"], true)
             .await
             .unwrap();
+    }
+
+    /// A terminal that still lists the Claude Code that ended in its window.
+    struct EndedClaude(NativeSessionIdentity);
+
+    impl WorkerHost for EndedClaude {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            panic!("a single read must not subscribe")
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("a read must not submit")
+        }
+
+        fn native_sessions_at<'a>(
+            &'a self,
+            _: &'a TargetId,
+        ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(vec![self.0.clone()])))
+        }
+    }
+
+    impl TerminalHost for EndedClaude {
+        fn supports_owned_observations(&self) -> bool {
+            false
+        }
+
+        fn is_foreground_process<'a>(
+            &'a self,
+            _: &'a TargetId,
+            _: u32,
+        ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
+            panic!("the stamped process list identifies the foreground")
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("a read must not submit")
+        }
+
+        fn observe_qualified(
+            &self,
+            _: Option<Box<dyn azami_plugin::worker::PaneQualifier>>,
+        ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            panic!("a single read must not subscribe")
+        }
+
+        fn pane_at<'a>(
+            &'a self,
+            _: &'a TargetId,
+        ) -> HostFuture<'a, Result<Option<azami_plugin::PaneObservation>, HostUnavailable>>
+        {
+            panic!("the inventory lists the pane")
+        }
+
+        fn inventory<'a>(
+            &'a self,
+            target: Option<&'a TargetId>,
+        ) -> HostFuture<'a, Result<azami_plugin::worker::TerminalInventory, HostUnavailable>>
+        {
+            let target = target.unwrap();
+            Box::pin(std::future::ready(Ok(
+                azami_plugin::worker::TerminalInventory {
+                    candidates: vec![azami_plugin::worker::TerminalPane {
+                        target: target.clone(),
+                        agent_label: Some("claude-code".into()),
+                    }],
+                    sessions: vec![NativeSessionIdentity {
+                        target: target.clone(),
+                        binding: SessionId("ended".into()),
+                        agent_label: "claude-code".into(),
+                        id: "ended".into(),
+                    }],
+                },
+            )))
+        }
+
+        fn stamped_foreground<'a>(
+            &'a self,
+            _: &'a TargetId,
+            _: u32,
+        ) -> HostFuture<'a, Result<azami_plugin::worker::StampedForeground, NativeRouteRejection>>
+        {
+            Box::pin(std::future::ready(Err(
+                NativeRouteRejection::ForegroundMismatch,
+            )))
+        }
+    }
+
+    #[tokio::test]
+    async fn delivery_finds_another_agent_after_the_listed_claude_ended() {
+        let target = TargetId("pane".into());
+        for (agent, found) in [("codex", true), ("claude-code", false)] {
+            let front = NativeSessionIdentity {
+                target: target.clone(),
+                binding: SessionId("front".into()),
+                agent_label: agent.into(),
+                id: "front".into(),
+            };
+            let host = QualifiedHost::new(Arc::new(EndedClaude(front.clone())), TEST_BINDING);
+            let sessions = host.native_sessions_at(&target).await.unwrap();
+            // Only this layer can qualify a Claude Code conversation.
+            assert_eq!(sessions, Vec::from_iter(found.then_some(front)), "{agent}");
+        }
     }
 
     #[cfg(target_os = "macos")]

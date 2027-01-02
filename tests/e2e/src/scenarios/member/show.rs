@@ -43,15 +43,6 @@ pub async fn verify_reopened_member(
     crate::team::await_task_delivery(coordinator, reopened, team, &task, &summary).await
 }
 
-pub(crate) async fn close_window(
-    binary: &Path,
-    peer: &Path,
-    sender: &Provider,
-    receiver: &Provider,
-) -> Result<()> {
-    lose_conversation(binary, peer, sender, receiver, false).await
-}
-
 pub(crate) async fn end_agent(
     binary: &Path,
     peer: &Path,
@@ -61,15 +52,14 @@ pub(crate) async fn end_agent(
     if receiver.holds_socket_input(crate::world::AgentMode::selected()?) {
         resume(binary, peer, sender, receiver, true, true).await?;
     }
-    lose_conversation(binary, peer, sender, receiver, true).await
+    replace_agent(binary, peer, sender, receiver, receiver).await
 }
 
-async fn lose_conversation(
+pub(crate) async fn close_window(
     binary: &Path,
     peer: &Path,
     sender: &Provider,
     receiver: &Provider,
-    keep_window: bool,
 ) -> Result<()> {
     let Fixture {
         world,
@@ -85,19 +75,10 @@ async fn lose_conversation(
         ..
     } = Fixture::start(binary, peer, sender, receiver).await?;
     let previous_session = b.session_id().map(str::to_owned);
-    let terminal = if keep_window {
-        Some(b.end_agent().await?)
-    } else {
-        b.close_terminal().await?;
-        None
-    };
+    b.close_terminal().await?;
     wait_for_departure(&mut a, world.deadline.at(), &pane).await?;
 
-    let mut next = if let Some(terminal) = terminal {
-        receiver.reopen(&world, "next", terminal).await?
-    } else {
-        receiver.start(&world, "next").await?
-    };
+    let mut next = receiver.start(&world, "next").await?;
     assert_ne!(next.session_id(), previous_session.as_deref());
     assert_unseated(&mut next).await?;
     assert!(!next.has_input_line(PENDING)?);
@@ -179,6 +160,60 @@ pub(crate) async fn resume_while_worker_stopped(
     delivery.and(team_check)
 }
 
+/// Restart the Worker while the conversation is open twice, then close the seated window.
+pub(crate) async fn resume_before_restart(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    leave_first_window(binary, peer, sender, receiver, true).await
+}
+
+/// Restart the Worker, end the agent but keep its shell, and resume in another window.
+pub(crate) async fn resume_beside_shell(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    let (mut world, [mut lead, mut original, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
+    let session = original
+        .session_id()
+        .ok_or_else(|| io::Error::other("the original conversation has no saved ID"))?
+        .to_owned();
+    world.stop_worker().await?;
+    world.start_worker().await?;
+    let seat = ready_target(&world, &mut original).await?;
+    // The list can still come from the previous Worker. A delivery needs the new one.
+    let body = "Message sent after the Worker restarted.";
+    send(&mut lead, &team.id, &team.reviewer_id, body).await?;
+    original.conversation_shows_once(body).await?;
+    let shell = original.end_agent().await?;
+    wait_for_departure(&mut lead, world.deadline.at(), &seat).await?;
+    let body = "Message sent while only the first window's shell was open.";
+    let message = send(&mut lead, &team.id, &team.reviewer_id, body).await?;
+    let mut reopened = receiver.resume(&world, "reopened", None, &session).await?;
+    let target = ready_target(&world, &mut reopened).await?;
+    assert_ne!(target, seat);
+    let delivery = verify_reopened_member(
+        &mut lead,
+        &mut reopened,
+        &team.id,
+        &team.reviewer_id,
+        &target,
+        (&message, body),
+    )
+    .await;
+    drop(shell);
+    if let Err(error) = &delivery {
+        eprintln!("Beside the first window's shell: {error}");
+    }
+    let team_check = verify(world, [lead, reopened, verifier], team).await;
+    delivery.and(team_check)
+}
+
 /// Open the seated conversation in a second window before closing the first one.
 pub(crate) async fn resume_before_closing(
     binary: &Path,
@@ -186,7 +221,17 @@ pub(crate) async fn resume_before_closing(
     sender: &Provider,
     receiver: &Provider,
 ) -> Result<()> {
-    let (world, [mut lead, mut original, verifier], team, _) =
+    leave_first_window(binary, peer, sender, receiver, false).await
+}
+
+async fn leave_first_window(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+    restart_worker: bool,
+) -> Result<()> {
+    let (mut world, [mut lead, mut original, verifier], team, _) =
         working_team(binary, peer, sender, receiver, false).await?;
     let session = original
         .session_id()
@@ -207,6 +252,18 @@ pub(crate) async fn resume_before_closing(
         })
         .await?;
     assert_ne!(target, seat);
+    if restart_worker {
+        world.stop_worker().await?;
+        world.start_worker().await?;
+        for window in [&seat, &target] {
+            lead.await_inventory(world.deadline.at(), None, |rows| {
+                rows.iter()
+                    .any(|row| row["target_id"].as_str() == Some(window.as_str()))
+                    .then_some(())
+            })
+            .await?;
+        }
+    }
     // Another Member's delivery gives an incorrect move time to take effect.
     let body = "Message to another Member while the conversation is open twice.";
     send(&mut lead, &team.id, &team.verifier_id, body).await?;
@@ -371,6 +428,98 @@ pub(crate) async fn clear_conversation(
     }
     let team_check = verify(world, [lead, subject, verifier], team).await;
     delivery.and(team_check)
+}
+
+/// End a Member's agent, then open the coordinator's kind of agent in its window.
+pub(crate) async fn open_another_agent(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+) -> Result<()> {
+    replace_agent(binary, peer, sender, receiver, sender).await
+}
+
+async fn replace_agent(
+    binary: &Path,
+    peer: &Path,
+    sender: &Provider,
+    receiver: &Provider,
+    replacement: &Provider,
+) -> Result<()> {
+    const SUMMARY: &str = "Task delivered before the agent was replaced.";
+    let (world, [mut lead, mut subject, verifier], team, _) =
+        working_team(binary, peer, sender, receiver, false).await?;
+    let target = ready_target(&world, &mut subject).await?;
+    let previous = subject.session_id().map(str::to_owned);
+    let recipient = format!("id={}", team.reviewer_id);
+    let task = crate::scenarios::task::create::issue(&mut lead, &recipient, SUMMARY).await?;
+    crate::team::await_task_delivery(&mut lead, &subject, &team.id, &task, SUMMARY).await?;
+
+    let terminal = subject.end_agent().await?;
+    wait_for_departure(&mut lead, world.deadline.at(), &target).await?;
+    let waiting = "Message sent after the agent ended.";
+    let message = send(&mut lead, &team.id, &team.reviewer_id, waiting).await?;
+    let mut next = replacement.reopen(&world, "next", terminal).await?;
+    assert_ne!(next.session_id(), previous.as_deref());
+    ready_target(&world, &mut next).await?;
+    let followed = async {
+        observe_waiting(&mut lead, &next, &team, &message, waiting).await?;
+        // The ended conversation already received this input.
+        assert!(!crate::providers::has_task_input(&next, &task, SUMMARY)?);
+        next.invoke(
+            &["task", "write", &task, "-k", "result"],
+            Some("The new agent finished the Task."),
+        )
+        .await?;
+        lead.invoke(&["task", "close", &task], None).await?;
+
+        let Some(previous) = &previous else {
+            return Ok(());
+        };
+        // The earlier conversation returns without its seat.
+        let mut returned = receiver.resume(&world, "returned", None, previous).await?;
+        ready_target(&world, &mut returned).await?;
+        assert_unseated(&mut returned).await?;
+        let body = "Message sent after the earlier conversation returned.";
+        let message = send(&mut lead, &team.id, &team.reviewer_id, body).await?;
+        observe_waiting(&mut lead, &next, &team, &message, body).await?;
+        assert!(!returned.has_input_line(body)?);
+        returned.stop().await
+    }
+    .await;
+    if let Err(error) = &followed {
+        eprintln!("After opening another agent: {error}");
+    }
+    let next = match previous {
+        Some(previous) if followed.is_ok() => {
+            return_in_place(&world, (&mut lead, receiver), next, &team, &previous).await?
+        }
+        _ => next,
+    };
+    let team_check = verify(world, [lead, next, verifier], team).await;
+    followed.and(team_check)
+}
+
+/// Resume the earlier conversation in the window where another agent took its seat.
+async fn return_in_place(
+    world: &World,
+    (lead, receiver): (&mut Member, &Provider),
+    mut next: Member,
+    team: &SeatedTeam,
+    previous: &str,
+) -> Result<Member> {
+    let target = ready_target(world, &mut next).await?;
+    let terminal = next.end_agent().await?;
+    wait_for_departure(lead, world.deadline.at(), &target).await?;
+    let mut back = receiver
+        .resume(world, "back", Some(terminal), previous)
+        .await?;
+    ready_target(world, &mut back).await?;
+    let body = "Message sent after the earlier conversation came back in its window.";
+    let message = send(lead, &team.id, &team.reviewer_id, body).await?;
+    observe_waiting(lead, &back, team, &message, body).await?;
+    Ok(back)
 }
 
 async fn working_team(

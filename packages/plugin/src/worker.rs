@@ -96,6 +96,10 @@ pub trait TerminalHost: Send + Sync {
     /// Perform a guarded terminal submission.
     fn submit<'a>(&'a self, submission: Submission<'a>) -> HostFuture<'a, SubmissionOutcome>;
 
+    /// Accept the seats recorded before this Worker started, as in
+    /// [`WorkerHost::seed_recorded_windows`].
+    fn seed_recorded_windows(&self, _recorded: Vec<RecordedWindow>) {}
+
     /// Start the existing pane subscription with an optional native qualifier.
     fn observe_qualified(
         &self,
@@ -279,8 +283,11 @@ pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>>;
 
-    /// Accept OS-verified terminal terminations from this authenticated connection.
-    fn seed_ended_terminals(&self, _ended: Vec<EndedWindow>) {}
+    /// Accept the windows that the Server recorded before this Worker started.
+    ///
+    /// A caller without evidence passes [`RecordedProcess::Unknown`]. The host follows a
+    /// conversation from an ended window, or from an open one once its process ends.
+    fn seed_recorded_windows(&self, _recorded: Vec<RecordedWindow>) {}
 
     /// Read the current identity of the window, independent of its conversation.
     fn window_id_at<'a>(
@@ -495,8 +502,8 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).window_id_at(target)
     }
 
-    fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
-        (**self).seed_ended_terminals(ended);
+    fn seed_recorded_windows(&self, recorded: Vec<RecordedWindow>) {
+        (**self).seed_recorded_windows(recorded);
     }
 
     fn supports_owned_observations(&self) -> bool {
@@ -798,6 +805,11 @@ pub trait ObservationUpdates: Send {
         None
     }
 
+    /// The process that alone owns the last reported conversation at this pane.
+    fn conversation_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        self.qualified_foreground_process(target)
+    }
+
     /// The native conversation belonging to the same verified foreground report.
     fn foreground_claude_conversation(&self, _target: &TargetId) -> Option<&str> {
         None
@@ -877,6 +889,10 @@ impl TargetKind {
 
 /// A previously verified window whose foreground launch has ended.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    any(target_os = "macos", target_os = "linux"),
+    derive(serde::Deserialize, serde::Serialize)
+)]
 pub struct EndedWindow {
     /// Another binding verified for the live destination in this observation.
     pub destination_alias: Option<String>,
@@ -885,19 +901,49 @@ pub struct EndedWindow {
     pub window_id: String,
 }
 
+/// What is known about the agent process that held a recorded window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RecordedProcess {
+    /// Nothing proves which process held the window, so nobody may follow it.
+    Unknown,
+    /// The terminal itself has ended.
+    Ended,
+    /// This launch held the window. It may have ended since.
+    Started((u32, NonZeroU64)),
+}
+
+/// A seat that the Server recorded, with the evidence about its window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordedWindow {
+    pub window: EndedWindow,
+    pub process: RecordedProcess,
+    /// The agent's own conversation ID, when it differs from the published session.
+    pub conversation: Option<String>,
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 /// Previously verified window of a conversation on this Worker.
 pub struct WindowFollow(
     EndedWindow,
     Option<(u32, std::num::NonZeroU64)>,
     Option<Box<EndedWindow>>,
+    /// The process came from a record, which may name only the terminal's shell.
+    bool,
 );
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl WindowFollow {
-    /// Seed tracking with a source whose terminal has already been proved ended.
-    pub fn from_ended_source(source: EndedWindow) -> Self {
-        Self(source, None, None)
+    /// Seed tracking with a recorded window, unless nothing is known about its process.
+    ///
+    /// If only the shell of an open terminal is known, an agent that exits before this Worker
+    /// sees it leaves the record in place until that shell closes or the seat moves again.
+    pub fn from_record(recorded: RecordedWindow) -> Option<Self> {
+        let process = match recorded.process {
+            RecordedProcess::Unknown => return None,
+            RecordedProcess::Ended => None,
+            RecordedProcess::Started(process) => Some(process),
+        };
+        Some(Self(recorded.window, process, None, process.is_some()))
     }
 
     /// The old window whose absence must still be checked for this foreground.
@@ -925,27 +971,165 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
     if history.len() >= 512 && !history.contains_key(&key) {
         history.clear();
     }
-    let WindowFollow(previous, previous_process, ended) = match history.entry(key) {
+    let WindowFollow(previous, previous_process, ended, recorded) = match history.entry(key) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            entry.insert(WindowFollow(binding(), Some(process), None));
+            entry.insert(WindowFollow(binding(), Some(process), None, false));
             return None;
         }
     };
     if *previous_process != Some(process) {
-        if !can_follow
+        let next = binding();
+        if *recorded && *previous == next {
+            // The same conversation in the recorded window names its real process.
+            *previous_process = Some(process);
+            *recorded = false;
+            return None;
+        }
+        let changed_binding =
+            previous.pane_id != next.pane_id || previous.session_id != next.session_id;
+        // Within the same pane only the window is brought up to date, and no move is reported.
+        if (changed_binding && !can_follow)
             || previous_process.is_some_and(|old| launch_state(old, uid) != LaunchState::Ended)
         {
             return None;
         }
-        let next = binding();
-        let changed_binding =
-            previous.pane_id != next.pane_id || previous.session_id != next.session_id;
         let old = std::mem::replace(previous, next);
         *previous_process = Some(process);
+        *recorded = false;
         *ended = changed_binding.then(|| Box::new(old));
     }
     ended.clone()
+}
+
+/// A conversation that ended in a terminal before the current one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    any(target_os = "macos", target_os = "linux"),
+    derive(serde::Deserialize, serde::Serialize)
+)]
+pub struct ReplacedConversation {
+    pub window: EndedWindow,
+    /// Its process ended too, rather than continuing with another conversation.
+    pub launch_ended: bool,
+}
+
+/// What one terminal's foreground has shown. Its owner can save and restore it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+pub struct WindowOccupant {
+    pub process: (u32, std::num::NonZeroU64),
+    pub conversation: EndedWindow,
+    /// Conversations known to have ended here, oldest first.
+    pub ended: Vec<ReplacedConversation>,
+    /// Conversations the current launch left without proof, and earlier addresses
+    /// of its own. They end with it.
+    pub left: Vec<EndedWindow>,
+    /// Launches first seen while an earlier one was still running.
+    pub nested: Vec<(u32, std::num::NonZeroU64)>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl WindowOccupant {
+    const MAX_ENDED: usize = 8;
+
+    pub fn new(process: (u32, std::num::NonZeroU64), conversation: EndedWindow) -> Self {
+        Self {
+            process,
+            conversation,
+            ended: Vec::new(),
+            left: Vec::new(),
+            nested: Vec::new(),
+        }
+    }
+
+    fn remember(&mut self, window: EndedWindow, launch_ended: bool) {
+        self.ended
+            .retain(|old| old.window.session_id != window.session_id);
+        if self.ended.len() == Self::MAX_ENDED {
+            self.ended.remove(0);
+        }
+        self.ended.push(ReplacedConversation {
+            window,
+            launch_ended,
+        });
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// Return the conversations that ended in this terminal before the current one.
+///
+/// The earlier launch must be known ended before the new one is first seen. An
+/// agent started from inside another therefore never follows it, even after the
+/// outer agent ends. `can_switch` proves a change within one running launch.
+/// `same_conversation` recognizes another address of one conversation.
+pub fn replaced_conversations(
+    terminals: &mut std::collections::HashMap<String, WindowOccupant>,
+    terminal: String,
+    process: (u32, std::num::NonZeroU64),
+    conversation: EndedWindow,
+    (can_switch, same_conversation): (bool, impl Fn(&str, &str) -> bool),
+    uid: u32,
+) -> Vec<ReplacedConversation> {
+    use crate::unix_process::{LaunchState, launch_state};
+    use std::collections::hash_map::Entry;
+    if terminals.len() >= 512 && !terminals.contains_key(&terminal) {
+        terminals.clear();
+    }
+    let occupant = match terminals.entry(terminal) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => {
+            entry.insert(WindowOccupant::new(process, conversation));
+            return Vec::new();
+        }
+    };
+    let same_launch = occupant.process == process;
+    if !same_launch {
+        if occupant.nested.contains(&process) {
+            return Vec::new();
+        }
+        match launch_state(occupant.process, uid) {
+            LaunchState::Ended => {}
+            LaunchState::Alive => {
+                occupant
+                    .nested
+                    .retain(|launch| launch_state(*launch, uid) != LaunchState::Ended);
+                occupant.nested.push(process);
+                return Vec::new();
+            }
+            LaunchState::Unknown => return Vec::new(),
+        }
+        for old in &mut occupant.ended {
+            old.launch_ended = true;
+        }
+        for left in std::mem::take(&mut occupant.left) {
+            occupant.remember(left, true);
+        }
+        occupant.process = process;
+    }
+    let current = conversation.session_id.clone();
+    let old = std::mem::replace(&mut occupant.conversation, conversation);
+    if !same_launch {
+        occupant.remember(old, true);
+    } else if old.session_id != current {
+        // Another address of the same conversation still ends with its launch.
+        if can_switch && !same_conversation(&old.session_id, &current) {
+            occupant.remember(old, false);
+        } else {
+            occupant
+                .left
+                .retain(|left| left.session_id != old.session_id);
+            if occupant.left.len() == WindowOccupant::MAX_ENDED {
+                occupant.left.remove(0);
+            }
+            occupant.left.push(old);
+        }
+    }
+    occupant
+        .ended
+        .retain(|old| old.window.session_id != current);
+    occupant.left.retain(|old| old.session_id != current);
+    occupant.ended.clone()
 }
 
 /// Host-reported session facts with canonical runtime IDs.

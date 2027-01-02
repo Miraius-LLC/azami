@@ -68,8 +68,13 @@ const MEMBER_MOVE_ROLE: &str = "member/move-role";
 const MEMBER_SHOW: &str = "member/show";
 const PANE_LIST: &str = "pane/list";
 const MEMBER_RESUME: &str = "member/resume-elsewhere";
+const MEMBER_RESUME_STOPPED: &str = "member/resume-while-worker-stopped";
+const MEMBER_RESUME_BESIDE: &str = "member/resume-before-worker-restart";
+const MEMBER_RESUME_SERVER: &str = "member/resume-after-server-restart";
+const MEMBER_RESUME_MACHINE: &str = "member/resume-after-machine-restart";
 const MEMBER_NESTED: &str = "member/reject-nested-agent";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
+const AGENT_REPLACE: &str = "member/replace-agent";
 const PICKER_ADD: &str = "picker/add";
 const PICKER_ADD_ORDINARY_AGY: &str = "picker/add-ordinary-agy";
 const PICKER_ADD_EMBEDDED_AGY: &str = "picker/add-embedded-agy";
@@ -124,8 +129,13 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_SHOW
                     | PANE_LIST
                     | MEMBER_RESUME
+                    | MEMBER_RESUME_STOPPED
+                    | MEMBER_RESUME_BESIDE
+                    | MEMBER_RESUME_SERVER
+                    | MEMBER_RESUME_MACHINE
                     | MEMBER_NESTED
                     | COORDINATOR_RESUME
+                    | AGENT_REPLACE
                     | PICKER_ADD
                     | PICKER_ADD_ORDINARY_AGY
                     | PICKER_ADD_EMBEDDED_AGY
@@ -171,7 +181,42 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
                 PANE_LIST => pane_list::run(binary, &peer, &herdr, providers[0]).await,
                 MEMBER_RESUME => {
-                    member_show::resume(binary, &peer, &herdr, &providers, false).await
+                    let reopen = member_show::Reopen::NewPane;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                MEMBER_RESUME_STOPPED => {
+                    let reopen = member_show::Reopen::NewPaneWhileWorkerStopped;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                MEMBER_RESUME_SERVER => {
+                    let reopen = member_show::Reopen::NewPaneAfterServerRestart;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                MEMBER_RESUME_BESIDE => {
+                    let reopen = member_show::Reopen::BesideOpenPane;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                AGENT_REPLACE => {
+                    member_show::replace_agents(binary, &peer, &herdr, providers[0], providers[1])
+                        .await
+                }
+                MEMBER_RESUME_MACHINE => {
+                    let [lead, member] = [providers[0], providers[1]];
+                    for (restored, terminal_first) in
+                        [(true, false), (false, false), (true, true), (false, true)]
+                    {
+                        member_show::resume_after_machine_restart(
+                            binary,
+                            &peer,
+                            &herdr,
+                            lead,
+                            member,
+                            restored,
+                            terminal_first,
+                        )
+                        .await?;
+                    }
+                    Ok(())
                 }
                 MEMBER_NESTED => {
                     member_show::reject_nested_agent(binary, &peer, &herdr, &providers).await
@@ -298,8 +343,13 @@ fn list_scenarios() {
     println!("{MEMBER_SHOW}\t@substitute");
     println!("{PANE_LIST}\t@substitute");
     println!("{MEMBER_RESUME}\t@substitute");
+    println!("{MEMBER_RESUME_STOPPED}\t@substitute\t@fixture");
+    println!("{MEMBER_RESUME_BESIDE}\t@substitute\t@fixture");
+    println!("{MEMBER_RESUME_SERVER}\t@substitute");
+    println!("{MEMBER_RESUME_MACHINE}\t@substitute");
     println!("{MEMBER_NESTED}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
+    println!("{AGENT_REPLACE}\t@substitute");
     println!("{PICKER_ADD}");
     for scenario in [PICKER_ADD_ORDINARY_AGY, PICKER_ADD_EMBEDDED_AGY] {
         println!("{scenario}\t@substitute\t@fixture\t@fixture-recipient\t@distinct");

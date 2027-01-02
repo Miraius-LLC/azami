@@ -460,6 +460,11 @@ impl Session {
     }
 
     pub(super) fn enable_worker(&self, world: &World) -> io::Result<()> {
+        self.enable_worker_at(world, self.socket())
+    }
+
+    /// Connect the Worker to Herdr at `socket`, which can appear after the Worker starts.
+    pub(super) fn enable_worker_at(&self, world: &World, socket: &Path) -> io::Result<()> {
         let config = world.root().join("config");
         fs::create_dir_all(config.join("azami"))?;
         fs::create_dir_all(config.join("herdr"))?;
@@ -467,7 +472,7 @@ impl Session {
             config.join("azami/config.toml"),
             format!(
                 "version = 1\n[plugins.herdr.worker]\nenabled = true\nsocket = {}\n",
-                json!(self.socket())
+                json!(socket)
             ),
         )?;
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -598,6 +603,22 @@ impl Session {
         Ok(child)
     }
 
+    /// Wait until Herdr itself lists the agent and its conversation in this pane.
+    pub(super) async fn detected_agent(&self, pane: &str) -> io::Result<()> {
+        timeout_at(self.deadline.at(), async {
+            let mut probes = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                probes.tick().await;
+                let shown = self.invoke(&["pane", "get", pane]).await?;
+                let row = &shown["result"]["pane"];
+                if row["agent"].is_string() && row["agent_session"].is_object() {
+                    return Ok(());
+                }
+            }
+        })
+        .await?
+    }
+
     pub(super) async fn restored_process(&self, pane: &str, session: &str) -> io::Result<Value> {
         let args = ["pane", "process-info", "--pane", pane];
         if !self.root.join("bin").is_dir() {
@@ -622,13 +643,22 @@ impl Session {
         .await?
     }
 
-    pub(super) async fn restart(self) -> io::Result<Self> {
+    pub(super) async fn restart(self) -> Result<Self> {
+        self.restart_after(async { Ok(()) }).await
+    }
+
+    /// Run one step while the host is down, as when another service starts first.
+    pub(super) async fn restart_after(
+        self,
+        step: impl Future<Output = Result<()>>,
+    ) -> Result<Self> {
         let executable = self.executable.clone();
         let root = self.root.clone();
         let fixture = self.fixture.clone();
         let deadline = self.deadline.clone();
         self.stop().await?;
-        Self::start_server(executable, root, fixture, deadline).await
+        step.await?;
+        Ok(Self::start_server(executable, root, fixture, deadline).await?)
     }
 
     pub(super) async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {

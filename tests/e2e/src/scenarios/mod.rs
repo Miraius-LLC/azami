@@ -52,6 +52,10 @@ pub async fn departures(
             "K2d resume in a new terminal",
             member::show::resume_in_new_window
         ),
+        "member/replace-agent" => run!(
+            "K2e open another agent in the same terminal",
+            member::show::open_another_agent
+        ),
         "member/reject-nested-agent" => run!(
             "run commands from another agent inside the seated window",
             member::show::reject_nested_agent
@@ -59,6 +63,14 @@ pub async fn departures(
         "member/resume-before-closing" => run!(
             "resume before closing the first window",
             member::show::resume_before_closing
+        ),
+        "member/resume-before-worker-restart" => run!(
+            "resume before the Worker restarts and the first window closes",
+            member::show::resume_before_restart
+        ),
+        "member/resume-beside-shell" => run!(
+            "resume beside the first window's shell after a Worker restart",
+            member::show::resume_beside_shell
         ),
         "member/resume-while-worker-stopped" => run!(
             "resume in a new terminal while the Worker is stopped",

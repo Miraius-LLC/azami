@@ -30,6 +30,7 @@ type Panes = HashMap<TargetId, Pane>;
 struct Pane {
     observation: PaneObservation,
     process: Option<Process>,
+    conversation_process: Option<Process>,
     conversation: Option<String>,
     terminal: Option<(TargetId, Leader)>,
     continuity_only: bool,
@@ -70,6 +71,7 @@ impl Pane {
             });
         Self {
             process,
+            conversation_process: updates.conversation_process(target),
             conversation,
             terminal,
             continuity_only: updates.continuity_only(target),
@@ -185,6 +187,7 @@ impl Choice {
         Pane {
             observation,
             process: self.process,
+            conversation_process: None,
             conversation: None,
             terminal: None,
             continuity_only: true,
@@ -896,6 +899,7 @@ impl Windows {
                 if !session.window_rebind_verified || blocked.contains(&conversation) {
                     session.window_rebind_verified = false;
                     session.ended_predecessor = None;
+                    pane.conversation_process = None;
                     continue;
                 }
                 let ended = plain.follow_published(&conversation, process, || EndedWindow {
@@ -912,16 +916,15 @@ impl Windows {
                 {
                     session.ended_predecessor = ended;
                 }
-                if let Some(ended) = session.ended_predecessor.as_deref_mut()
-                    && let Some(adapter) = pane.observation.alternate_target_id.as_ref()
-                    && let Some(adapter) = plugin.get(&TargetId(adapter.clone()))
-                    && let Some(other) = &adapter.observation.session
-                    && ended.session_id == other.id.0
+                // The history matched the conversation, so the adapter need not list the new window.
+                if PlainClaudeSession::parse(&session.id.0).is_some()
+                    && let Some(ended) = session.ended_predecessor.as_deref_mut()
+                    && PlainClaudeSession::parse(&ended.session_id).is_none()
                     && !plugin
                         .values()
                         .any(|pane| pane.observation.window_id.as_ref() == Some(&ended.window_id))
                 {
-                    ended.destination_alias = Some(other.id.0.clone());
+                    ended.destination_alias = Some(ended.session_id.clone());
                 }
             }
         }
@@ -1039,6 +1042,14 @@ impl ObservationUpdates for Updates {
         self.current.get(target)?.process
     }
 
+    fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+        self.current.get(target)?.conversation()
+    }
+
+    fn conversation_process(&self, target: &TargetId) -> Option<Process> {
+        self.current.get(target)?.conversation_process
+    }
+
     fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
         self.current.get(target)?.owned.clone()
     }
@@ -1133,6 +1144,7 @@ mod tests {
             Pane {
                 observation,
                 process: Some((pid, NonZeroU64::MIN)),
+                conversation_process: None,
                 conversation: Some("conversation".into()),
                 terminal: None,
                 continuity_only: false,
@@ -1487,12 +1499,20 @@ mod tests {
                                     ..Windows::default()
                                 };
                                 if session_id.starts_with(PlainClaudeSession::PREFIX) {
-                                    windows.plain.as_ref().unwrap().seed_ended_terminals(vec![
-                                        azami_plugin::worker::EndedWindow {
-                                            destination_alias: None,
-                                            pane_id,
-                                            session_id,
-                                            window_id,
+                                    let conversation = PlainClaudeSession::parse(&session_id)
+                                        .unwrap()
+                                        .conversation
+                                        .to_owned();
+                                    windows.plain.as_ref().unwrap().seed(vec![
+                                        azami_plugin::worker::RecordedWindow {
+                                            conversation: Some(conversation),
+                                            process: azami_plugin::worker::RecordedProcess::Ended,
+                                            window: azami_plugin::worker::EndedWindow {
+                                                destination_alias: None,
+                                                pane_id,
+                                                session_id,
+                                                window_id,
+                                            },
                                         },
                                     ]);
                                 }
@@ -1560,6 +1580,221 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Publish a conversation at its terminal after every window and the Worker ended.
+    ///
+    /// Each view says whether the adapter lists the reopened window by then.
+    fn reopened_from_adapter_seat(views: &[bool]) -> Option<Box<EndedWindow>> {
+        use azami_formation::PlainClaudeSession;
+        use azami_plugin::worker::{RecordedProcess, RecordedWindow, TargetKind};
+
+        let pid = std::process::id();
+        let start = process_stamp(pid, worker_effective_uid().unwrap())
+            .unwrap()
+            .0;
+        let binding = r#"["fixture","claude","conversation"]"#;
+        let plain = PlainClaude::default();
+        plain.seed(vec![RecordedWindow {
+            conversation: Some("conversation".into()),
+            process: RecordedProcess::Ended,
+            window: EndedWindow {
+                destination_alias: None,
+                pane_id: "pane-before".into(),
+                session_id: binding.into(),
+                window_id: "window-before".into(),
+            },
+        }]);
+        let windows = Windows {
+            plain: Some(plain),
+            ..Windows::default()
+        };
+        let (native_id, mut native) = pane("tty:new", "tty:new", pid);
+        native.process = Some((pid, start));
+        native.conversation = None;
+        native.observation.kind = TargetKind::NativeTerminal;
+        let session = native.observation.session.as_mut().unwrap();
+        session.id = SessionId(PlainClaudeSession::binding(pid, start, "conversation").unwrap());
+        session.window_rebind_verified = true;
+        let (adapter_id, mut adapter) = pane("pane-before", "window-after", pid);
+        adapter.process = Some((pid, start));
+        adapter.terminal = Some((native_id.clone(), Leader(pid, start)));
+        let session = adapter.observation.session.as_mut().unwrap();
+        session.id = SessionId(binding.into());
+        session.window_rebind_verified = true;
+        let native = Panes::from([(native_id.clone(), native)]);
+        let mut published = None;
+        for listed in views {
+            let adapter = if *listed {
+                Panes::from([(adapter_id.clone(), adapter.clone())])
+            } else {
+                Panes::new()
+            };
+            let current = windows.merge(&native, &adapter, None, |_| {
+                Some((
+                    Leader(pid, start),
+                    ProcessConversation {
+                        pid,
+                        generation: start,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            });
+            assert_eq!(current.len(), 1, "the first published address stays");
+            published = current[&native_id]
+                .observation
+                .session
+                .clone()
+                .unwrap()
+                .ended_predecessor;
+        }
+        published
+    }
+
+    #[test]
+    fn a_reopened_terminal_follows_its_adapter_seat_when_the_adapter_returns_later() {
+        let ended = reopened_from_adapter_seat(&[false, true]).unwrap();
+        assert_eq!(ended.pane_id, "pane-before");
+        assert_eq!(
+            ended.destination_alias.as_deref(),
+            Some(ended.session_id.as_str())
+        );
+    }
+
+    #[test]
+    fn a_reopened_terminal_follows_its_adapter_seat_without_the_adapter() {
+        let ended = reopened_from_adapter_seat(&[false, false]).unwrap();
+        assert_eq!(ended.pane_id, "pane-before");
+        assert_eq!(
+            ended.destination_alias.as_deref(),
+            Some(ended.session_id.as_str())
+        );
+    }
+
+    #[test]
+    fn a_reopened_terminal_follows_the_terminal_that_its_adapter_outlasted() {
+        use azami_formation::PlainClaudeSession;
+        use azami_plugin::worker::TargetKind;
+
+        let pid = std::process::id();
+        let live = process_stamp(pid, worker_effective_uid().unwrap())
+            .unwrap()
+            .0;
+        let windows = Windows {
+            plain: Some(PlainClaude::default()),
+            ..Windows::default()
+        };
+        let terminal = |id: &str, start| {
+            let (target, mut pane) = pane(id, id, pid);
+            pane.process = Some((pid, start));
+            pane.conversation = None;
+            pane.observation.kind = TargetKind::NativeTerminal;
+            let session = pane.observation.session.as_mut().unwrap();
+            session.id =
+                SessionId(PlainClaudeSession::binding(pid, start, "conversation").unwrap());
+            session.window_rebind_verified = true;
+            Panes::from([(target, pane)])
+        };
+        let (adapter_id, mut adapter) = pane("pane-a", "window-a", pid);
+        adapter.process = Some((pid, NonZeroU64::MIN));
+        let session = adapter.observation.session.as_mut().unwrap();
+        session.id = SessionId(r#"["fixture","claude","conversation"]"#.into());
+        session.window_rebind_verified = true;
+        let adapter = Panes::from([(adapter_id.clone(), adapter)]);
+        let merge = |native: &Panes, adapter: &Panes, start| {
+            windows.merge(native, adapter, None, |_| {
+                Some((
+                    Leader(pid, start),
+                    ProcessConversation {
+                        pid,
+                        generation: start,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            })
+        };
+
+        let ended = NonZeroU64::MIN;
+        merge(&terminal("tty:old", ended), &Panes::new(), ended);
+        // The host is closing. It still lists the agent after the terminal is gone.
+        let closing = merge(&Panes::new(), &adapter, ended);
+        assert!(closing.contains_key(&adapter_id));
+        let reopened = merge(&terminal("tty:new", live), &Panes::new(), live);
+        let session = reopened[&TargetId("tty:new".into())]
+            .observation
+            .session
+            .as_ref()
+            .unwrap();
+        let ended = session.ended_predecessor.as_ref().unwrap();
+        assert_eq!(ended.pane_id, "tty:old", "the seat never left the terminal");
+    }
+
+    #[test]
+    fn a_reopened_agent_follows_the_window_number_that_was_published() {
+        use azami_plugin::worker::{WindowFollow, follow_window};
+
+        let pid = std::process::id();
+        let uid = worker_effective_uid().unwrap();
+        let live = process_stamp(pid, uid).unwrap().0;
+        let windows = Windows {
+            plain: Some(PlainClaude::default()),
+            ..Windows::default()
+        };
+        let binding = r#"["fixture","claude","conversation"]"#;
+        // The adapter keeps its own history of the windows it lists.
+        let mut history = HashMap::<&str, WindowFollow>::new();
+        let mut listed = |id: &str, window: &str, tty: &str, start| {
+            let (target, mut pane) = pane(id, window, pid);
+            pane.process = Some((pid, start));
+            pane.terminal = Some((TargetId(tty.into()), Leader(pid, start)));
+            let session = pane.observation.session.as_mut().unwrap();
+            session.id = SessionId(binding.into());
+            session.window_rebind_verified = true;
+            session.ended_predecessor = follow_window(
+                &mut history,
+                binding,
+                (pid, start),
+                || EndedWindow {
+                    destination_alias: None,
+                    pane_id: id.into(),
+                    session_id: binding.into(),
+                    window_id: window.into(),
+                },
+                true,
+                uid,
+            );
+            Panes::from([(target, pane)])
+        };
+        let merge = |native: &Panes, adapter: &Panes, start| {
+            let mut published = windows.merge(native, adapter, None, |_| {
+                Some((
+                    Leader(pid, start),
+                    ProcessConversation {
+                        pid,
+                        generation: start,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            });
+            assert_eq!(published.len(), 1);
+            published.drain().next().unwrap().1.observation
+        };
+
+        let ended = NonZeroU64::MIN;
+        let (tty, mut native) = pane("tty:old", "tty:old", pid);
+        native.process = Some((pid, ended));
+        let native = Panes::from([(tty, native)]);
+        merge(
+            &native,
+            &listed("pane-a", "before", "tty:old", ended),
+            ended,
+        );
+        let running = merge(&native, &listed("pane-a", "after", "tty:old", ended), ended);
+        assert_eq!(running.window_id.as_deref(), Some("before"));
+        let next = listed("pane-b", "next", "tty:new", live);
+        let reopened = merge(&Panes::new(), &next, live);
+        let old = reopened.session.unwrap().ended_predecessor.unwrap();
+        assert_eq!(Some(old.window_id), running.window_id);
     }
 
     fn recovery_predecessor(
@@ -1671,11 +1906,11 @@ mod tests {
         assert_eq!(first.len(), first_adapter_view.len().max(1));
         assert!(first.contains_key(&first_id));
         let session = first[&first_id].observation.session.as_ref().unwrap();
-        assert!(
-            session
-                .ended_predecessor
-                .as_ref()
-                .is_none_or(|old| old.destination_alias.is_none())
+        let alias = session.ended_predecessor.as_ref();
+        // The terminal alone proves the move. An adapter can still refuse it once it is read.
+        assert_eq!(
+            alias.and_then(|old| old.destination_alias.as_deref()),
+            native_first.then_some("adapter-conversation")
         );
         let combined = windows.merge(&native, &adapter, Some(pins), evidence(new_generation));
         assert_eq!(combined.len(), adapter.len());

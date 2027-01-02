@@ -91,6 +91,17 @@ to the new conversation. A late start Receipt still belongs to the original
 conversation. Let in-flight Member commands finish before changing
 conversations.
 
+On macOS and Linux, a Member's seat also follows a new agent that you open in
+the same window after the earlier one ends, even if it is a different kind of
+agent. You can also resume the earlier conversation there. Open
+Tasks stay with the Member. Input that the earlier agent may have received
+is not sent again. The seat waits if Azami cannot confirm that the earlier
+agent ended, if the window shows more than one conversation, if several
+conversations left seats there, or if the new conversation already has a seat.
+A Codex conversation takes the seat only if you opened it with
+`azami agent create codex`. A coordinator's seat does not follow a different
+kind of agent.
+
 In v0.0.3, stock Claude Code can return to the same conversation ID after
 a switch. Azami cannot always detect the intervening change. Input that
 was already offered may be missed or arrive later than expected. After
@@ -146,8 +157,13 @@ same registered machine. Use `--team TEAM-ID` and, if needed,
 `--member MEMBER-ID` before `--` to keep the launch scoped to that seat.
 This works in ordinary terminals and Herdr. Check the new window with
 `azami member show` after the Worker verifies the continuation and that the
-original window has ended. In an ordinary macOS or Linux terminal, the Worker can
-also verify that the old terminal ended while the Worker was stopped.
+original window has ended. On macOS and Linux, the Worker can also
+verify that the old window ended while the Worker was stopped, in an ordinary
+terminal or in Herdr.
+This check assumes that the Worker keeps its machine and process namespace.
+Do not copy a Node credential to another machine, or move a Worker into
+another container while its old windows stay open: a live window could look
+closed.
 
 The resumed conversation keeps its Member, open Tasks, and pending work
 that Azami knows was not submitted. An earlier delivery with an unknown
@@ -163,10 +179,11 @@ When the Worker can verify the continuation and resolve the old window's
 identity, waiting Messages, Reports, and notices can reach the restored
 seat, including a coordinator's seat.
 
-On macOS and Linux, the Worker saves Claude Code window records under
-`$XDG_DATA_HOME/azami/claude-windows` (default
-`~/.local/share/azami/claude-windows`). Keep the same Worker account and
-data directory across restarts. A brief gap in reading one source can keep
+On macOS and Linux, the Worker saves which agent process held each window
+under `$XDG_DATA_HOME/azami/window-records`, and the addresses of Claude Code
+windows under `claude-windows` beside it. The default directory is
+`~/.local/share/azami`. Keep the same Worker account and data directory
+across restarts. A brief gap in reading one source can keep
 an already verified window resolvable while delivery waits for fresh
 evidence. If the window is still open, check its foreground conversation
 and the [Worker status](worker-service.md#check-a-stalled-worker-or-missing-delivery)

@@ -17,6 +17,7 @@ mod enrolled_summary;
 mod observe_reply;
 mod receiver_queue;
 mod seat_moves;
+mod seat_takeover;
 mod window_seating;
 
 struct Fixture {

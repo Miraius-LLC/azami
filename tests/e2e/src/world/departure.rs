@@ -217,7 +217,7 @@ pub(crate) async fn ready_seating_target(world: &World, member: &mut Member) -> 
     ready_target(world, member).await
 }
 
-pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
+pub async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
     ready_window_field(world, member, "target_id").await
 }
 

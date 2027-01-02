@@ -61,6 +61,81 @@ pub struct ObservationReports {
     sequence: u64,
     snapshot: Option<SnapshotSource>,
     backoff_before_snapshot: bool,
+    terminals: Terminals,
+}
+
+/// Conversations last seen in each terminal, whichever source reported them.
+#[derive(Default)]
+struct Terminals {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    records: crate::window_records::WindowRecords,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    occupants: Option<std::collections::HashMap<String, azami_plugin::worker::WindowOccupant>>,
+}
+
+impl Terminals {
+    /// Load what an earlier Worker saved before this one observes the windows.
+    fn recover(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.occupants.is_none() {
+            self.occupants = Some(self.records.occupants());
+        }
+    }
+
+    /// Name the conversations that ended where this pane's foreground agent runs.
+    fn observe(
+        &mut self,
+        pane: &PaneObservation,
+        _process: Option<(u32, std::num::NonZeroU64)>,
+    ) -> Vec<azami_plugin::worker::ReplacedConversation> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(process) = _process
+            && let Some(window) = &pane.window_id
+            && let Some(session) = &pane.session
+            && let Some(uid) = azami_plugin::claude_process::worker_effective_uid()
+            && let Some(terminal) = crate::claude::foreground_terminal(process, uid)
+        {
+            let published = azami_plugin::worker::EndedWindow {
+                destination_alias: None,
+                pane_id: pane.target.0.clone(),
+                session_id: session.id.0.clone(),
+                window_id: window.clone(),
+            };
+            let occupants = self.occupants.get_or_insert_default();
+            let ended = azami_plugin::worker::replaced_conversations(
+                occupants,
+                terminal.clone(),
+                process,
+                published.clone(),
+                (session.window_rebind_verified, same_claude_conversation),
+                uid,
+            );
+            if let Some(occupant) = occupants.get(&terminal) {
+                self.records.save(&terminal, occupant);
+            }
+            return ended;
+        }
+        Vec::new()
+    }
+}
+
+/// The Claude Code conversation that a binding names, at either kind of address.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn claude_conversation(binding: &str) -> Option<String> {
+    use azami_formation::PlainClaudeSession;
+    PlainClaudeSession::parse(binding).map_or_else(
+        || {
+            let [_, agent, conversation] = serde_json::from_str::<[String; 3]>(binding).ok()?;
+            (agent == PlainClaudeSession::ADAPTER_AGENT).then_some(conversation)
+        },
+        |native| Some(native.conversation.to_owned()),
+    )
+}
+
+/// Whether two bindings are addresses of one Claude Code conversation.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn same_claude_conversation(left: &str, right: &str) -> bool {
+    claude_conversation(left).is_some_and(|left| claude_conversation(right) == Some(left))
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +161,7 @@ impl ActiveHost {
             sequence: 0,
             snapshot: Some(SnapshotSource::CurrentView),
             backoff_before_snapshot: false,
+            terminals: Terminals::default(),
         };
         (host, reports)
     }
@@ -96,27 +172,36 @@ impl ObservationReports {
         Some((self.host.as_ref()?.clone(), self.catalog.clone()))
     }
 
+    /// Keep the last conversation of each terminal under the Worker's data directory.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn recover_ended_terminals(&self, worker: &ConnectedWorker) {
-        let (Some(host), Some(uid)) = (
-            &self.host,
-            azami_plugin::claude_process::worker_effective_uid(),
-        ) else {
+    pub(crate) fn with_data_directory(mut self, directory: Option<&std::path::Path>) -> Self {
+        if let Some(directory) = directory {
+            self.terminals.records =
+                crate::window_records::WindowRecords::new(directory.join("window-records"));
+        }
+        self
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn recover_windows(&self, worker: &ConnectedWorker) {
+        let Some(host) = &self.host else {
             return;
         };
-        host.seed_ended_terminals(
-            worker
-                .terminal_placements()
-                .iter()
-                .filter(|binding| crate::claude::ended_native_terminal(&binding.window_id, uid))
-                .map(|binding| azami_plugin::worker::EndedWindow {
+        let seats = worker
+            .terminal_placements()
+            .iter()
+            .map(|binding| azami_plugin::worker::RecordedWindow {
+                process: azami_plugin::worker::RecordedProcess::Unknown,
+                conversation: None,
+                window: azami_plugin::worker::EndedWindow {
                     destination_alias: None,
                     pane_id: binding.pane_id.clone(),
                     session_id: binding.session_id.clone(),
                     window_id: binding.window_id.clone(),
-                })
-                .collect(),
-        );
+                },
+            })
+            .collect();
+        host.seed_recorded_windows(self.terminals.records.identify(seats));
     }
 
     pub(crate) fn supports_owned_observations(&self) -> bool {
@@ -138,6 +223,7 @@ impl ObservationReports {
             sequence: 0,
             snapshot: Some(SnapshotSource::FreshSubscription),
             backoff_before_snapshot: false,
+            terminals: Terminals::default(),
         }
     }
 
@@ -280,6 +366,7 @@ impl ObservationReports {
         let sequence = self.sequence.checked_add(1).ok_or(ContinuityLost::Gap)?;
         let payload = if let Some(source) = self.snapshot {
             let observations = &mut self.observations;
+            self.terminals.recover();
             if matches!(source, SnapshotSource::FreshSubscription)
                 || observations
                     .as_ref()
@@ -299,8 +386,10 @@ impl ObservationReports {
                 .current_panes()
                 .ok_or(ContinuityLost::Gap)?
                 .map(|pane| {
+                    let process = observations.conversation_process(&pane.target);
                     observed_pane(
                         pane,
+                        self.terminals.observe(pane, process),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),
@@ -316,8 +405,10 @@ impl ObservationReports {
             let observations = self.observations.as_mut().ok_or(ContinuityLost::Gap)?;
             match observations.next_change().await {
                 Ok(ObservationChange::PaneUpdated(pane)) => {
+                    let process = observations.conversation_process(&pane.target);
                     ObservationPayload::PaneUpdated(Box::new(observed_pane(
                         &pane,
+                        self.terminals.observe(&pane, process),
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),
@@ -382,8 +473,21 @@ pub(crate) fn foreground_launch((pid, start): (u32, std::num::NonZeroU64)) -> Op
     Some(hex::encode(digest.finalize()))
 }
 
+fn continuation_binding(
+    window: &azami_plugin::worker::EndedWindow,
+) -> azami_client::ContinuationBinding {
+    azami_client::ContinuationBinding {
+        pane_id: window.pane_id.clone(),
+        session_id: window.session_id.clone(),
+        window_id: window.window_id.clone(),
+        destination_alias: window.destination_alias.clone(),
+        ..Default::default()
+    }
+}
+
 fn observed_pane(
     pane: &PaneObservation,
+    replaced: Vec<azami_plugin::worker::ReplacedConversation>,
     catalog: &AgentCatalog,
     continuity_only: bool,
     launch: Option<(u32, std::num::NonZeroU64)>,
@@ -460,7 +564,15 @@ fn observed_pane(
         .session
         .as_ref()
         .map(|session| ObservedSession {
-            window_rebind_verified: session.window_rebind_verified,
+            window_rebind_verified: session.window_rebind_verified || !replaced.is_empty(),
+            replaced_conversations: replaced
+                .iter()
+                .map(|old| azami_client::ReplacedConversation {
+                    window: continuation_binding(&old.window).into(),
+                    launch_ended: old.launch_ended,
+                    ..Default::default()
+                })
+                .collect(),
             session_id: session.id.0.clone(),
             agent_runtime_id: session
                 .agent_label
@@ -473,13 +585,7 @@ fn observed_pane(
             ended_predecessor: session
                 .ended_predecessor
                 .as_deref()
-                .map(|window| azami_client::ContinuationBinding {
-                    pane_id: window.pane_id.clone(),
-                    session_id: window.session_id.clone(),
-                    window_id: window.window_id.clone(),
-                    destination_alias: window.destination_alias.clone(),
-                    ..Default::default()
-                })
+                .map(continuation_binding)
                 .into(),
             ..ObservedSession::default()
         })
@@ -1124,5 +1230,21 @@ mod tests {
             Err(ContinuityLost::Disconnected),
         ));
         assert_eq!(reports.sequence, 2);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn both_addresses_of_one_claude_conversation_match() {
+        let native = "claude:tty:42:100:same";
+        let adapter = r#"["host:claude","claude","same"]"#;
+        assert!(super::same_claude_conversation(native, adapter));
+        assert!(super::same_claude_conversation(adapter, native));
+        for other in [
+            "claude:tty:42:100:other",
+            r#"["host:codex","codex","same"]"#,
+            "same",
+        ] {
+            assert!(!super::same_claude_conversation(native, other), "{other}");
+        }
     }
 }

@@ -12270,6 +12270,12 @@ pub mod hook_receipts {
     }
 
     impl ReceiptStore {
+        /// The directory given to [`Self::open`].
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        pub(crate) fn data_directory(&self) -> Option<&Path> {
+            self.root.parent()?.parent()
+        }
+
         /// Open a persistent queue below the azami data directory.
         ///
         /// # Errors

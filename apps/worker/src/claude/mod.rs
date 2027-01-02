@@ -23,8 +23,6 @@ use azami_plugin::{
 
 use crate::continuation::{ClaudeHookCaller, ContinuationHost, ForegroundClaudePrompt};
 
-pub(crate) use terminal::ended_native_terminal;
-
 pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
     observed_claude_transcript,
@@ -121,6 +119,24 @@ pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Op
     native_codex::current_conversation(&route.socket, target)
         .await
         .map(SessionId)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use terminal::linux_boot_id;
+pub(crate) use terminal::recorded_leader;
+
+/// Name the terminal whose foreground holds this exact process launch.
+pub(crate) fn foreground_terminal(
+    (pid, start): (u32, std::num::NonZeroU64),
+    uid: u32,
+) -> Option<String> {
+    let window = terminal::TerminalWindow::foreground(pid, uid)?;
+    window.still_hosts(pid, uid, start).then(|| window.id())
+}
+
+/// Whether this command runs inside a managed Codex window.
+pub fn inside_codex() -> bool {
+    native_codex::contains_caller(std::process::id())
 }
 
 /// Whether a Claude Code variable in this command must come from inside its Codex window.
@@ -493,8 +509,11 @@ impl ClaudeHost {
 }
 
 impl WorkerHost for ClaudeHost {
-    fn seed_ended_terminals(&self, ended: Vec<azami_plugin::worker::EndedWindow>) {
-        self.plain.seed_ended_terminals(ended);
+    fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
+        let seats = self.plain.seed(recorded);
+        if let Some(terminal) = &self.terminal {
+            terminal.seed_recorded_windows(seats);
+        }
     }
 
     fn supports_owned_observations(&self) -> bool {

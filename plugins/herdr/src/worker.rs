@@ -81,6 +81,8 @@ impl HerdrWorkerProvider {
             default_socket,
             refresh: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
+            history: Arc::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             observation: tokio::sync::watch::Sender::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             owned: std::sync::OnceLock::new(),
@@ -208,6 +210,9 @@ pub struct HerdrWorkerHost {
     socket: Mutex<Arc<PathBuf>>,
     default_socket: Option<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
+    /// Followed windows, starting from the seats recorded before this Worker started.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    history: crate::observation::WindowHistory,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     observation: tokio::sync::watch::Sender<Option<azami_plugin::worker::AdapterObservation>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -412,6 +417,7 @@ impl WorkerHost for HerdrWorkerHost {
             crate::observation::native_sessions_at(
                 &self.socket_path(),
                 target,
+                self.codex_thread,
                 self.foreground_session,
                 self.claude_session,
             )
@@ -432,6 +438,7 @@ impl WorkerHost for HerdrWorkerHost {
             let sessions = crate::observation::native_sessions_at(
                 &socket,
                 &identity.target,
+                self.codex_thread,
                 self.foreground_session,
                 self.claude_session,
             )
@@ -1245,6 +1252,16 @@ impl TerminalHost for HerdrWorkerHost {
         WorkerHost::submit(self, submission)
     }
 
+    fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
+        let mut history = self.history.lock().expect("window history");
+        for seat in recorded {
+            let session = seat.window.session_id.clone();
+            if let Some(follow) = azami_plugin::worker::WindowFollow::from_record(seat) {
+                history.entry(session).or_insert(follow);
+            }
+        }
+    }
+
     fn observe_qualified(
         &self,
         qualifier: Option<Box<dyn PaneQualifier>>,
@@ -1259,6 +1276,7 @@ impl TerminalHost for HerdrWorkerHost {
                 self.foreground_session,
                 self.claude_session,
             ),
+            Arc::clone(&self.history),
             self.observation.clone(),
         ))
     }

@@ -98,7 +98,7 @@ async fn worker_start_survives_unavailable_terminal_placements_without_retrying_
                 .is_empty()
         );
 
-        // A Linux terminal name also carries its boot. Other names cannot be checked.
+        // The Worker knows which terminal held a window whose name does not say so.
         let linux = "tty:3f1c6f0e-9a53-4c1e-8f0b-6d1f6a2b7c90:8800:2:3";
         for (team, window) in [("linux-team", linux), ("adapter-team", "adapter-window")] {
             fixture.seed_at_session(team, "owner", team).await;
@@ -118,7 +118,7 @@ async fn worker_start_survives_unavailable_terminal_placements_without_retrying_
             .map(|seat| seat.window_id.as_str())
             .collect();
         windows.sort_unstable();
-        assert_eq!(windows, [linux, "tty::11:2:3"]);
+        assert_eq!(windows, ["adapter-window", linux, "tty::11:2:3"]);
     })
     .await;
 }
@@ -2369,6 +2369,27 @@ async fn sqlite_window_follow_requires_the_ended_window_identity() {
             test.stays().await;
         }
         test.moves_once(4).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sqlite_window_follow_ignores_an_ended_window_that_no_longer_holds_the_seat() {
+    follow_fixture(async |test| {
+        test.view(1, vec![original()]).await;
+        test.moves_once(2).await;
+        let current = test.placement().await;
+
+        // The Worker can still hold the first window's record after the seat moved on.
+        let same = pane("third-window", 43, "conversation", true, true);
+        test.view(4, vec![same]).await;
+        assert_eq!(test.placement().await, current);
+
+        // Nor can it move the seat after that window takes up another conversation.
+        let other = pane(FOLLOW_NEW, 44, "other-conversation", true, false);
+        let same = pane("third-window", 43, "conversation", true, true);
+        test.view(5, vec![other, same]).await;
+        assert_eq!(test.placement().await.0, FOLLOW_NEW);
     })
     .await;
 }
@@ -8179,7 +8200,7 @@ pub(super) async fn write_for_window(
         .unwrap()
 }
 
-async fn write_window_message(
+pub(super) async fn write_window_message(
     fixture: &Fixture,
     run: &RunId,
     member: &MemberId,

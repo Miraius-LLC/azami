@@ -134,6 +134,8 @@ pub(crate) async fn observe_terminal(
         ),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         None,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        WindowHistory::default(),
     )
     .await
     .map(Updates::into_subscription)
@@ -155,9 +157,17 @@ pub(crate) async fn observe_qualified(
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     sources: ObservationSources,
+    history: WindowHistory,
     observation: ObservationSender,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    let updates = subscribe(socket.clone(), refresh, sources, Some(observation.clone())).await;
+    let updates = subscribe(
+        socket.clone(),
+        refresh,
+        sources,
+        Some(observation.clone()),
+        history,
+    )
+    .await;
     publish_observation(&observation, &socket, updates.is_ok());
     updates.map(Updates::into_subscription)
 }
@@ -187,6 +197,7 @@ async fn subscribe(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     (mut qualifier, mut owned, codex_thread, foreground_session, claude_session): ObservationSources,
     #[cfg(any(target_os = "linux", target_os = "macos"))] observation: Option<ObservationSender>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] history: WindowHistory,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -223,7 +234,10 @@ async fn subscribe(
         claude
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut dedicated_codex = DedicatedSessions::default();
+    let mut dedicated_codex = DedicatedSessions {
+        history,
+        ..Default::default()
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let continuity_only = verify_window_rebinds(
         WindowRead::live(&socket),
@@ -260,6 +274,8 @@ async fn subscribe(
         reported_continuity: continuity_only.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         reported_claude: claude.evidence.clone(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        reported_codex: dedicated_codex.processes.clone(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         claude,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -474,6 +490,17 @@ async fn verify_window_rebinds(
         .filter(|id| !seen.insert(id.clone()))
         .collect();
     let foregrounds = std::mem::take(&mut dedicated_codex.foregrounds);
+    dedicated_codex.processes = foregrounds
+        .iter()
+        .filter(|(id, probe)| {
+            probe.verified
+                && current[*id]
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| !duplicates.contains(&session.id.0))
+        })
+        .map(|(id, probe)| (id.clone(), probe.foreground.process))
+        .collect();
     let codex = foregrounds
         .iter()
         .filter(|(_, probe)| probe.verified)
@@ -501,10 +528,13 @@ async fn verify_window_rebinds(
                 matches && (!requires_verified_window || session.window_rebind_verified);
             let old = dedicated_codex
                 .history
+                .lock()
+                .expect("window history")
                 .get(&session.id.0)
                 .and_then(|history| history.source(process))
-                .filter(|old| can_follow && !duplicate && old.window_id != *window);
-            let blocked = if let Some(old) = old {
+                .filter(|old| can_follow && !duplicate && old.window_id != *window)
+                .cloned();
+            let blocked = if let Some(old) = &old {
                 !old_window_is_clear(
                     read,
                     current,
@@ -530,7 +560,7 @@ async fn verify_window_rebinds(
                 continue;
             }
             let ended = follow_window(
-                &mut dedicated_codex.history,
+                &mut dedicated_codex.history.lock().expect("window history"),
                 session.id.0.clone(),
                 process,
                 || EndedWindow {
@@ -675,12 +705,18 @@ impl DedicatedCodexSession {
     }
 }
 
+/// Last window of each conversation, kept by the host while it subscribes again.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type WindowHistory = Arc<std::sync::Mutex<HashMap<String, WindowFollow>>>;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct DedicatedSessions {
     next_probe: Option<String>,
     foregrounds: HashMap<String, ForegroundProbe>,
-    history: HashMap<String, WindowFollow>,
+    /// Verified owners of the conversations in the latest view.
+    processes: HashMap<String, (u32, std::num::NonZeroU64)>,
+    history: WindowHistory,
     sessions: BTreeMap<String, DedicatedCodexSession>,
     waits: BTreeMap<String, (String, SocketProcess, HostFuture<'static, Option<()>>)>,
 }
@@ -1036,6 +1072,8 @@ struct Updates {
     reported_continuity: BTreeSet<String>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     reported_claude: BTreeMap<String, ClaudeEvidence>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reported_codex: HashMap<String, (u32, std::num::NonZeroU64)>,
     owned: Option<tokio::sync::watch::Receiver<PaneLaunches>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     reported_owned: PaneLaunches,
@@ -1181,6 +1219,7 @@ impl Updates {
                 let old = self.reported_claude.get(id);
                 let new = self.claude.evidence.get(id);
                 if old == new
+                    && self.reported_codex.get(id) == self.dedicated_codex.processes.get(id)
                     && self.reported_continuity.contains(id) == continuity_only.contains(id)
                 {
                     continue;
@@ -1265,6 +1304,12 @@ impl ObservationUpdates for Updates {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn conversation_process(&self, target: &TargetId) -> Option<(u32, std::num::NonZeroU64)> {
+        self.qualified_foreground_process(target)
+            .or_else(|| self.reported_codex.get(&target.0).copied())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
         let evidence = self.reported_claude.get(&target.0)?;
         (!evidence.continuity_only).then_some(evidence.owner.session_id.as_str())
@@ -1292,6 +1337,11 @@ impl ObservationUpdates for Updates {
                                 self.reported_claude.insert(id.clone(), evidence.clone());
                             } else {
                                 self.reported_claude.remove(id);
+                            }
+                            if let Some(process) = self.dedicated_codex.processes.get(id) {
+                                self.reported_codex.insert(id.clone(), *process);
+                            } else {
+                                self.reported_codex.remove(id);
                             }
                         }
                     }
@@ -1916,14 +1966,37 @@ pub(crate) async fn native_sessions(
 pub(crate) async fn native_sessions_at(
     socket: &Path,
     target: &TargetId,
+    codex_thread: Option<CodexThreadProbe>,
     foreground_session: Option<ForegroundSessionProbe>,
     claude_session: Option<ClaudeSessionProbe>,
 ) -> Result<Vec<NativeSessionIdentity>, HostUnavailable> {
-    let mut panes = snapshot(socket).await.map_err(|_| HostUnavailable)?;
-    if let Some(mut pane) = panes.remove(&target.0) {
+    let other_agent = |pane: &PaneObservation| {
+        let session = pane.session.as_ref()?;
+        let agent_label = session
+            .agent_label
+            .clone()
+            .filter(|agent| agent != "claude-code")?;
+        Some(
+            serde_json::from_str::<[String; 3]>(&session.id.0)
+                .map(|[_, _, id]| {
+                    vec![NativeSessionIdentity {
+                        target: pane.target.clone(),
+                        binding: session.id.clone(),
+                        agent_label,
+                        id,
+                    }]
+                })
+                .map_err(|_| HostUnavailable),
+        )
+    };
+    let mut pane = snapshot(socket)
+        .await
+        .map_err(|_| HostUnavailable)?
+        .remove(&target.0);
+    if let Some(pane) = &mut pane {
         if let Err(WindowProofFailure::Changed) = reconcile_window_session(
             WindowRead::live(socket),
-            &mut pane,
+            pane,
             None,
             Instant::now() + Duration::from_millis(150),
             foreground_session,
@@ -1932,32 +2005,35 @@ pub(crate) async fn native_sessions_at(
         {
             return Ok(Vec::new());
         }
-        if let Some(session) = pane.session
-            && session
-                .agent_label
-                .as_deref()
-                .is_some_and(|agent| agent != "claude-code")
-        {
-            let binding = session.id;
-            let [_, _, id] =
-                serde_json::from_str::<[String; 3]>(&binding.0).map_err(|_| HostUnavailable)?;
-            return Ok(vec![NativeSessionIdentity {
-                target: pane.target,
-                binding,
-                agent_label: session.agent_label.unwrap_or_default(),
-                id,
-            }]);
+        if let Some(found) = other_agent(pane) {
+            return found;
         }
     }
-    Ok(
-        crate::worker::resolve_claude(socket, target, claude_session)
-            .await
-            .ok()
-            .filter(|observed| !observed.continuity_only)
-            .map(|observed| observed.identity)
+    if let Ok(observed) = crate::worker::resolve_claude(socket, target, claude_session).await {
+        return Ok((!observed.continuity_only)
+            .then_some(observed.identity)
             .into_iter()
-            .collect(),
-    )
+            .collect());
+    }
+    let Some(mut pane) = pane else {
+        return Ok(Vec::new());
+    };
+    // Herdr can still report the Claude Code that ended in this window. Look for the
+    // agent in front of it in the same order as the published observation.
+    pane.session = None;
+    let deadline = Instant::now() + Duration::from_millis(150);
+    if !qualify_dedicated_codex(socket, &mut pane, codex_thread, deadline).await {
+        // Without this proof the pane stays unidentified.
+        let _ = reconcile_window_session(
+            WindowRead::live(socket),
+            &mut pane,
+            None,
+            deadline,
+            foreground_session,
+        )
+        .await;
+    }
+    other_agent(&pane).unwrap_or_else(|| Ok(Vec::new()))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3008,6 +3084,7 @@ mod tests {
                 path.clone(),
                 refresh.clone(),
                 (None, None, None, None, None),
+                WindowHistory::default(),
                 status
             ),
             open
@@ -3135,6 +3212,7 @@ mod tests {
                 None,
             ),
             None,
+            WindowHistory::default(),
         );
         let (observed, _events) = timeout(crate::HANG_GUARD, async {
             tokio::join!(subscribe, fixture)
@@ -3612,7 +3690,7 @@ mod tests {
         let conversation = session_binding("herdr:codex", "codex", "original");
         let mut sessions = DedicatedSessions::default();
         follow_window(
-            &mut sessions.history,
+            &mut sessions.history.lock().unwrap(),
             conversation.0.clone(),
             (pid, NonZeroU64::new(generation.get() - 1).unwrap()),
             || EndedWindow {
@@ -3955,10 +4033,15 @@ mod tests {
                 reply_snapshot(&mut wire, &request, rows).await;
             }
         });
-        let mut updates =
-            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
-                .await
-                .unwrap();
+        let mut updates = super::subscribe(
+            socket,
+            Arc::default(),
+            (None, None, None, None, None),
+            None,
+            WindowHistory::default(),
+        )
+        .await
+        .unwrap();
         updates.qualifier = remaining_ms.map(|remaining| {
             Box::new(LeaveProbeBudget(Duration::from_millis(remaining))) as Box<dyn PaneQualifier>
         });
@@ -4614,7 +4697,7 @@ mod tests {
                     session_binding("herdr:codex", "codex", FOREGROUND)
                 );
                 assert_eq!(observed.window_rebind_verified, !has_report);
-                let native = native_sessions_at(&socket, &target, Some(probe), None)
+                let native = native_sessions_at(&socket, &target, None, Some(probe), None)
                     .await
                     .unwrap();
                 assert_eq!(native.len(), 1);
@@ -4624,6 +4707,99 @@ mod tests {
         };
         tokio::select! {
             check = timeout(crate::HANG_GUARD, check) => check.unwrap(),
+            () = serve => unreachable!(),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn native_delivery_finds_the_codex_that_follows_an_ended_claude_conversation() {
+        const PID: u32 = i32::MAX as u32 + 1;
+        const FOREGROUND: &str = "00000000-0000-0000-0000-000000000001";
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let window = window_identity(&window_namespace(&socket).unwrap(), "terminal");
+        let launch = codex_launch_directory(&window).unwrap();
+        let target = TargetId("pane".into());
+        let endpoint = azami_plugin::worker::NativeSocket {
+            path: launch.join("app.sock"),
+            process_id: std::process::id(),
+            process_generation: NonZeroU64::MIN,
+            #[cfg(target_os = "macos")]
+            identity: NativeSessionIdentity {
+                target: target.clone(),
+                binding: SessionId(String::new()),
+                agent_label: "codex".into(),
+                id: String::new(),
+            },
+        };
+        let serve = async {
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                match request["method"].as_str() {
+                    // Herdr keeps the ended Claude Code until the new agent reports itself.
+                    Some("session.snapshot") => reply_snapshot(
+                        &mut wire,
+                        &request,
+                        vec![json!({
+                            "pane_id":"pane", "terminal_id":"terminal",
+                            "agent_session":{"agent":"claude", "source":"herdr:claude", "kind":"id", "value":"ended"}
+                        })],
+                    ).await,
+                    Some("pane.process_info") => send(&mut wire, json!({
+                        "id": request["id"],
+                        "result": {"type":"pane_process_info", "process_info":{
+                            "pane_id":"pane", "foreground_processes":[{"name":"codex", "pid":PID}]
+                        }}
+                    })).await,
+                    _ => panic!("unexpected request: {request}"),
+                }
+            }
+        };
+        let check = async {
+            for dedicated in [false, true] {
+                if dedicated {
+                    std::fs::create_dir(&launch).unwrap();
+                }
+                let found = native_sessions_at(
+                    &socket,
+                    &target,
+                    Some(|_, _| Box::pin(async { Some(FOREGROUND.to_owned()) })),
+                    // A dedicated launch answers only through its own App Server.
+                    Some(if dedicated {
+                        |_, _, _| None
+                    } else {
+                        |_, _, _| Some(FOREGROUND.to_owned())
+                    }),
+                    Some(|read| {
+                        Box::pin(async move {
+                            read().await?;
+                            Err(NativeRouteRejection::ForegroundIdentityMismatch)
+                        })
+                    }),
+                );
+                let found = DEDICATED_TEST_DISCOVERY
+                    .scope(
+                        std::cell::RefCell::new(VecDeque::from([
+                            Some((endpoint.clone(), None)),
+                            Some((endpoint.clone(), None)),
+                        ])),
+                        found,
+                    )
+                    .await
+                    .unwrap();
+                let _ = std::fs::remove_dir(&launch);
+                assert_eq!(
+                    found.iter().map(|found| &found.binding).collect::<Vec<_>>(),
+                    [&session_binding("herdr:codex", "codex", FOREGROUND)],
+                    "dedicated={dedicated}"
+                );
+            }
+        };
+        tokio::select! {
+            check = timeout(Duration::from_secs(3), check) => check.unwrap(),
             () = serve => unreachable!(),
         }
     }
@@ -4764,10 +4940,15 @@ mod tests {
             reply_snapshot(&mut next, &request, panes[..7].to_vec()).await;
             std::future::pending::<()>().await;
         });
-        let mut observation =
-            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
-                .await
-                .unwrap();
+        let mut observation = super::subscribe(
+            socket,
+            Arc::default(),
+            (None, None, None, None, None),
+            None,
+            WindowHistory::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(observation.current.len(), 8);
         let mut removed = Vec::new();
         let mut unconfirmed = BTreeSet::new();
@@ -4942,6 +5123,7 @@ mod tests {
                 Arc::default(),
                 (Some(Box::new(Qualifier)), Some(owned), None, None, None),
                 None,
+                WindowHistory::default(),
             )
             .await
             .unwrap();
@@ -5104,10 +5286,15 @@ mod tests {
             drop((slow, retry));
             std::future::pending::<()>().await;
         });
-        let mut observation =
-            super::subscribe(socket, Arc::default(), (None, None, None, None, None), None)
-                .await
-                .unwrap();
+        let mut observation = super::subscribe(
+            socket,
+            Arc::default(),
+            (None, None, None, None, None),
+            None,
+            WindowHistory::default(),
+        )
+        .await
+        .unwrap();
         for id in ids.into_iter().filter(|id| *id != "stock") {
             let pane = observation.current.get(id).unwrap();
             let mut entry = DedicatedCodexSession {
@@ -5452,6 +5639,121 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn a_recorded_seat_follows_its_conversation_through_later_subscriptions() {
+        use azami_plugin::worker::{
+            NativeSocket, RecordedProcess, RecordedWindow, TerminalHost as _,
+        };
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let host = crate::worker::HerdrWorkerProvider::new(socket.clone())
+            .host(None)
+            .unwrap()
+            .with_session_probes(
+                |_, _| Box::pin(async { Some("original".into()) }),
+                |_, _, _| None,
+                |_| Box::pin(async { Err(NativeRouteRejection::ForegroundIdentityMismatch) }),
+            );
+        let conversation = session_binding("herdr:codex", "codex", "original");
+        host.seed_recorded_windows(vec![RecordedWindow {
+            window: EndedWindow {
+                destination_alias: None,
+                pane_id: "A".into(),
+                session_id: conversation.0.clone(),
+                window_id: "closed".into(),
+            },
+            process: RecordedProcess::Ended,
+            conversation: None,
+        }]);
+        // The seat has not moved yet while the host is unreachable.
+        assert!(host.observe_qualified(None).await.is_err());
+
+        let listener = UnixListener::bind(&socket).unwrap();
+        let namespace = window_namespace(&socket).unwrap();
+        let windows = ["first", "restarted"].map(|name| window_identity(&namespace, name));
+        let launches = windows.map(|window| codex_launch_directory(&window).unwrap());
+        for launch in &launches {
+            std::fs::create_dir(launch).unwrap();
+        }
+        let uid = worker_effective_uid().unwrap();
+        let mut agent = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let launched = |pid: u32| {
+            let process = (pid, process_stamp(pid, uid).unwrap().0);
+            let endpoint = NativeSocket {
+                path: "B".into(),
+                process_id: process.0,
+                process_generation: process.1,
+                #[cfg(target_os = "macos")]
+                identity: NativeSessionIdentity {
+                    target: TargetId("B".into()),
+                    binding: conversation.clone(),
+                    agent_label: "codex".into(),
+                    id: "original".into(),
+                },
+            };
+            let resume = Some("original".into());
+            Some((endpoint, Some(ManagedForeground { process, resume })))
+        };
+        let panes = std::cell::RefCell::new(Vec::new());
+        let serve = async {
+            let mut subscriptions = Vec::new();
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                if request["method"] == "events.subscribe" {
+                    let reply = json!({
+                        "id": request["id"], "result": {"type": "subscription_started"}
+                    });
+                    send(&mut wire, reply).await;
+                    subscriptions.push(wire);
+                } else {
+                    let panes = panes.borrow().clone();
+                    reply_snapshot(&mut wire, &request, panes).await;
+                }
+            }
+        };
+        let observe = async |terminal: Option<&str>, pid: u32| {
+            *panes.borrow_mut() = terminal
+                .map(|terminal| json!({"pane_id": "B", "terminal_id": terminal}))
+                .into_iter()
+                .collect();
+            let replies = (0..4).map(|_| launched(pid)).collect();
+            let mut observed = DEDICATED_TEST_DISCOVERY
+                .scope(
+                    std::cell::RefCell::new(replies),
+                    host.observe_qualified(None),
+                )
+                .await
+                .unwrap();
+            let session = observed.initial.panes.pop()?.session.unwrap();
+            assert_eq!(session.id, conversation);
+            session.ended_predecessor.map(|old| old.window_id)
+        };
+        let checks = async {
+            let pid = agent.id();
+            // Every Server reconnect subscribes again, even before the conversation returns.
+            assert_eq!(observe(None, pid).await, None);
+            assert_eq!(observe(Some("first"), pid).await.as_deref(), Some("closed"));
+            // The first report can be lost with its Server, so it must be made again.
+            assert_eq!(observe(Some("first"), pid).await.as_deref(), Some("closed"));
+            // A host restart ends the agent and renames the window that holds the seat.
+            agent.kill().unwrap();
+            agent.wait().unwrap();
+            assert_eq!(observe(Some("restarted"), std::process::id()).await, None);
+        };
+        tokio::select! {
+            () = checks => {},
+            () = serve => unreachable!(),
+        }
+        for launch in &launches {
+            std::fs::remove_dir(launch).unwrap();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn codex_wait_releases_the_previous_app_server_in_the_same_window() {
         use tokio::io::AsyncReadExt as _;
 
@@ -5501,7 +5803,13 @@ mod tests {
         let listener = UnixListener::bind(path.as_ref()).unwrap();
         let (updates, _host) = timeout(Duration::from_secs(3), async {
             tokio::join!(
-                super::subscribe(path, Arc::default(), (None, None, None, None, None), None),
+                super::subscribe(
+                    path,
+                    Arc::default(),
+                    (None, None, None, None, None),
+                    None,
+                    WindowHistory::default()
+                ),
                 async {
                     let host = accept_subscription(&listener).await;
                     let (mut wire, request) = accept_snapshot(&listener).await;

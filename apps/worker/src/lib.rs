@@ -28,6 +28,8 @@ pub mod receipt_host;
 pub mod reconnect;
 #[cfg(unix)]
 pub mod target_resolution;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod window_records;
 
 pub use catalog::product_catalog;
 #[cfg(windows)]

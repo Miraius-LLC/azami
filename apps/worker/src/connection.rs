@@ -543,17 +543,26 @@ async fn run_connections(
                     if let Some(host) = host.take() {
                         let catalog = AgentCatalog::bundled()
                             .map_err(|_| ClientError::InvalidConfiguration)?;
-                        reports = Some(ObservationReports::for_host(
+                        let started = ObservationReports::for_host(
                             host,
                             worker.generation().into(),
                             Arc::new(catalog),
-                        ));
+                        );
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        let started = started.with_data_directory(
+                            control
+                                .as_ref()
+                                .map(|control| control.receipt_data_directory.clone())
+                                .or_else(|| receipts.data_directory())
+                                .as_deref(),
+                        );
+                        reports = Some(started);
                     }
                     if let Some(producer) = &mut reports {
                         producer.restart(worker.generation().into());
                         #[cfg(any(target_os = "macos", target_os = "linux"))]
                         if !connected_once {
-                            producer.recover_ended_terminals(&worker);
+                            producer.recover_windows(&worker);
                         }
                     }
                     reports.as_mut()
@@ -1261,6 +1270,12 @@ impl HookReceiptQueue {
         receipts.load(&store)?;
         *receipts.store.lock().expect("hook Receipt store") = Some(store);
         Ok(receipts)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn data_directory(&self) -> Option<std::path::PathBuf> {
+        let store = self.store.lock().expect("hook Receipt store");
+        Some(store.as_ref()?.data_directory()?.to_owned())
     }
 
     #[cfg(unix)]

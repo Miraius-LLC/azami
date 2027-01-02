@@ -61,9 +61,11 @@
   window and the old address is gone. A Member can recover at a new address
   without taking the seat from a live conversation. On macOS and Linux, a
   seat in an ordinary terminal also follows its conversation when you close
-  the window and reopen it while the Worker is stopped. Use a window ID for
-  a move across Nodes. Pending Tasks whose input has not started can follow
-  the coordinator to the new Node. A Task also follows its moved seat when
+  the window and reopen it while the Worker is stopped, in Herdr too. It also
+  follows when the conversation was open in two windows as the Worker
+  restarted and you then close the seated one. Use a window ID for a move
+  across Nodes. Pending Tasks whose input has not started can follow the
+  coordinator to the new Node. A Task also follows its moved seat when
   the Worker confirms afterward that the earlier window never received it.
   Use the original Command ID to look up an uncertain move, including one
   that deferred a Task offer. A window update during an observation no longer
@@ -82,6 +84,12 @@
   that window's seat. Open the agent in its own window to give it a seat.
   A command that runs before its window reports the conversation now waits
   for that report.
+- **Continue a Member's work with a new agent in the same window.** On macOS
+  and Linux, after the earlier agent ends, the next one you open there takes
+  the Member's seat and open Tasks, even if it is a different kind of agent.
+  You can also resume the earlier conversation there. Open Codex with
+  `azami agent create codex` so that it can take the seat. Input that the
+  earlier agent may have received is not sent again.
 - **Keep work moving to Antigravity windows.** When you reopen a conversation
   in another window and Azami verifies that the original agent has ended, the
   seat and its waiting work follow. If a window still looks busy a minute

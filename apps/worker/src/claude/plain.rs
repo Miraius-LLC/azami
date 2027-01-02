@@ -16,7 +16,7 @@ use azami_plugin::{
     unix_process::ManagedForeground,
     worker::{
         ContinuityLost, EndedWindow, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
-        ObservationUpdates, WindowFollow, follow_window,
+        ObservationUpdates, RecordedProcess, RecordedWindow, WindowFollow, follow_window,
     },
 };
 use tokio::sync::Notify;
@@ -468,29 +468,46 @@ impl PlainClaude {
             .send_if_modified(|known| std::mem::replace(known, duplicates) != *known);
     }
 
-    pub(super) fn seed_ended_terminals(&self, ended: Vec<EndedWindow>) {
-        let mut sources = HashMap::new();
-        for source in ended {
-            if source.session_id.is_empty() {
-                continue;
-            }
-            let key = PlainClaudeSession::parse(&source.session_id).map_or_else(
-                || (SESSION_KEY, source.session_id.clone()),
-                |plain| ("claude", plain.conversation.to_owned()),
-            );
-            sources
-                .entry(key)
-                .and_modify(|slot| *slot = None)
-                .or_insert(Some(source));
-        }
+    /// Remember the one recorded window of each conversation, and return those chosen.
+    ///
+    /// An ended window comes first, and an open one keeps its seat until its process ends.
+    /// An ended terminal is proof by its own name, so a stale adapter seat cannot dispute it.
+    pub(super) fn seed(&self, recorded: Vec<RecordedWindow>) -> Vec<RecordedWindow> {
+        let (ended, open): (Vec<_>, Vec<_>) = recorded
+            .into_iter()
+            .filter(|seat| {
+                !seat.window.session_id.is_empty() && seat.process != RecordedProcess::Unknown
+            })
+            .partition(|seat| seat.process == RecordedProcess::Ended);
+        let (terminals, adapters): (Vec<_>, Vec<_>) = ended
+            .into_iter()
+            .partition(|seat| seat.window.window_id.starts_with("tty:"));
         let mut history = self.history.lock().unwrap();
-        for (key, source) in sources {
-            if let Some(source) = source {
-                history
+        let mut known = HashSet::new();
+        let mut chosen = Vec::new();
+        for group in [terminals, adapters, open] {
+            let mut sources = HashMap::new();
+            for seat in group {
+                let key = seat.conversation.clone().map_or_else(
+                    || (SESSION_KEY, seat.window.session_id.clone()),
+                    |conversation| ("claude", conversation),
+                );
+                sources
                     .entry(key)
-                    .or_insert_with(|| WindowFollow::from_ended_source(source));
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(seat));
+            }
+            for (key, seat) in sources {
+                if known.insert(key.clone())
+                    && let Some(seat) = seat
+                    && let Some(follow) = WindowFollow::from_record(seat.clone())
+                {
+                    history.entry(key).or_insert(follow);
+                    chosen.push(seat);
+                }
             }
         }
+        chosen
     }
 
     pub(super) fn observe(
@@ -512,6 +529,7 @@ impl PlainClaude {
                 &mut panes,
                 mixed,
             );
+            let processes = conversation_processes(&routes, &shared, &duplicates, &panes);
             self.publish_routes(&routes, pending);
             self.report_rebind_blocks(duplicates);
             #[cfg(target_os = "linux")]
@@ -527,6 +545,7 @@ impl PlainClaude {
                     panes: panes.values().cloned().collect(),
                 },
                 updates: Box::new(Updates {
+                    processes,
                     host: self.clone(),
                     mixed,
                     #[cfg(target_os = "linux")]
@@ -768,7 +787,35 @@ fn follow(
     }
 }
 
+/// Processes that alone own a published conversation.
+fn conversation_processes(
+    routes: &HashMap<TargetId, Route>,
+    shared: &SharedReceivers,
+    duplicates: &HashSet<String>,
+    panes: &HashMap<TargetId, PaneObservation>,
+) -> HashMap<TargetId, (u32, NonZeroU64)> {
+    panes
+        .iter()
+        .filter_map(|(target, pane)| {
+            pane.session.as_ref()?;
+            if let Some(process) = shared.get(target) {
+                return Some((target.clone(), *process));
+            }
+            let route = routes.get(target)?;
+            if duplicates.contains(&route.identity.id) {
+                return None;
+            }
+            let process = match &route.managed {
+                Some(foreground) => foreground.process,
+                None => route.claude.as_ref().map(|_| (route.pid, route.start))?,
+            };
+            Some((target.clone(), process))
+        })
+        .collect()
+}
+
 struct Updates {
+    processes: HashMap<TargetId, (u32, NonZeroU64)>,
     host: PlainClaude,
     mixed: bool,
     #[cfg(target_os = "linux")]
@@ -798,6 +845,10 @@ impl ObservationUpdates for Updates {
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
         let route = self.routes.get(target)?;
         route.claude.as_ref().map(|_| (route.pid, route.start))
+    }
+
+    fn conversation_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        self.processes.get(target).copied()
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -863,6 +914,8 @@ impl ObservationUpdates for Updates {
                     self.mixed,
                 );
 
+                let processes = conversation_processes(&next, &shared, &duplicates, &current);
+                let owners = std::mem::replace(&mut self.processes, processes);
                 self.host.publish_routes(&next, pending);
                 self.host.report_rebind_blocks(duplicates);
 
@@ -877,7 +930,10 @@ impl ObservationUpdates for Updates {
                 self.pending.extend(
                     self.panes
                         .iter()
-                        .filter(|(id, pane)| previous.get(*id) != Some(*pane))
+                        .filter(|(id, pane)| {
+                            previous.get(*id) != Some(*pane)
+                                || owners.get(*id) != self.processes.get(*id)
+                        })
                         .map(|(_, pane)| ObservationChange::PaneUpdated(pane.clone())),
                 );
                 self.routes = next;
@@ -1097,7 +1153,16 @@ mod tests {
         };
         let old = source("old", "one");
         let ambiguous = source("unrelated-old", "two");
-        host.seed_ended_terminals(vec![old.clone(), ambiguous, source("other", "two")]);
+        let ended = |window| RecordedWindow {
+            window,
+            process: RecordedProcess::Ended,
+            conversation: None,
+        };
+        host.seed(vec![
+            ended(old.clone()),
+            ended(ambiguous),
+            ended(source("other", "two")),
+        ]);
 
         let process = (std::process::id(), NonZeroU64::MIN);
         let new = || source("new", "one");
@@ -1109,6 +1174,31 @@ mod tests {
             follow_window(&mut history, key, process, new, true, 0).as_deref(),
             Some(&old),
         );
+    }
+
+    #[test]
+    fn an_ended_terminal_keeps_its_claim_beside_a_stale_adapter_seat() {
+        let host = PlainClaude::default();
+        let ended = |window: &str| {
+            let window = EndedWindow {
+                destination_alias: None,
+                pane_id: window.into(),
+                session_id: format!("session-{window}"),
+                window_id: window.into(),
+            };
+            RecordedWindow {
+                window,
+                process: RecordedProcess::Ended,
+                conversation: Some("one".into()),
+            }
+        };
+        let chosen = host.seed(vec![ended("adapter-window"), ended("tty:old")]);
+        let windows: Vec<_> = chosen.iter().map(|seat| &seat.window.window_id).collect();
+        assert_eq!(windows, ["tty:old"]);
+
+        // Nothing tells two ended adapter windows apart, so neither seat moves.
+        let host = PlainClaude::default();
+        assert!(host.seed(vec![ended("first"), ended("second")]).is_empty());
     }
 
     #[test]
@@ -1357,6 +1447,42 @@ mod tests {
         assert_eq!(ended.pane_id, original.target.0);
         assert_eq!(Some(ended.window_id), original.window_id);
         assert_eq!(ended.session_id, original.session.unwrap().id.0);
+    }
+
+    #[tokio::test]
+    async fn a_conversation_is_reported_again_once_one_process_owns_it() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        std::fs::create_dir(root.path().join("sessions")).unwrap();
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        let (_first, _) = register_terminal(root.path(), "first.sock", session);
+        let (second, _) = register_terminal(root.path(), "second.sock", session);
+        let host = PlainClaude::from_test_config(root.path().to_owned());
+        let mut subscription = host.observe(false).await.unwrap();
+        let panes = &subscription.initial.panes;
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            assert!(
+                subscription
+                    .updates
+                    .conversation_process(&pane.target)
+                    .is_none()
+            );
+        }
+
+        drop(second);
+        host.changed.notify_one();
+        let target = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let ObservationChange::PaneUpdated(pane) =
+                    subscription.updates.next().await.unwrap()
+                {
+                    break pane.target;
+                }
+            }
+        })
+        .await
+        .expect("the remaining process must report its conversation again");
+        assert!(subscription.updates.conversation_process(&target).is_some());
     }
 
     #[tokio::test]

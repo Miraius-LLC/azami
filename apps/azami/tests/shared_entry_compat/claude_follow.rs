@@ -1,6 +1,6 @@
 use super::*;
-use azami_client::{ContinuationBinding, WorkerObservationOutcome};
-use azami_plugin::{ObservationChange, PaneObservation, WorkerHost as _};
+use azami_client::{ContinuationBinding, ObservedTargetKind, WorkerObservationOutcome};
+use azami_plugin::{ObservationChange, PaneObservation, WorkerHost as _, worker::TargetKind};
 use azami_worker::claude::{ClaudeHost, ConversationBinding};
 use serde_json::{Value, json};
 
@@ -43,7 +43,7 @@ fn fake_herdr(
                     }
                     "pane.process_info" => {
                         let pane = request["params"]["pane_id"].as_str().unwrap();
-                        if pane == "C" {
+                        if windows.borrow().iter().any(|(name, process)| *name == "C" && pane == "C" && process.is_none()) {
                             blocked.notify_one();
                             line.clear();
                             let _ = stream.read_line(&mut line).await;
@@ -77,6 +77,12 @@ fn on_wire(pane: &PaneObservation) -> ObservedPane {
     ObservedPane {
         pane_id: pane.target.0.clone(),
         window_id: pane.window_id.clone(),
+        target_kind: if pane.kind == TargetKind::NativeTerminal {
+            ObservedTargetKind::NativeTerminal
+        } else {
+            ObservedTargetKind::Adapter
+        }
+        .into(),
         session: pane
             .session
             .as_ref()
@@ -91,6 +97,7 @@ fn on_wire(pane: &PaneObservation) -> ObservedPane {
                         pane_id: old.pane_id.clone(),
                         session_id: old.session_id.clone(),
                         window_id: old.window_id.clone(),
+                        destination_alias: old.destination_alias.clone(),
                         ..Default::default()
                     })
                     .into(),
@@ -98,6 +105,122 @@ fn on_wire(pane: &PaneObservation) -> ObservedPane {
             })
             .into(),
         ..Default::default()
+    }
+}
+
+/// A coordinator seated in one window, reported by an enrolled Worker.
+struct SeatedLead {
+    connection: azami_client::ConnectedWorker,
+    storage: azami_storage::Storage,
+    team: azami_formation::RunId,
+}
+
+impl SeatedLead {
+    async fn start(fixture: &Fixture, window: &ObservedPane) -> Self {
+        let enrolled = register_worker(fixture).await;
+        let connection = fixture_worker_client(fixture)
+            .with_delivery_offers()
+            .with_direct_delivery()
+            .connect_input_worker(
+                WorkerHandshake {
+                    heartbeat_interval_ms: 500,
+                    ..Default::default()
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        Self::report(&connection, 1, vec![window.clone()]).await;
+        let team = fixture_operator::seed_retained_team(
+            &fixture.database_url,
+            StartRunRequest {
+                team_name: "claude-follow".into(),
+                command_id: "claude-duplicate-follow".into(),
+                formation_toml:
+                    "version = 1\nid = 'claude-follow'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                        .into(),
+                initial_seats: vec![SeatAdd {
+                    role_id: "lead".into(),
+                    member_id: "lead".into(),
+                    target: SeatTarget {
+                        node_id: enrolled.node_id.clone(),
+                        pane_id: window.pane_id.clone(),
+                        session_id: window.session.session_id.clone(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await;
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        storage
+            .remember_direct_window(
+                &enrolled.node_id,
+                &window.pane_id,
+                &window.session.session_id,
+                window.window_id.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        let seat = Self {
+            connection,
+            storage,
+            team,
+        };
+        assert_eq!(seat.placement().await, window.pane_id);
+        seat
+    }
+
+    async fn report(
+        connection: &azami_client::ConnectedWorker,
+        sequence: u64,
+        panes: Vec<ObservedPane>,
+    ) {
+        let snapshot = ObservationSnapshot {
+            panes,
+            ..Default::default()
+        };
+        assert_eq!(
+            connection
+                .report_observations(
+                    sequence,
+                    WorkerObservationReport::Snapshot(Box::new(snapshot))
+                )
+                .await
+                .unwrap(),
+            WorkerObservationOutcome::Accepted
+        );
+    }
+
+    async fn publish(&self, sequence: u64, panes: Vec<ObservedPane>) {
+        Self::report(&self.connection, sequence, panes).await;
+    }
+
+    async fn placement(&self) -> String {
+        self.storage
+            .direct_seats_for_team(&self.team)
+            .await
+            .unwrap()["lead"]
+            .1
+            .clone()
+    }
+
+    async fn moves(&self) -> usize {
+        let recorded = self.storage.read_run_events(&self.team).await.unwrap();
+        recorded
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    azami_formation::RunTransition::MemberRebound { .. }
+                )
+            })
+            .count()
     }
 }
 
@@ -122,12 +245,14 @@ fn claude_host(socket: &Path) -> ClaudeHost {
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
+async fn reopened_claude_seat_moves_once_while_a_duplicate_is_unreadable() {
     use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
     use azami_worker::claude::LocalClaudeStart;
 
+    type View = std::collections::BTreeMap<String, PaneObservation>;
+
     if agent_environment::run_isolated(
-        "claude_follow::reopened_claude_seat_waits_for_an_unreadable_duplicate",
+        "claude_follow::reopened_claude_seat_moves_once_while_a_duplicate_is_unreadable",
     )
     .await
     {
@@ -139,6 +264,7 @@ async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
     if std::fs::hard_link(&test_binary, &executable).is_err() {
         std::fs::copy(test_binary, &executable).unwrap();
     }
+    let registered = fixture.directory.path().join("claude-registered");
     let (mut old, process) =
         super::native_seat_acceptance::start_peer_at(&fixture, false, &executable).await;
     let (windows, view) = tokio::sync::watch::channel(vec![("B", Some(process.clone()))]);
@@ -156,76 +282,107 @@ async fn reopened_claude_seat_waits_for_an_unreadable_duplicate() {
     };
     refresh_native(process.pid).await;
     let mut subscription = host.observe().await.unwrap();
-    let initial = subscription
+    let mut panes: View = subscription
         .initial
         .panes
         .iter()
-        .find(|p| p.target.0 == "B")
-        .unwrap();
+        .map(|pane| (pane.target.0.clone(), pane.clone()))
+        .collect();
+    let initial = panes["B"].clone();
     let prior_window = initial.window_id.clone().unwrap();
     assert!(initial.session.is_some());
+    let seat = SeatedLead::start(&fixture, &on_wire(&initial)).await;
 
     listener.abort();
     let _ = listener.await;
     drop(windows);
     std::fs::remove_file(&fixture.socket).unwrap();
     old.process.kill().await.unwrap();
-    std::fs::remove_file(fixture.directory.path().join("claude-registered")).unwrap();
+    std::fs::remove_file(&registered).unwrap();
     let (mut successor, process) =
         super::native_seat_acceptance::start_peer_at(&fixture, false, &executable).await;
     drop(old);
     refresh_native(process.pid).await;
-    let mut next_native = async |has_adapter| {
+    let mut until = async |step: &str, ready: &dyn Fn(&PaneObservation) -> bool| {
         timeout(Duration::from_secs(8), async {
             loop {
-                if let ObservationChange::PaneUpdated(pane) =
-                    subscription.updates.next().await.unwrap()
-                    && pane.target.0.starts_with("tty:")
-                    && pane.alternate_target_id.is_some() == has_adapter
-                    && let Some(session) = pane.session
-                {
-                    if let Some(predecessor) = &session.ended_predecessor {
-                        assert_eq!(predecessor.pane_id, "B");
-                        assert_eq!(predecessor.window_id, prior_window);
+                match subscription.updates.next().await.unwrap() {
+                    ObservationChange::PaneUpdated(pane) => {
+                        let found = ready(&pane);
+                        panes.insert(pane.target.0.clone(), pane.clone());
+                        if found {
+                            break (pane, panes.values().map(on_wire).collect::<Vec<_>>());
+                        }
                     }
-                    break (session.window_rebind_verified, session.ended_predecessor);
+                    ObservationChange::PaneRemoved(target) => {
+                        panes.remove(&target.0);
+                    }
+                    _ => {}
                 }
             }
         })
         .await
-        .expect("expected the resumed native observation")
+        .unwrap_or_else(|_| panic!("expected an observation: {step}"))
     };
-    let (verified, before_adapter) = next_native(false).await;
-    assert!(verified);
-    assert!(before_adapter.unwrap().destination_alias.is_none());
+    let terminal = |pane: &PaneObservation, listed: bool, moved: bool| {
+        pane.target.0.starts_with("tty:")
+            && pane.alternate_target_id.is_some() == listed
+            && pane.session.as_ref().is_some_and(|session| {
+                session.window_rebind_verified == moved
+                    && session.ended_predecessor.is_some() == moved
+            })
+    };
 
+    // Herdr lists nothing yet, so the verified terminal takes the seat.
+    let (reopened, view) =
+        until("the reopened terminal", &|pane| terminal(pane, false, true)).await;
+    let ended = reopened.session.unwrap().ended_predecessor.unwrap();
+    assert_eq!(ended.pane_id, "B");
+    assert_eq!(ended.window_id, prior_window);
+    let address = reopened.target.0;
+    seat.publish(2, view).await;
+    assert_eq!(seat.placement().await, address);
+
+    // C reports the same conversation, but its foreground cannot be read.
     let (windows, view) =
         tokio::sync::watch::channel(vec![("B", Some(process.clone())), ("C", None)]);
     let listener = fake_herdr(&fixture.socket, view, blocked.clone());
-    let ((verified, ended), ()) = tokio::join!(next_native(true), async {
+    let held = |pane: &PaneObservation| terminal(pane, true, false);
+    let ((_, view), ()) = tokio::join!(until("the unreadable duplicate", &held), async {
         timeout(Duration::from_secs(8), blocked.notified())
             .await
             .expect("C's foreground request reached the gate");
     });
-    assert!(
-        !verified && ended.is_none(),
-        "C still reports the same conversation"
-    );
+    seat.publish(3, view).await;
+    assert_eq!(seat.placement().await, address);
+
     windows.send(vec![("B", Some(process))]).unwrap();
-    assert_eq!(
-        next_native(true)
-            .await
-            .1
-            .unwrap()
-            .destination_alias
-            .as_deref(),
-        Some(
-            azami_plugin_herdr::claude_binding(MANAGED_REVIEW_SESSION)
-                .0
-                .as_str()
-        )
-    );
+    let (_, view) = until("the remaining window", &|pane| terminal(pane, true, true)).await;
+    seat.publish(4, view.clone()).await;
+    seat.publish(5, view).await;
+    assert_eq!(seat.placement().await, address);
+    assert_eq!(seat.moves().await, 1);
+
+    // Closing the seated terminal lets the seat follow the window that is left.
     successor.process.kill().await.unwrap();
+    std::fs::remove_file(&registered).unwrap();
+    let (mut left, process) =
+        super::native_seat_acceptance::start_peer_at(&fixture, false, &executable).await;
+    drop(successor);
+    windows.send(vec![("C", Some(process))]).unwrap();
+    let (left_window, view) = until("the window that is left", &|pane| {
+        pane.target.0 != address
+            && pane
+                .session
+                .as_ref()
+                .is_some_and(|session| session.ended_predecessor.is_some())
+    })
+    .await;
+    seat.publish(6, view).await;
+    assert_eq!(seat.placement().await, left_window.target.0);
+    assert_eq!(seat.moves().await, 2);
+
+    left.process.kill().await.unwrap();
     listener.abort();
     stop(&mut fixture.server).await;
 }
@@ -287,77 +444,7 @@ async fn verify_claude_follow(previous: Option<&Path>) {
         "A must pass the production Claude qualifier"
     );
 
-    let enrolled = register_worker(&fixture).await;
-    let connection = fixture_worker_client(&fixture)
-        .with_delivery_offers()
-        .with_direct_delivery()
-        .connect_input_worker(
-            WorkerHandshake {
-                heartbeat_interval_ms: 500,
-                ..Default::default()
-            },
-            true,
-        )
-        .await
-        .unwrap();
-    let publish = async |sequence, panes| {
-        assert_eq!(
-            connection
-                .report_observations(
-                    sequence,
-                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                        panes,
-                        ..Default::default()
-                    }))
-                )
-                .await
-                .unwrap(),
-            WorkerObservationOutcome::Accepted
-        );
-    };
-    publish(1, vec![a.clone()]).await;
-    let team = fixture_operator::seed_retained_team(
-        &fixture.database_url,
-        StartRunRequest {
-            team_name: "claude-follow".into(),
-            command_id: "claude-duplicate-follow".into(),
-            formation_toml:
-                "version = 1\nid = 'claude-follow'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
-                    .into(),
-            initial_seats: vec![SeatAdd {
-                role_id: "lead".into(),
-                member_id: "lead".into(),
-                target: SeatTarget {
-                    node_id: enrolled.node_id.clone(),
-                    pane_id: "A".into(),
-                    session_id: a.session.session_id.clone(),
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-    )
-    .await;
-    let storage = azami_storage::Storage::connect(&fixture.database_url)
-        .await
-        .unwrap();
-    storage
-        .remember_direct_window(
-            &enrolled.node_id,
-            "A",
-            &a.session.session_id,
-            a.window_id.as_deref().unwrap(),
-        )
-        .await
-        .unwrap();
-    let placement = async || {
-        storage.direct_seats_for_team(&team).await.unwrap()["lead"]
-            .1
-            .clone()
-    };
-    assert_eq!(placement().await, "A");
+    let seat = SeatedLead::start(&fixture, &a).await;
 
     let mut successor =
         managed_fixture_peer_at(&fixture, MANAGED_REVIEW_SESSION, None, &executable).await;
@@ -389,26 +476,27 @@ async fn verify_claude_follow(previous: Option<&Path>) {
     };
     let missing = updates("A", 1, false).await;
     assert!(!missing[0].session.is_set());
-    publish(2, missing).await;
-    assert_eq!(placement().await, "A", "B's first foreground read is empty");
+    seat.publish(2, missing).await;
+    assert_eq!(
+        seat.placement().await,
+        "A",
+        "B's first foreground read is empty"
+    );
 
     windows
         .send(vec![("B", Some(successor.observation()))])
         .unwrap();
     let first = updates("A", 1, true).await;
     assert!(!first[0].session.ended_predecessor.is_set());
-    publish(3, first).await;
-    assert_eq!(placement().await, "A", "A's foreground has not ended");
+    seat.publish(3, first).await;
+    assert_eq!(seat.placement().await, "A", "A's foreground has not ended");
 
     old.process.kill().await.unwrap();
     // C reports the same session, but its foreground request gets no response.
     let mut duplicate =
         managed_fixture_peer_at(&fixture, MANAGED_REVIEW_SESSION, None, &executable).await;
     windows
-        .send(vec![
-            ("B", Some(successor.observation())),
-            ("C", Some(duplicate.observation())),
-        ])
+        .send(vec![("B", Some(successor.observation())), ("C", None)])
         .unwrap();
     let competing = updates("A", 2, false).await;
     timeout(Duration::from_secs(1), blocked.notified())
@@ -424,9 +512,9 @@ async fn verify_claude_follow(previous: Option<&Path>) {
             .iter()
             .any(|pane| pane.pane_id == "C" && !pane.session.is_set())
     );
-    publish(4, competing).await;
+    seat.publish(4, competing).await;
     assert_eq!(
-        placement().await,
+        seat.placement().await,
         "A",
         "C is still open with the same reported conversation"
     );
@@ -449,27 +537,17 @@ async fn verify_claude_follow(previous: Option<&Path>) {
             MANAGED_REVIEW_SESSION,
         )
         .unwrap();
-        publish(5, remaining).await;
-        assert_eq!(placement().await, "A");
+        seat.publish(5, remaining).await;
+        assert_eq!(seat.placement().await, "A");
         successor.process.kill().await.unwrap();
         stop(&mut fixture.server).await;
         herdr.abort();
         return;
     }
-    publish(5, remaining.clone()).await;
-    publish(6, remaining).await;
-    assert_eq!(placement().await, "B");
-    let recorded = storage.read_run_events(&team).await.unwrap();
-    assert_eq!(
-        recorded
-            .iter()
-            .filter(|row| matches!(
-                row.entry.event.transition,
-                azami_formation::RunTransition::MemberRebound { .. }
-            ))
-            .count(),
-        1
-    );
+    seat.publish(5, remaining.clone()).await;
+    seat.publish(6, remaining).await;
+    assert_eq!(seat.placement().await, "B");
+    assert_eq!(seat.moves().await, 1);
     successor.process.kill().await.unwrap();
     stop(&mut fixture.server).await;
     herdr.abort();

@@ -19,9 +19,12 @@ const SCENARIOS: &[&str] = &[
     "member/move",
     "member/show",
     "member/resume-elsewhere",
+    "member/replace-agent",
     "member/reject-nested-agent",
     "member/resume-before-closing",
     "member/resume-while-worker-stopped",
+    "member/resume-before-worker-restart",
+    "member/resume-beside-shell",
     "member/reject-other-conversation",
     "pane/list",
     "message/list",
@@ -100,6 +103,8 @@ fn main() -> ExitCode {
                     | "member/resume-elsewhere"
                     | "member/resume-before-closing"
                     | "member/resume-while-worker-stopped"
+                    | "member/resume-before-worker-restart"
+                    | "member/resume-beside-shell"
                     | "member/reject-other-conversation"
             ) {
                 print!("\t@fixture");
@@ -178,9 +183,12 @@ fn main() -> ExitCode {
                 "member/move"
                     | "member/show"
                     | "member/resume-elsewhere"
+                    | "member/replace-agent"
                     | "member/reject-nested-agent"
                     | "member/resume-before-closing"
                     | "member/resume-while-worker-stopped"
+                    | "member/resume-before-worker-restart"
+                    | "member/resume-beside-shell"
                     | "member/reject-other-conversation"
                     | "worker/start"
                     | "worker/restart-late-start-receipt"

@@ -247,4 +247,144 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
         advance(&mut closed, live, "new", true),
         Some(Box::new(window("old")))
     );
+
+    // While a host closes, it can outlast the terminal of a running agent and list that
+    // agent at its own address. The seat is still at the address published first.
+    let mut closing = std::collections::HashMap::new();
+    advance(&mut closing, ended, "terminal", true);
+    advance(&mut closing, ended, "host", true);
+    assert_eq!(
+        advance(&mut closing, live, "next", true),
+        Some(Box::new(window("terminal")))
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_recorded_window_keeps_its_conversation_until_its_own_agent_ends() {
+    use azami_plugin::{
+        unix_process::{process_stamp, worker_effective_uid},
+        worker::{EndedWindow, RecordedProcess, RecordedWindow, WindowFollow, follow_window},
+    };
+
+    let uid = worker_effective_uid().unwrap();
+    let shell_pid = std::process::id();
+    let shell = (shell_pid, process_stamp(shell_pid, uid).unwrap().0);
+    let launch = || {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let process = (child.id(), process_stamp(child.id(), uid).unwrap().0);
+        (child, process)
+    };
+    let window = |id: &str| EndedWindow {
+        destination_alias: None,
+        pane_id: id.into(),
+        session_id: "conversation".into(),
+        window_id: id.into(),
+    };
+    let (mut agent, agent_process) = launch();
+    let (mut other, other_process) = launch();
+    let record = || {
+        std::collections::HashMap::from([(
+            "conversation",
+            WindowFollow::from_record(RecordedWindow {
+                window: window("seat"),
+                process: RecordedProcess::Started(shell),
+                conversation: None,
+            })
+            .unwrap(),
+        )])
+    };
+    let observe = |history: &mut _, process, pane: &str| {
+        follow_window(history, "conversation", process, || window(pane), true, uid)
+    };
+
+    // The seated agent was seen, so its own exit decides even while the shell stays open.
+    let mut seen = record();
+    let first = observe(&mut seen, other_process, "other");
+    let seated = observe(&mut seen, agent_process, "seat");
+    let both_open = observe(&mut seen, other_process, "other");
+    // The seated agent was never seen, so only the recorded shell counts.
+    let mut unseen = record();
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+    let after_exit = observe(&mut seen, other_process, "other");
+    let shell_open = observe(&mut unseen, other_process, "other");
+    other.kill().unwrap();
+    other.wait().unwrap();
+
+    assert_eq!((first, seated, both_open), (None, None, None));
+    assert_eq!(after_exit, Some(Box::new(window("seat"))));
+    assert_eq!(shell_open, None, "the recorded shell was still open");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_unconfirmed_resume_in_the_same_pane_still_names_the_latest_window() {
+    use azami_plugin::{
+        unix_process::{process_stamp, worker_effective_uid},
+        worker::{EndedWindow, follow_window},
+    };
+
+    let uid = worker_effective_uid().unwrap();
+    let launch = || {
+        let child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let process = (child.id(), process_stamp(child.id(), uid).unwrap().0);
+        (child, process)
+    };
+    let mut history = std::collections::HashMap::new();
+    let mut observe = |process, pane: &str, window: &str, can_follow| {
+        let binding = || EndedWindow {
+            destination_alias: None,
+            pane_id: pane.into(),
+            session_id: "conversation".into(),
+            window_id: window.into(),
+        };
+        follow_window(
+            &mut history,
+            "conversation",
+            process,
+            binding,
+            can_follow,
+            uid,
+        )
+    };
+    let (mut first, first_process) = launch();
+    let (mut second, second_process) = launch();
+    let (mut third, third_process) = launch();
+    assert!(observe(first_process, "pane", "before", true).is_none());
+
+    // The running agent keeps its window, whatever an unconfirmed one reports.
+    assert!(observe(second_process, "pane", "restarted", false).is_none());
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert!(observe(second_process, "pane", "restarted", false).is_none());
+    second.kill().unwrap();
+    second.wait().unwrap();
+
+    let moved = observe(third_process, "elsewhere", "new", true);
+    third.kill().unwrap();
+    third.wait().unwrap();
+    assert_eq!(moved.unwrap().window_id, "restarted");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_launch_from_before_the_boot_ended_even_if_another_user_has_its_pid() {
+    use azami_plugin::unix_process::{LaunchState, launch_state, worker_effective_uid};
+    use std::num::NonZeroU64;
+
+    let uid = worker_effective_uid().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = NonZeroU64::new(u64::try_from(now.as_micros()).unwrap()).unwrap();
+    // PID 1 belongs to root, so this user cannot read when it started.
+    assert_eq!(launch_state((1, NonZeroU64::MIN), uid), LaunchState::Ended);
+    assert_eq!(launch_state((1, now), uid), LaunchState::Unknown);
 }
