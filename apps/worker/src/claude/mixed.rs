@@ -1671,6 +1671,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_reopened_terminal_follows_the_terminal_that_its_adapter_outlasted() {
+        use azami_formation::PlainClaudeSession;
+        use azami_plugin::worker::TargetKind;
+
+        let pid = std::process::id();
+        let live = process_stamp(pid, worker_effective_uid().unwrap())
+            .unwrap()
+            .0;
+        let windows = Windows {
+            plain: Some(PlainClaude::default()),
+            ..Windows::default()
+        };
+        let terminal = |id: &str, start| {
+            let (target, mut pane) = pane(id, id, pid);
+            pane.process = Some((pid, start));
+            pane.conversation = None;
+            pane.observation.kind = TargetKind::NativeTerminal;
+            let session = pane.observation.session.as_mut().unwrap();
+            session.id =
+                SessionId(PlainClaudeSession::binding(pid, start, "conversation").unwrap());
+            session.window_rebind_verified = true;
+            Panes::from([(target, pane)])
+        };
+        let (adapter_id, mut adapter) = pane("pane-a", "window-a", pid);
+        adapter.process = Some((pid, NonZeroU64::MIN));
+        let session = adapter.observation.session.as_mut().unwrap();
+        session.id = SessionId(r#"["fixture","claude","conversation"]"#.into());
+        session.window_rebind_verified = true;
+        let adapter = Panes::from([(adapter_id.clone(), adapter)]);
+        let merge = |native: &Panes, adapter: &Panes, start| {
+            windows.merge(native, adapter, None, |_| {
+                Some((
+                    Leader(pid, start),
+                    ProcessConversation {
+                        pid,
+                        generation: start,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            })
+        };
+
+        let ended = NonZeroU64::MIN;
+        merge(&terminal("tty:old", ended), &Panes::new(), ended);
+        // The host is closing. It still lists the agent after the terminal is gone.
+        let closing = merge(&Panes::new(), &adapter, ended);
+        assert!(closing.contains_key(&adapter_id));
+        let reopened = merge(&terminal("tty:new", live), &Panes::new(), live);
+        let session = reopened[&TargetId("tty:new".into())]
+            .observation
+            .session
+            .as_ref()
+            .unwrap();
+        let ended = session.ended_predecessor.as_ref().unwrap();
+        assert_eq!(ended.pane_id, "tty:old", "the seat never left the terminal");
+    }
+
     fn recovery_predecessor(
         native_first: bool,
         reopened_adapter: bool,
