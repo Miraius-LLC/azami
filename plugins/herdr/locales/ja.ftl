@@ -87,6 +87,7 @@ herdr-picker-create-name-conflict = チームを作成できません。名前�
 herdr-picker-create-changed = 窓が変わったか使用中のため作成できません。R を押し、席を確認し直してください。
 herdr-picker-create-denied = Worker または窓の権限が無効です。azami node show を確認し、開き直してください。
 herdr-picker-create-connection = サーバーに接続できず作成できません。azami node show を確認し、R を押してください。
+herdr-picker-create-unchecked = 選んだ窓を時間内に確かめられませんでした。Team はまだ作っていません。Enter でもう一度、R で一覧へ戻ります。
 herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
 herdr-picker-created = チームを作成しました
 herdr-picker-prompt-unconfirmed = 案内が届かなければ、司令塔に azami skills read coordinator を実行するよう頼んでください。

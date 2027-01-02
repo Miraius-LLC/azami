@@ -52,6 +52,54 @@ fn missing_local_pane_is_failure_without_operator_fallback() {
 }
 
 #[test]
+fn only_an_antigravity_command_learns_to_check_its_title_callback() {
+    let home = tempfile::tempdir().unwrap();
+    for (variable, language, approval, check) in [
+        (
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "en",
+            "through Antigravity's normal approval process",
+            Some("check that azami config show reports agy.title as configured"),
+        ),
+        (
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "ja",
+            "Antigravity の通常の許可手順で sandbox の外",
+            Some("azami config show で agy.title が configured か確かめてください"),
+        ),
+        (
+            "CODEX_SANDBOX",
+            "en",
+            "through Codex's normal approval process",
+            None,
+        ),
+        (
+            "CODEX_SANDBOX",
+            "ja",
+            "Codex の通常の許可手順で sandbox の外",
+            None,
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env(variable, "fixture")
+            .current_dir(home.path())
+            .args(["--lang", language, "member", "show"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(approval), "{error}");
+        match check {
+            Some(check) => assert!(error.contains(check), "{error}"),
+            None => assert!(!error.contains("agy"), "{error}"),
+        }
+    }
+}
+
+#[test]
 fn a_command_in_the_codex_sandbox_learns_how_to_leave_it() {
     let home = tempfile::tempdir().unwrap();
     for (sandbox, language, hint) in [

@@ -572,7 +572,7 @@ expose it directly to authorized remote clients, set `AZAMI_API_HOST` to
 the host IP on the intended network. An external TCP forwarder can pass
 TLS through to Azami, preserving certificate validation, HTTP/2 ALPN, and
 bearer authentication. Tailscale Serve in raw TCP forwarding mode is one
-example. The host operator is responsible for obtaining and renewing the
+example. The Server administrator is responsible for obtaining and renewing the
 certificate, preserving key permissions, and restarting the server to load
 renewed files.
 
@@ -948,7 +948,7 @@ rg '"event":"build_identity"' server.log worker.log
 
 For a managed process, inspect its existing service journal or
 `docker logs CONTAINER` and match the role, PID and startup time. Log
-retention is the operator's responsibility. The startup record describes
+retention is the Server administrator's responsibility. The startup record describes
 the running binary even if the executable on disk is later replaced.
 Another invocation of `azami --version`, including inside the container,
 describes that newly invoked executable, not an already running process.

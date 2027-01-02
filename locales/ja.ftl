@@ -217,7 +217,7 @@ cli-error-server-api-port-in-use = API のポート { $port } はすでに使わ
 cli-error-server-health-port-in-use = ヘルスチェックのポート { $port } はすでに使われています。使っているプログラムを止めるか、AZAMI_HEALTH_PORT か設定ファイルの health_port で別のポートを指定してください。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
--cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server show を実行してもらってください。
+-cli-server-check-ready-location = Server の管理者に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server show を実行してもらってください。
 -cli-ledger-deployment-source = --config または AZAMI_CONFIG で選んだサーバーの配置設定ファイルの database_url と、サーバー環境で上書きする AZAMI_DATABASE_URL を確認してください。
 cli-error-ledger-connect-invalid-configuration = 台帳 URL が無効です。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = 台帳に接続できません。ネットワークと database_url のホスト・ポートを確認し、同じサーバー設定で再試行してください。 { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -265,10 +265,10 @@ cli-service-connection-log-evidence = Worker のログで worker_connection_lost
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-server-restart-unavailable = 元の場所の実行ファイルを起動できなかったため、稼働中のサーバーを維持しました。元の場所に実行ファイルを戻すか、サービスマネージャーまたはコンテナの管理ツールを使ってください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
-cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
+cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで { -node-registration-command } SERVER を実行し、Server の管理者に承認を依頼してください。
 cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete の後、{ -node-registration-command } SERVER で登録をやり直してください。
 cli-error-worker-credential-store-windows = Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。
-cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
+cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで { -node-registration-command } SERVER を実行し、Server の管理者に承認を依頼してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
 cli-error-service-receipt-socket-path-too-long = Worker サービスの保存済み受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。このシェルの XDG_RUNTIME_DIR を変更しても、保存済み設定はそのままです。azami node delete を実行し、短い XDG_RUNTIME_DIR を指定して azami node add SERVER を実行してください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
@@ -278,7 +278,7 @@ cli-error-report-body-too-large = Report が上限の 64 KiB を超えていま�
 cli-error-report-body-size = Report は { $bytes } バイトです。上限は 64 KiB です。本文を短くしてから、同じ Command ID で送信してください。
 cli-error-report-input-over-limit = Report が上限の 64 KiB を超えています。本文を短くし、Command ID を指定していた場合は同じ ID で送信してください。
 cli-error-ledger-invalid-command = 台帳が無効な Command を拒否しました。再送信する前にコマンドの引数と入力を確認してください。
-cli-error-ledger-invalid-event = 台帳が無効な Event を拒否しました。再試行する前にチームの状態を確認し、管理者に伝えてください。
+cli-error-ledger-invalid-event = 台帳が無効な Event を拒否しました。再試行する前にチームの状態を確認し、Server の管理者に伝えてください。
 cli-error-timeout = 作業がタイムアウトしました。
 cli-error-resource-exhausted = リソース不足のため、作業が中断されました。
 cli-error-invalid-configuration = クライアント設定が無効です。
@@ -286,6 +286,7 @@ cli-error-missing-formation-server-origin = server_url に Formation サーバ�
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。
 cli-member-no-pane = このコマンドを実行したエージェントの窓を特定できませんでした。すでに席がある場合は、着席している会話から実行し直してください。Codex 内なら、シェルに窓を識別する情報が渡っているか確認してください。新しく着席する Codex は azami agent create codex で開いてください。{ -cli-codex-seating-terminal }既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
 cli-member-unverified-in-sandbox = Azami は { $agent } の席を確かめられませんでした。端末の sandbox 内で実行した場合は、{ $agent } の通常の許可手順で sandbox の外での実行を求め、確認が出たら利用者の返事を待ってください。すでに sandbox の外で実行した場合は、着席している窓を確かめてからやり直してください。
+cli-member-agy-title-check = sandbox の外でも続く場合は、azami config show で agy.title が configured か確かめてください。違う場合は azami setup --agent agy で設定し、agy を開き直して同じ会話を再開してください。
 cli-read-unseated-window = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓から実行してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
 cli-member-observation-missing = Worker の観測では、目的の実行先を確認できませんでした。azami node show で稼働中の Worker を確認し、席の会話からやり直してください。この Codex の窓の会話が席の会話と違う場合は、Codex を終了し、azami agent create codex -- resume SESSION-ID で席の会話を開き直してください。
@@ -480,7 +481,7 @@ cli-task-wait-timeout-open = 最後の確認では未完了の Task がありま
 cli-task-wait-timeout-unchecked = 未完了の Task を確認する前に待機の期限に達しました。
 cli-task-wait-coordinator = Task の指定を省けるのは現在のコーディネーターです。この席から待つには、報告を読める Task を指定してください。
 cli-task-wait-invalid-cursor = 続きの印が選んだ待機方法、Team、Member または報告の種類と一致しません。元の待機で使うか、--after を外してやり直してください。
-cli-task-wait-unsupported = この Server は Task を指定しない待機に対応していません。Task を指定して待つか、管理者に Server の更新を頼んでください。
+cli-task-wait-unsupported = この Server は Task を指定しない待機に対応していません。Task を指定して待つか、Server の管理者に Server の更新を頼んでください。
 cli-task-wait-review-and-close = 結果を確認し、閉じてよければ実行してください。
 cli-task-wait-read-on = Task を開いたまま続きを読む場合は、次を実行してください。
 cli-error-task-wait-interrupted = Task の報告待機を中断しました。
@@ -552,8 +553,8 @@ cli-error-team-actor-required = この Team の操作を許可された資格情
 cli-error-task-read-actor-required = この席からは指定した Task の報告を読めません。Task の担当者かチームのコーディネーターに、自分の席で次のコマンドを実行して報告を共有してもらってください。
 
 cli-error-team-ended = この Team はすでに終了しています。
-cli-error-ledger-read = サーバーが Team の台帳を読み取れませんでした。Operator にストレージへの接続を確認してもらってください。 { -cli-server-check-ready-location }
-cli-error-ledger-history-unreadable = サーバーが記録済みの履歴から Team を復元できませんでした。再実行の前に Operator にサーバーログを確認してもらってください。 { -cli-server-check-ready-location }
+cli-error-ledger-read = サーバーが Team の台帳を読み取れませんでした。Server の管理者にストレージへの接続を確認してもらってください。 { -cli-server-check-ready-location }
+cli-error-ledger-history-unreadable = サーバーが記録済みの履歴から Team を復元できませんでした。再実行の前に Server の管理者にサーバーログを確認してもらってください。 { -cli-server-check-ready-location }
 cli-error-target-member-not-seated = 対象に利用できる席がありません。Team の状態を確かめてから対象を選び直してください。
 cli-error-target-seat-unavailable = その窓には使える Member の席がありません。azami pane list で使える窓を確認してから、対象を選び直してください。
 cli-error-target-observation-stale = 窓の状態がまだ更新されていません。Worker が観測を更新してから、選び直して確定してください。
@@ -651,7 +652,7 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。成功は離席の確定を示します。古い配送の取り下げはその後も続きます。
 
-cli-command-member-move = MEMBER [窓] で席を移します。窓は名前か ID です。MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
+cli-command-member-move = MEMBER [窓] で席を移します。窓は名前か ID です。窓を省くと、実行した窓へ席を復旧します。MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
 cli-option-member-move-command-id = 窓への席移動や新規起動では、元の Command ID を結果の照会にだけ使います。Role の移動を照合するには同じ ID と入力を指定します。
 cli-option-member-move-role = 移動先の Role です。Member ごとに同じ順番で指定します。
 cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
@@ -704,7 +705,7 @@ cli-root-long =
       task read で報告の本文、task list --json で作業範囲と受け入れ条件、task list --all で取り消しを読む。
     仕事が見当たらないとき
       task list → member show → team show で未読と席を確認。
-      確認できなければコーディネーターに相談し、Operatorの資格情報は探さない。
+      確認できなければコーディネーターに相談する。
       配送がまだ不明なら、人にnode show（未対応ならhelp setup）の確認を頼む。
 
     オプション
@@ -741,7 +742,7 @@ cli-agent-footer =
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
-cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は、管理者に { $command } で記録の確認を頼んでください。打ち直すときは元の Team を指定してください。
+cli-error-explicit-team-seat-unavailable = 一致する現在の席がありません。元の Team が終了している場合は、その Team のコーディネーターに { $command } で記録の確認を頼んでください。打ち直すときは元の Team を指定してください。
 
 cli-error-missing-target = { $flag } に空でない対象を指定してください。
 
@@ -1052,7 +1053,7 @@ cli-message-notice-short-deferred-codex-thread-missing = Codex セッション�
 cli-command-setup = ローカルのエージェント連携と Worker サービスを準備します。
 cli-details-setup =
     この機械が登録済みなら、azami node show で Worker の状態を確認してください。未登録なら、{ -node-registration-command } SERVER で登録してください。
-    管理者が azami server node add でコードを承認します。
+    Server の管理者が azami server node add でコードを承認します。
     アドレスの例は https://server.example.com:7420 です。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
 cli-option-setup-yes = 確認せずにローカルの設定を適用します。
 cli-option-node-add-server = この HTTPS の接続先に承認コードで機械を登録します。
@@ -1106,7 +1107,7 @@ cli-enrollment-origin = サーバー { $origin }
 cli-enrollment-request =
     サーバー { $origin }
     承認コード { $code }
-    サーバーの管理者に azami server node add を実行し、このコードを入力してもらってください。承認を待っています。
+    Server の管理者に azami server node add を実行し、このコードを入力してもらってください。承認を待っています。
 cli-enrollment-confirm-registration = Server が保存済みの Node 資格を拒否しました。新しく登録を申請するには yes と入力してください。
 cli-enrollment-enter-code = 承認コード:
 cli-enrollment-confirm-approval = この登録を承認しますか？ 承認するなら y または Y と入力してください。それ以外は承認せずに終了します:
