@@ -183,7 +183,7 @@ pub(crate) async fn control_process(
 ) -> std::result::Result<(), Failure> {
     let config = Config::load(path, None, None).map_err(configuration)?;
     let next = crate::readiness_retry_command(config.deployment_file());
-    let response = call(&config, Request::Process(action))
+    let response = control(&config, action)
         .await
         .map_err(|error| error.failure(next.clone()))?;
     if matches!(response, Response::RestartUnavailable) {
@@ -218,12 +218,13 @@ async fn list_nodes(
     language: Language,
     mut output: impl io::Write,
 ) -> std::result::Result<(), Failure> {
+    let deadline = administration_deadline().map_err(|error| error.failure(HELP.into()))?;
     let mut after = String::new();
     let mut nodes = Vec::new();
     let mut requests = Vec::new();
     let mut next_commands = Vec::new();
     loop {
-        let response = call(config, Request::ListNodes { after })
+        let response = read_nodes(config, &after, deadline)
             .await
             .map_err(|error| error.failure(HELP.into()))?;
         let Response::Nodes(page) = response else {
@@ -335,15 +336,55 @@ fn administration_deadline() -> Result<Instant> {
 ///
 /// Only the connection is repeated. A request is sent once, after the process is verified.
 async fn connect(config: &Config, deadline: Instant) -> Result<Connection> {
+    await_server(deadline, async || Connection::open(config).await).await
+}
+
+/// Read one page. Repeating it after a lost reply or a draining Server changes nothing.
+async fn read_nodes(config: &Config, after: &str, deadline: Instant) -> Result<Response> {
+    let response = await_server(deadline, async || {
+        let request = Request::ListNodes {
+            after: after.to_owned(),
+        };
+        match Connection::open(config).await?.request(request).await.1 {
+            Ok(Response::Refused(Refusal::RegistryUnavailable))
+            | Err(enrollment_admin::Error::ResponseLost) => {
+                Err(enrollment_admin::Error::Unreachable)
+            }
+            response => response,
+        }
+    })
+    .await?;
+    decode_response(Ok(response))
+}
+
+async fn await_server<T>(
+    deadline: Instant,
+    attempt: impl AsyncFn() -> std::result::Result<T, enrollment_admin::Error>,
+) -> Result<T> {
     azami_client::retry_unavailable(deadline, async |deadline| {
-        match timeout_at(deadline, Connection::open(config)).await {
+        match timeout_at(deadline, attempt()).await {
             Ok(Err(enrollment_admin::Error::Unreachable)) | Err(_) => Err(ClientError::Unavailable),
             Ok(settled) => Ok(settled),
         }
     })
     .await
     .map_err(|_| ClientError::Unavailable)?
-    .map_err(super::Error::Administration)
+    .map_err(administration_error)
+}
+
+fn administration_error(error: enrollment_admin::Error) -> super::Error {
+    match error {
+        enrollment_admin::Error::Unreachable => ClientError::Unavailable.into(),
+        error => super::Error::Administration(error),
+    }
+}
+
+/// Stop or restart only the process that is running now, never one that starts later.
+async fn control(config: &Config, action: ProcessAction) -> Result<Response> {
+    let connection = Connection::open(config)
+        .await
+        .map_err(administration_error)?;
+    decode_response(connection.request(Request::Process(action)).await.1)
 }
 
 fn decode_response(

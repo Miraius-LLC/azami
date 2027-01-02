@@ -335,15 +335,83 @@ async fn local_administration_waits_for_the_selected_server_to_return() {
     assert!(path.join("run/enrollment.instance").exists());
     assert!(path.join("run/enrollment.sock").exists());
 
-    // The process that receives this request exits, so the next one starts it again.
-    let (stopped, mut server) = settled(&["stop"]).await;
-    assert_eq!(success(stopped)["result"]["action"], "stop");
-    assert!(
-        timeout(Duration::from_secs(15), server.wait())
+    // Stopping or restarting acts only on a process that was running when it was asked.
+    for action in ["stop", "restart"] {
+        let (refused, mut server) = settled(&[action]).await;
+        assert!(!refused.status.success(), "{refused:?}");
+        let report: Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(report["code"], "client_unavailable");
+        assert_eq!(report["retry_safe"], true);
+        success(command(&["node", "list"]).output().await.unwrap());
+        assert!(server.try_wait().unwrap().is_none());
+        server.kill().await.unwrap();
+    }
+    fs::remove_file(path.join("run/enrollment.sock")).unwrap();
+    only_a_read_is_repeated_after_its_reply_is_lost(&path.join("run"), command).await;
+}
+
+async fn only_a_read_is_repeated_after_its_reply_is_lost(
+    runtime: &Path,
+    command: impl Fn(&[&str]) -> Command,
+) {
+    use azami_server::enrollment_admin::Response;
+    use azami_storage::{NodeInventoryPage, code_enrollment::Refusal};
+    use std::os::unix::fs::MetadataExt as _;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let socket = runtime.join("enrollment.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let metadata = fs::metadata(&socket).unwrap();
+    let instance = runtime.join("enrollment.instance");
+    let mut identity: Value = serde_json::from_slice(&fs::read(&instance).unwrap()).unwrap();
+    identity["device"] = metadata.dev().into();
+    identity["inode"] = metadata.ino().into();
+    fs::write(&instance, identity.to_string()).unwrap();
+
+    // Name the selected instance, accept one request, and answer it or leave.
+    let exchange = async |reply: Option<Response>| {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        stream
+            .write_all(format!("{identity}\n").as_bytes())
             .await
-            .unwrap()
-            .unwrap()
-            .success()
+            .unwrap();
+        let mut request = String::new();
+        stream.read_line(&mut request).await.unwrap();
+        if let Some(reply) = reply {
+            let reply = format!("{}\n", serde_json::to_string(&reply).unwrap());
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+        serde_json::from_str::<Value>(&request).unwrap()["request"].clone()
+    };
+    let page = NodeInventoryPage {
+        entries: Vec::new(),
+        next: None,
+    };
+    let (listed, ()) = timeout(Duration::from_secs(20), async {
+        tokio::join!(command(&["node", "list"]).output(), async {
+            let lost = exchange(None).await;
+            let draining = Response::Refused(Refusal::RegistryUnavailable);
+            assert_eq!(exchange(Some(draining)).await, lost);
+            assert_eq!(exchange(Some(Response::Nodes(page))).await, lost);
+        })
+    })
+    .await
+    .expect("the read is repeated");
+    success(listed.unwrap());
+
+    let (deleted, _) = tokio::join!(
+        command(&["node", "delete", "node:fixture"]).output(),
+        exchange(None),
+    );
+    let deleted = deleted.unwrap();
+    let report: Value = serde_json::from_slice(&deleted.stderr).unwrap();
+    assert_eq!(report["code"], "client_outcome_unknown", "{deleted:?}");
+    assert!(
+        timeout(Duration::from_millis(200), listener.accept())
+            .await
+            .is_err(),
+        "a change is sent once"
     );
 }
 

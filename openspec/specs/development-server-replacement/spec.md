@@ -40,11 +40,18 @@ remain read-only.
 
 #### Scenario: Administer the local Server during replacement
 
-- **WHEN** a server-local management command finds that the selected deployment has no running process, or that its process changed before the request was sent
-- **THEN** the command selects the process again within the same default preparation deadline and sends the request once
+- **WHEN** a command that adds, lists, deletes or cancels Node registrations on the Server host finds that the selected deployment has no running process, or that its process changed before the request was sent
+- **THEN** the command selects the process again within the default preparation deadline of a seated command and sends a change once
+- **AND** a listing is also read again within that deadline after its reply is lost or a draining Server declines it
 - **AND** a process or file that names another deployment, origin or Ledger is refused at once
 - **AND** an approval already reviewed on one process is refused if that process is replaced
 - **AND** if no process returns before the deadline, the diagnostic reports that the Server is unavailable and that the command can be retried
+
+#### Scenario: Stop or restart only the running Server
+
+- **WHEN** a stop or restart command cannot reach the process that is running when the command is issued
+- **THEN** it reports at once that the Server is unavailable and that the command can be retried
+- **AND** it never acts on a process that starts later
 
 #### Scenario: Wait for the invoking agent window to be observed
 
