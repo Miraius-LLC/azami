@@ -8,68 +8,104 @@ use azami_storage::messages::{MessageError, ReceiverBacklog};
 const SILENCE_MS: i64 = 30 * 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum InputPriority {
-    Ordinary,
-    /// A Task or its cancellation, which waiting Messages must not hold back.
-    Urgent,
+pub(super) enum Input {
+    Message,
+    /// Input whose loss nobody would learn about.
+    Notice,
+    Task,
+    Cancellation,
 }
 
-/// When held input can be tried again.
+impl Input {
+    /// Waiting Messages must not hold back a Task or its cancellation.
+    fn is_urgent(self) -> bool {
+        matches!(self, Self::Task | Self::Cancellation)
+    }
+
+    /// How long a receiver with too much unread input stays silent before it
+    /// gets this input as a probe. Input that nobody would miss goes last, only
+    /// when no sender's input was there to go first.
+    fn probe_after_ms(self) -> i64 {
+        match self {
+            Self::Message | Self::Task => SILENCE_MS,
+            Self::Notice | Self::Cancellation => 2 * SILENCE_MS,
+        }
+    }
+}
+
+/// Why input waits, and when to check again.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Hold {
-    After(Duration),
-    /// Only a start or the end of the process makes room.
-    UntilReceiverReads,
+pub(super) struct Hold {
+    pub(super) wait: Duration,
+    /// The receiver has too much unread input, so its next start can release this.
+    pub(super) unread: bool,
 }
 
 /// The room left in one window during a dispatch pass.
 pub(super) struct ReceiverRoom {
     limits: ReceiverQueue,
     backlog: ReceiverBacklog,
+    awaits_answer: bool,
 }
 
 impl ReceiverRoom {
+    /// Read the room in this window, unless its agent declares no limits.
     pub(super) async fn read(
         storage: &Storage,
         node: &str,
-        window: &str,
-        (limits, launch): (ReceiverQueue, Option<&str>),
-    ) -> Result<Self, MessageError> {
-        let backlog = storage.receiver_backlog(node, window, launch).await?;
-        Ok(Self { limits, backlog })
+        observed: &DirectWindow,
+    ) -> Result<Option<Self>, MessageError> {
+        let (Some(limits), Some(window)) = (observed.receiver_queue, &observed.window_id) else {
+            return Ok(None);
+        };
+        let launch = observed.foreground_launch.as_deref();
+        Ok(Some(Self {
+            limits,
+            backlog: storage.receiver_backlog(node, window, launch).await?,
+            awaits_answer: observed.awaits_answer,
+        }))
     }
 
-    /// Take one place for new input, or report when to try again.
-    pub(super) fn take(&mut self, priority: InputPriority) -> Result<(), Hold> {
-        let (unread, reserved) = match priority {
-            InputPriority::Ordinary => (
+    /// Whether this input must wait.
+    pub(super) fn hold(&self, input: Input) -> Option<Hold> {
+        let (unread, reserved) = if input.is_urgent() {
+            (self.limits.urgent_unread, 0)
+        } else {
+            (
                 self.limits.unread,
                 self.limits.urgent_burst.saturating_sub(self.limits.burst),
-            ),
-            InputPriority::Urgent => (self.limits.urgent_unread, 0),
+            )
         };
-        let after = |ms: i64| Hold::After(Duration::from_millis(ms.max(1).unsigned_abs()));
-        let now = self.backlog.as_of_ms;
+        let wait = |ms: i64, unread| {
+            let wait = Duration::from_millis(ms.max(1).unsigned_abs());
+            Some(Hold { wait, unread })
+        };
         // A receiver without the start hook never reports that it read anything.
         if self.backlog.reports_starts && self.backlog.unread >= unread {
+            let probe_after_ms = input.probe_after_ms();
             let silent_ms = self
                 .backlog
                 .latest_unread_ms
-                .map_or(SILENCE_MS, |latest| now - latest);
-            if self.backlog.unread >= self.limits.urgent_unread {
-                return Err(Hold::UntilReceiverReads);
+                .map_or(probe_after_ms, |latest| self.backlog.as_of_ms - latest);
+            if silent_ms < probe_after_ms {
+                return wait(probe_after_ms - silent_ms, true);
             }
-            if silent_ms < SILENCE_MS {
-                return Err(after(SILENCE_MS - silent_ms));
+            // An open question reads nothing, so a probe would only fill the queue.
+            if self.awaits_answer {
+                return wait(SILENCE_MS, true);
             }
         }
         let missing_ms =
             i64::from(reserved + 1) * i64::from(self.limits.refill_ms) - self.room_ms();
         if missing_ms > 0 {
-            return Err(after(missing_ms));
+            return wait(missing_ms, false);
         }
+        None
+    }
+
+    /// Count input offered since this room was read.
+    pub(super) fn hand_off(&mut self) {
         self.backlog.hand_off();
-        Ok(())
     }
 
     /// Replay recent handoffs to find the remaining burst, as refill time.
@@ -92,32 +128,25 @@ impl ReceiverRoom {
 }
 
 impl WorkerConnections {
-    /// Whether a Task or cancellation must wait for room in this window.
-    pub(crate) async fn receiver_is_full(
+    /// Why a Task or cancellation must wait for this window, if it must.
+    pub(super) async fn receiver_hold(
         &self,
         storage: &Storage,
         destination: &azami_formation::SeatBinding,
-    ) -> bool {
+        input: Input,
+    ) -> Option<Hold> {
         let node = &destination.node_id;
         let observed = match destination.window_id.as_deref() {
             Some(window) => self.direct_window(node, window),
             None => self
                 .direct_windows(node)
                 .and_then(|mut windows| windows.remove(&destination.pane_id)),
-        };
-        let Some(DirectWindow {
-            window_id: Some(window),
-            receiver_queue: Some((limits, launch)),
-            ..
-        }) = observed
-        else {
-            return false;
-        };
-        match ReceiverRoom::read(storage, node, &window, (limits, launch.as_deref())).await {
-            Ok(mut room) => room.take(InputPriority::Urgent).is_err(),
+        }?;
+        match ReceiverRoom::read(storage, node, &observed).await {
+            Ok(room) => room?.hold(input),
             Err(error) => {
                 tracing::debug!(%error, "Could not read the receiver's backlog");
-                false
+                None
             }
         }
     }
@@ -145,55 +174,86 @@ mod tests {
                 latest_unread_ms: (unread > 0).then_some(NOW - silent_ms),
                 reports_starts: true,
             },
+            awaits_answer: false,
         }
+    }
+
+    fn take(room: &mut ReceiverRoom, input: Input) -> Option<Hold> {
+        let hold = room.hold(input);
+        if hold.is_none() {
+            room.hand_off();
+        }
+        hold
+    }
+
+    fn unread(minutes: u64) -> Option<Hold> {
+        Some(Hold {
+            wait: Duration::from_secs(minutes * 60),
+            unread: true,
+        })
     }
 
     #[test]
     fn tasks_pass_a_pile_of_messages_up_to_their_own_limit() {
-        use InputPriority::{Ordinary, Urgent};
-        assert!(room(29, 0, 0).take(Ordinary).is_ok());
-        assert_eq!(
-            room(30, 60_000, 0).take(Ordinary),
-            Err(Hold::After(Duration::from_secs(29 * 60)))
-        );
-        assert!(room(44, 60_000, 0).take(Urgent).is_ok());
-        assert_eq!(
-            room(45, 60_000, 0).take(Urgent),
-            Err(Hold::UntilReceiverReads)
-        );
+        assert_eq!(room(29, 0, 0).hold(Input::Message), None);
+        assert_eq!(room(30, 60_000, 0).hold(Input::Message), unread(29));
+        assert_eq!(room(30, 60_000, 0).hold(Input::Notice), unread(59));
+        for (input, minutes) in [(Input::Task, 29), (Input::Cancellation, 59)] {
+            assert_eq!(room(44, 60_000, 0).hold(input), None);
+            assert_eq!(room(45, 60_000, 0).hold(input), unread(minutes));
+        }
     }
 
     #[test]
-    fn silence_releases_one_item_and_never_passes_the_urgent_limit() {
-        let mut held = room(30, SILENCE_MS, 0);
-        assert!(held.take(InputPriority::Ordinary).is_ok());
-        assert!(held.take(InputPriority::Ordinary).is_err());
-        assert_eq!(
-            room(45, SILENCE_MS * 20, 0).take(InputPriority::Ordinary),
-            Err(Hold::UntilReceiverReads)
-        );
+    fn silence_releases_one_item_and_prefers_one_that_its_sender_would_miss() {
+        for pile in [30, 45, 90] {
+            let mut held = room(pile, SILENCE_MS, 0);
+            assert_eq!(held.hold(Input::Notice), unread(30));
+            assert_eq!(take(&mut held, Input::Message), None);
+            assert_eq!(held.hold(Input::Message), unread(30));
+        }
+        let mut held = room(45, SILENCE_MS, 0);
+        assert_eq!(held.hold(Input::Cancellation), unread(30));
+        assert_eq!(take(&mut held, Input::Task), None);
+        assert_eq!(held.hold(Input::Task), unread(30));
+        // Nothing else was there to go first.
+        for input in [Input::Notice, Input::Cancellation] {
+            assert_eq!(room(45, 2 * SILENCE_MS, 0).hold(input), None);
+        }
+    }
+
+    #[test]
+    fn an_open_question_gets_no_probe() {
+        let mut held = room(30, SILENCE_MS * 20, 0);
+        held.awaits_answer = true;
+        assert_eq!(held.hold(Input::Message), unread(30));
+        let mut below = room(29, 0, 0);
+        below.awaits_answer = true;
+        assert_eq!(below.hold(Input::Message), None);
     }
 
     #[test]
     fn a_burst_leaves_room_for_tasks_and_then_refills_steadily() {
-        use InputPriority::{Ordinary, Urgent};
+        let refill = Some(Hold {
+            wait: Duration::from_millis(2_400),
+            unread: false,
+        });
         let mut burst = room(0, 0, 0);
         for _ in 0..25 {
-            assert!(burst.take(Ordinary).is_ok());
+            assert_eq!(take(&mut burst, Input::Message), None);
         }
-        let wait = Err(Hold::After(Duration::from_millis(2_400)));
-        assert_eq!(burst.take(Ordinary), wait);
+        assert_eq!(burst.hold(Input::Message), refill);
         for _ in 0..3 {
-            assert!(burst.take(Urgent).is_ok());
+            assert_eq!(take(&mut burst, Input::Task), None);
         }
-        assert_eq!(burst.take(Urgent), wait);
+        assert_eq!(burst.hold(Input::Task), refill);
 
         // 20 seconds restore eight places.
         let mut later = room(0, 0, 28);
         for _ in 0..5 {
-            assert!(later.take(Ordinary).is_ok());
+            assert_eq!(take(&mut later, Input::Message), None);
         }
-        assert!(later.take(Ordinary).is_err());
+        assert!(later.hold(Input::Message).is_some());
     }
 
     /// The receiver keeps 30 inputs at once and regains one every 2 seconds.
@@ -209,18 +269,14 @@ mod tests {
                 .copied()
                 .filter(|at| *at > now - azami_storage::messages::RATE_WINDOW_MS)
                 .collect();
-            match room.take(InputPriority::Urgent) {
-                Ok(()) => {
-                    handed.push(now);
-                    kept_ms -= 2_000;
-                    assert!(kept_ms >= 0, "dropped after {} inputs", handed.len());
-                }
-                Err(Hold::After(wait)) => {
-                    let wait = i64::try_from(wait.as_millis()).unwrap();
-                    now += wait;
-                    kept_ms = (kept_ms + wait).min(60_000);
-                }
-                Err(Hold::UntilReceiverReads) => unreachable!(),
+            if let Some(Hold { wait, .. }) = room.hold(Input::Task) {
+                let wait = i64::try_from(wait.as_millis()).unwrap();
+                now += wait;
+                kept_ms = (kept_ms + wait).min(60_000);
+            } else {
+                handed.push(now);
+                kept_ms -= 2_000;
+                assert!(kept_ms >= 0, "dropped after {} inputs", handed.len());
             }
         }
         assert!(handed.len() > 400);

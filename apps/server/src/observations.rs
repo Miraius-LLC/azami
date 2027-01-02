@@ -96,11 +96,16 @@ impl PaneObservation {
             .is_some_and(|runtime| runtime.shared_server_conversations)
     }
 
-    /// The input limits of the agent in this window, with its observed launch.
-    pub(crate) fn receiver_queue(&self) -> Option<(ReceiverQueue, Option<String>)> {
-        let limits = self.runtime()?.receiver_queue?;
-        let launch = self.session.as_ref()?.foreground_launch.clone();
-        Some((limits, launch))
+    /// The input limits of the agent in this window.
+    pub(crate) fn receiver_queue(&self) -> Option<ReceiverQueue> {
+        self.runtime()?.receiver_queue
+    }
+
+    /// Whether the terminal shows a question, so the agent reads no input.
+    pub(crate) fn awaits_answer(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.activity.as_deref() == Some("blocked"))
     }
 
     fn is_independent_launch(&self) -> bool {

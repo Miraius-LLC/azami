@@ -23,6 +23,11 @@ When an agent runtime declares input limits, the Server SHALL keep new input wai
 - **THEN** the Task or cancellation is handed off without waiting for those Messages
 - **AND** it waits when the receiver has reached the urgent limit
 
+#### Scenario: One window is full
+
+- **WHEN** input waits for a full receiver, or a seat no longer matches the conversation in its window
+- **THEN** Tasks and Messages for other windows and matching seats are still handed off
+
 #### Scenario: Seats share one process
 
 - **WHEN** several seats or Teams address the same receiving process, or the Server, Worker, or seat changes
@@ -41,7 +46,18 @@ A missing start Receipt SHALL NOT hold later input indefinitely while the receiv
 #### Scenario: No start arrives
 
 - **WHEN** a held receiver has accepted no input for 30 minutes
-- **THEN** the Server hands off one more waiting input, without exceeding the urgent limit
+- **THEN** the Server hands off one more waiting Message, Report, or Task, whatever the number of unread inputs
+- **AND** its start releases the input that still waits
+
+#### Scenario: Only input without a sender waits
+
+- **WHEN** a held receiver has accepted no input for 60 minutes and only a notice or cancellation could be handed off
+- **THEN** the Server hands off one of them
+
+#### Scenario: The terminal reports an open question
+
+- **WHEN** the observed activity of a held receiver is `blocked`
+- **THEN** the Server hands off no further input because of elapsed time
 
 #### Scenario: The receiver has no start hook
 

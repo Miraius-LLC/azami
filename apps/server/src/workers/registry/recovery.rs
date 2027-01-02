@@ -998,14 +998,20 @@ impl DeliveryRecovery {
                 due.at = now + RECOVERY_RETRY_MAX;
                 continue;
             }
-            if self
+            if let Some(hold) = self
                 .connections
-                .receiver_is_full(&self.storage, &candidate.destination)
+                .receiver_hold(&self.storage, &candidate.destination, Input::Task)
                 .await
             {
-                // Revisit this position on the next scan.
+                // Later scans return here, and so does the receiver's next start.
                 due.at = now + RECOVERY_RETRY_MAX;
-                next_cursor = next_cursor.min(candidate.registration_sequence - 1);
+                if hold.unread {
+                    self.connections.mark_receiver_full(
+                        &self.node,
+                        &self.generation,
+                        Some(candidate.registration_sequence),
+                    );
+                }
                 continue;
             }
             // The response settles one registration. Resume with the remaining page.

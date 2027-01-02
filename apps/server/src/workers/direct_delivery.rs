@@ -19,7 +19,7 @@ use std::{
 };
 
 use super::{
-    receiver_queue::{Hold, InputPriority, ReceiverRoom},
+    receiver_queue::{Input, ReceiverRoom},
     registry::{DirectOfferExpiry, DirectWindow},
 };
 
@@ -535,8 +535,9 @@ impl DirectDispatcher {
         }
         let receiver_full = self
             .connections
-            .receiver_is_full(&self.storage, &binding)
-            .await;
+            .receiver_hold(&self.storage, &binding, Input::Task)
+            .await
+            .is_some();
         let reserve = |destination: &azami_formation::SeatBinding| {
             if receiver_full {
                 return None;
@@ -706,8 +707,9 @@ impl WorkerTransport {
             window_id: None,
         };
         self.connections
-            .receiver_is_full(&self.storage, &destination)
+            .receiver_hold(&self.storage, &destination, Input::Task)
             .await
+            .is_some()
     }
 
     pub(super) fn direct_dispatcher(&self) -> DirectDispatcher {
@@ -988,7 +990,10 @@ impl DirectDispatcher {
 
     /// A receiver started or ended, so held input may have room again.
     pub(super) fn wake_full_receiver(&self, node: &str) {
-        if let Some(generation) = self.connections.take_receiver_full(node) {
+        if let Some((generation, task)) = self.connections.take_receiver_full(node) {
+            if task.is_some() {
+                self.connections.wake_queued_task_recovery(node, task);
+            }
             self.retry_node(node, &generation, None);
         }
     }
@@ -1594,18 +1599,9 @@ impl DirectDispatcher {
                 if released.is_none() {
                     continue;
                 }
-                if !message.offered
-                    && let Some((limits, launch)) = &observation.receiver_queue
-                {
+                if !message.offered {
                     if !rooms.contains_key(window) {
-                        match ReceiverRoom::read(
-                            &self.storage,
-                            node,
-                            window,
-                            (*limits, launch.as_deref()),
-                        )
-                        .await
-                        {
+                        match ReceiverRoom::read(&self.storage, node, observation).await {
                             Ok(room) => {
                                 rooms.insert(window.to_owned(), room);
                             }
@@ -1616,13 +1612,15 @@ impl DirectDispatcher {
                             }
                         }
                     }
-                    let room = rooms.get_mut(window).expect("room read above");
-                    if let Err(hold) = room.take(InputPriority::Ordinary) {
-                        self.connections.mark_receiver_full(node, generation);
-                        if let Hold::After(wait) = hold {
-                            let at = retry_sample + wait;
-                            held_until = Some(held_until.map_or(at, |previous| at.min(previous)));
+                    if let Some(hold) = rooms[window]
+                        .as_ref()
+                        .and_then(|room| room.hold(input_kind(&message)))
+                    {
+                        if hold.unread {
+                            self.connections.mark_receiver_full(node, generation, None);
                         }
+                        let at = retry_sample + hold.wait;
+                        held_until = Some(held_until.map_or(at, |previous| at.min(previous)));
                         continue;
                     }
                 }
@@ -1718,6 +1716,11 @@ impl DirectDispatcher {
                         continue;
                     }
                 };
+                if !message.offered
+                    && let Some(Some(room)) = rooms.get_mut(window)
+                {
+                    room.hand_off();
+                }
                 let unscoped_report = message.pane_id == *pane
                     && message
                         .report
@@ -2013,6 +2016,18 @@ fn default_report_header(
             }
             result
         }
+    }
+}
+
+/// An unread Message or Report notifies its sender when the process ends.
+fn input_kind(item: &DirectMessage) -> Input {
+    let sent = ["delivery:message:", "delivery:report:"]
+        .iter()
+        .any(|prefix| item.delivery_id.starts_with(prefix));
+    if sent && !item.source_member.is_empty() {
+        Input::Message
+    } else {
+        Input::Notice
     }
 }
 

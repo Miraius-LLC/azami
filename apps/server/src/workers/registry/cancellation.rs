@@ -102,8 +102,9 @@ impl DeliveryRecovery {
         };
         if self
             .connections
-            .receiver_is_full(&self.storage, &candidate.destination)
+            .receiver_hold(&self.storage, &candidate.destination, Input::Cancellation)
             .await
+            .is_some()
         {
             return Err((
                 "cancellation_receiver_full",

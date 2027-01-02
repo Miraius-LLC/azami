@@ -14,8 +14,10 @@ pub(super) struct DirectSubscription {
     offered: HashMap<String, DirectOffer>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
     retry: Arc<Mutex<DirectRetry>>,
-    /// A receiver has no room, so its next start must wake dispatch.
+    /// A receiver has too much unread input, so its next start must wake dispatch.
     receiver_full: bool,
+    /// The first registration among the Tasks that wait for such a receiver.
+    receiver_full_task: Option<i64>,
 }
 
 #[derive(Default)]
@@ -117,9 +119,9 @@ pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) native_claude: bool,
     pub(in crate::workers) shared_receiver_busy: bool,
     pub(in crate::workers) owned_message_revision: Option<String>,
-    pub(in crate::workers) receiver_queue:
-        Option<(azami_agent_runtime::ReceiverQueue, Option<String>)>,
-    foreground_launch: Option<String>,
+    pub(in crate::workers) receiver_queue: Option<azami_agent_runtime::ReceiverQueue>,
+    pub(in crate::workers) awaits_answer: bool,
+    pub(in crate::workers) foreground_launch: Option<String>,
 }
 
 fn permits_first_input(target: &crate::observations::PaneObservation) -> bool {
@@ -153,6 +155,7 @@ impl Connection {
             dispatch: Arc::new(tokio::sync::Mutex::new(())),
             retry: Arc::default(),
             receiver_full: false,
+            receiver_full_task: None,
         });
         Some(receiver)
     }
@@ -268,25 +271,36 @@ impl WorkerConnections {
                 .is_some_and(|session| session.agent_runtime_id.as_deref() == Some("claude-code")),
             shared_receiver_busy: observation.shared_receiver_busy(),
             receiver_queue: observation.receiver_queue(),
+            awaits_answer: observation.awaits_answer(),
             foreground_launch: session.and_then(|session| session.foreground_launch.clone()),
         }
     }
 
-    /// Remember that input waits for a receiver to read.
-    pub(in crate::workers) fn mark_receiver_full(&self, node: &str, generation: &str) {
+    /// Remember that input, or the Task registered here, waits for a receiver to read.
+    pub(in crate::workers) fn mark_receiver_full(
+        &self,
+        node: &str,
+        generation: &str,
+        task: Option<i64>,
+    ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
         {
             direct.receiver_full = true;
+            direct.receiver_full_task = direct.receiver_full_task.into_iter().chain(task).min();
         }
     }
 
     /// Whether a start can release held input. The next pass marks it again.
-    pub(in crate::workers) fn take_receiver_full(&self, node: &str) -> Option<String> {
+    pub(in crate::workers) fn take_receiver_full(
+        &self,
+        node: &str,
+    ) -> Option<(String, Option<i64>)> {
         let mut nodes = self.nodes();
         let connection = nodes.get_mut(node)?.connection.as_mut()?;
         let direct = connection.direct.as_mut()?;
-        std::mem::take(&mut direct.receiver_full).then(|| connection.generation.clone())
+        let task = direct.receiver_full_task.take();
+        std::mem::take(&mut direct.receiver_full).then(|| (connection.generation.clone(), task))
     }
 
     pub(in crate::workers) fn direct_gate(

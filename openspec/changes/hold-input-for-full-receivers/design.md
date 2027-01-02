@@ -41,14 +41,47 @@ Input whose outcome is unknown counts as well. It may be in the queue.
 
 - The receiver reads in order. A start therefore shows that everything handed
   off before it has left the queue. Those rows keep their notices.
-- After 30 minutes without a handoff, a held receiver gets one more input. Its
-  start releases the others. These single inputs also stop at 45.
+- After 30 minutes without a handoff, a held receiver gets one more input, at
+  any number of unread inputs. Its start releases the others. A window that can
+  read again therefore resumes within 30 minutes without anyone's help.
+- This probe can be lost, so it is a Message, Report, or Task, whose sender is
+  notified when the process ends without a start. A notice or cancellation goes
+  only after 60 minutes, when nothing else was there to go first. Otherwise a
+  cancellation could hold the Tasks behind it forever.
+- A window that shows a question gets no probe. It reads nothing, and a probe
+  every 30 minutes would fill its queue overnight.
 - A process that never reported a start has no start hook. Its unread count is
   meaningless, so only the rate limit applies.
 
 A recorded start wakes held input. The rate limit and the 30 minutes reserve
 one time in the Node's existing dispatch retry. A held Task is checked by the
-existing one-second recovery scan.
+existing one-second recovery scan. It does not keep that scan at its position,
+so Tasks for other windows continue.
+
+Room is checked before the claim and used after it succeeds. A seat whose
+conversation no longer matches the window cannot use the room of another Team.
+
+### Seeing an open question
+
+Each row is one trial with Claude Code 2.1.358 in a Herdr window.
+
+| Screen | Activity from Herdr |
+| --- | --- |
+| A question with choices | `blocked` |
+| Permission to use a tool | `blocked` |
+| Approval of inbound input in a `bypassPermissions` window | `idle` |
+
+Reading `idle` as an empty queue was considered and rejected because of the last
+row. Claude Code still holds input there. Only `blocked` is used, to withhold a
+probe.
+
+Ordinary windows report no activity. A question left open there for about 10
+hours fills the queue through probes. Each later probe is lost, one every 30
+minutes, and its sender is notified when the process ends.
+
+A person's own prompt would show sooner that a window reads again. Its hook
+reaches the Worker, which forwards it to the Server only for one Claude Code
+version in Herdr windows. Using it needs a new path, which this change leaves out.
 
 ## Alternatives
 
@@ -56,4 +89,8 @@ existing one-second recovery scan.
   input from input that waits. Submitting again could run work twice.
 - **Read the conversation file to find dropped input.** Its format is not
   documented, and the file can be large.
+- **Count only what arrived since the window was last idle.** An approval dialog
+  also looks idle.
+- **Stop at 45 unread until a start arrives.** When every start was lost, no new
+  input means no new start, so delivery never resumed.
 - **Raise Azami's own limit.** The receiver drops the input, not Azami.

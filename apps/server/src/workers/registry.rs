@@ -46,7 +46,7 @@ use crate::observations::{
     PaneObservation, PaneView, ReportOutcome, SessionObservation, WindowLossSeatRead,
 };
 
-use super::{delivery_receipt_error, now_ms};
+use super::{delivery_receipt_error, now_ms, receiver_queue::Input};
 
 // Buffer one eight-seat Task burst while the subscription catches up.
 const SUBSCRIPTION_OFFER_CAPACITY: usize = 8;
@@ -3424,8 +3424,9 @@ impl DeliveryRecovery {
                 }
                 if self
                     .connections
-                    .receiver_is_full(&self.storage, destination)
+                    .receiver_hold(&self.storage, destination, Input::Task)
                     .await
+                    .is_some()
                 {
                     self.candidates.push_back(candidate);
                     continue;

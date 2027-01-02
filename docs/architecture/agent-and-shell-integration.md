@@ -344,6 +344,14 @@ Reports, and notices waiting when a conversation has 30 unread inputs, and
 spaces them out after a burst of 25. Tasks and cancellations wait at 45 unread.
 Waiting input is handed off in order as Claude Code reads. The limits are in
 the [Claude Code definition](../../packages/agent-runtime/definitions/claude-code.toml).
+A Task can therefore arrive before Messages sent earlier, so put what it depends
+on in the Task body.
+
+If Azami sees no start for 30 minutes, it hands off one more waiting input to
+find out whether the window reads again. It does not do so while the terminal
+reports an open question. Ordinary windows report none, so a question left open
+there for about 10 hours starts losing one input every 30 minutes. Its sender is
+notified when the conversation ends.
 
 If the Server refuses to bind or begin a specific delivery, the Worker logs
 the delivery ID, kind, and reason and keeps serving other windows. The
