@@ -211,8 +211,9 @@
   recovery guidance. A failed restart is reported even when plugin removal
   or saving its settings also fails, and the saved Herdr integration is kept
   when the restart cannot verify it.
-  If a busy machine delays the Worker just after startup, it keeps trying
-  to start by itself.
+  If a busy machine delays the Worker, it keeps trying to start by itself,
+  and `azami node show` says so. A Worker that has delivered steadily for
+  ten minutes can recover again.
 - **Run the Worker at Windows sign-in.** On Windows 11 24H2 and later,
   `azami node add SERVER` registers a Worker that starts without a
   terminal window. Check it with `azami node show` from the same sign-in.

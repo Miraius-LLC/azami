@@ -795,6 +795,7 @@ cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
 
 cli-service-admission-awaiting-child = Worker の起動を待っているため、配送はまだ始まっていません。
+cli-service-admission-start-retrying = Worker の起動に時間がかかっています。自動で試し直しているので、操作は要りません。長く続く時は Worker の log を確かめてください。
 cli-service-admission-connecting = Worker がサーバーに接続するまで配送を待っています。
 cli-service-admission-server-unavailable = サーバーとの接続を待っています。Worker が再接続するまで配送受付を一時停止しています。
 cli-service-admission-server-incompatible = Worker とサーバーが配送やペイン確認に必要な機能に対応していないため、配送できません。双方のバージョンと下の Worker ログを確認してください。

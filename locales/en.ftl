@@ -795,6 +795,7 @@ cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
 
 cli-service-admission-awaiting-child = Delivery is paused while the Worker starts.
+cli-service-admission-start-retrying = The Worker is taking longer than usual to start. It is trying again by itself, so you do not need to do anything. If this continues, check the Worker logs.
 cli-service-admission-connecting = Delivery is paused while the Worker connects to the server.
 cli-service-admission-server-unavailable = Waiting for the server connection. Delivery stays paused while the Worker reconnects.
 cli-service-admission-server-incompatible = Delivery is paused because the Worker and server do not share the required delivery or pane monitoring features. Check their versions and the Worker logs below.

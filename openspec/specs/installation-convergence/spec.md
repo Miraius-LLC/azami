@@ -6,10 +6,10 @@ Restore delivery after an unexpected managed Worker child exit while preserving 
 
 ## Requirements
 
-### Requirement: Recover an unexpectedly exited delivery child once
+### Requirement: Recover an unexpectedly exited delivery child without a crash loop
 
-A live managed Worker host SHALL attempt recovery at most once during its
-lifetime. Recovery requires OS-confirmed exit and reaping of the former child,
+A live managed Worker host SHALL start at most one recovery child until a child
+has stayed ready for ten minutes. Recovery requires OS-confirmed exit and reaping of the former child,
 the same registration, and verification of the same executable. A stop, restart,
 or replacement request SHALL take precedence. Recovery SHALL retain queued Receipts and use
 verified admission. It SHALL NOT authorize repetition of admitted, in-progress,
@@ -21,9 +21,20 @@ or uncertain input.
 - **THEN** the same host starts one child and opens its new generation through verified admission
 - **AND** the new child forwards retained Receipts and leaves admitted or uncertain input to existing reconciliation
 
+#### Scenario: The machine is too busy to start the recovery child
+
+- **WHEN** the version check or greeting of a recovery child times out, or the system has no process or memory to spare
+- **THEN** the host tries again after a growing wait, and the attempt does not count as the recovery
+- **AND** a stop or replacement request during the wait takes precedence
+
+#### Scenario: The recovered child delivers steadily
+
+- **WHEN** a child exits unexpectedly ten minutes or more after it first became ready
+- **THEN** the host can recover again, even if it already recovered once
+
 #### Scenario: The recovery attempt fails or the child exits again
 
-- **WHEN** the sole recovery attempt fails or another delivery child exits unexpectedly after that attempt
+- **WHEN** recovery fails for another reason, or the recovered child exits before it has stayed ready for ten minutes
 - **THEN** delivery stays stopped, and the log and existing `azami node show` diagnostics give the reason and direct the operator to `azami worker restart`
 
 #### Scenario: A deliberate action supersedes recovery
@@ -60,11 +71,29 @@ other start failure SHALL end the host with its reason.
 - **WHEN** the first child exits with a status code before it connects, or belongs to another build
 - **THEN** the host ends at once and the log gives the reason
 
+#### Scenario: An operator checks a Worker that is still trying
+
+- **WHEN** the host waits to start a child again
+- **THEN** `azami node show` says that the Worker is trying again by itself and when to check its logs
+
 #### Scenario: A request arrives between attempts
 
 - **WHEN** an operator requests stop or activation while the host waits to try again
 - **THEN** stop ends the host without another attempt
 - **AND** activation is told that no child is available
+
+### Requirement: Finish an interrupted replacement on a busy machine
+
+When the old delivery child has retired and its replacement cannot start because
+the machine is busy, the host SHALL report the failed installation as before and
+keep trying to start the same replacement with growing waits. Any other failure
+SHALL leave delivery stopped with guidance to run `azami worker restart`.
+
+#### Scenario: The replacement does not answer in time
+
+- **WHEN** the old child has retired and the new child exceeds its start budget
+- **THEN** the installer learns that no child is available
+- **AND** the host starts the same replacement by itself once the machine can run it
 
 ### Requirement: Reach the first child on a busy machine
 

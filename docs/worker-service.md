@@ -117,7 +117,9 @@ configuration or a different build still ends the service with its reason.
 On macOS and Linux, if the delivery child exits unexpectedly, the live
 supervisor waits for the operating system to confirm and reap it. The
 supervisor attempts recovery once with the same verified executable and Node,
-while keeping saved Receipts. A stop, restart, or replacement takes precedence.
+while keeping saved Receipts. Another recovery becomes available after a child
+has stayed ready for ten minutes. If the machine is too busy to start the child,
+the supervisor keeps trying, and `azami node show` says so. A stop, restart, or replacement takes precedence.
 Recovery never repeats admitted or uncertain input. If recovery fails or the
 child exits again, check `azami node show` and the Worker logs, then run
 `azami worker restart`.
