@@ -255,6 +255,22 @@ pub async fn age_fixture_session_attachment(
     tx.finish(result).await
 }
 
+/// Count senders that will be told an ended process never started their input.
+///
+/// # Errors
+/// Returns a storage error if the notices cannot be read.
+pub async fn unconfirmed_start_notices(storage: &Storage) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT COUNT(*) FROM azami_direct_deliveries
+               WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%'
+                 AND offer_route IS NULL AND input_unknown = 0";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_scalar(sql).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_scalar(sql).fetch_one(conn).await,
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
 /// Move every recorded handoff and start into the past.
 ///
 /// # Errors

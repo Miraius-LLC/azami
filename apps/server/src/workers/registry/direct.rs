@@ -14,6 +14,8 @@ pub(super) struct DirectSubscription {
     offered: HashMap<String, DirectOffer>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
     retry: Arc<Mutex<DirectRetry>>,
+    /// A receiver has no room, so its next start must wake dispatch.
+    receiver_full: bool,
 }
 
 #[derive(Default)]
@@ -115,6 +117,8 @@ pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) native_claude: bool,
     pub(in crate::workers) shared_receiver_busy: bool,
     pub(in crate::workers) owned_message_revision: Option<String>,
+    pub(in crate::workers) receiver_queue:
+        Option<(azami_agent_runtime::ReceiverQueue, Option<String>)>,
     foreground_launch: Option<String>,
 }
 
@@ -148,6 +152,7 @@ impl Connection {
             offered: HashMap::new(),
             dispatch: Arc::new(tokio::sync::Mutex::new(())),
             retry: Arc::default(),
+            receiver_full: false,
         });
         Some(receiver)
     }
@@ -262,8 +267,26 @@ impl WorkerConnections {
             native_claude: session
                 .is_some_and(|session| session.agent_runtime_id.as_deref() == Some("claude-code")),
             shared_receiver_busy: observation.shared_receiver_busy(),
+            receiver_queue: observation.receiver_queue(),
             foreground_launch: session.and_then(|session| session.foreground_launch.clone()),
         }
+    }
+
+    /// Remember that input waits for a receiver to read.
+    pub(in crate::workers) fn mark_receiver_full(&self, node: &str, generation: &str) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            direct.receiver_full = true;
+        }
+    }
+
+    /// Whether a start can release held input. The next pass marks it again.
+    pub(in crate::workers) fn take_receiver_full(&self, node: &str) -> Option<String> {
+        let mut nodes = self.nodes();
+        let connection = nodes.get_mut(node)?.connection.as_mut()?;
+        let direct = connection.direct.as_mut()?;
+        std::mem::take(&mut direct.receiver_full).then(|| connection.generation.clone())
     }
 
     pub(in crate::workers) fn direct_gate(
@@ -1286,6 +1309,7 @@ mod selected_window_tests {
             require_loaded_codex: true,
             waiting_for_codex_load: true,
             message_needs_reconciliation: false,
+            offered: false,
             agent_unavailable_ms: None,
             expires_ms: None,
         };

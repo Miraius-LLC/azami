@@ -34,6 +34,19 @@ pub enum NativeRoute {
     SessionQueue,
 }
 
+/// How much input a conversation can hold before its runtime drops more.
+///
+/// Tasks and their cancellations use the urgent limits, so waiting Messages
+/// cannot keep them from the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiverQueue {
+    pub unread: usize,
+    pub urgent_unread: usize,
+    pub per_minute: usize,
+    pub urgent_per_minute: usize,
+}
+
 /// One decoded, versioned agent runtime definition.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AgentDefinition {
@@ -46,6 +59,7 @@ pub struct AgentDefinition {
     /// The runtime attaches an ordinary receiver to a local conversation server.
     pub shared_server_conversations: bool,
     pub native_routes: Vec<NativeRoute>,
+    pub receiver_queue: Option<ReceiverQueue>,
 }
 
 /// A definition error with a byte range when the input identifies its location.
@@ -87,6 +101,7 @@ struct DefinitionV1 {
     shared_server_conversations: bool,
     #[serde(default)]
     native_routes: Vec<Spanned<NativeRoute>>,
+    receiver_queue: Option<ReceiverQueue>,
 }
 
 impl AgentDefinition {
@@ -138,6 +153,7 @@ impl AgentDefinition {
                 .into_iter()
                 .map(Spanned::into_inner)
                 .collect(),
+            receiver_queue: definition.receiver_queue,
         })
     }
 }

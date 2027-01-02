@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use azami_agent_runtime::AgentCatalog;
+use azami_agent_runtime::{AgentCatalog, AgentDefinition, ReceiverQueue};
 use azami_formation::SeatBinding;
 use azami_protocol::azami::v1::ObservedTargetKind;
 #[cfg(test)]
@@ -80,18 +80,27 @@ impl PaneObservation {
             .is_some_and(|session| !session.continuity_only)
     }
 
-    pub(crate) fn shared_receiver_busy(&self) -> bool {
+    fn runtime(&self) -> Option<&'static AgentDefinition> {
         static AGENTS: LazyLock<Option<AgentCatalog>> =
             LazyLock::new(|| AgentCatalog::bundled().ok());
+        AGENTS
+            .as_ref()?
+            .resolve(self.session.as_ref()?.agent_runtime_id.as_deref()?)
+    }
+
+    pub(crate) fn shared_receiver_busy(&self) -> bool {
         self.session.as_ref().is_some_and(|session| {
-            !session.continuity_only
-                && session.activity.as_deref() == Some("working")
-                && session
-                    .agent_runtime_id
-                    .as_deref()
-                    .and_then(|id| AGENTS.as_ref()?.resolve(id))
-                    .is_some_and(|runtime| runtime.shared_server_conversations)
-        })
+            !session.continuity_only && session.activity.as_deref() == Some("working")
+        }) && self
+            .runtime()
+            .is_some_and(|runtime| runtime.shared_server_conversations)
+    }
+
+    /// The input limits of the agent in this window, with its observed launch.
+    pub(crate) fn receiver_queue(&self) -> Option<(ReceiverQueue, Option<String>)> {
+        let limits = self.runtime()?.receiver_queue?;
+        let launch = self.session.as_ref()?.foreground_launch.clone();
+        Some((limits, launch))
     }
 
     fn is_independent_launch(&self) -> bool {

@@ -18,7 +18,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use super::registry::{DirectOfferExpiry, DirectWindow};
+use super::{
+    receiver_queue::{Hold, InputPriority, ReceiverRoom},
+    registry::{DirectOfferExpiry, DirectWindow},
+};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct ObservedWindowWork {
@@ -960,6 +963,13 @@ impl DirectDispatcher {
         }
     }
 
+    /// A receiver started or ended, so held input may have room again.
+    pub(super) fn wake_full_receiver(&self, node: &str) {
+        if let Some(generation) = self.connections.take_receiver_full(node) {
+            self.retry_node(node, &generation, None);
+        }
+    }
+
     fn retry_node(&self, node: &str, generation: &str, admission: Option<crate::AdmittedRequest>) {
         self.retry_node_at(
             node,
@@ -1469,6 +1479,7 @@ impl DirectDispatcher {
         let windows_by_id = index_windows(&windows);
         let mut notices = Vec::new();
         let mut held_windows = std::collections::HashSet::new();
+        let mut rooms = HashMap::new();
         let mut held_until = None;
         let retry_as_of_ms = waiting.as_of_ms;
         #[cfg(test)]
@@ -1559,6 +1570,38 @@ impl DirectDispatcher {
                 }
                 if released.is_none() {
                     continue;
+                }
+                if !message.offered
+                    && let Some((limits, launch)) = &observation.receiver_queue
+                {
+                    if !rooms.contains_key(window) {
+                        match ReceiverRoom::read(
+                            &self.storage,
+                            node,
+                            window,
+                            (*limits, launch.as_deref()),
+                        )
+                        .await
+                        {
+                            Ok(room) => {
+                                rooms.insert(window.to_owned(), room);
+                            }
+                            Err(error) => {
+                                tracing::debug!(%error, "Could not read the receiver's backlog");
+                                failed = true;
+                                continue;
+                            }
+                        }
+                    }
+                    let room = rooms.get_mut(window).expect("room read above");
+                    if let Err(hold) = room.take(InputPriority::Ordinary) {
+                        self.connections.mark_receiver_full(node, generation);
+                        if let Hold::After(wait) = hold {
+                            let at = retry_sample + wait;
+                            held_until = Some(held_until.map_or(at, |previous| at.min(previous)));
+                        }
+                        continue;
+                    }
                 }
                 let reference = preferred_reference(&message);
                 let can_record_unsent = message.delivery_id.starts_with("delivery:message:")
@@ -2089,7 +2132,9 @@ impl DirectDeliveryService for WorkerTransport {
                         dispatch,
                     )
                     .await
-                    .map_err(team_messages::message_error)
+                    .map_err(team_messages::message_error)?;
+                dispatcher.wake_full_receiver(&node);
+                Ok::<_, ConnectError>(())
             })
             .await?;
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());

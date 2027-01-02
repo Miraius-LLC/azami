@@ -1996,4 +1996,6 @@ impl Storage {
     }
 }
 
-pub use direct::socket_start::{PREFIX as SOCKET_START_NOTICE_PREFIX, valid_socket_process};
+pub use direct::socket_start::{
+    PREFIX as SOCKET_START_NOTICE_PREFIX, RATE_WINDOW_MS, ReceiverBacklog, valid_socket_process,
+};

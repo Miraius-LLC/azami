@@ -1,10 +1,40 @@
-//! Durable notice candidates for socket handoffs that have not started.
+//! Socket handoffs that have not started, and what their receiver still holds.
+//!
+//! Each handoff keeps its time in `outcome_ms` until its process exits. A started
+//! handoff stays readable for a minute, and the newest one stays longer as
+//! evidence that the receiver reports its starts.
 use super::*;
 
 pub const PREFIX: &str = "start-unconfirmed:";
 
 pub fn valid_socket_process(process: &str) -> bool {
     !process.is_empty() && process.len() <= 96 && !process.contains('/')
+}
+
+/// How long a handoff counts toward its receiver's rate limit.
+pub const RATE_WINDOW_MS: i64 = 60_000;
+/// No longer counted as unread, because the receiver started later input.
+const PASSED_OVER: i32 = 2;
+
+/// What one receiving process holds, from committed handoffs.
+#[derive(Debug, Default, Clone)]
+pub struct ReceiverBacklog {
+    pub as_of_ms: i64,
+    pub unread: usize,
+    /// Handoff times within the rate window, oldest first.
+    pub recent_ms: Vec<i64>,
+    pub latest_unread_ms: Option<i64>,
+    /// The process has reported at least one start.
+    pub reports_starts: bool,
+}
+
+impl ReceiverBacklog {
+    /// Count input offered after this backlog was read.
+    pub fn hand_off(&mut self) {
+        self.unread += 1;
+        self.recent_ms.push(self.as_of_ms);
+        self.latest_unread_ms = Some(self.as_of_ms);
+    }
 }
 
 pub(in crate::ledger) async fn remember(
@@ -15,28 +45,177 @@ pub(in crate::ledger) async fn remember(
     task: Option<(&str, &str, &str)>,
 ) -> Result<(), MessageError> {
     let (team, assignment, coordinator) = task.unwrap_or_default();
+    let now = database_time_ms(tx).await?;
+    let reason = format!("{node}/{process}");
+    let started = query!(tx, |conn| {
+        sqlx::query_scalar::<_, bool>(
+        "INSERT INTO azami_direct_deliveries
+           (delivery_id, kind, team_id, member_id, message_sequence, event_sequence, offer_route, reason, outcome_ms)
+         SELECT $1, 'non_delivery', CASE WHEN m.source_member IS NULL THEN '' ELSE m.source_team END,
+                COALESCE(m.source_member, ''), m.sequence, NULL,
+                CASE WHEN d.started_ms IS NULL THEN 'socket_start_pending' ELSE 'suppressed' END, $3, $7
+         FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE d.delivery_id = $2 AND d.kind = 'message'
+         UNION ALL
+         SELECT $1, 'non_delivery', CASE WHEN e.actor_member_id IS NULL THEN '' ELSE e.run_id END,
+                COALESCE(e.actor_member_id, ''), NULL, e.sequence,
+                CASE WHEN d.started_ms IS NULL THEN 'socket_start_pending' ELSE 'suppressed' END, $3, $7
+         FROM azami_direct_deliveries d JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+         WHERE d.delivery_id = $2 AND d.kind = 'report'
+         UNION ALL
+         SELECT $1, 'non_delivery', '', '', d.message_sequence, d.event_sequence,
+                CASE WHEN d.started_ms IS NULL THEN 'socket_start_pending' ELSE 'suppressed' END, $3, $7
+         FROM azami_direct_deliveries d WHERE d.delivery_id = $2 AND d.kind = 'non_delivery'
+         UNION ALL
+         SELECT $1, 'non_delivery', e.run_id, $6, NULL, e.sequence, 'socket_start_pending', $3, $7
+         FROM azami_ledger_events e WHERE e.run_id = $4 AND e.assignment_id = $5 AND e.event_type = 'assignment_issued'
+         ON CONFLICT (delivery_id) DO NOTHING
+         RETURNING offer_route = 'suppressed'")
+        .bind(format!("{PREFIX}{delivery}")).bind(delivery).bind(&reason)
+        .bind(team).bind(assignment).bind(coordinator).bind(now).fetch_optional(conn)
+    })?;
+    if started == Some(true) {
+        pass_over_earlier(tx, delivery, &reason, now, now).await?;
+    }
+    Ok(())
+}
+
+/// Record that the receiver started this handoff.
+pub(in crate::ledger) async fn started(
+    tx: &mut LedgerWriteTx,
+    delivery: &str,
+) -> Result<(), MessageError> {
+    let handoff = query!(tx, |conn| {
+        sqlx::query_as::<_, (String, Option<i64>)>(
+            "UPDATE azami_direct_deliveries SET offer_route = 'suppressed'
+             WHERE delivery_id = $1 AND state = 'waiting' AND offer_route = 'socket_start_pending'
+             RETURNING reason, outcome_ms",
+        )
+        .bind(format!("{PREFIX}{delivery}"))
+        .fetch_optional(conn)
+    })?;
+    let Some((process, handed_ms)) = handoff else {
+        return suppress(tx, delivery).await;
+    };
+    let now = database_time_ms(tx).await?;
+    pass_over_earlier(tx, delivery, &process, handed_ms.unwrap_or(now), now).await
+}
+
+/// A receiver reads its queue in order. Earlier input has left the queue, even
+/// when its own start was lost. Its notice remains for the end of the process.
+async fn pass_over_earlier(
+    tx: &mut LedgerWriteTx,
+    delivery: &str,
+    process: &str,
+    handed_ms: i64,
+    now: i64,
+) -> Result<(), MessageError> {
     execute!(tx, |conn| {
         sqlx::query(
-        "INSERT INTO azami_direct_deliveries
-           (delivery_id, kind, team_id, member_id, message_sequence, event_sequence, offer_route, reason)
-         SELECT $1, 'non_delivery', m.source_team, m.source_member, m.sequence, NULL, 'socket_start_pending', $3
-         FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
-         WHERE d.delivery_id = $2 AND d.kind = 'message' AND d.started_ms IS NULL AND m.source_member IS NOT NULL
-         UNION ALL
-         SELECT $1, 'non_delivery', e.run_id, e.actor_member_id, NULL, e.sequence, 'socket_start_pending', $3
-         FROM azami_direct_deliveries d JOIN azami_ledger_events e ON e.sequence = d.event_sequence
-         WHERE d.delivery_id = $2 AND d.kind = 'report' AND d.started_ms IS NULL AND e.actor_member_id IS NOT NULL
-         UNION ALL
-         SELECT $1, 'non_delivery', e.run_id, $6, NULL, e.sequence, 'socket_start_pending', $3
-         FROM azami_ledger_events e WHERE e.run_id = $4 AND e.assignment_id = $5 AND e.event_type = 'assignment_issued'
-         ON CONFLICT (delivery_id) DO NOTHING")
-        .bind(format!("{PREFIX}{delivery}")).bind(delivery).bind(format!("{node}/{process}"))
-        .bind(team).bind(assignment).bind(coordinator).execute(conn)
+            "UPDATE azami_direct_deliveries
+             SET input_unknown = CASE WHEN offer_route = 'socket_start_pending' THEN $5 ELSE input_unknown END,
+                 state = CASE WHEN offer_route = 'suppressed' THEN 'handed_off' ELSE state END
+             WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%' AND delivery_id <> $1
+               AND reason = $2
+               AND ((offer_route = 'socket_start_pending' AND outcome_ms < $3)
+                 OR (offer_route = 'suppressed' AND (outcome_ms IS NULL OR outcome_ms <= $4)))",
+        )
+        .bind(format!("{PREFIX}{delivery}"))
+        .bind(process)
+        .bind(handed_ms)
+        .bind(now - RATE_WINDOW_MS)
+        .bind(PASSED_OVER)
+        .execute(conn)
     })?;
     Ok(())
 }
 
 impl Storage {
+    /// Read what the process in this window still holds.
+    ///
+    /// Input that has been offered without an outcome counts as handed off now.
+    /// Without an observed launch, use the process that last accepted input here.
+    ///
+    /// # Errors
+    /// Returns a read failure.
+    pub async fn receiver_backlog(
+        &self,
+        node: &str,
+        window: &str,
+        launch: Option<&str>,
+    ) -> Result<ReceiverBacklog, MessageError> {
+        let mut read = self.begin_ledger_read().await?;
+        let now = transaction_time_ms(&mut read.0).await?;
+        let launch = match launch {
+            Some(launch) => Some(launch.to_owned()),
+            None => query!(&mut read, |conn| {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT d.reason FROM azami_direct_deliveries d
+                     JOIN azami_delivery_references r ON r.delivery_id = substr(d.delivery_id, $3)
+                     WHERE d.state = 'waiting' AND d.delivery_id LIKE 'start-unconfirmed:%'
+                       AND d.offer_route IN ('socket_start_pending', 'suppressed') AND d.outcome_ms IS NOT NULL
+                       AND r.direct_node = $1 AND r.direct_window = $2 AND r.direct_reference IS NOT NULL
+                     ORDER BY d.outcome_ms DESC LIMIT 1",
+                )
+                .bind(node)
+                .bind(window)
+                .bind(i32::try_from(PREFIX.len() + 1).expect("short notice prefix"))
+                .fetch_optional(conn)
+            })?
+            .and_then(|process| Some(process.rsplit_once(':')?.1.to_owned())),
+        };
+        let handoffs: Vec<(Option<i64>, bool, i32)> = match &launch {
+            Some(launch) => query!(&mut read, |conn| {
+                sqlx::query_as(
+                    "SELECT outcome_ms, offer_route = 'suppressed', input_unknown
+                     FROM azami_direct_deliveries
+                     WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%'
+                       AND offer_route IN ('socket_start_pending', 'suppressed')
+                       AND substr(reason, 1, $1) = $2 AND reason LIKE '%:' || $3",
+                )
+                .bind(i32::try_from(node.chars().count() + 1).map_err(|_| MessageError::Storage)?)
+                .bind(format!("{node}/"))
+                .bind(launch)
+                .fetch_all(conn)
+            })?,
+            None => Vec::new(),
+        };
+        let offered = query!(&mut read, |conn| {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM azami_direct_deliveries d
+                 WHERE d.state = 'waiting' AND d.offer_route = 'direct' AND d.input_unknown <> 2
+                   AND EXISTS (SELECT 1 FROM azami_delivery_references r
+                       WHERE r.delivery_id = d.delivery_id AND r.direct_node = $1
+                         AND r.direct_window = $2 AND r.direct_reference IS NOT NULL)",
+            )
+            .bind(node)
+            .bind(window)
+            .fetch_one(conn)
+        })?;
+        read.finish(Ok(())).await?;
+
+        let mut backlog = ReceiverBacklog {
+            as_of_ms: now,
+            ..ReceiverBacklog::default()
+        };
+        for (handed_ms, started, counted) in handoffs {
+            backlog.reports_starts |= started;
+            let Some(handed_ms) = handed_ms else { continue };
+            if handed_ms > now - RATE_WINDOW_MS {
+                backlog.recent_ms.push(handed_ms);
+            }
+            if !started && counted != PASSED_OVER {
+                backlog.unread += 1;
+                backlog.latest_unread_ms = backlog.latest_unread_ms.max(Some(handed_ms));
+            }
+        }
+        for _ in 0..offered {
+            backlog.hand_off();
+        }
+        backlog.recent_ms.sort_unstable();
+        Ok(backlog)
+    }
+
     /// Pages handoffs whose original process still needs to be checked.
     ///
     /// # Errors
@@ -79,7 +258,9 @@ impl Storage {
                 .await?;
             let now = database_time_ms(&mut tx).await?;
             recipient = query!(&mut tx, |conn| sqlx::query_as::<_, (String, String)>(
-                "UPDATE azami_direct_deliveries SET outcome_ms = $3, offer_route = NULL
+                "UPDATE azami_direct_deliveries SET outcome_ms = $3, input_unknown = 0,
+                     offer_route = CASE WHEN member_id = '' THEN 'suppressed' END,
+                     state = CASE WHEN member_id = '' THEN 'handed_off' ELSE state END
                  WHERE delivery_id = $1 AND reason = $2 AND offer_route = 'socket_start_pending' AND state = 'waiting'
                  RETURNING team_id, member_id"
             )
@@ -91,7 +272,8 @@ impl Storage {
         }
         .await;
         let committed = finish(tx, result, true).await;
-        if let Some((team, member)) = recipient {
+        // Input without a sending Member has nobody to notify.
+        if let Some((team, member)) = recipient.filter(|(_, member)| !member.is_empty()) {
             // The dispatcher checks committed state, including after an unknown commit.
             dispatch(MessageEndpoint {
                 team: RunId(team),

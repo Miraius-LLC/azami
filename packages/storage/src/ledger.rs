@@ -4280,7 +4280,7 @@ async fn append_in_transaction(
                 }
             }
             if receipt.stage == azami_formation::DeliveryReceiptStage::TurnStarted {
-                messages::direct::socket_start::suppress(transaction, &delivery.0)
+                messages::direct::socket_start::started(transaction, &delivery.0)
                     .await
                     .map_err(|_| LedgerError::Write)?;
             }

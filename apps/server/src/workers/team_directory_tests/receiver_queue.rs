@@ -46,7 +46,9 @@ fn pane(id: &str, window: &str, session: &str, launch: Option<&str>) -> Observed
 struct Receiver<'a> {
     fixture: &'a Fixture,
     offers: ServiceStream<Delivery>,
+    generation: String,
     queue: Vec<Delivery>,
+    handed: Vec<Delivery>,
     /// Seconds of refill left in the rate limit.
     allowance: u32,
     dropped: Vec<String>,
@@ -59,10 +61,24 @@ impl<'a> Receiver<'a> {
         fixture
             .seed_team(TEAM, "operator", SESSION, "node", Some(WINDOW), None)
             .await;
+        let offers = Self::attach(fixture, "generation").await;
+        Self {
+            fixture,
+            offers,
+            generation: "generation".into(),
+            queue: Vec::new(),
+            handed: Vec::new(),
+            allowance: BURST * SECONDS_PER_INPUT,
+            dropped: Vec::new(),
+            read: Vec::new(),
+        }
+    }
+
+    async fn attach(fixture: &Fixture, generation: &str) -> ServiceStream<Delivery> {
         let connections = &fixture.transport.connections;
         connections.connect(
             "node",
-            "generation",
+            generation,
             WorkerResources::default(),
             vec![
                 WORKER_OBSERVATIONS_CAPABILITY.into(),
@@ -71,12 +87,12 @@ impl<'a> Receiver<'a> {
                 WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
             ],
         );
-        let offers = connections.subscribe("node", "generation").unwrap();
+        let offers = connections.subscribe("node", generation).unwrap();
         fixture
             .rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
                 encode_proto(&ReportObservationsRequest {
-                    connection_generation: "generation".into(),
+                    connection_generation: generation.into(),
                     sequence: 1,
                     report: Some(report_observations_request::Report::Snapshot(Box::new(
                         ObservationSnapshot {
@@ -93,14 +109,12 @@ impl<'a> Receiver<'a> {
             .unwrap()
             .error_for_status()
             .unwrap();
-        Self {
-            fixture,
-            offers,
-            queue: Vec::new(),
-            allowance: BURST * SECONDS_PER_INPUT,
-            dropped: Vec::new(),
-            read: Vec::new(),
-        }
+        offers
+    }
+
+    async fn connect(&mut self, generation: &str) {
+        self.offers = Self::attach(self.fixture, generation).await;
+        self.generation = generation.into();
     }
 
     async fn write(&self, count: usize) -> Vec<String> {
@@ -145,7 +159,6 @@ impl<'a> Receiver<'a> {
     async fn deliver(&mut self) {
         loop {
             self.fixture.transport.push_direct_node("node", None).await;
-            self.settle().await;
             let mut progressed = false;
             while let Some(Some(offer)) = self.offers.next().now_or_never() {
                 let offer = offer.unwrap();
@@ -162,18 +175,6 @@ impl<'a> Receiver<'a> {
         }
     }
 
-    async fn settle(&self) {
-        let connections = &self.fixture.transport.connections;
-        let retry = connections.direct_retry("node", "generation").unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while retry.lock().unwrap().running {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("dispatch must finish");
-    }
-
     async fn accept(&mut self, offer: Delivery) {
         self.fixture
             .rpc(
@@ -182,7 +183,7 @@ impl<'a> Receiver<'a> {
             )
             .body(
                 encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                    connection_generation: "generation".into(),
+                    connection_generation: self.generation.clone(),
                     delivery_id: offer.delivery_id.clone(),
                     outcome: DirectDeliveryOutcome::HandedOff.into(),
                     route: DirectDeliveryRoute::SessionSocket.into(),
@@ -198,6 +199,7 @@ impl<'a> Receiver<'a> {
             .unwrap()
             .error_for_status()
             .unwrap();
+        self.handed.push(offer.clone());
         if self.queue.len() == QUEUE || self.allowance < SECONDS_PER_INPUT {
             self.dropped.push(offer.delivery_id);
         } else {
@@ -223,7 +225,7 @@ impl<'a> Receiver<'a> {
             .body(
                 encode_proto(&RecordDeliveryReceiptRequest {
                     command_id: format!("hook-turn-started:{}", offer.short_reference),
-                    connection_generation: Some("generation".into()),
+                    connection_generation: Some(self.generation.clone()),
                     receipt: DeliveryReceipt {
                         delivery_id: offer.short_reference.clone(),
                         stage: ReceiptStage::TurnStarted.into(),
@@ -304,6 +306,116 @@ async fn reading_a_full_queue_does_not_release_more_than_the_receiver_accepts() 
             "released faster than the receiver's rate limit"
         );
         assert!(!receiver.read.is_empty());
+    })
+    .await;
+}
+
+/// Hand 30 Messages to a receiver that has reported a start, then lose theirs.
+async fn with_thirty_lost_starts(fixture: &Fixture) -> Receiver<'_> {
+    let mut receiver = Receiver::open(fixture).await;
+    receiver.write(1).await;
+    receiver.deliver().await;
+    receiver.read_queue(true).await;
+    receiver.write(40).await;
+    for _ in 0..3 {
+        receiver.pass(60).await;
+        receiver.deliver().await;
+    }
+    assert_eq!(receiver.handed.len(), 31, "waits at 30 unread");
+    receiver.read_queue(false).await;
+    receiver
+}
+
+#[tokio::test]
+async fn lost_starts_hold_later_messages_for_at_most_half_an_hour() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = with_thirty_lost_starts(fixture).await;
+        receiver.pass(28 * 60).await;
+        receiver.deliver().await;
+        assert_eq!(receiver.handed.len(), 31);
+
+        receiver.pass(60).await;
+        receiver.deliver().await;
+        assert_eq!(receiver.handed.len(), 32, "offers one Message as a probe");
+
+        receiver.read_queue(true).await;
+        receiver.deliver().await;
+        assert_eq!(receiver.handed.len(), 41, "the probe releases the rest");
+        assert_eq!(receiver.dropped.len(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_question_left_open_for_days_never_fills_the_receiver() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.write(1).await;
+        receiver.deliver().await;
+        receiver.read_queue(true).await;
+        receiver.write(80).await;
+        for _ in 0..40 {
+            receiver.pass(30 * 60).await;
+            receiver.deliver().await;
+        }
+        assert_eq!(receiver.queue.len(), 45);
+        assert_eq!(receiver.dropped.len(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_receiver_without_the_start_hook_is_not_held_by_unread_messages() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.write(70).await;
+        for _ in 0..4 {
+            receiver.deliver().await;
+            receiver.read_queue(false).await;
+            receiver.pass(60).await;
+        }
+        assert_eq!(receiver.read.len(), 70);
+        assert_eq!(receiver.dropped.len(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reconnecting_the_worker_keeps_what_the_receiver_still_holds() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = with_thirty_lost_starts(fixture).await;
+        receiver.connect("replacement").await;
+        receiver.deliver().await;
+        assert_eq!(receiver.handed.len(), 31);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_process_that_ends_unread_still_notifies_each_sender() {
+    Fixture::sqlite(async |fixture| {
+        let receiver = with_thirty_lost_starts(fixture).await;
+        let storage = &fixture.transport.storage;
+        let credential = digest("directory-worker");
+        for offer in &receiver.handed {
+            storage
+                .confirm_socket_exit(
+                    &offer.delivery_id,
+                    "node",
+                    &format!("123:456:{LAUNCH}"),
+                    (&fixture.origin, &credential),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            azami_storage::test_fixtures::unconfirmed_start_notices(storage)
+                .await
+                .unwrap(),
+            30,
+            "every Message without a start, and not the one that started"
+        );
     })
     .await;
 }
