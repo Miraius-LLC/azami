@@ -76,7 +76,7 @@ async fn entry() {
         };
         let mut line = String::new();
         let size = timeout(
-            Duration::from_secs(2),
+            crate::stock_claude::HANG_GUARD,
             BufReader::new(peer).read_line(&mut line),
         )
         .await

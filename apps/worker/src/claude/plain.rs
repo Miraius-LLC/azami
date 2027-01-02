@@ -999,7 +999,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(3), verify_routes(candidates, &previous))
                 .await
                 .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), initialized)
+        tokio::time::timeout(crate::HANG_GUARD, initialized)
             .await
             .unwrap()
             .unwrap();

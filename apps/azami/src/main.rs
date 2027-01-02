@@ -1,5 +1,10 @@
 //! Assemble the application libraries into the azami executable.
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(test)]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod brand_logo;
 mod build_identity;
@@ -4713,6 +4718,10 @@ fn log_server_failure(
         }
     } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
         classify_storage_failure(error, retry_command)
+    } else if let Some(azami_storage::LedgerError::ReaderIncompatible) =
+        cause.and_then(|cause| cause.downcast_ref::<azami_storage::LedgerError>())
+    {
+        Failure::LedgerReaderIncompatible
     } else {
         match cause.and_then(|cause| cause.downcast_ref::<ListenerConfigError>()) {
             Some(listener) => Failure::ServerListener {

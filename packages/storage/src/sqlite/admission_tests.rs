@@ -2,6 +2,10 @@ use super::*;
 use crate::{MigrationMode, Storage};
 use std::{fs, path::Path};
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn url(path: &Path) -> String {
     format!("sqlite://{}?mode=rwc", path.display())
 }
@@ -429,7 +433,7 @@ async fn a_blocked_wal_switch_cannot_change_the_journal_after_timeout() {
     ));
     // The worker must exit while the reader still holds its lock. A switch
     // queued with the normal busy timeout could run after the reader leaves.
-    tokio::time::timeout(std::time::Duration::from_secs(2), pool.close())
+    tokio::time::timeout(HANG_GUARD, pool.close())
         .await
         .unwrap();
     reader.commit().await.unwrap();

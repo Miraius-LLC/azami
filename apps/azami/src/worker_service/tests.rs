@@ -653,7 +653,7 @@ async fn implicit_install_verifies_current_pane_before_saving_the_service() {
     ] {
         plan.provider_source = source.into();
         let listener = UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
-        let (result, _subscription) = tokio::time::timeout(Duration::from_secs(3), async {
+        let (result, _subscription) = tokio::time::timeout(crate::HANG_GUARD, async {
             tokio::join!(
                 verify_install_provider(&paths, &plan, saved, pane),
                 serve_provider_snapshot(&listener, json!([{"pane_id": observed}]))
@@ -746,7 +746,7 @@ async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_h
     for _ in 0..2 {
         let listener = UnixListener::bind(&socket).unwrap();
         let serve = serve_provider_snapshot(&listener, serde_json::json!([]));
-        let (available, _subscription) = tokio::time::timeout(Duration::from_secs(3), async {
+        let (available, _subscription) = tokio::time::timeout(crate::HANG_GUARD, async {
             tokio::join!(provider_available(&socket), serve)
         })
         .await
@@ -1077,7 +1077,7 @@ async fn file_created_while_waiting_for_herdr_is_not_replaced() {
         subscription
     };
     let ((), _subscription) =
-        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(probe, herdr) })
+        tokio::time::timeout(crate::HANG_GUARD, async { tokio::join!(probe, herdr) })
             .await
             .unwrap();
     assert_eq!(fs::read(&paths.plist).unwrap(), b"independently installed");

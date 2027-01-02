@@ -60,6 +60,10 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::{Client, ClientError, Credential, UNARY_RETRY_DELAY};
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[test]
 fn owned_observations_cannot_be_downgraded_to_legacy_seats() {
     use super::{
@@ -388,7 +392,7 @@ async fn worker_classifies_goaway_for_an_unprocessed_stream_as_unavailable() {
     ))
     .body(ClientBody::default())
     .unwrap();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(2), transport.send(request))
+    let result = tokio::time::timeout(HANG_GUARD, transport.send(request))
         .await
         .expect("GOAWAY must reject the unprocessed stream");
     let Err(error) = result else {

@@ -115,14 +115,23 @@ pub(super) async fn run_daemon(socket: &Path) -> io::Result<()> {
         writeln!(output, "Listening")?;
         output.flush()?;
     }
+    let Some(hooks) = hooks else {
+        return hold_attachments(&listener).await;
+    };
+    // A window may attach while a hook runs, and the hook must still reply.
+    tokio::try_join!(hold_attachments(&listener), emit_hooks(&hooks, socket)).map(|_| ())
+}
+
+async fn hold_attachments(listener: &TcpListener) -> io::Result<()> {
     loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let (mut stream, _) = accepted?;
-                tokio::spawn(async move { let _ = stream.read(&mut [0]).await; });
-            }
-            result = async { emit_hook(hooks.as_ref().ok_or_else(invalid)?, socket).await }, if hooks.is_some() => result?,
-        }
+        let (mut stream, _) = listener.accept().await?;
+        tokio::spawn(async move { stream.read(&mut [0]).await });
+    }
+}
+
+async fn emit_hooks(listener: &UnixListener, daemon_socket: &Path) -> io::Result<()> {
+    loop {
+        emit_hook(listener, daemon_socket).await?;
     }
 }
 

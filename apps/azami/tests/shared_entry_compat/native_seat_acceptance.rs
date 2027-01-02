@@ -300,7 +300,7 @@ async fn herdr_task_list_waits_for_a_verified_claude_seat_and_rejects_a_replacem
         let (resume, held) = tokio::sync::oneshot::channel();
         assert!(gate.lock().unwrap().replace((seen, held)).is_none());
         prepare.send(()).unwrap();
-        timeout(Duration::from_secs(2), arrived)
+        timeout(crate::stock_claude::HANG_GUARD, arrived)
             .await
             .expect("receive the foreground read")
             .unwrap();

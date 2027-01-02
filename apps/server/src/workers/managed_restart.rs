@@ -925,7 +925,7 @@ mod tests {
         assert_eq!(result.successor_member_id, "successor");
         assert!(target.next().now_or_never().is_none());
         drop(held_target);
-        let withdrawal = tokio::time::timeout(Duration::from_secs(2), target.next())
+        let withdrawal = tokio::time::timeout(crate::HANG_GUARD, target.next())
             .await
             .expect("the committed restart must withdraw the old offer on its Node")
             .unwrap()

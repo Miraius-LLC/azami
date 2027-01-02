@@ -20,6 +20,11 @@ mod support;
 
 use std::process::Command;
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(unix)]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[cfg(unix)]
 #[test]
 fn skills_install_skips_disabled_legacy_role_from_linked_codex_config() {
@@ -1507,6 +1512,83 @@ fn server_startup_reports_unavailable_ledger_before_readiness() {
         "azami server --help",
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Server listening"));
+}
+
+async fn assert_newer_ledger_is_refused(url: &str) {
+    use azami_storage::{MigrationMode, Storage, test_fixtures};
+
+    let storage = Storage::open_ledger(url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    test_fixtures::activate_future_event_version(&storage)
+        .await
+        .unwrap();
+    let active = test_fixtures::fixture_active_event_versions(&storage)
+        .await
+        .unwrap();
+    let fixture = ServerConfigFixture::new("newer-ledger");
+    for (args, guidance) in [
+        (&["--lang", "en"][..], "Update this Server"),
+        (&["--lang", "ja"][..], "Server をその版以降に更新"),
+        (&["--lang", "ja", "--json"][..], "Update this Server"),
+    ] {
+        let output = failed_server_output(
+            fixture
+                .azami()
+                .args(args)
+                .args(["server", "start"])
+                .env("AZAMI_DATABASE_URL", url),
+        );
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(guidance),
+            "{stderr}\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(stderr.contains("azami --version"), "{stderr}");
+        assert!(!stderr.contains(url), "{stderr}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(r#""code":"ledger_reader_incompatible""#),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("Server listening"), "{stdout}");
+        if args.contains(&"--json") {
+            let report: serde_json::Value =
+                serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(report["code"], "ledger_reader_incompatible");
+            assert_eq!(report["retry_safe"], false);
+            assert_eq!(report["recovery_action"], "use_compatible_release");
+            assert_eq!(
+                report["next_commands"],
+                serde_json::json!(["azami --version"])
+            );
+        } else {
+            assert!(stderr.contains("ledger_reader_incompatible: "), "{stderr}");
+            assert!(stderr.contains("retry_safe: false"), "{stderr}");
+        }
+    }
+    assert_eq!(
+        test_fixtures::fixture_active_event_versions(&storage)
+            .await
+            .unwrap(),
+        active
+    );
+}
+
+#[tokio::test]
+async fn sqlite_ledger_used_by_a_newer_server_is_explained() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("newer.db");
+    assert_newer_ledger_is_refused(&format!("sqlite://{}?mode=rwc", path.display())).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_ledger_used_by_a_newer_server_is_explained() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    assert_newer_ledger_is_refused(database.url()).await;
 }
 
 fn postgres_failure_fixture_url(
@@ -3205,8 +3287,6 @@ fn output_until_dropped(
 #[cfg(unix)]
 #[tokio::test]
 async fn client_entries_send_the_resolved_origin_and_unary_budget() {
-    use std::time::Duration;
-
     use tokio::{
         io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
         net::TcpListener,
@@ -3244,7 +3324,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         }
         let mut child = output_until_dropped(command);
 
-        let exchange = timeout(Duration::from_secs(5), async {
+        let exchange = timeout(HANG_GUARD, async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut lines = BufReader::new(&mut stream).lines();
             let request = lines.next_line().await.unwrap().unwrap();
@@ -3286,7 +3366,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         }
 
         drop(listener);
-        let output = timeout(Duration::from_secs(30), child)
+        let output = timeout(HANG_GUARD, child)
             .await
             .expect("the client should stop after the rejection");
         assert!(
@@ -3391,7 +3471,7 @@ async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
             })
             .unwrap();
 
-            let exchange = timeout(std::time::Duration::from_secs(5), async {
+            let exchange = timeout(HANG_GUARD, async {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = BufReader::new(&mut socket).lines();
                 assert_eq!(
@@ -3411,7 +3491,7 @@ async fn handshake_diagnostics_name_the_proven_side_in_both_languages() {
                 result = exchange => result.expect("the process should reach the handshake"),
                 output = &mut child => panic!("process exited before the handshake: {output:?}"),
             }
-            let output = timeout(std::time::Duration::from_secs(30), child)
+            let output = timeout(HANG_GUARD, child)
                 .await
                 .expect("the process should stop after the rejection");
             let stderr = String::from_utf8(output.stderr).unwrap();
@@ -5104,6 +5184,12 @@ mod worker_connection {
             );
         }
         let cwd = fixture.directory.0.clone();
+        // A second directory distinguishes one Git limit for the whole read from one for each.
+        let docs_cwd = if matches!(popup, Some(picker::Scenario::ReadGuards)) {
+            cwd.join("xdg")
+        } else {
+            cwd.clone()
+        };
         let verify_changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(matches!(
             popup,
             Some(picker::Scenario::ReadGuards)
@@ -5116,6 +5202,7 @@ mod worker_connection {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let cwd = cwd.clone();
+                let docs_cwd = docs_cwd.clone();
                 let verify_changed = herdr_verify_changed.clone();
                 let addition_window_changed = herdr_addition_window_changed.clone();
                 tokio::spawn(async move {
@@ -5143,7 +5230,7 @@ mod worker_connection {
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if verify_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-session" } else { "verify-session" }
                                 }) }},
-                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":cwd,"agent_status":if localized_pending { "unknown" } else { "idle" },"agent_session":if localized_pending {
+                                {"pane_id":"docs-pane","terminal_id":"fixture-docs-terminal","workspace_id":"work","tab_id":"team","label":"docs desk","cwd":docs_cwd,"agent_status":if localized_pending { "unknown" } else { "idle" },"agent_session":if localized_pending {
                                     serde_json::Value::Null
                                 } else { serde_json::json!({
                                     "source":"fixture","agent":"codex","kind":"id","value":"docs-session"

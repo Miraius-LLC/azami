@@ -408,7 +408,7 @@ pub(super) fn rebind_result(
             .projection
             .open_tasks_for(member)
             .into_iter()
-            .filter(|id| !outcome.continued.iter().any(|(task, _)| task == *id))
+            .filter(|id| outcome.moved && !outcome.continued.iter().any(|(task, _)| task == *id))
             .map(|id| id.0.clone())
             .collect(),
         registered_deliveries: outcome

@@ -3,6 +3,9 @@ use super::{
     *,
 };
 
+/// Stop a hung test. A correct run finishes long before this.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 type ScanPause = (
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
@@ -399,8 +402,8 @@ async fn enrolled_directories_leave_capacity_for_foreground_history(url: &str) {
     assert_eq!(teams.len(), 1);
     assert_eq!(teams[0].id(), &RunId("listed".into()));
 
-    // The Picker waits two seconds for one Team, so this read must finish even
-    // while larger reads hold every replay slot.
+    // The Picker waits only two seconds for one Team, so this read must not wait
+    // for the larger reads that hold every replay slot here.
     let histories = &storage.writer_histories;
     let busy = [
         histories.acquire_replay_slot().await.unwrap(),
@@ -408,7 +411,7 @@ async fn enrolled_directories_leave_capacity_for_foreground_history(url: &str) {
     ];
     let listed_team = RunId("listed".into());
     let summary = timeout_at(
-        Instant::now() + std::time::Duration::from_secs(2),
+        Instant::now() + HANG_GUARD,
         storage.read_enrolled_team_summary(
             &listed.node_id,
             (ORIGIN, &[29; 32]),

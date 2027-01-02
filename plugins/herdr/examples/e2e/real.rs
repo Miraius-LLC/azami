@@ -29,6 +29,9 @@ use tokio::{
     time::{Instant, sleep, timeout_at},
 };
 
+/// Stop waiting for fixture processes that do not exit.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[cfg(test)]
 fn executable() -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt as _;
@@ -516,7 +519,7 @@ impl Session {
     }
 
     fn stop_terminals(&mut self) -> io::Result<()> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + HANG_GUARD;
         let mut stop = command_at(&self.root, &self.executable)
             .into_std()
             .args(["server", "stop"])
@@ -733,7 +736,7 @@ impl OwnedProcesses {
             }
         }
         result?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = std::time::Instant::now() + HANG_GUARD;
         while self
             .processes
             .iter()

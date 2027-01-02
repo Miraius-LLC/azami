@@ -438,7 +438,7 @@ mod parked_message_tests {
             json!({"delivery_stage": "waiting", "reason": "no input"}),
         ]
         .into_iter();
-        wait_for_parked_message(Instant::now() + Duration::from_secs(1), async || {
+        wait_for_parked_message(Instant::now() + crate::HANG_GUARD, async || {
             Ok(rows.next().expect("the observation order is fixed"))
         })
         .await

@@ -1,5 +1,9 @@
 //! Black-box process harness for the Azami end-to-end scenarios.
 
+/// Stop a hung test. A correct run finishes long before this.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub mod counts;
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

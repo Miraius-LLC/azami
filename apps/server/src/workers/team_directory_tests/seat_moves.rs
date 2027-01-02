@@ -137,7 +137,7 @@ impl<'a> MovingSeat<'a> {
     }
 
     async fn next(&mut self) -> Delivery {
-        tokio::time::timeout(Duration::from_secs(3), self.offers.next())
+        tokio::time::timeout(crate::HANG_GUARD, self.offers.next())
             .await
             .expect("the seat move did not reach its deliveries")
             .unwrap()

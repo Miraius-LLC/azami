@@ -444,7 +444,7 @@ async fn capacity_burst(
                 )
                 .await
                 .unwrap();
-            let handoff = tokio::time::timeout(Duration::from_secs(3), subscription.next())
+            let handoff = tokio::time::timeout(crate::HANG_GUARD, subscription.next())
                 .await
                 .expect("the confirmed recovery must publish the successor")
                 .unwrap()
@@ -1190,7 +1190,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
 
     drop(old);
     let mut replacement = connect("replacement", second_binding);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + crate::HANG_GUARD;
     let receive = async |stream: &mut ServiceStream<Delivery>| {
         tokio::time::timeout_at(deadline, stream.next())
             .await

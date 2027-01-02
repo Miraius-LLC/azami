@@ -316,6 +316,9 @@ impl Failure {
                 1,
             ),
             Self::ServerMigrationFailed { code, .. } => (*code, false, "azami server --help", 1),
+            Self::LedgerReaderIncompatible => {
+                ("ledger_reader_incompatible", false, "azami --version", 1)
+            }
             Self::LedgerReaderRegistrationTimedOut { retry_command, .. } => (
                 "ledger_reader_registration_timeout",
                 retry_command.is_some(),

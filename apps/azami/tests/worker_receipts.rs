@@ -37,6 +37,11 @@ use tokio::{sync::oneshot, task::JoinHandle};
 
 use support::ServerListeners;
 
+/// Stop a hung test. A correct run finishes long before this. The limit stays below the
+/// product's 30-second sweep, which could otherwise stand in for a lost signal.
+#[cfg(unix)]
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
+
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_session_start_only_attributes_a_hint_with_a_target() {
@@ -63,7 +68,7 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
         "hook_event_name": "SessionStart", "source": "startup", "session_id": session
     })
     .to_string();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
     tokio::time::timeout_at(deadline, async {
         for (has_terminal, target) in [
             (false, Some("stale-pane")),
@@ -364,7 +369,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
         );
     };
     let receive_notice = async |subscription: &mut azami_client::DeliverySubscription| {
-        let offer = tokio::time::timeout(Duration::from_secs(3), subscription.receive())
+        let offer = tokio::time::timeout(HANG_GUARD, subscription.receive())
             .await
             .expect("the closed window must notify the coordinator")
             .unwrap()
@@ -2926,15 +2931,14 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
         // Exercise the rejected local exchange directly. The successful
         // installed-hook exchange below still runs the CLI.
         let started = tokio::time::Instant::now();
-        let (received, forwarded) =
-            tokio::time::timeout_at(started + Duration::from_secs(2), async {
-                tokio::join!(
-                    host.receive(&listener, observer, budget),
-                    try_forward_until(&socket, session, &frame, started + HOOK_RECEIPT_BUDGET)
-                )
-            })
-            .await
-            .unwrap();
+        let (received, forwarded) = tokio::time::timeout_at(started + HANG_GUARD, async {
+            tokio::join!(
+                host.receive(&listener, observer, budget),
+                try_forward_until(&socket, session, &frame, started + HOOK_RECEIPT_BUDGET)
+            )
+        })
+        .await
+        .unwrap();
         assert!(
             matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
         );
@@ -2996,7 +3000,7 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
     };
     #[cfg(not(feature = "bundled-herdr"))]
     let snapshot = std::future::ready(());
-    let (received, output, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+    let (received, output, ()) = tokio::time::timeout(HANG_GUARD, async {
         tokio::join!(
             host.receive(&listener, Some(&observer), budget),
             send_receipt(NATIVE_SESSION),

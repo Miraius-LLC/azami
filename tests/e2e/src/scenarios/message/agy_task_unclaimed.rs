@@ -236,21 +236,11 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                 )
                 .await?;
             let receiver = window.insert(resumed.with_identity("agy", session.clone()));
-            if case == Case::WindowResumed {
-                await_task_recovery_state(
-                    &mut lead,
-                    &team,
-                    &task,
-                    "waiting",
-                    world.deadline.within(Duration::from_secs(8)),
-                )
-                .await?;
-            }
-            // The seat stays with the closed window until the coordinator moves it.
-            let target = super::ready_seating_target(&world, receiver).await?;
-            lead.invoke(&["member", "move", &member, &target, "--team", &team], None)
-                .await?;
             if case == Case::SeatMoved {
+                // Another conversation takes the seat only when the coordinator moves it.
+                let target = super::ready_seating_target(&world, receiver).await?;
+                lead.invoke(&["member", "move", &member, &target, "--team", &team], None)
+                    .await?;
                 let moved = team::task_delivery_status(&mut lead, &team, &task).await?;
                 assert_eq!(
                     moved["delivery_recovery"][0]["state"], "confirming_input",
@@ -273,6 +263,14 @@ pub async fn run(binary: &Path, peer: &Path, coordinator: &Provider, case: Case)
                 team::TaskReceipt::STARTED,
             )
             .await?;
+            if case == Case::WindowResumed {
+                // The seat already followed its conversation, so this move changes nothing.
+                let target = super::ready_seating_target(&world, receiver).await?;
+                let args = ["member", "move", &member, &target, "--team", &team];
+                let moved = lead.invoke(&args, None).await?;
+                assert_eq!(moved["result"]["restored"]["target_id"], target, "{moved}");
+                assert_eq!(moved["result"]["unsent_task_ids"], json!([]), "{moved}");
+            }
             assert_eq!(count_task_startup_attempts(&world)?, 2);
             Ok(())
         })

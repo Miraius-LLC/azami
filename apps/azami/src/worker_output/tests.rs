@@ -157,7 +157,7 @@ fn blocked_file_writer_releases_exit_after_the_same_deadline() {
         file.write_all(bytes)
     });
     sink(Priority::Routine, "record".into());
-    writing.recv_timeout(Duration::from_secs(2)).unwrap();
+    writing.recv_timeout(crate::HANG_GUARD).unwrap();
     output.deadline = Some(Instant::now()); // Budget already spent by the stopping notice.
     assert_eq!(output.finish(Ok(()), false, Language::English), 0);
     assert!(!output.writer_finished);

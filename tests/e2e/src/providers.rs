@@ -96,6 +96,8 @@ pub struct Provider {
     reset_substitute: Option<ResetConversation>,
     reset_real: Option<ResetConversation>,
     reset_real_while_held: ResetConversation,
+    /// Whether the seat stays with the previous conversation after a real reset.
+    pub(crate) real_reset_keeps_seat: bool,
     pub queue_hold_prompt: Option<(&'static str, &'static str)>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     held_launch: Option<HeldLaunch>,

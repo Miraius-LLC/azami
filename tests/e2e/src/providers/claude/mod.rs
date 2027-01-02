@@ -41,6 +41,7 @@ pub(super) const PROVIDER: Provider = Provider {
     reset_substitute: Some(|member| Box::pin(reset_conversation(member))),
     reset_real: None,
     reset_real_while_held: |member| Box::pin(ordinary::reset_conversation(member)),
+    real_reset_keeps_seat: false,
     queue_hold_prompt: None,
     peer,
     held_launch: None,

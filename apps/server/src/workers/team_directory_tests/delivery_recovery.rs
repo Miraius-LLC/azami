@@ -1630,6 +1630,141 @@ enum Restoration {
     DelayedCheck,
 }
 
+#[tokio::test]
+async fn correcting_the_recorded_window_continues_its_waiting_task() {
+    Fixture::sqlite(async |fixture| {
+        let run = RunId("a".into());
+        let generation = "corrected-window";
+        let credential = digest("directory-worker");
+        fixture.seed(&run.0, "owner").await;
+        connect(
+            fixture,
+            generation,
+            &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+        )
+        .await;
+        let transport = &fixture.transport;
+        let connections = &transport.connections;
+        let observe = |sequence, window: &str, session: Option<&str>| {
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![ObservedPane {
+                                    pane_id: "a".into(),
+                                    window_id: Some(window.into()),
+                                    session: session
+                                        .map(|session| ObservedSession {
+                                            session_id: session.into(),
+                                            ..Default::default()
+                                        })
+                                        .into(),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        };
+        // The coordinator names the pane and conversation that already hold the seat.
+        let correct = async |command: &str, window: &str| {
+            let placed = transport.storage.read_run_latest_sequence(&run).await;
+            transport
+                .execute_rebind(
+                    azami_protocol::azami::v1::RebindMember {
+                        team_id: run.0.clone(),
+                        member_id: "leader".into(),
+                        target: "a".into(),
+                        command_id: command.into(),
+                        ..Default::default()
+                    },
+                    azami_storage::RebindAuthority::Owner("owner"),
+                )
+                .await
+                .unwrap();
+            let seats = transport.storage.direct_seats_for_team(&run).await.unwrap();
+            assert_eq!(seats["leader"].2.as_deref(), Some(window));
+            let current = transport.storage.read_run_latest_sequence(&run).await;
+            assert_eq!(current.unwrap(), placed.unwrap());
+        };
+        observe(2, "first-window", Some("a"));
+        correct("record-first", "first-window").await;
+        observe(3, "first-window", None);
+
+        let mut stream = transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, credential),
+                NORMAL_WAIT,
+            )
+            .unwrap();
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery_ordered(
+                &RunCommand {
+                    run: &run,
+                    command_id: "waiting",
+                    occurred_at: now_ms().unwrap(),
+                },
+                &principal(&run),
+                Task {
+                    id: TaskId("task:waiting".into()),
+                    member: MemberId("leader".into()),
+                    summary: "Continue in the reopened window".into(),
+                    touching: vec![],
+                    acceptance: vec!["One result".into()],
+                },
+                azami_storage::TaskOfferChecks::default(),
+                |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+            )
+            .await
+            .unwrap();
+        observe(4, "reopened-window", Some("a"));
+        correct("record-reopened", "reopened-window").await;
+
+        let mut handoff = None;
+        while handoff.is_none() {
+            let offer = timeout(NORMAL_WAIT, stream.next())
+                .await
+                .expect("the Task must continue after its window is corrected")
+                .unwrap()
+                .unwrap();
+            if offer.action.as_known() == Some(DeliveryAction::CheckRecovery) {
+                connections
+                    .complete_recovery_check(
+                        &transport.storage,
+                        "node",
+                        (generation, &offer.recovery_check_id, &offer.delivery_id),
+                        azami_formation::DeliveryRecoveryOutcome::Ready,
+                        (&fixture.origin, &credential),
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                handoff = Some(offer);
+            }
+        }
+        let handoff = handoff.unwrap();
+        assert_eq!(
+            handoff.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(handoff.pane_id, "a");
+        assert_eq!(handoff.expected_session_id, "a");
+        assert_eq!(handoff.message.body, "Continue in the reopened window");
+        assert_recovery_parked(connections, &mut stream).await;
+    })
+    .await;
+}
+
 async fn task_recovery_after_returned_observation(restoration: Restoration) {
     Fixture::sqlite(async |fixture| {
         let restore_at_due = matches!(restoration, Restoration::AtDeadline);
