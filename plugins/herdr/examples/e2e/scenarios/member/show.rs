@@ -310,37 +310,26 @@ pub(super) async fn resume_after_machine_restart(
     terminal_first: bool,
 ) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
-    let host = Session::start(herdr, &world)
-        .await?
-        .with_late_session_report(terminal_first);
-    host.enable_worker(&world)?;
+    let host = Session::start(herdr, &world).await?;
     host.disable_agent_resume_on_restore()?;
     let pane = host.workspace_pane(world.root()).await?;
     let (mut lead, team, original) = if terminal_first {
+        // A Worker without Herdr publishes the terminal, which stays once Herdr is connected.
         world.start_worker().await?;
         let mut lead = coordinator.start(&world, "machine-lead").await?;
         let team = starts_team(&mut lead, "machine").await?;
         let original = host.start_member(&world, member, "inside", &pane).await?;
-        // Herdr does not know this conversation yet, so its window has no label.
-        agy::published_window(&world, &mut lead, |row| {
-            row["label"].is_null()
-                && row["is_self"] != true
-                && row["eligible"] == true
-                && row["target_id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("tty:"))
-        })
-        .await?;
-        let session = original
-            .session_id()
-            .ok_or_else(|| io::Error::other("original Member has no conversation"))?;
-        host.report_substitute_session(&pane, member, session)
-            .await?;
+        lead.await_targets(2).await?;
+        host.detected_agent(&pane).await?;
+        world.stop_worker().await?;
+        host.enable_worker(&world)?;
+        world.start_worker().await?;
         (lead, team, original)
     } else {
         // A Worker that starts after Herdr found the agent publishes the Herdr address.
         let original = host.start_member(&world, member, "inside", &pane).await?;
         host.detected_agent(&pane).await?;
+        host.enable_worker(&world)?;
         world.start_worker().await?;
         let mut lead = coordinator.start(&world, "machine-lead").await?;
         let team = starts_team(&mut lead, "machine").await?;
