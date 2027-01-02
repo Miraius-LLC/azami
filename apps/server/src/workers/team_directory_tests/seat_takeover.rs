@@ -591,3 +591,81 @@ async fn sqlite_new_agent_receives_no_input_that_the_earlier_agent_may_have() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn sqlite_reserved_restart_seats_its_own_new_agent() {
+    use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
+    windows(async |windows| {
+        let (team, old, new) = ("restart", native(61, "before"), native(62, "after"));
+        windows.seat(team, "p", "p", &old).await;
+        let _reader = windows
+            .0
+            .transport
+            .storage
+            .register_ledger_reader()
+            .await
+            .unwrap();
+        let secret = digest("directory-worker");
+        let worker = (windows.0.origin.as_str(), &secret);
+        let run = RunId(team.into());
+        let lead = format!("{team}-lead");
+        let coordinator = SeatBinding {
+            node_id: "node".into(),
+            pane_id: lead.clone(),
+            session_id: lead,
+            window_id: None,
+        };
+        let replacement = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "p".into(),
+            session_id: new.clone(),
+            window_id: None,
+        };
+        let launch = ExitedLaunch {
+            parent: "10000000-0000-4000-8000-000000000001".into(),
+            session: old.clone(),
+        };
+        let storage = &windows.0.transport.storage;
+        storage
+            .managed_restart_request(
+                ("restart", &MemberId(MEMBER.into())),
+                (&run, &MemberId(LEAD.into()), &coordinator, worker),
+                Some(RestartIntent {
+                    origin: &windows.0.origin,
+                    successor_session: "after",
+                    successor_member: "successor",
+                }),
+                None,
+                |_| Ok(launch.clone()),
+                |_| Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let claimed = storage
+            .claim_managed_restart(("node", "p"), worker, &launch, |_, _| async { Some(()) })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.phase, "claimed");
+
+        // The Worker can report the new agent before the launcher settles its claim.
+        windows
+            .view(1, vec![replacing(pane("p", "p", &new), ("p", &old))])
+            .await;
+        assert_eq!(windows.place(team, MEMBER).await, ("p".into(), old));
+        let settled = storage
+            .complete_managed_restart(
+                "node",
+                worker,
+                ("restart", &launch),
+                (&replacement, "after"),
+                |_| async { Ok(()) },
+            )
+            .await
+            .unwrap();
+        assert_eq!(settled.phase, "seated");
+        assert_eq!(windows.place(team, "successor").await, ("p".into(), new));
+    })
+    .await;
+}

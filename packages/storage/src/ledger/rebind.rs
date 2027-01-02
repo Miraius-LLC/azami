@@ -441,6 +441,27 @@ impl Storage {
                 {
                     continue;
                 }
+                if replaced.is_some() {
+                    // A reserved restart seats its own new agent under a new Member.
+                    let holds = super::managed_restart::read_holds(
+                        &mut tx,
+                        &team,
+                        super::managed_restart::HoldSubject::Member(&member),
+                    )
+                    .await?;
+                    match super::managed_restart::reject_held_seat(
+                        &mut tx,
+                        run,
+                        history.events(),
+                        &member,
+                        holds,
+                    )
+                    .await
+                    {
+                        Err(LedgerError::ManagedRestartPending) => continue,
+                        held => held?,
+                    }
+                }
                 if !run.rebind_target_is_vacant(&member, destination) {
                     record_blocked_rebind_notices(&mut tx, run, &member, &mut outcome).await?;
                     continue;
