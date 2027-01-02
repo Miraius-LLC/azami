@@ -1156,8 +1156,13 @@ async fn tasks_waiting_for_a_full_receiver_say_so() {
     Fixture::sqlite(async |fixture| {
         let mut receiver = Receiver::open(fixture).await;
         receiver.pile_up(45).await;
-        // A short Member ID selects the same window.
-        for (recipient, command) in [("lead", "first"), ("leader", "second")] {
+        // A Role, an exact selector, and a Member ID select the same window.
+        let recipients = [
+            ("lead", "first"),
+            ("id=leader", "second"),
+            ("leader", "third"),
+        ];
+        for (recipient, command) in recipients {
             let created = receiver
                 .assign_as(receiver.principal(), recipient, command)
                 .await;
@@ -1166,7 +1171,7 @@ async fn tasks_waiting_for_a_full_receiver_say_so() {
                 Some(azami_protocol::azami::v1::DeliveryDeferralReason::ReceiverAtCapacity)
             );
         }
-        assert_eq!(receiver.task_reasons().await, [FULL, FULL]);
+        assert_eq!(receiver.task_reasons().await, [FULL, FULL, FULL]);
 
         receiver.read_queue(true).await;
         receiver.pass(60).await;

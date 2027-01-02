@@ -22,7 +22,13 @@ pub async fn run(
     reviewer: &mut Member,
 ) -> Result<()> {
     let mut team = seat(world, provider, lead, reviewer).await?;
-    let target = team.recipient();
+    // People address a Member by the eight digits that azami shows.
+    let target = team
+        .reviewer
+        .trim_start_matches("member-")
+        .get(..8)
+        .ok_or_else(|| std::io::Error::other("the Member ID has no short form"))?
+        .to_owned();
     let summary = "Task create delivery marker";
     let args = [
         "task",
