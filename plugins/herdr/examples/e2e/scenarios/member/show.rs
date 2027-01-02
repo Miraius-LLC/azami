@@ -326,9 +326,10 @@ pub(super) async fn resume_after_machine_restart(
         (lead, team, original)
     } else {
         // A Worker that starts after Herdr found the agent publishes the Herdr address.
+        // Codex keeps the address it was opened with, so Herdr is connected first.
+        host.enable_worker(&world)?;
         let original = host.start_member(&world, member, "inside", &pane).await?;
         host.detected_agent(&pane).await?;
-        host.enable_worker(&world)?;
         world.start_worker().await?;
         let mut lead = coordinator.start(&world, "machine-lead").await?;
         let team = starts_team(&mut lead, "machine").await?;
