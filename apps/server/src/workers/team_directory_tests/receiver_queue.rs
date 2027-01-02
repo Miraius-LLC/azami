@@ -62,7 +62,7 @@ impl<'a> Receiver<'a> {
             .seed_team(TEAM, "operator", SESSION, "node", Some(WINDOW), None)
             .await;
         let offers = Self::attach(fixture, "generation").await;
-        Self {
+        let receiver = Self {
             fixture,
             offers,
             generation: "generation".into(),
@@ -71,7 +71,42 @@ impl<'a> Receiver<'a> {
             allowance: BURST * SECONDS_PER_INPUT,
             dropped: Vec::new(),
             read: Vec::new(),
+        };
+        receiver.observe(1, false).await;
+        receiver
+    }
+
+    async fn observe(&self, sequence: u64, sender: bool) {
+        let mut panes = vec![pane(TEAM, WINDOW, SESSION, Some(LAUNCH))];
+        if sender {
+            panes.push(pane(
+                "sender-pane",
+                SENDER_WINDOW,
+                SENDER_SESSION,
+                Some(SENDER_LAUNCH),
+            ));
         }
+        self.fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: self.generation.clone(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
     }
 
     async fn attach(fixture: &Fixture, generation: &str) -> ServiceStream<Delivery> {
@@ -100,33 +135,13 @@ impl<'a> Receiver<'a> {
                 Duration::from_secs(5),
             )
             .unwrap();
-        fixture
-            .rpc("WorkerService/ReportObservations", "directory-worker")
-            .body(
-                encode_proto(&ReportObservationsRequest {
-                    connection_generation: generation.into(),
-                    sequence: 1,
-                    report: Some(report_observations_request::Report::Snapshot(Box::new(
-                        ObservationSnapshot {
-                            panes: vec![pane(TEAM, WINDOW, SESSION, Some(LAUNCH))],
-                            ..Default::default()
-                        },
-                    ))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
         offers
     }
 
     async fn connect(&mut self, generation: &str) {
         self.offers = Self::attach(self.fixture, generation).await;
         self.generation = generation.into();
+        self.observe(1, false).await;
     }
 
     async fn write(&self, count: usize) -> Vec<String> {
@@ -188,6 +203,11 @@ impl<'a> Receiver<'a> {
     }
 
     async fn accept(&mut self, offer: Delivery) {
+        let launch = if offer.window_id.as_deref() == Some(WINDOW) {
+            LAUNCH
+        } else {
+            SENDER_LAUNCH
+        };
         self.fixture
             .rpc(
                 "DirectDeliveryService/ReportDirectDeliveryOutcome",
@@ -201,7 +221,7 @@ impl<'a> Receiver<'a> {
                     route: DirectDeliveryRoute::SessionSocket.into(),
                     window_id: offer.window_id.clone(),
                     direct_offer_reference: offer.direct_offer_reference.clone(),
-                    socket_process: Some(format!("123:456:{LAUNCH}")),
+                    socket_process: Some(format!("123:456:{launch}")),
                     ..Default::default()
                 })
                 .unwrap(),
@@ -598,4 +618,95 @@ async fn a_task_waits_for_a_full_receiver_and_arrives_once_it_reads() {
         assert_eq!(task.delivery_id, "delivery:held");
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_start_releases_waiting_messages_without_another_wake() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.pile_up(45).await;
+        receiver.write(1).await;
+        receiver.deliver().await;
+        let handed = receiver.handed.len();
+
+        receiver.read_queue(true).await;
+        let offer = tokio::time::timeout(ARRIVES, receiver.offers.next())
+            .await
+            .expect("the start wakes dispatch")
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
+        assert!(
+            receiver
+                .handed
+                .iter()
+                .all(|earlier| earlier.delivery_id != offer.delivery_id),
+            "{handed} earlier handoffs, and this one is new"
+        );
+    })
+    .await;
+}
+
+/// The Messages' own sender receives a notice for each one that ended unread.
+async fn exercise_notices(fixture: &Fixture) {
+    let mut receiver = with_thirty_lost_starts(fixture).await;
+    let storage = &fixture.transport.storage;
+    let credential = digest("directory-worker");
+    azami_storage::test_fixtures::place_direct_notice_sender(
+        storage,
+        WRITER,
+        "leader",
+        &SeatBinding {
+            node_id: "node".into(),
+            pane_id: "sender-pane".into(),
+            session_id: SENDER_SESSION.into(),
+            window_id: Some(SENDER_WINDOW.into()),
+        },
+    )
+    .await
+    .unwrap();
+    receiver.observe(2, true).await;
+    for offer in std::mem::take(&mut receiver.handed) {
+        storage
+            .confirm_socket_exit(
+                &offer.delivery_id,
+                "node",
+                &format!("123:456:{LAUNCH}"),
+                (&fixture.origin, &credential),
+                |_| {},
+            )
+            .await
+            .unwrap();
+    }
+    let notices = |receiver: &Receiver<'_>| {
+        receiver
+            .handed
+            .iter()
+            .filter(|offer| offer.window_id.as_deref() == Some(SENDER_WINDOW))
+            .count()
+    };
+    receiver.deliver().await;
+    assert_eq!(notices(&receiver), 20, "a notice takes a place as well");
+    receiver.pass(60).await;
+    receiver.deliver().await;
+    assert_eq!(notices(&receiver), 30);
+}
+
+const SENDER_WINDOW: &str = "sender-window";
+const SENDER_SESSION: &str = r#"["herdr:claude","claude","sender"]"#;
+const SENDER_LAUNCH: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+#[tokio::test]
+async fn sqlite_notices_count_toward_the_senders_limits() {
+    Fixture::sqlite(async |fixture| exercise_notices(fixture).await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_notices_count_toward_the_senders_limits() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| exercise_notices(fixture).await)
+        .await;
 }

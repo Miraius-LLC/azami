@@ -2402,10 +2402,11 @@ impl DirectDeliveryService for WorkerTransport {
             outcome
         };
 
-        let original_handoff = (message || report)
-            && matches!(outcome, DirectMessageOutcome::HandedOff)
+        // A notice takes a place in the receiver like any other input.
+        let offered_handoff = matches!(outcome, DirectMessageOutcome::HandedOff)
             && request.direct_offer_reference.is_some();
-        let outcome = if original_handoff {
+        let original_handoff = (message || report) && offered_handoff;
+        let outcome = if offered_handoff {
             request
                 .socket_process
                 .as_deref()
