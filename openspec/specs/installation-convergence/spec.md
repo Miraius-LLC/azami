@@ -34,11 +34,18 @@ or uncertain input.
 ### Requirement: Keep trying to start the first delivery child
 
 The service managers do not restart a managed Worker host, so a host SHALL retry
-a first delivery child that does not answer within its start budget. This covers
-both the version check and the child's greeting. Waits between attempts SHALL grow
-to a fixed limit, and attempts SHALL continue until a child starts or the host is
-asked to stop. Each attempt SHALL use the executable selected at that time. Every
-other start failure SHALL end the host with its reason.
+a first delivery child when the failure can pass without any change. This covers
+a version check or greeting that exceeds the start budget, a process ended by a
+signal, a temporary lack of processes or memory, and an executable replaced
+during the attempt. The first version check SHALL have the whole start budget.
+Waits between attempts SHALL grow to a fixed limit, and attempts SHALL continue
+until a child starts or the host is asked to stop. Each attempt SHALL use the
+executable selected at that time. Every other start failure, including an exit
+with a status code and another build, SHALL end the host with its reason.
+
+Before the first attempt, the host SHALL validate its service registration from
+the owned files alone. It SHALL wait a few seconds for a process that is
+briefly checking the receipt lock before it reports that another Worker is running.
 
 #### Scenario: The machine is too busy just after booting
 
@@ -46,9 +53,14 @@ other start failure SHALL end the host with its reason.
 - **THEN** the host stops that process, keeps running, and starts another child after a short wait
 - **AND** the log records the delay and the next attempt, and no operator action is needed once a child can answer in time
 
+#### Scenario: The system ends the first child
+
+- **WHEN** a signal ends the version check or the first child before it connects
+- **THEN** the host records the signal and starts another child after a short wait
+
 #### Scenario: The first child cannot run
 
-- **WHEN** the first child exits before it connects, or belongs to another build
+- **WHEN** the first child exits with a status code before it connects, or belongs to another build
 - **THEN** the host ends at once and the log gives the reason
 
 #### Scenario: A request arrives between attempts

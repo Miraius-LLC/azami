@@ -109,6 +109,11 @@ switch, which can finish even if the installer disconnects. When available,
 status shows separate PIDs for the service supervisor and the Worker handling
 delivery.
 
+On macOS and Linux, the supervisor keeps trying to start the first delivery child
+when the machine is too busy, as it can be just after startup. It waits up to 30
+seconds between attempts and records each one in the Worker log. An invalid
+configuration or a different build still ends the service with its reason.
+
 On macOS and Linux, if the delivery child exits unexpectedly, the live
 supervisor waits for the operating system to confirm and reap it. The
 supervisor attempts recovery once with the same verified executable and Node,

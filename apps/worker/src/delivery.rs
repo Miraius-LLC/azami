@@ -12018,19 +12018,22 @@ pub mod hook_receipts {
         }
     }
 
+    const RECEIPT_LOCK_BUDGET: Duration = Duration::from_secs(3);
+
     fn acquire_receipt_lock(
         mut try_lock: impl FnMut() -> Result<(), fs::TryLockError>,
     ) -> io::Result<()> {
-        let result = match try_lock() {
-            Err(fs::TryLockError::WouldBlock) => {
-                // A Member briefly takes a shared lock to tell whether a Worker
-                // is active. Give it one chance to finish before refusing startup.
-                std::thread::sleep(Duration::from_millis(10));
-                try_lock()
+        // A Member briefly takes a shared lock to tell whether a Worker is active.
+        // A busy machine can pause it there. Another Worker never lets go.
+        let deadline = std::time::Instant::now() + RECEIPT_LOCK_BUDGET;
+        loop {
+            match try_lock() {
+                Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result.map_err(Into::into),
             }
-            result => result,
-        };
-        result.map_err(Into::into)
+        }
     }
 
     const RECEIPT_EXTENSION: &str = "receipt";
@@ -13114,6 +13117,21 @@ pub mod hook_receipts {
             })
             .unwrap();
             assert_eq!(attempts, 2);
+        }
+
+        #[tokio::test]
+        async fn worker_endpoint_outlasts_a_reader_paused_by_a_busy_machine() {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let path = root.path().join("hooks/receipt.sock");
+            drop(Listener::bind(&path).unwrap());
+            let reader = File::open(path.with_file_name("receipt.lock")).unwrap();
+            reader.try_lock_shared().unwrap();
+            let paused = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                reader.unlock().unwrap();
+            });
+            Listener::bind(&path).expect("the reader was about to finish");
+            paused.join().unwrap();
         }
 
         fn report(session: &str) -> HookReport<'_> {

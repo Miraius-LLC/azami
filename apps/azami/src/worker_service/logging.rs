@@ -262,14 +262,9 @@ pub(crate) fn start_from_environment() -> Result<Option<LogGuard>, Error> {
         completed: Vec::new(),
         shutdown: None,
     };
-    let (manifest, job) = owned(&paths, &Launchctl)?;
-    // launchd can publish its new PID after exec has reached this function.
-    // Validate the loaded definition; reject a different published process.
-    if manifest.is_none()
-        || job.is_none_or(|job| job.pid.is_some_and(|pid| pid != std::process::id()))
-    {
-        return Err(Error::DefinitionConflict);
-    }
+    // launchctl can take longer than its budget while the machine boots, and
+    // nothing would start this process again.
+    systemd::validate_managed_start(&paths)?;
     guard.completed.push(redirect(&paths, "stdout")?);
     guard.completed.push(redirect(&paths, "stderr")?);
     MANAGED.set(paths).map_err(|_| Error::OperationFailed)?;
@@ -365,6 +360,39 @@ mod tests {
             fs::read_to_string(paths.log("stdout"))
                 .unwrap()
                 .contains("fixture final stdout line")
+        );
+    }
+
+    #[test]
+    fn managed_start_child() {
+        if std::env::var_os("AZAMI_TEST_MANAGED_START").is_some() {
+            drop(start_from_environment().expect("the owned files are valid"));
+        }
+    }
+
+    #[test]
+    fn managed_start_needs_only_its_owned_files() {
+        let (_temp, paths, plan) = super::super::tests::fixture();
+        let _lock = lock(&paths).unwrap();
+        prepare_files(&paths, &plan).unwrap();
+        // launchd does not know this job. A busy launchctl must not matter either.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &paths.home)
+            .env("AZAMI_TEST_MANAGED_START", "1")
+            .env("AZAMI_WORKER_SERVICE_STATE", &paths.state)
+            .args([
+                "--exact",
+                "worker_service::logging::tests::managed_start_child",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            fs::read_to_string(paths.log("startup")).unwrap()
         );
     }
 

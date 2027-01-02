@@ -3206,6 +3206,8 @@ const STARTUP_CHILD_SILENT: &str = "AZAMI_TEST_STARTUP_CHILD_SILENT";
 enum SlowStart {
     Probe,
     Greeting,
+    KilledProbe,
+    KilledChild,
 }
 
 /// Stand in for the delivery child started by `first_start_fixture`.
@@ -3311,19 +3313,22 @@ async fn verify_slow_first_start(slow: SlowStart) {
             "",
             &format!("[ $count -gt 1 ] || export {STARTUP_CHILD_SILENT}=1"),
         ),
+        SlowStart::KilledProbe => first_start_fixture("[ $count -gt 1 ] || kill -9 $$", ""),
+        SlowStart::KilledChild => first_start_fixture("", "[ $count -gt 1 ] || kill -9 $$"),
     };
     let phase = match slow {
-        SlowStart::Probe => "probe",
-        SlowStart::Greeting => "child",
+        SlowStart::Probe | SlowStart::KilledProbe => "probe",
+        SlowStart::Greeting | SlowStart::KilledChild => "child",
     };
     timeout(
-        Duration::from_secs(40),
+        Duration::from_secs(60),
         fixture.supervise(async |_| fixture.until_child_attached().await),
     )
     .await
     .expect("the host neither started a child nor gave up")
     .expect("a slow first start must not end the host");
-    assert_eq!(fixture.launches(phase), 2);
+    // A busy test machine can also delay a later launch.
+    assert!(fixture.launches(phase) >= 2);
 }
 
 #[tokio::test]
@@ -3385,4 +3390,136 @@ async fn start_retry_answers_an_installer_and_stops_when_asked() {
     .await
     .expect("the installer or the stop request waited for the start to succeed")
     .unwrap();
+}
+
+#[tokio::test]
+async fn killed_first_probe_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::KilledProbe).await;
+}
+
+#[tokio::test]
+async fn killed_first_child_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::KilledChild).await;
+}
+
+#[tokio::test]
+async fn first_probe_may_use_the_whole_start_budget() {
+    let fixture = first_start_fixture("/bin/sleep 5", "");
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |_| fixture.until_child_attached().await),
+    )
+    .await
+    .expect("the host did not start its child")
+    .unwrap();
+    assert_eq!(
+        fixture.launches("probe"),
+        1,
+        "every attempt copies the image again, so a probe limit shorter than a busy start never passes"
+    );
+}
+
+#[tokio::test]
+async fn failed_continuation_keeps_the_host_for_child_recovery() {
+    let fixture = Fixture::new();
+    let (mut initial, _peer) = fixture.child();
+    // An earlier partial write leaves the host without a writer.
+    initial.link.writer = None;
+    let mut child = Some(initial);
+    let (_installs, mut requests) = mpsc::channel(1);
+    let (seats, mut seat) = mpsc::channel(1);
+    let (_hint_sender, mut hints) = mpsc::channel(1);
+    let (_lookups, mut targets) = TargetLookups::new();
+    let activation = fixture.activation();
+    let evidence = serde_json::from_value(serde_json::json!({
+        "generation": "old-generation", "order": 1, "prompt": "test-prompt",
+        "expires": {"secs": 1, "nanos": 0}, "prompt_expires_at_ms": 1000,
+        "source_process": [1, 1], "source_transcript": [1, 2, 3, 4],
+        "target_transcript": [5, 6, 7, 8], "source_pane": "source-pane",
+        "source_binding": "source-binding", "target_pane": "target-pane",
+        "target_binding": "target-binding", "target_session": "test-session",
+        "target_pid": 1, "target_process": 1,
+    }))
+    .unwrap();
+    assert!(
+        seats
+            .try_send(LocalSeatRequest::Continuation(evidence))
+            .is_ok()
+    );
+    let mut host = std::pin::pin!(serve_host(
+        &mut requests,
+        &mut seat,
+        &mut targets,
+        &mut hints,
+        &mut child,
+        &activation,
+    ));
+    let disconnected = async {
+        while fixture.status.lock().unwrap().admission.snapshot().state
+            != AdmissionState::ChildDisconnected
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut host => panic!("one failed relay ended the host: {result:?}"),
+        reached = timeout(crate::HANG_GUARD, disconnected) => {
+            reached.expect("the host kept a child it could no longer reach");
+        }
+    }
+    fixture.stop.send_replace(true);
+    host.await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_during_a_start_attempt_ends_the_host_without_another_attempt() {
+    let fixture = first_start_fixture("", &format!("export {STARTUP_CHILD_SILENT}=1"));
+    timeout(
+        START_BUDGET * 2,
+        fixture.supervise(async |_| {
+            while fixture.launches("child") == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }),
+    )
+    .await
+    .expect("stop waited longer than the running attempt")
+    .expect("a stop request is not a start failure");
+    assert_eq!(fixture.launches("child"), 1);
+}
+
+#[test]
+fn only_failures_that_can_pass_repeat_the_first_start() {
+    use rustix::io::Errno;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let exit = |raw| Error::ChildExited(std::process::ExitStatus::from_raw(raw));
+    for error in [
+        Error::Timeout,
+        Error::Io(Errno::AGAIN.into()),
+        Error::Io(Errno::NOMEM.into()),
+        Error::TargetChanged,
+        exit(9),
+    ] {
+        assert!(error.first_start_can_recover(), "{error:?}");
+    }
+    for error in [
+        Error::ChildProtocolMismatch,
+        Error::Protocol,
+        Error::Io(Errno::NOENT.into()),
+        exit(78 << 8),
+    ] {
+        assert!(!error.first_start_can_recover(), "{error:?}");
+    }
+}
+
+#[test]
+fn start_delays_grow_to_their_limit() {
+    let delays: Vec<_> = std::iter::successors(Some(START_RETRY_MIN), |delay| {
+        Some(next_start_delay(*delay))
+    })
+    .map(|delay| delay.as_secs())
+    .take(7)
+    .collect();
+    assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
 }

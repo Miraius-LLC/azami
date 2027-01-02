@@ -79,6 +79,9 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(26);
 const RECEIPT_REPLY_BUDGET: Duration = Duration::from_secs(5);
 const EXIT_BUDGET: Duration = Duration::from_secs(8);
 const ACTIVATE_BUDGET: Duration = Duration::from_secs(60);
+// An installer waits for this check while the old child still delivers.
+const ACTIVATION_PROBE_BUDGET: Duration = Duration::from_secs(3);
+const CHILD_EXIT_GRACE: Duration = Duration::from_millis(100);
 const START_RETRY_MIN: Duration = Duration::from_secs(1);
 const START_RETRY_MAX: Duration = Duration::from_secs(30);
 
@@ -123,6 +126,34 @@ pub(crate) enum Error {
     Receipt(#[from] ReceiptHostError),
     #[error("managed Worker connection failed")]
     Transport(#[from] ClientError),
+}
+
+impl Error {
+    /// The machine could not run a process in time. Another attempt can succeed
+    /// without any change.
+    fn machine_busy(&self) -> bool {
+        use rustix::io::Errno;
+        match self {
+            Self::Timeout => true,
+            Self::Io(error) => matches!(
+                error.raw_os_error().map(Errno::from_raw_os_error),
+                Some(Errno::AGAIN | Errno::NOMEM)
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether the first start can succeed when repeated. An exit status is the
+    /// child's own refusal. A signal comes from outside it.
+    fn first_start_can_recover(&self) -> bool {
+        use std::os::unix::process::ExitStatusExt as _;
+        self.machine_busy()
+            || match self {
+                Self::TargetChanged => true,
+                Self::ChildExited(exit) => exit.signal().is_some(),
+                _ => false,
+            }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -906,7 +937,11 @@ struct PinnedImage {
     selected_image: Option<ImageStamp>,
 }
 
-async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error> {
+async fn pin_image(
+    plan: &HostPlan,
+    selected: &str,
+    probe_budget: Duration,
+) -> Result<PinnedImage, Error> {
     let directory = tempfile::tempdir_in(&plan.state)?;
     let executable = directory.path().join("azami");
     let selected_image = ImageStamp::read(&plan.executable);
@@ -919,7 +954,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     }
     let selected_image =
         selected_image.filter(|stamp| Some(*stamp) == ImageStamp::read(&plan.executable));
-    probe_child_version(&executable).await?;
+    probe_child_version(&executable, probe_budget).await?;
     Ok(PinnedImage {
         directory,
         executable,
@@ -927,7 +962,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     })
 }
 
-async fn probe_child_version(executable: &Path) -> Result<(), Error> {
+async fn probe_child_version(executable: &Path, budget: Duration) -> Result<(), Error> {
     let mut probe = Command::new(executable);
     probe
         .arg(PROBE)
@@ -940,12 +975,15 @@ async fn probe_child_version(executable: &Path) -> Result<(), Error> {
     let mut probe = probe.spawn()?;
     let mut output = Vec::new();
     let stdout = probe.stdout.take().ok_or(Error::Protocol)?;
-    let passed = timeout(Duration::from_secs(3), async {
+    let passed = timeout(budget, async {
         stdout.take(128).read_to_end(&mut output).await?;
         probe.wait().await
     })
     .await
     .map_err(|_| Error::Timeout)??;
+    if std::os::unix::process::ExitStatusExt::signal(&passed).is_some() {
+        return Err(Error::ChildExited(passed));
+    }
     if !passed.success() || output != format!("azami-managed-worker:{CHILD_VERSION}\n").as_bytes() {
         return Err(Error::ChildProtocolMismatch);
     }
@@ -1054,26 +1092,29 @@ async fn spawn_child(
         tokio::select! {
             biased;
             greeting = &mut greeting => greeting,
-            exit = process.wait() => {
-                let exit = exit?;
+            _ = process.wait() => {
                 // The child may have connected just before it exited.
-                match timeout(Duration::from_millis(100), greeting).await {
-                    Ok(greeting) => greeting,
-                    Err(_) => Ok(Err(Error::ChildExited(exit))),
-                }
+                timeout(CHILD_EXIT_GRACE, greeting).await.unwrap_or(Ok(Err(Error::Protocol)))
             }
         }
     };
     let (stream, build) = match greeting {
         Ok(Ok(greeting)) => greeting,
         result => {
+            let error = match result {
+                Ok(Err(error)) => {
+                    // Prefer the exit status over the lost connection it caused.
+                    match timeout(CHILD_EXIT_GRACE, process.wait()).await {
+                        Ok(Ok(exit)) => Error::ChildExited(exit),
+                        _ => error,
+                    }
+                }
+                _ => Error::Timeout,
+            };
             // No Open was sent. This child could not have submitted input.
             let _ = process.kill().await;
             control.discard_waiting();
-            return match result {
-                Ok(Err(error)) => Err(error),
-                _ => Err(Error::Timeout),
-            };
+            return Err(error);
         }
     };
     let admission = AdmissionStatus::new();
@@ -1451,7 +1492,7 @@ async fn replace_child(
     committed.save(plan, "dispatching")?;
     let image = match image {
         Some(image) => image,
-        None => pin_image(plan, &committed.target).await?,
+        None => pin_image(plan, &committed.target, ACTIVATION_PROBE_BUDGET).await?,
     };
     if *context.stop.borrow() {
         return Err(Error::Stopping);
@@ -1491,7 +1532,7 @@ async fn recover_exited_child(
     let image = tokio::select! {
         biased;
         () = stopping(&context.stop) => return Ok(None),
-        image = pin_image(plan, fingerprint) => image,
+        image = pin_image(plan, fingerprint, ACTIVATION_PROBE_BUDGET) => image,
     };
     #[cfg(test)]
     tests::pause_recovery_at(tests::RecoveryCheckpoint::ImageVerified).await;
@@ -1757,7 +1798,7 @@ async fn activate(
         biased;
         () = stopping(&context.stop) => return Err(Error::Stopping),
         () = installer_gone(installer) => return Err(Error::InstallerDisconnected),
-        image = pin_image(plan, &request.target) => image,
+        image = pin_image(plan, &request.target, ACTIVATION_PROBE_BUDGET) => image,
     } {
         Ok(image) => image,
         Err(Error::TargetChanged) => return Ok(InstallResult::TargetChanged),
@@ -2230,11 +2271,15 @@ async fn serve_control(
     }
 }
 
-/// Start the first child, retrying while the machine is too busy to answer.
+fn next_start_delay(delay: Duration) -> Duration {
+    (delay * 2).min(START_RETRY_MAX)
+}
+
+/// Start the first child, retrying failures that can pass by themselves.
 ///
 /// The service manager does not restart this host. A machine that has just
 /// booted can take longer than one budget to run a new image. Every other
-/// failure, such as an exited child or another build, ends the host with its reason.
+/// failure, such as a refused configuration or another build, ends the host with its reason.
 async fn start_first_child(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     activation: &Activation<'_>,
@@ -2248,7 +2293,7 @@ async fn start_first_child(
             let image = tokio::select! {
                 biased;
                 () = stopping(&activation.stop) => return Ok(None),
-                image = pin_image(plan, &selected) => image?,
+                image = pin_image(plan, &selected, START_BUDGET) => image?,
             };
             // Once spawned, keep ownership of the child through the handshake,
             // even when a stop request races startup.
@@ -2256,14 +2301,14 @@ async fn start_first_child(
                 .await
                 .map(Some)
         };
-        match attempt.await {
-            Err(Error::Timeout) => {}
+        let error = match attempt.await {
+            Err(error) if error.first_start_can_recover() => error,
             outcome => return outcome,
-        }
+        };
         emit(
             Priority::Important,
             format_args!(
-                "Managed Worker delivery child did not start in time. Trying again in {} seconds.",
+                "Managed Worker delivery child did not start: {error}. Trying again in {} seconds.",
                 delay.as_secs()
             ),
         );
@@ -2279,7 +2324,7 @@ async fn start_first_child(
                 }
             }
         }
-        delay = (delay * 2).min(START_RETRY_MAX);
+        delay = next_start_delay(delay);
     }
 }
 
@@ -2465,7 +2510,10 @@ async fn serve_host(
                 match (request, current) {
                     (LocalSeatRequest::Continuation(evidence), Some(current)) =>
                     {
-                        current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
+                        if current.link.send(&ToChild::Continuation(Box::new(evidence))).await.is_err() {
+                            // The child exits when it loses the link. Recovery starts from there.
+                            current.disconnect(activation.receipts);
+                        }
                     }
                     (LocalSeatRequest::Reconnect(evidence, reply), Some(current)) =>
                     {
