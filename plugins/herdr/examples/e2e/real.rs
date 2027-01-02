@@ -460,6 +460,11 @@ impl Session {
     }
 
     pub(super) fn enable_worker(&self, world: &World) -> io::Result<()> {
+        self.enable_worker_at(world, self.socket())
+    }
+
+    /// Connect the Worker to Herdr at `socket`, which can appear after the Worker starts.
+    pub(super) fn enable_worker_at(&self, world: &World, socket: &Path) -> io::Result<()> {
         let config = world.root().join("config");
         fs::create_dir_all(config.join("azami"))?;
         fs::create_dir_all(config.join("herdr"))?;
@@ -467,7 +472,7 @@ impl Session {
             config.join("azami/config.toml"),
             format!(
                 "version = 1\n[plugins.herdr.worker]\nenabled = true\nsocket = {}\n",
-                json!(self.socket())
+                json!(socket)
             ),
         )?;
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))

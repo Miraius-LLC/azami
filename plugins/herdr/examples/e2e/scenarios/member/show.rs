@@ -314,16 +314,15 @@ pub(super) async fn resume_after_machine_restart(
     host.disable_agent_resume_on_restore()?;
     let pane = host.workspace_pane(world.root()).await?;
     let (mut lead, team, original) = if terminal_first {
-        // A Worker without Herdr publishes the terminal, which stays once Herdr is connected.
+        // Herdr appears only after the Worker has published the terminal.
+        let socket = world.root().join("herdr-later.sock");
+        host.enable_worker_at(&world, &socket)?;
         world.start_worker().await?;
         let mut lead = coordinator.start(&world, "machine-lead").await?;
         let team = starts_team(&mut lead, "machine").await?;
         let original = host.start_member(&world, member, "inside", &pane).await?;
         lead.await_targets(2).await?;
-        host.detected_agent(&pane).await?;
-        world.stop_worker().await?;
-        host.enable_worker(&world)?;
-        world.start_worker().await?;
+        std::os::unix::fs::symlink(host.socket(), &socket)?;
         (lead, team, original)
     } else {
         // A Worker that starts after Herdr found the agent publishes the Herdr address.
