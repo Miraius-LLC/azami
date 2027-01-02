@@ -1141,6 +1141,7 @@ async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child
         std::sync::Arc::new(tokio::sync::Notify::new()),
     )
     .await?;
+    require_postgres_password(&bindir.join("psql"), &socket, deadline).await?;
     Ok((
         format!(
             "postgresql://postgres@localhost/postgres?host={}&sslmode=disable",
@@ -1148,6 +1149,28 @@ async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child
         ),
         child,
     ))
+}
+
+/// Replacement and restore scenes must authenticate the way a deployed Ledger does.
+async fn require_postgres_password(psql: &Path, socket: &Path, deadline: Instant) -> Result<()> {
+    let mut command = Command::new(psql);
+    command
+        .env_clear()
+        .env("LC_ALL", "C")
+        .env("PGHOST", socket)
+        .env("PGUSER", "postgres")
+        .env("PGPASSFILE", "/dev/null")
+        .args(["-X", "-w", "-d", "postgres", "-c", "SELECT 1"])
+        .kill_on_drop(true);
+    let output = timeout_at(deadline, command.output()).await??;
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !diagnostic.contains("no password supplied") {
+        return Err(io::Error::other(format!(
+            "isolated PostgreSQL did not require a password: {diagnostic}"
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 fn command(root: &Path, origin: &str, program: &Path) -> Result<Command> {
