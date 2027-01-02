@@ -23,8 +23,10 @@
   and Reports. Trust the working folder in Antigravity first. Approve the
   shared server, title callback, and delivery hooks in `azami setup --agent agy`.
   Setup names the next command when the title callback or delivery hook is
-  missing. A window without a verified shared-server connection shows why
-  it cannot take a seat. Tasks and Messages wait while the window is working.
+  missing. If a command in an Antigravity window cannot confirm its seat,
+  the message explains how to check the title callback. A window without a
+  verified shared-server connection shows why it cannot take a seat. Tasks
+  and Messages wait while the window is working.
   If the window leaves three notices of a Task unanswered, Azami stops
   offering the Task there and tells the coordinator. Testing with the real
   Antigravity CLI on Linux is pending.
