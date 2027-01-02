@@ -598,6 +598,22 @@ impl Session {
         Ok(child)
     }
 
+    /// Wait until Herdr itself lists the agent and its conversation in this pane.
+    pub(super) async fn detected_agent(&self, pane: &str) -> io::Result<()> {
+        timeout_at(self.deadline.at(), async {
+            let mut probes = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                probes.tick().await;
+                let shown = self.invoke(&["pane", "get", pane]).await?;
+                let row = &shown["result"]["pane"];
+                if row["agent"].is_string() && row["agent_session"].is_object() {
+                    return Ok(());
+                }
+            }
+        })
+        .await?
+    }
+
     pub(super) async fn restored_process(&self, pane: &str, session: &str) -> io::Result<Value> {
         let args = ["pane", "process-info", "--pane", pane];
         if !self.root.join("bin").is_dir() {

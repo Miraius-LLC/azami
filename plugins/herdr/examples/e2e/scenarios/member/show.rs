@@ -311,12 +311,15 @@ pub(super) async fn resume_after_machine_restart(
     let host = Session::start(herdr, &world).await?;
     host.enable_worker(&world)?;
     host.disable_agent_resume_on_restore()?;
-    world.start_worker().await?;
-    let mut lead = coordinator.start(&world, "machine-lead").await?;
-    let team = starts_team(&mut lead, "machine").await?;
+    // The first published address stays. A Worker that starts after Herdr found the agent
+    // publishes the Herdr address, which is the seat this scene needs.
     let pane = host.workspace_pane(world.root()).await?;
     let original = host.start_member(&world, member, "inside", &pane).await?;
     host.invoke(&["pane", "rename", &pane, "inside"]).await?;
+    host.detected_agent(&pane).await?;
+    world.start_worker().await?;
+    let mut lead = coordinator.start(&world, "machine-lead").await?;
+    let team = starts_team(&mut lead, "machine").await?;
     let seat = lead.await_adapter_seating_target(&pane).await?;
     assert!(!seat.starts_with("tty:"), "{seat} is not a Herdr address");
     lead.await_seating_target(&seat).await?;
