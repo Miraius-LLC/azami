@@ -75,7 +75,8 @@
   also works when you move a Member to the current window, use `--fresh`, or
   look up a move by its Command ID. Use `id=` to select an exact Member ID.
   Moving a Member, or your own coordinator seat, to the window that the seat
-  already followed now succeeds.
+  already followed now succeeds. So does repeating your own move from the
+  seat you already hold.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
@@ -167,7 +168,8 @@
   you to check the Worker.
 - **Learn when a start is unconfirmed.** The sender or coordinator is
   notified when a first Message, Task, or Report cannot be confirmed,
-  including after Claude Code exits. Azami allows time for confirmation
+  including after Claude Code exits or the seat is corrected to another
+  window while input is in progress. Azami allows time for confirmation
   after a reconnect, and skips the notice when the original conversation
   has returned or the start is confirmed. Check Task or Team status for an
   expired, unconfirmed Task input.
