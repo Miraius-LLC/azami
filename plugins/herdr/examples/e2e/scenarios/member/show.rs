@@ -6,10 +6,10 @@ use azami_e2e::{
     Result, World,
     counts::RESTART_ROUNDS,
     providers::Provider,
-    scenarios::verify_reopened_member,
+    scenarios::{agy, verify_reopened_member},
     team::await_task_delivery,
     trace::Signal,
-    world::{AgentMode, departure::wait_for_departure},
+    world::{AgentMode, departure::wait_for_departure, formation::starts_team},
 };
 use tokio::time::timeout_at;
 
@@ -72,6 +72,10 @@ pub(super) async fn resume(
     let beside = reopen == Reopen::BesideOpenPane;
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
+            if second.terminal_agent() == "agy" && (worker_stopped || beside) {
+                resume_shared(binary, peer, herdr, first, second, beside).await?;
+                continue;
+            }
             let mut world = World::start(binary, peer).await?;
             let host = Session::start(herdr, &world).await?;
             host.enable_worker(&world)?;
@@ -183,6 +187,93 @@ pub(super) async fn resume(
         }
     }
     Ok(())
+}
+
+/// Reopen an Antigravity conversation, whose window is published by its terminal and not its pane.
+async fn resume_shared(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    first: &Provider,
+    second: &Provider,
+    beside: bool,
+) -> Result<()> {
+    let mut world = World::start(binary, peer).await?;
+    let host = Session::start(herdr, &world).await?;
+    host.enable_worker(&world)?;
+    world.start_worker().await?;
+    let source = host.workspace_pane(world.root()).await?;
+    let mut lead = Window::start(&world, &host, first, "shared-lead", &source).await?;
+    let team = starts_team(&mut lead.member, "shared").await?;
+    let published = async |world: &World, lead: &mut Window, label: &str| -> Result<String> {
+        let row = agy::published_window(world, &mut lead.member, |row| {
+            row["label"] == label && row["eligible"] == true
+        })
+        .await?;
+        Ok(row["target_id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("the window has no target ID"))?
+            .to_owned())
+    };
+
+    let old_pane = host.workspace_pane(world.root()).await?;
+    let original = host
+        .start_member(&world, second, "shared", &old_pane)
+        .await?;
+    host.invoke(&["pane", "rename", &old_pane, "shared"])
+        .await?;
+    let old_target = published(&world, &mut lead, "shared").await?;
+    let session = original
+        .session_id()
+        .ok_or_else(|| io::Error::other("original Member has no conversation"))?
+        .to_owned();
+    let selection = format!("reviewer={old_target}");
+    let added = lead
+        .member
+        .invoke(
+            &["member", "add", "--team", &team, "--new-role", &selection],
+            None,
+        )
+        .await?;
+    let member = added["result"]["added"][0]["member_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other(format!("missing Member ID: {added}")))?
+        .to_owned();
+
+    if !beside {
+        world.stop_worker().await?;
+        host.invoke(&["pane", "close", &old_pane]).await?;
+    }
+    let pane = host.workspace_pane(world.root()).await?;
+    let mut reopened = host
+        .resume_member(&world, second, "shared-next", &pane, &session)
+        .await?;
+    host.invoke(&["pane", "rename", &pane, "shared-next"])
+        .await?;
+    if beside {
+        world.stop_worker().await?;
+    }
+    world.start_worker().await?;
+    if beside {
+        lead.member.await_target_labels(&[&lead.label]).await?;
+        host.invoke(&["pane", "close", &old_pane]).await?;
+    }
+    let target = published(&world, &mut lead, "shared-next").await?;
+    println!("OBSERVED shared window after the Worker restart: {old_target} -> {target}");
+    let body = "Message for the reopened shared conversation.";
+    let recipient = format!("id={member}");
+    let message = lead.member.sends_to(&recipient, body).await?;
+    verify_reopened_member(
+        &mut lead.member,
+        &mut reopened,
+        &team,
+        &member,
+        &target,
+        (&message, body),
+    )
+    .await?;
+    host.stop().await?;
+    world.finish().await
 }
 
 /// Open a managed Codex in a terminal that carries the pane of a seated window.
