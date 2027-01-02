@@ -335,17 +335,21 @@ async fn local_administration_waits_for_the_selected_server_to_return() {
     assert!(path.join("run/enrollment.instance").exists());
     assert!(path.join("run/enrollment.sock").exists());
 
-    // Stopping or restarting acts only on a process that was running when it was asked.
+    // Stopping and restarting never wait for a process that starts later.
     for action in ["stop", "restart"] {
-        let (refused, mut server) = settled(&[action]).await;
+        let refused = timeout(Duration::from_secs(8), command(&[action]).output())
+            .await
+            .expect("the command settles before the waiting budget of the others")
+            .unwrap();
         assert!(!refused.status.success(), "{refused:?}");
         let report: Value = serde_json::from_slice(&refused.stderr).unwrap();
         assert_eq!(report["code"], "client_unavailable");
         assert_eq!(report["retry_safe"], true);
-        success(command(&["node", "list"]).output().await.unwrap());
-        assert!(server.try_wait().unwrap().is_none());
-        server.kill().await.unwrap();
     }
+    let mut server = start();
+    success(command(&["node", "list"]).output().await.unwrap());
+    assert!(server.try_wait().unwrap().is_none());
+    server.kill().await.unwrap();
     fs::remove_file(path.join("run/enrollment.sock")).unwrap();
     only_a_read_is_repeated_after_its_reply_is_lost(&path.join("run"), command).await;
 }

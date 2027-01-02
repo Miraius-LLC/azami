@@ -41,10 +41,10 @@ pub use explain::{
     ConfigExplanation, ExplainedLock, ExplainedSetting, ExplainedSource, PublicValue, SourceKind,
 };
 pub use resolve::{
-    DEFAULT_DELIVERY_DEADLINE_MS, DISPLAY_LANGUAGE_ENV, DisplayPreference, Environment, Execution,
-    FileLayer, Invocation, Origin, ResolveError, ResolveInputs, Resolved, ResolvedSettings,
-    WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions, WorkflowValues, resolve,
-    resolve_display_preference, resolve_worker,
+    DEFAULT_DELIVERY_DEADLINE_MS, DEFAULT_NON_REPLAYABLE_UNARY_DEADLINE, DISPLAY_LANGUAGE_ENV,
+    DisplayPreference, Environment, Execution, FileLayer, Invocation, Origin, ResolveError,
+    ResolveInputs, Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkflowOptions,
+    WorkflowValues, resolve, resolve_display_preference, resolve_worker,
 };
 pub use schema::{
     CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, DeliveryInputTiming,

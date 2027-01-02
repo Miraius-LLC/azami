@@ -23,9 +23,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{
-    ApiAdmission, ProcessAction, ProcessControl, ProcessExit, ServerPhase, config::EnrollmentAdmin,
-};
+use crate::{ApiAdmission, ProcessAction, ProcessControl, ProcessExit, config::EnrollmentAdmin};
 
 const SOCKET: &str = "enrollment.sock";
 const IDENTITY: &str = "enrollment.instance";
@@ -201,6 +199,10 @@ impl Endpoint {
             if !stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid) {
                 continue;
             }
+            // Closing before naming this process tells the caller that nothing was sent.
+            if !admission.is_ready() {
+                continue;
+            }
             let identity = encode(&self.identity).map_err(io::Error::other)?;
             if !matches!(
                 timeout(DEADLINE, stream.write_all(&identity)).await,
@@ -216,8 +218,7 @@ impl Endpoint {
             }
             let (response, action) = {
                 let _admission = admission.active.read().await;
-                if *admission.phase.borrow() != ServerPhase::Ready || !admission.reader.is_current()
-                {
+                if !admission.is_ready() {
                     (
                         Response::Refused(enrollment::Refusal::RegistryUnavailable),
                         None,
@@ -344,7 +345,8 @@ impl SelectedEndpoint {
             .await
             .map_err(|_| Error::Unreachable)?
             .map_err(endpoint_error)?;
-        if !stream.peer_cred().is_ok_and(|peer| peer.uid() == self.uid) {
+        let peer = stream.peer_cred().map_err(|_| Error::Unreachable)?;
+        if peer.uid() != self.uid {
             return Err(Error::WrongInstance);
         }
         if !matches_socket()? {
@@ -508,8 +510,14 @@ fn identity_file(path: &Path, uid: u32) -> Result<Identity, Error> {
     if !metadata.is_file() || metadata.uid() != uid || metadata.mode() & 0o777 != 0o600 {
         return Err(Error::UnsafeEndpoint);
     }
-    // The Server creates this file before it writes the identity.
-    serde_json::from_reader(file.take(FRAME_LIMIT as u64)).map_err(|_| Error::Unreachable)
+    serde_json::from_reader(file.take(FRAME_LIMIT as u64)).map_err(|error: serde_json::Error| {
+        // The Server creates this file before it writes the identity.
+        if error.is_eof() {
+            Error::Unreachable
+        } else {
+            Error::WrongInstance
+        }
+    })
 }
 
 fn remove_owned(path: &Path, uid: u32, socket: bool) -> Result<(), Error> {
@@ -650,6 +658,7 @@ fn change(result: Result<bool, LedgerError>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ServerPhase;
     use std::os::unix::fs::PermissionsExt as _;
 
     fn configuration(root: &Path, name: &str, origin: &str) -> crate::Config {
@@ -942,8 +951,8 @@ mod tests {
             ));
             phase.send_replace(ServerPhase::Draining);
             assert!(matches!(
-                request(&config, lookup()).await.unwrap(),
-                Response::Refused(enrollment::Refusal::RegistryUnavailable),
+                request(&config, lookup()).await,
+                Err(Error::Unreachable),
             ));
 
             let socket = runtime.join(SOCKET);

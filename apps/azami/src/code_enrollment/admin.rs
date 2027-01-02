@@ -3,7 +3,7 @@
 use std::{cell::OnceCell, io, path::Path, time::Duration};
 
 use azami_cli::{Failure, Language, ServerNodeCommand, SuccessReport, write_json};
-use azami_config::{Environment, Invocation, ResolveInputs, resolve};
+use azami_config::DEFAULT_NON_REPLAYABLE_UNARY_DEADLINE;
 use azami_server::{
     Config, ProcessAction,
     enrollment_admin::{self, Connection, Request, Response, SelectedEndpoint},
@@ -45,7 +45,7 @@ pub(crate) async fn run(
                 &Terminal { language },
             )
             .await
-            .map_err(approval_failure);
+            .map_err(|error| approval_failure(&config, error));
         }
         ServerNodeCommand::List => {
             return list_nodes(&config, origin, json, language, output).await;
@@ -61,9 +61,10 @@ pub(crate) async fn run(
         ServerNodeCommand::Delete { .. } => return Err(Failure::InvalidArguments),
         ServerNodeCommand::Cancel { attempt } => Request::Cancel { attempt },
     };
-    let response = call(&config, request)
-        .await
-        .map_err(|error| error.failure(HELP.into()))?;
+    let response = call(&config, request).await.map_err(|error| {
+        let next = next_command(&config, &error, HELP);
+        error.failure(next)
+    })?;
     if let Response::NodeRevoked(revocation) = response {
         return write_revocation(
             output,
@@ -183,9 +184,11 @@ pub(crate) async fn control_process(
 ) -> std::result::Result<(), Failure> {
     let config = Config::load(path, None, None).map_err(configuration)?;
     let next = crate::readiness_retry_command(config.deployment_file());
-    let response = control(&config, action)
-        .await
-        .map_err(|error| error.failure(next.clone()))?;
+    let response = decode_response(
+        // Never wait here. The Server that starts later is not the one being stopped.
+        enrollment_admin::request(&config, Request::Process(action)).await,
+    )
+    .map_err(|error| error.failure(next.clone()))?;
     if matches!(response, Response::RestartUnavailable) {
         return Err(Failure::ServerRestartUnavailable {
             check_command: next,
@@ -218,15 +221,15 @@ async fn list_nodes(
     language: Language,
     mut output: impl io::Write,
 ) -> std::result::Result<(), Failure> {
-    let deadline = administration_deadline().map_err(|error| error.failure(HELP.into()))?;
     let mut after = String::new();
     let mut nodes = Vec::new();
     let mut requests = Vec::new();
     let mut next_commands = Vec::new();
     loop {
-        let response = read_nodes(config, &after, deadline)
-            .await
-            .map_err(|error| error.failure(HELP.into()))?;
+        let response = read_nodes(config, &after).await.map_err(|error| {
+            let next = next_command(config, &error, HELP);
+            error.failure(next)
+        })?;
         let Response::Nodes(page) = response else {
             return Err(Failure::OperatorConnection(
                 ClientError::ProtocolIncompatible,
@@ -295,11 +298,12 @@ async fn list_nodes(
     Ok(())
 }
 
-fn approval_failure(error: super::Error) -> Failure {
+fn approval_failure(config: &Config, error: super::Error) -> Failure {
+    let next = next_command(config, &error, "azami server node add --help");
     match error {
         super::Error::Registry(error) => Failure::CodeEnrollment {
             error,
-            next: "azami server node add --help".into(),
+            next,
             approving: true,
         },
         error => error.failure(HELP.into()),
@@ -313,39 +317,35 @@ fn configuration(error: impl std::fmt::Display) -> Failure {
 }
 
 async fn call(config: &Config, request: Request) -> Result<Response> {
-    let connection = connect(config, administration_deadline()?).await?;
+    let connection = connect(config).await?;
     decode_response(connection.request(request).await.1)
 }
 
-/// Use the same budget as a seated command that waits for a Server replacement.
+/// The default budget of a seated command that waits for a Server replacement.
 fn administration_deadline() -> Result<Instant> {
-    let environment = Environment::default();
-    let budget = resolve(
-        ResolveInputs::default(),
-        &environment,
-        &Invocation::default(),
-    )
-    .map_err(|_| ClientError::DeadlineExceeded)?
-    .non_replayable_unary_deadline_ms();
+    let budget = Duration::from_millis(DEFAULT_NON_REPLAYABLE_UNARY_DEADLINE.get());
     Ok(azami_client::formation_entry::deadline_within_invocation(
-        Duration::from_millis(budget.get()),
+        budget,
     )?)
 }
 
 /// Select the running process again while the chosen deployment is replacing it.
 ///
 /// Only the connection is repeated. A request is sent once, after the process is verified.
-async fn connect(config: &Config, deadline: Instant) -> Result<Connection> {
-    await_server(deadline, async || Connection::open(config).await).await
+async fn connect(config: &Config) -> Result<Connection> {
+    await_server(administration_deadline()?, async || {
+        Connection::open(config).await
+    })
+    .await
 }
 
-/// Read one page. Repeating it after a lost reply or a draining Server changes nothing.
-async fn read_nodes(config: &Config, after: &str, deadline: Instant) -> Result<Response> {
-    let response = await_server(deadline, async || {
+/// Read one page. Repeating it changes nothing, even if the Server left after naming itself.
+async fn read_nodes(config: &Config, after: &str) -> Result<Response> {
+    let response = await_server(administration_deadline()?, async || {
         let request = Request::ListNodes {
             after: after.to_owned(),
         };
-        match Connection::open(config).await?.request(request).await.1 {
+        match enrollment_admin::request(config, request).await {
             Ok(Response::Refused(Refusal::RegistryUnavailable))
             | Err(enrollment_admin::Error::ResponseLost) => {
                 Err(enrollment_admin::Error::Unreachable)
@@ -369,22 +369,17 @@ async fn await_server<T>(
     })
     .await
     .map_err(|_| ClientError::Unavailable)?
-    .map_err(administration_error)
+    .map_err(super::Error::Administration)
 }
 
-fn administration_error(error: enrollment_admin::Error) -> super::Error {
+/// Point to the readiness check when no Server answered.
+fn next_command(config: &Config, error: &super::Error, help: &str) -> String {
     match error {
-        enrollment_admin::Error::Unreachable => ClientError::Unavailable.into(),
-        error => super::Error::Administration(error),
+        super::Error::Registry(CodeEnrollmentError::Connection(ClientError::Unavailable)) => {
+            crate::readiness_retry_command(config.deployment_file())
+        }
+        _ => help.into(),
     }
-}
-
-/// Stop or restart only the process that is running now, never one that starts later.
-async fn control(config: &Config, action: ProcessAction) -> Result<Response> {
-    let connection = Connection::open(config)
-        .await
-        .map_err(administration_error)?;
-    decode_response(connection.request(Request::Process(action)).await.1)
 }
 
 fn decode_response(
@@ -410,6 +405,7 @@ fn decode_response(
             Err(ClientError::OutcomeUnknown.into())
         }
         Ok(response) => Ok(response),
+        Err(Error::Unreachable) => Err(ClientError::Unavailable.into()),
         Err(error) => Err(super::Error::Administration(error)),
     }
 }
@@ -432,7 +428,7 @@ impl ApprovalRegistry for LocalApproval<'_> {
         &self,
         request: PreviewCodeEnrollmentRequest,
     ) -> Result<CodeEnrollmentPreview> {
-        let (endpoint, preview) = connect(self.config, administration_deadline()?)
+        let (endpoint, preview) = connect(self.config)
             .await?
             .request(Request::Preview { code: request.code })
             .await;
@@ -523,10 +519,12 @@ mod tests {
         let config = Config::load(Some(&path), None, None).unwrap();
         let attempt = async || {
             let deadline = Instant::now() + Duration::from_millis(120);
-            let Err(error) = connect(&config, deadline).await else {
+            let opened = await_server(deadline, async || Connection::open(&config).await).await;
+            let Err(error) = opened else {
                 panic!("no Server is running")
             };
-            let report = serde_json::to_value(error.failure(HELP.into()).report()).unwrap();
+            let next = next_command(&config, &error, HELP);
+            let report = serde_json::to_value(error.failure(next).report()).unwrap();
             (report, Instant::now() >= deadline)
         };
 
@@ -534,6 +532,10 @@ mod tests {
         assert!(waited, "{absent}");
         assert_eq!(absent["code"], "client_unavailable");
         assert_eq!(absent["retry_safe"], true);
+        assert_eq!(
+            absent["next_commands"],
+            serde_json::json!([crate::readiness_retry_command(config.deployment_file())])
+        );
 
         let identity = runtime.join("enrollment.instance");
         std::fs::write(
@@ -554,6 +556,14 @@ mod tests {
         assert!(!waited, "{other}");
         assert_eq!(other["code"], "invalid_configuration");
         assert_eq!(other["retry_safe"], false);
+
+        // A Server may still be writing a shorter file. Any other content is not its identity.
+        for (content, awaited) in [("", true), ("{\"origin\":", true), ("fixture", false)] {
+            std::fs::write(&identity, content).unwrap();
+            let (report, waited) = attempt().await;
+            assert_eq!(waited, awaited, "{content:?}: {report}");
+            assert_eq!(report["retry_safe"], awaited, "{content:?}: {report}");
+        }
     }
 
     #[test]
