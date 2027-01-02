@@ -203,6 +203,17 @@ impl<'a> Receiver<'a> {
     }
 
     async fn accept(&mut self, offer: Delivery) {
+        self.report(&offer, DirectDeliveryOutcome::HandedOff).await;
+        self.handed.push(offer.clone());
+        if self.queue.len() == QUEUE || self.allowance < SECONDS_PER_INPUT {
+            self.dropped.push(offer.delivery_id);
+        } else {
+            self.allowance -= SECONDS_PER_INPUT;
+            self.queue.push(offer);
+        }
+    }
+
+    async fn report(&self, offer: &Delivery, outcome: DirectDeliveryOutcome) {
         let launch = if offer.window_id.as_deref() == Some(WINDOW) {
             LAUNCH
         } else {
@@ -217,11 +228,17 @@ impl<'a> Receiver<'a> {
                 encode_proto(&ReportDirectDeliveryOutcomeRequest {
                     connection_generation: self.generation.clone(),
                     delivery_id: offer.delivery_id.clone(),
-                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    outcome: outcome.into(),
+                    reason: if outcome == DirectDeliveryOutcome::InputUnknown {
+                        "The input could not be confirmed.".into()
+                    } else {
+                        String::new()
+                    },
                     route: DirectDeliveryRoute::SessionSocket.into(),
                     window_id: offer.window_id.clone(),
                     direct_offer_reference: offer.direct_offer_reference.clone(),
-                    socket_process: Some(format!("123:456:{launch}")),
+                    socket_process: (outcome == DirectDeliveryOutcome::HandedOff)
+                        .then(|| format!("123:456:{launch}")),
                     ..Default::default()
                 })
                 .unwrap(),
@@ -231,13 +248,6 @@ impl<'a> Receiver<'a> {
             .unwrap()
             .error_for_status()
             .unwrap();
-        self.handed.push(offer.clone());
-        if self.queue.len() == QUEUE || self.allowance < SECONDS_PER_INPUT {
-            self.dropped.push(offer.delivery_id);
-        } else {
-            self.allowance -= SECONDS_PER_INPUT;
-            self.queue.push(offer);
-        }
     }
 
     /// End the turn: the receiver reads its whole queue, oldest first.
@@ -709,4 +719,41 @@ async fn postgres_notices_count_toward_the_senders_limits() {
         .await
         .run(async |fixture| exercise_notices(fixture).await)
         .await;
+}
+
+#[tokio::test]
+async fn old_unknown_outcomes_do_not_hold_a_receiver_that_reads_again() {
+    Fixture::sqlite(async |fixture| {
+        let mut receiver = Receiver::open(fixture).await;
+        receiver.write(1).await;
+        receiver.deliver().await;
+        receiver.read_queue(true).await;
+        for _ in 0..2 {
+            receiver.pass(60).await;
+            receiver.write(12).await;
+            fixture.transport.push_direct_node("node", None).await;
+            for _ in 0..12 {
+                let offer = receiver.offers.next().await.unwrap().unwrap();
+                receiver
+                    .report(&offer, DirectDeliveryOutcome::InputUnknown)
+                    .await;
+            }
+        }
+        assert_eq!(
+            receiver.unread().await,
+            36,
+            "an unknown input may be unread"
+        );
+
+        receiver.pass(30 * 60).await;
+        receiver.write(1).await;
+        receiver.deliver().await;
+        receiver.read_queue(true).await;
+        assert_eq!(receiver.unread().await, 0, "the receiver read past them");
+        let before = receiver.handed.len();
+        receiver.write(10).await;
+        receiver.deliver().await;
+        assert_eq!(receiver.handed.len(), before + 10);
+    })
+    .await;
 }

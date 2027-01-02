@@ -13,8 +13,6 @@ pub fn valid_socket_process(process: &str) -> bool {
 
 /// How long a handoff counts toward its receiver's rate limit.
 pub const RATE_WINDOW_MS: i64 = 60_000;
-/// No longer counted as unread, because the receiver started later input.
-const PASSED_OVER: i32 = 2;
 
 /// What one receiving process holds, from committed handoffs.
 #[derive(Debug, Default, Clone)]
@@ -75,7 +73,7 @@ pub(in crate::ledger) async fn remember(
         .bind(team).bind(assignment).bind(coordinator).bind(now).fetch_optional(conn)
     })?;
     if started == Some(true) {
-        pass_over_earlier(tx, delivery, &reason, now, now).await?;
+        forget_earlier_starts(tx, delivery, &reason, now, now).await?;
     }
     Ok(())
 }
@@ -98,12 +96,11 @@ pub(in crate::ledger) async fn started(
         return suppress(tx, delivery).await;
     };
     let now = database_time_ms(tx).await?;
-    pass_over_earlier(tx, delivery, &process, handed_ms.unwrap_or(now), now).await
+    forget_earlier_starts(tx, delivery, &process, handed_ms.unwrap_or(now), now).await
 }
 
-/// A receiver reads its queue in order. Earlier input has left the queue, even
-/// when its own start was lost. Its notice remains for the end of the process.
-async fn pass_over_earlier(
+/// Keep this start as evidence and drop older ones that no limit needs.
+async fn forget_earlier_starts(
     tx: &mut LedgerWriteTx,
     delivery: &str,
     process: &str,
@@ -112,19 +109,15 @@ async fn pass_over_earlier(
 ) -> Result<(), MessageError> {
     execute!(tx, |conn| {
         sqlx::query(
-            "UPDATE azami_direct_deliveries
-             SET input_unknown = CASE WHEN offer_route = 'socket_start_pending' THEN $5 ELSE input_unknown END,
-                 state = CASE WHEN offer_route = 'suppressed' THEN 'handed_off' ELSE state END
+            "UPDATE azami_direct_deliveries SET state = 'handed_off'
              WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%' AND delivery_id <> $1
-               AND reason = $2
-               AND ((offer_route = 'socket_start_pending' AND outcome_ms < $3)
-                 OR (offer_route = 'suppressed' AND (outcome_ms IS NULL OR outcome_ms <= $4)))",
+               AND reason = $2 AND offer_route = 'suppressed'
+               AND (outcome_ms IS NULL OR (outcome_ms <= $3 AND outcome_ms <= $4))",
         )
         .bind(format!("{PREFIX}{delivery}"))
         .bind(process)
         .bind(handed_ms)
         .bind(now - RATE_WINDOW_MS)
-        .bind(PASSED_OVER)
         .execute(conn)
     })?;
     Ok(())
@@ -133,8 +126,9 @@ async fn pass_over_earlier(
 impl Storage {
     /// Read what the process in this window still holds.
     ///
-    /// Input that has been offered without an outcome counts as handed off now.
-    /// Without an observed launch, use the process that last accepted input here.
+    /// A receiver reads its queue in order. Input handed off before the newest
+    /// started one has left the queue, even when its own start was lost. Input
+    /// offered without an outcome counts as handed off now. Without an observed launch, use the process that last accepted input here.
     ///
     /// # Errors
     /// Returns a read failure.
@@ -164,10 +158,10 @@ impl Storage {
             })?
             .and_then(|process| Some(process.rsplit_once(':')?.1.to_owned())),
         };
-        let handoffs: Vec<(Option<i64>, bool, i32)> = match &launch {
+        let handoffs: Vec<(Option<i64>, bool)> = match &launch {
             Some(launch) => query!(&mut read, |conn| {
                 sqlx::query_as(
-                    "SELECT outcome_ms, offer_route = 'suppressed', input_unknown
+                    "SELECT outcome_ms, offer_route = 'suppressed'
                      FROM azami_direct_deliveries
                      WHERE state = 'waiting' AND delivery_id LIKE 'start-unconfirmed:%'
                        AND offer_route IN ('socket_start_pending', 'suppressed')
@@ -181,8 +175,8 @@ impl Storage {
             None => Vec::new(),
         };
         let offered = query!(&mut read, |conn| {
-            sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM azami_direct_deliveries d
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT CASE WHEN d.input_unknown = 1 THEN d.outcome_ms END FROM azami_direct_deliveries d
                  WHERE d.state = 'waiting' AND d.offer_route = 'direct' AND d.input_unknown <> 2
                    AND EXISTS (SELECT 1 FROM azami_delivery_references r
                        WHERE r.delivery_id = d.delivery_id AND r.direct_node = $1
@@ -190,7 +184,7 @@ impl Storage {
             )
             .bind(node)
             .bind(window)
-            .fetch_one(conn)
+            .fetch_all(conn)
         })?;
         read.finish(Ok(())).await?;
 
@@ -198,19 +192,24 @@ impl Storage {
             as_of_ms: now,
             ..ReceiverBacklog::default()
         };
-        for (handed_ms, started, counted) in handoffs {
-            backlog.reports_starts |= started;
+        let last_read_ms = handoffs
+            .iter()
+            .filter_map(|(handed_ms, started)| handed_ms.filter(|_| *started))
+            .max();
+        backlog.reports_starts = handoffs.iter().any(|(_, started)| *started);
+        let offered = offered
+            .into_iter()
+            .map(|handed_ms| (Some(handed_ms.unwrap_or(now)), false));
+        for (handed_ms, started) in handoffs.into_iter().chain(offered) {
+            // Rows from before handoff times were recorded cannot be placed in the queue.
             let Some(handed_ms) = handed_ms else { continue };
             if handed_ms > now - RATE_WINDOW_MS {
                 backlog.recent_ms.push(handed_ms);
             }
-            if !started && counted != PASSED_OVER {
+            if !started && last_read_ms.is_none_or(|read| handed_ms > read) {
                 backlog.unread += 1;
                 backlog.latest_unread_ms = backlog.latest_unread_ms.max(Some(handed_ms));
             }
-        }
-        for _ in 0..offered {
-            backlog.hand_off();
         }
         backlog.recent_ms.sort_unstable();
         Ok(backlog)
@@ -258,7 +257,7 @@ impl Storage {
                 .await?;
             let now = database_time_ms(&mut tx).await?;
             recipient = query!(&mut tx, |conn| sqlx::query_as::<_, (String, String)>(
-                "UPDATE azami_direct_deliveries SET outcome_ms = $3, input_unknown = 0,
+                "UPDATE azami_direct_deliveries SET outcome_ms = $3,
                      offer_route = CASE WHEN member_id = '' THEN 'suppressed' END,
                      state = CASE WHEN member_id = '' THEN 'handed_off' ELSE state END
                  WHERE delivery_id = $1 AND reason = $2 AND offer_route = 'socket_start_pending' AND state = 'waiting'
