@@ -704,7 +704,7 @@ cli-root-long =
       task read reads report bodies. task list --json shows scope and acceptance. Use task list --all for cancellations.
     Work missing?
       Check task list → member show → team show for unread work and the seat.
-      If a check is blocked, ask the coordinator; do not seek Operator credentials.
+      If a check is blocked, ask the coordinator.
       If delivery remains unclear, ask a human for node show (help setup if unavailable).
 
     Options

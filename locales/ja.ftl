@@ -704,7 +704,7 @@ cli-root-long =
       task read で報告の本文、task list --json で作業範囲と受け入れ条件、task list --all で取り消しを読む。
     仕事が見当たらないとき
       task list → member show → team show で未読と席を確認。
-      確認できなければコーディネーターに相談し、Operatorの資格情報は探さない。
+      確認できなければコーディネーターに相談する。
       配送がまだ不明なら、人にnode show（未対応ならhelp setup）の確認を頼む。
 
     オプション
