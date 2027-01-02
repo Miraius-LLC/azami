@@ -13,6 +13,29 @@ pub(super) enum WindowNoticeCase {
     MessageRestored,
     Missing,
     Changed,
+    Corrected(Correction),
+}
+
+/// A window that changes while its offer is still in progress.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Correction {
+    pub(super) report: bool,
+    /// The coordinator moves the seat itself. Otherwise the seat follows its conversation.
+    explicit: bool,
+    /// The Server already offered the input twice without an outcome.
+    reoffered: bool,
+}
+
+fn corrections(report: bool) -> impl Iterator<Item = WindowNoticeCase> {
+    [(false, false), (false, true), (true, false), (true, true)]
+        .into_iter()
+        .map(move |(explicit, reoffered)| {
+            WindowNoticeCase::Corrected(Correction {
+                report,
+                explicit,
+                reoffered,
+            })
+        })
 }
 
 #[tokio::test]
@@ -29,6 +52,20 @@ async fn sqlite_message_window_restored_before_notice() {
 async fn sqlite_missing_and_changed_window_notice() {
     sqlite(WindowNoticeCase::Missing).await;
     sqlite(WindowNoticeCase::Changed).await;
+}
+
+#[tokio::test]
+async fn sqlite_report_in_progress_notifies_its_author_when_the_window_is_corrected() {
+    for case in corrections(true) {
+        sqlite(case).await;
+    }
+}
+
+#[tokio::test]
+async fn sqlite_message_in_progress_notifies_its_sender_when_the_window_is_corrected() {
+    for case in corrections(false) {
+        sqlite(case).await;
+    }
 }
 
 async fn sqlite(case: WindowNoticeCase) {
@@ -56,6 +93,14 @@ async fn postgres_message_window_restored_before_notice() {
 async fn postgres_missing_and_changed_window_notice() {
     postgres(WindowNoticeCase::Missing).await;
     postgres(WindowNoticeCase::Changed).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_input_in_progress_notifies_its_sender_when_the_window_is_corrected() {
+    for case in corrections(true).chain(corrections(false)) {
+        postgres(case).await;
+    }
 }
 
 async fn postgres(case: WindowNoticeCase) {
@@ -229,6 +274,108 @@ pub(super) async fn check(
         (i64::from(expected), usize::from(expected)),
         "notices before the original start receipt for {case:?}",
     );
+}
+
+pub(super) async fn check_correction(
+    fixture: &Fixture,
+    mut snapshot: ObservationSnapshot,
+    mut subscription: ServiceStream<Delivery>,
+    delivery: &str,
+    case: Correction,
+) {
+    use azami_protocol::azami::v1::MoveCoordinatorRequest;
+
+    let transport = &fixture.transport;
+    let storage = &transport.storage;
+    let offer = next_for(&mut subscription, delivery).await;
+    let lead = MemberId("lead".into());
+    let claim = async |window: &str| {
+        storage
+            .claim_direct_offer(delivery, "node", window, "lead", &lead, "another-ref")
+            .await
+            .unwrap()
+    };
+    let old_window = offer.window_id.as_deref().unwrap();
+    if case.reoffered {
+        assert!(claim(old_window).await.unwrap().1, "input is now uncertain");
+    }
+    let notice_count = async || {
+        azami_storage::test_fixtures::fixture_direct_message_notice_count(storage, delivery)
+            .await
+            .unwrap()
+    };
+    assert_eq!(notice_count().await, 0);
+
+    let window = "reopened-window";
+    snapshot
+        .panes
+        .iter_mut()
+        .find(|pane| pane.pane_id == "lead")
+        .unwrap()
+        .window_id = Some(window.into());
+    let correct = async |sequence| {
+        let request = observation(sequence, snapshot.clone());
+        if case.explicit {
+            transport
+                .connections
+                .report_observations("node", request)
+                .unwrap();
+            fixture
+                .rpc("WorkerService/MoveCoordinator", "directory-worker")
+                .body(
+                    encode_proto(&MoveCoordinatorRequest {
+                        team_id: "run:reports".into(),
+                        member_id: "lead".into(),
+                        pane_id: "lead".into(),
+                        session_id: "lead".into(),
+                        command_id: format!("correct-{sequence}"),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        } else {
+            fixture
+                .rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(encode_proto(&request).unwrap())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+    };
+    correct(2).await;
+    let seats = storage
+        .direct_seats_for_team(&RunId("run:reports".into()))
+        .await
+        .unwrap();
+    assert_eq!(seats["lead"].2.as_deref(), Some(window), "{case:?}");
+    assert_eq!(notice_count().await, 1, "{case:?}");
+    let notice = format!("non-delivery:{delivery}");
+    let offered = next_for(&mut subscription, &notice).await;
+    assert_eq!(offered.member_id, "author");
+
+    correct(3).await;
+    transport.push_direct_node("node", None).await;
+    assert_eq!(notice_count().await, 1, "{case:?}");
+    assert!(
+        claim(window).await.is_none(),
+        "{case:?}: uncertain input must not reach the corrected window"
+    );
+    while let Some(Some(next)) = subscription.next().now_or_never() {
+        let next = next.unwrap();
+        assert!(
+            next.action.as_known() != Some(DeliveryAction::DirectHandOff)
+                || next.retransmission
+                || (next.delivery_id != delivery && next.delivery_id != notice),
+            "{case:?}: {next:?}"
+        );
+    }
 }
 
 fn observation(sequence: u64, snapshot: ObservationSnapshot) -> ReportObservationsRequest {

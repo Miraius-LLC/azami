@@ -331,6 +331,12 @@ The Server SHALL determine window availability from observations taken after rea
 - **THEN** the Server offers the original Message to the attached conversation
 - **AND** it does not record a missing-window notice for that Message
 
+#### Scenario: The seated window changes while input is in progress
+
+- **WHEN** a Message or Report has been offered to the recorded window without a confirmed outcome, and the same conversation's seat is corrected to another window
+- **THEN** the Server notifies the sender once and does not submit the same input to the new window
+- **AND** this applies whether the seat followed its conversation or a Member move corrected it
+
 #### Scenario: The seated window remains absent
 
 - **WHEN** the window is still absent when the Server reads the current observations for a waiting Message
