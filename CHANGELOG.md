@@ -71,7 +71,8 @@
   `azami member move` accept a Role or an eight-digit Member reference. This
   also works when you move a Member to the current window, use `--fresh`, or
   look up a move by its Command ID. Use `id=` to select an exact Member ID.
-  Moving a Member to the window its seat already followed now succeeds.
+  Moving a Member, or your own coordinator seat, to the window that the seat
+  already followed now succeeds.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
