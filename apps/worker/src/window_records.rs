@@ -380,18 +380,21 @@ mod tests {
         terminal: &str,
         process: (u32, NonZeroU64),
         name: &str,
-    ) -> Vec<String> {
+    ) -> Vec<(String, bool)> {
         let mut occupants = records.occupants();
         let ended = azami_plugin::worker::replaced_conversations(
             &mut occupants,
             terminal.into(),
             process,
             address(name),
-            (false, |_: &str, _: &str| false),
+            (true, |_: &str, _: &str| false),
             worker_effective_uid().unwrap(),
         );
         records.save(terminal, &occupants[terminal], None);
-        ended.into_iter().map(|old| old.session_id).collect()
+        let named = |old: azami_plugin::worker::ReplacedConversation| {
+            (old.window.session_id, old.launch_ended)
+        };
+        ended.into_iter().map(named).collect()
     }
 
     #[test]
@@ -431,16 +434,20 @@ mod tests {
         let worker = || WindowRecords::new(root.path().join("window-records"));
         let terminal = open_terminal(1);
         let (pid, start) = own_launch();
-        let ended = |offset| (pid, start.checked_add(offset).unwrap());
-        assert!(observe(&worker(), &terminal, ended(1), "first").is_empty());
-        assert_eq!(
-            observe(&worker(), &terminal, ended(2), "second"),
-            ["session-first"]
-        );
+        let ended = (pid, start.checked_add(1).unwrap());
+        let old = |name: &str, launch_ended| (format!("session-{name}"), launch_ended);
+        assert!(observe(&worker(), &terminal, ended, "first").is_empty());
+        for _ in 0..2 {
+            assert_eq!(
+                observe(&worker(), &terminal, own_launch(), "second"),
+                [old("first", true)]
+            );
+        }
+        // The running agent changed its conversation, so its own launch goes on.
         for _ in 0..2 {
             assert_eq!(
                 observe(&worker(), &terminal, own_launch(), "third"),
-                ["session-first", "session-second"]
+                [old("first", true), old("second", false)]
             );
         }
         assert_eq!(

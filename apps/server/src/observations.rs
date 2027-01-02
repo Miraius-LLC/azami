@@ -27,7 +27,14 @@ pub struct EndedWindows {
     /// Where this conversation was before.
     pub predecessor: Option<EndedWindow>,
     /// Other conversations that ended in this window, oldest first.
-    pub replaced: Vec<EndedWindow>,
+    pub replaced: Vec<ReplacedConversation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReplacedConversation {
+    pub window: EndedWindow,
+    /// Its process ended too, rather than continuing with another conversation.
+    pub launch_ended: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

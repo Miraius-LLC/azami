@@ -252,7 +252,12 @@ impl WorkerConnections {
                         seen.window_rebind_verified,
                         seen.ended_windows
                             .iter()
-                            .flat_map(|ended| ended.predecessor.iter().chain(&ended.replaced))
+                            .flat_map(|ended| {
+                                ended
+                                    .predecessor
+                                    .iter()
+                                    .chain(ended.replaced.iter().map(|old| &old.window))
+                            })
                             .cloned()
                             .collect(),
                     )

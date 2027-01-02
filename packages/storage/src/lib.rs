@@ -29,7 +29,7 @@ pub use ledger::member_entry::{
 };
 pub use ledger::rebind::{
     MemberRebind, ObservedRebindSource, ObservedWindowRebind, RebindAuthority, RebindDelivery,
-    RebindOutcome, ReboundSeatSupport,
+    RebindOutcome, ReboundSeatSupport, ReplacedSeat,
 };
 pub use ledger::seating::{ObservedSeatingWindow, SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;

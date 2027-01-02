@@ -3,7 +3,10 @@
 use super::*;
 use azami_application::{DeliveryCommand, DeliveryReceiptEvidence, RunCommand};
 use azami_formation::{DeliveryId, Task, TaskId};
-use azami_protocol::{WORKER_DIRECT_DELIVERY_CAPABILITY, azami::v1::ContinuationBinding};
+use azami_protocol::{
+    WORKER_DIRECT_DELIVERY_CAPABILITY,
+    azami::v1::{ContinuationBinding, ReplacedConversation},
+};
 
 const LEAD: &str = "lead";
 const MEMBER: &str = "worker";
@@ -37,10 +40,15 @@ fn replacing(mut pane: ObservedPane, old: (&str, &str)) -> ObservedPane {
         .as_option_mut()
         .unwrap()
         .replaced_conversations
-        .push(ContinuationBinding {
-            pane_id: old.0.into(),
-            session_id: old.1.into(),
-            window_id: window,
+        .push(ReplacedConversation {
+            window: ContinuationBinding {
+                pane_id: old.0.into(),
+                session_id: old.1.into(),
+                window_id: window,
+                ..Default::default()
+            }
+            .into(),
+            launch_ended: true,
             ..Default::default()
         });
     pane
@@ -367,7 +375,11 @@ async fn sqlite_ended_agents_own_row_does_not_keep_its_seat() {
             if next.pane_id == row.pane_id {
                 next.pane_id = format!("tty-{team}");
             }
-            next.session.as_option_mut().unwrap().replaced_conversations[0].window_id = team.into();
+            next.session.as_option_mut().unwrap().replaced_conversations[0]
+                .window
+                .as_option_mut()
+                .unwrap()
+                .window_id = team.into();
             windows.view(sequence, vec![row, next]).await;
             let place = windows.place(team, MEMBER).await;
             assert_eq!(place.1, if follows { new } else { old }, "{team}");
@@ -426,6 +438,9 @@ async fn sqlite_member_seat_waits_when_any_takeover_evidence_is_missing() {
             .as_option_mut()
             .unwrap()
             .replaced_conversations[0]
+            .window
+            .as_option_mut()
+            .unwrap()
             .window_id = "reused".into();
         windows
             .view(
@@ -537,8 +552,14 @@ async fn sqlite_waiting_member_seat_tells_its_coordinator_about_open_tasks() {
 
 #[tokio::test]
 async fn sqlite_new_agent_receives_no_input_that_the_earlier_agent_may_have() {
+    for (earlier, launch_ended) in [("codex", true), ("claude", true), ("claude", false)] {
+        uncertain_input_after_a_takeover(earlier, launch_ended).await;
+    }
+}
+
+async fn uncertain_input_after_a_takeover(earlier: &str, launch_ended: bool) {
     windows(async |windows| {
-        let (old, new) = (herdr("codex", "old"), herdr("claude", "new"));
+        let (old, new) = (herdr(earlier, "old"), herdr("claude", "new"));
         windows.seat("team", "pane", "window", &old).await;
         windows
             .view(
@@ -574,17 +595,23 @@ async fn sqlite_new_agent_receives_no_input_that_the_earlier_agent_may_have() {
         };
         assert!(claim(&deliveries[0], &old, "10000001").await.is_some());
 
+        let mut next = replacing(pane("pane", "window", &new), ("pane", &old));
+        next.session.as_option_mut().unwrap().replaced_conversations[0].launch_ended = launch_ended;
         windows
-            .view(
-                2,
-                vec![
-                    pane("team-lead", "team-lead", "team-lead"),
-                    replacing(pane("pane", "window", &new), ("pane", &old)),
-                ],
-            )
+            .view(2, vec![pane("team-lead", "team-lead", "team-lead"), next])
             .await;
         assert_eq!(windows.place("team", MEMBER).await.1, new);
         assert_eq!(claim(&deliveries[0], &new, "10000002").await, None);
+        // Its sender learns at once that an agent which is gone may have had it.
+        let notices = store
+            .waiting_direct_messages_for_window("node", Some("team-lead"), Some("team-lead"))
+            .await
+            .unwrap()
+            .ready;
+        let told = notices
+            .iter()
+            .any(|notice| notice.delivery_id == format!("non-delivery:{}", deliveries[0]));
+        assert_eq!(told, launch_ended, "{earlier}");
         assert!(claim(&deliveries[1], &new, "10000003").await.is_some());
         let run = windows
             .0
