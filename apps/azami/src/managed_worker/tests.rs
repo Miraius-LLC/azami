@@ -1147,12 +1147,14 @@ impl Fixture {
                 instance: identity.instance.clone(),
                 identity: Some(identity),
                 recovery_node: None,
+                ready_at: None,
                 opened: true,
                 opening: false,
                 deferred_ready: None,
                 admission,
                 fingerprint: "previous-build".into(),
                 committing: None,
+                retired: false,
             },
             peer,
         )
@@ -3197,4 +3199,834 @@ async fn late_open_survives_receipt_flush_deadline() {
     }
     }).await.expect("Receipt flush did not reach the Ready boundary");
     assert_late_open_is_served(&fixture, child, &mut peer, true).await;
+}
+
+const STARTUP_CHILD_IMAGE: &str = "AZAMI_TEST_STARTUP_CHILD_IMAGE";
+/// How a fixture child departs from a cooperative one. See `startup_fixture_child`.
+const STARTUP_CHILD_MODE: &str = "AZAMI_TEST_STARTUP_CHILD_MODE";
+
+#[derive(Clone, Copy)]
+enum SlowStart {
+    Probe,
+    Greeting,
+    KilledProbe,
+    KilledChild,
+}
+
+/// Stand in for the delivery child started by `first_start_fixture`.
+#[test]
+fn startup_fixture_child() {
+    use std::io::{Read as _, Write as _};
+
+    let Some(image) = std::env::var_os(STARTUP_CHILD_IMAGE) else {
+        return;
+    };
+    let mode = std::env::var(STARTUP_CHILD_MODE).unwrap_or_default();
+    let socket = std::env::var_os(CHILD_SOCKET).unwrap();
+    let mut stream = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    if mode == "silent" {
+        // The second connection is still queued when the host gives up.
+        let _queued = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    let (size, hello) = encode_frame(&Hello {
+        version: CHILD_VERSION,
+        token: std::env::var(CHILD_TOKEN).unwrap(),
+        fingerprint: fingerprint(Path::new(&image)).unwrap(),
+        build: "azami fixture".into(),
+    })
+    .unwrap();
+    stream.write_all(&size).unwrap();
+    stream.write_all(&hello).unwrap();
+    if mode == "exits-before-ready" {
+        return;
+    }
+    let mut reply = |message: &FromChild| {
+        let (size, frame) = encode_frame(message).unwrap();
+        stream.write_all(&size).unwrap();
+        stream.write_all(&frame).unwrap();
+        let mut size = [0; 4];
+        stream.read_exact(&mut size).ok()?;
+        let mut frame = vec![0; u32::from_be_bytes(size) as usize];
+        stream.read_exact(&mut frame).ok()?;
+        serde_json::from_slice::<ToChild>(&frame).ok()
+    };
+    let mut next = reply(&FromChild::Ready {
+        adapter: None,
+        origin: ORIGIN.into(),
+        node: "test-node".into(),
+        generation: format!("generation-{}", std::process::id()),
+        retirement_ready: true,
+    });
+    // The host's Stop frame, or its exit, ends this child.
+    loop {
+        next = match next {
+            Some(ToChild::Open { generation }) => reply(&FromChild::Opened { generation }),
+            Some(ToChild::Prepare { transition, .. }) => reply(&FromChild::Prepared {
+                transition,
+                ok: true,
+                refusal: None,
+            }),
+            Some(ToChild::Commit { transition }) => {
+                if mode == "retires-late" {
+                    std::thread::sleep(EXIT_BUDGET + Duration::from_secs(1));
+                }
+                let (size, frame) = encode_frame(&FromChild::Retired {
+                    transition,
+                    outcome: RetirementOutcome::Retired,
+                    refusal: None,
+                })
+                .unwrap();
+                stream.write_all(&size).unwrap();
+                stream.write_all(&frame).unwrap();
+                match mode.as_str() {
+                    "exits-late" => std::thread::sleep(EXIT_BUDGET + Duration::from_secs(1)),
+                    "fails-after-retiring" => std::process::exit(1),
+                    _ => {}
+                }
+                return;
+            }
+            _ => return,
+        };
+    }
+}
+
+/// The executable counts its launches beside itself and runs `probe` or `child`
+/// for the matching phase. Shell text sees the launch number in `$count`.
+fn first_start_fixture(probe: &str, child: &str) -> Fixture {
+    let fixture = Fixture::new();
+    let root = fixture.plan.state.display();
+    let test = std::env::current_exe().unwrap();
+    std::fs::remove_file(&fixture.plan.executable).unwrap();
+    crate::executable_fixture::write_executable(
+        &fixture.plan.executable,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = {PROBE} ]; then phase=probe; else phase=child; fi\n\
+             echo launch >> '{root}'/$phase\n\
+             count=$(($(/usr/bin/wc -l < '{root}'/$phase)))\n\
+             if [ $phase = probe ]; then\n\
+             {probe}\n\
+             printf 'azami-managed-worker:{CHILD_VERSION}\\n'\n\
+             exit\n\
+             fi\n\
+             export {STARTUP_CHILD_IMAGE}=\"$0\"\n\
+             {child}\n\
+             exec '{}' --exact managed_worker::tests::startup_fixture_child\n",
+            test.display()
+        ),
+        0o500,
+    );
+    fixture
+}
+
+impl Fixture {
+    fn launches(&self, phase: &str) -> usize {
+        std::fs::read_to_string(self.plan.state.join(phase))
+            .map_or(0, |launches| launches.lines().count())
+    }
+
+    /// Supervise from the first launch. `act` drives the running host.
+    async fn supervise(
+        &self,
+        act: impl AsyncFnOnce(&mpsc::Sender<(Install, UnixStream)>),
+    ) -> Result<(), Error> {
+        let (installs, mut requests) = mpsc::channel(1);
+        let (_seat_sender, mut seat) = mpsc::channel(1);
+        let (_hint_sender, mut hints) = mpsc::channel(1);
+        let (_lookups, mut targets) = TargetLookups::new();
+        let activation = self.activation();
+        let mut host = std::pin::pin!(supervise_host(
+            &mut requests,
+            &mut seat,
+            &mut targets,
+            &mut hints,
+            &activation,
+        ));
+        tokio::select! {
+            result = &mut host => return result,
+            () = act(&installs) => {}
+        }
+        self.stop.send_replace(true);
+        host.await
+    }
+
+    /// Select another executable that behaves the same and return its fingerprint.
+    fn select_next_build(&self) -> String {
+        let mut next = std::fs::read(&self.plan.executable).unwrap();
+        next.extend_from_slice(b"# the next build\n");
+        std::fs::remove_file(&self.plan.executable).unwrap();
+        crate::executable_fixture::write_executable(&self.plan.executable, next, 0o500);
+        fingerprint(&self.plan.executable).unwrap()
+    }
+
+    /// Wait for delivery through a child other than `previous`.
+    async fn until_open(&self, previous: u32) -> u32 {
+        loop {
+            let status = self.status.lock().unwrap().snapshot(&self.intake_fault);
+            if let Some(pid) = status.delivery_pid
+                && status.delivery_ready
+                && pid != previous
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn until_message(&self, expected: &str) {
+        while self
+            .status
+            .lock()
+            .unwrap()
+            .admission
+            .snapshot()
+            .state
+            .message()
+            != expected
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn until_child_attached(&self) {
+        while self.status.lock().unwrap().delivery.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+async fn request_install(
+    installs: &mpsc::Sender<(Install, UnixStream)>,
+    target: &str,
+) -> InstallResult {
+    let (host, mut installer) = UnixStream::pair().unwrap();
+    let request = Install {
+        version: HOST_VERSION,
+        host_pid: std::process::id(),
+        target: target.into(),
+        inspect: false,
+    };
+    assert!(installs.send((request, host)).await.is_ok());
+    recv(&mut installer).await.unwrap()
+}
+
+async fn verify_slow_first_start(slow: SlowStart) {
+    let fixture = match slow {
+        SlowStart::Probe => first_start_fixture("[ $count -gt 1 ] || exec /bin/sleep 60", ""),
+        SlowStart::Greeting => first_start_fixture(
+            "",
+            &format!("[ $count -gt 1 ] || export {STARTUP_CHILD_MODE}=silent"),
+        ),
+        SlowStart::KilledProbe => first_start_fixture("[ $count -gt 1 ] || kill -9 $$", ""),
+        SlowStart::KilledChild => first_start_fixture("", "[ $count -gt 1 ] || kill -9 $$"),
+    };
+    let phase = match slow {
+        SlowStart::Probe | SlowStart::KilledProbe => "probe",
+        SlowStart::Greeting | SlowStart::KilledChild => "child",
+    };
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |_| fixture.until_child_attached().await),
+    )
+    .await
+    .expect("the host neither started a child nor gave up")
+    .expect("a slow first start must not end the host");
+    // A busy test machine can also delay a later launch.
+    assert!(fixture.launches(phase) >= 2);
+}
+
+#[tokio::test]
+async fn slow_first_probe_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::Probe).await;
+}
+
+#[tokio::test]
+async fn silent_first_child_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::Greeting).await;
+}
+
+#[tokio::test]
+async fn first_child_that_exits_before_greeting_ends_the_host_at_once() {
+    let fixture = first_start_fixture("", "exit 78");
+    let error = timeout(
+        START_BUDGET / 2,
+        fixture.supervise(async |_| std::future::pending().await),
+    )
+    .await
+    .expect("an exited child must not use up the start budget")
+    .unwrap_err();
+    assert!(error.to_string().contains("exit status: 78"), "{error}");
+    assert_eq!(fixture.launches("child"), 1);
+}
+
+#[tokio::test]
+async fn first_child_from_another_build_ends_the_host_at_once() {
+    let fixture = first_start_fixture("echo azami-managed-worker:0; exit", "");
+    assert!(matches!(
+        fixture
+            .supervise(async |_| std::future::pending().await)
+            .await,
+        Err(Error::ChildProtocolMismatch)
+    ));
+    assert_eq!(fixture.launches("probe"), 1);
+}
+
+#[tokio::test]
+async fn start_retry_answers_an_installer_and_stops_when_asked() {
+    let fixture = first_start_fixture("exec /bin/sleep 60", "");
+    timeout(
+        Duration::from_secs(20),
+        fixture.supervise(async |installs| {
+            assert_eq!(
+                request_install(installs, "another build").await,
+                InstallResult::ChildUnavailable
+            );
+        }),
+    )
+    .await
+    .expect("the installer or the stop request waited for the start to succeed")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn killed_first_probe_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::KilledProbe).await;
+}
+
+#[tokio::test]
+async fn killed_first_child_is_retried_without_help() {
+    verify_slow_first_start(SlowStart::KilledChild).await;
+}
+
+#[tokio::test]
+async fn first_probe_may_use_the_whole_start_budget() {
+    let fixture = first_start_fixture("/bin/sleep 5", "");
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |_| fixture.until_child_attached().await),
+    )
+    .await
+    .expect("the host did not start its child")
+    .unwrap();
+    assert_eq!(
+        fixture.launches("probe"),
+        1,
+        "every attempt copies the image again, so a probe limit shorter than a busy start never passes"
+    );
+}
+
+#[tokio::test]
+async fn failed_continuation_keeps_the_host_for_child_recovery() {
+    // An earlier partial write leaves the host without a writer.
+    verify_failed_continuation(true, "test-session").await;
+}
+
+#[tokio::test]
+async fn oversized_continuation_closes_the_link_of_its_child() {
+    verify_failed_continuation(false, &"s".repeat(2 * FRAME_LIMIT)).await;
+}
+
+async fn verify_failed_continuation(writer_lost: bool, session: &str) {
+    let fixture = Fixture::new();
+    let (mut initial, mut peer) = fixture.child();
+    if writer_lost {
+        initial.link.writer = None;
+    }
+    let mut child = Some(initial);
+    let (_installs, mut requests) = mpsc::channel(1);
+    let (seats, mut seat) = mpsc::channel(1);
+    let (_hint_sender, mut hints) = mpsc::channel(1);
+    let (_lookups, mut targets) = TargetLookups::new();
+    let activation = fixture.activation();
+    let evidence = serde_json::from_value(serde_json::json!({
+        "generation": "old-generation", "order": 1, "prompt": "test-prompt",
+        "expires": {"secs": 1, "nanos": 0}, "prompt_expires_at_ms": 1000,
+        "source_process": [1, 1], "source_transcript": [1, 2, 3, 4],
+        "target_transcript": [5, 6, 7, 8], "source_pane": "source-pane",
+        "source_binding": "source-binding", "target_pane": "target-pane",
+        "target_binding": "target-binding", "target_session": session,
+        "target_pid": 1, "target_process": 1,
+    }))
+    .unwrap();
+    assert!(
+        seats
+            .try_send(LocalSeatRequest::Continuation(evidence))
+            .is_ok()
+    );
+    let mut host = std::pin::pin!(serve_host(
+        &mut requests,
+        &mut seat,
+        &mut targets,
+        &mut hints,
+        &mut child,
+        &activation,
+    ));
+    let disconnected = async {
+        while fixture.status.lock().unwrap().admission.snapshot().state
+            != AdmissionState::ChildDisconnected
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        result = &mut host => panic!("one failed relay ended the host: {result:?}"),
+        reached = timeout(crate::HANG_GUARD, disconnected) => {
+            reached.expect("the host kept a child it could no longer reach");
+        }
+    }
+    assert_eq!(
+        timeout(
+            crate::HANG_GUARD,
+            tokio::io::AsyncReadExt::read(&mut peer, &mut [0])
+        )
+        .await
+        .expect("the child cannot learn that the host left it")
+        .unwrap(),
+        0
+    );
+    fixture.stop.send_replace(true);
+    host.await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_during_a_start_attempt_ends_the_host_without_another_attempt() {
+    let fixture = first_start_fixture("", &format!("export {STARTUP_CHILD_MODE}=silent"));
+    timeout(
+        START_BUDGET * 2,
+        fixture.supervise(async |_| {
+            while fixture.launches("child") == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }),
+    )
+    .await
+    .expect("stop waited longer than the running attempt")
+    .expect("a stop request is not a start failure");
+    assert_eq!(fixture.launches("child"), 1);
+}
+
+#[test]
+fn only_failures_that_can_pass_repeat_the_first_start() {
+    use rustix::io::Errno;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let exit = |raw| Error::ChildExited(std::process::ExitStatus::from_raw(raw));
+    for error in [
+        Error::Timeout,
+        Error::Io(Errno::AGAIN.into()),
+        Error::Io(Errno::NOMEM.into()),
+        Error::TargetChanged,
+        exit(9),
+    ] {
+        assert!(error.first_start_can_recover(), "{error:?}");
+    }
+    for error in [
+        Error::ChildProtocolMismatch,
+        Error::Protocol,
+        Error::Io(Errno::NOENT.into()),
+        exit(78 << 8),
+    ] {
+        assert!(!error.first_start_can_recover(), "{error:?}");
+    }
+}
+
+#[test]
+fn start_delays_grow_to_their_limit() {
+    let delays: Vec<_> = std::iter::successors(Some(START_RETRY_MIN), |delay| {
+        Some(next_start_delay(*delay))
+    })
+    .map(|delay| delay.as_secs())
+    .take(7)
+    .collect();
+    assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
+}
+
+fn kill_child(pid: u32) {
+    use rustix::process::{Pid, Signal, kill_process};
+    kill_process(
+        Pid::from_raw(pid.try_into().unwrap()).unwrap(),
+        Signal::KILL,
+    )
+    .unwrap();
+}
+
+/// The first recovery start exceeds its budget. Recovery must still finish
+/// without help, and a child that keeps exiting must still stop.
+async fn verify_slow_recovery(probe: &str, child: &str) {
+    let fixture = first_start_fixture(probe, child);
+    timeout(
+        Duration::from_secs(90),
+        fixture.supervise(async |_| {
+            let first = fixture.until_open(0).await;
+            kill_child(first);
+            fixture.until_message("admission-start-retrying").await;
+            let second = fixture.until_open(first).await;
+            kill_child(second);
+            fixture
+                .until_message(AdmissionState::ChildRecoveryExhausted.message())
+                .await;
+        }),
+    )
+    .await
+    .expect("one slow start left delivery stopped")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn slow_recovery_probe_is_retried_without_help() {
+    verify_slow_recovery("[ $count -ne 2 ] || exec /bin/sleep 60", "").await;
+}
+
+#[tokio::test]
+async fn silent_recovery_child_is_retried_without_help() {
+    verify_slow_recovery(
+        "",
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn recovery_is_available_again_after_steady_delivery() {
+    let fixture = first_start_fixture("", "");
+    timeout(
+        // The clock moves ten minutes ahead below.
+        Duration::from_secs(11 * 60),
+        fixture.supervise(async |_| {
+            let first = fixture.until_open(0).await;
+            kill_child(first);
+            let second = fixture.until_open(first).await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(10 * 60)).await;
+            tokio::time::resume();
+            kill_child(second);
+            let third = fixture.until_open(second).await;
+            kill_child(third);
+            fixture
+                .until_message(AdmissionState::ChildRecoveryExhausted.message())
+                .await;
+        }),
+    )
+    .await
+    .expect("an earlier recovery left a steady host without another one")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn slow_replacement_child_is_retried_without_help() {
+    let fixture = first_start_fixture(
+        "",
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
+    );
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            let first = fixture.until_open(0).await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::ChildUnavailable
+            );
+            fixture.until_message("admission-start-retrying").await;
+            // One hook report that loses its child leaves this set until the next one.
+            fixture.intake_fault.store(true, Ordering::Release);
+            fixture.until_open(first).await;
+            let status = fixture
+                .status
+                .lock()
+                .unwrap()
+                .snapshot(&fixture.intake_fault);
+            assert_eq!(status.running_fingerprint, Some(target));
+            assert!(!status.recovery_pending);
+        }),
+    )
+    .await
+    .expect("one slow replacement left delivery stopped")
+    .unwrap();
+}
+
+#[tokio::test]
+async fn status_says_that_the_start_is_being_retried() {
+    let fixture = first_start_fixture("kill -9 $$", "");
+    let state = || {
+        let status = fixture
+            .status
+            .lock()
+            .unwrap()
+            .snapshot(&fixture.intake_fault);
+        status.admission.unwrap().state.message()
+    };
+    assert_eq!(state(), "admission-awaiting-child");
+    timeout(
+        crate::HANG_GUARD,
+        fixture.supervise(async |_| {
+            while fixture.launches("probe") < 2 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(state(), "admission-start-retrying");
+        }),
+    )
+    .await
+    .expect("the host did not try again")
+    .unwrap();
+    for (language, expected) in [
+        (azami_cli::Language::English, "trying again by itself"),
+        (azami_cli::Language::Japanese, "自動で試し直している"),
+    ] {
+        let message = azami_cli::service_message(language, "admission-start-retrying");
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn recovery_wait_answers_an_installer_and_stops_when_asked() {
+    let fixture = first_start_fixture("[ $count -eq 1 ] || exec /bin/sleep 60", "");
+    let mut asked = None;
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            kill_child(fixture.until_open(0).await);
+            fixture.until_message("admission-start-retrying").await;
+            asked = Some(Instant::now());
+            assert_eq!(
+                request_install(installs, "another build").await,
+                InstallResult::ChildUnavailable
+            );
+        }),
+    )
+    .await
+    .expect("the installer or the stop request waited for the recovery")
+    .unwrap();
+    assert!(asked.unwrap().elapsed() < START_BUDGET);
+}
+
+/// The retired child's replacement fails for a reason that waiting cannot fix.
+async fn verify_refused_replacement(probe: &str, child: &str, installs_again: bool) {
+    let fixture = first_start_fixture(probe, child);
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            fixture.until_open(0).await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::ChildUnavailable
+            );
+            if installs_again {
+                fixture.until_message("admission-start-retrying").await;
+                assert_eq!(
+                    request_install(installs, &target).await,
+                    InstallResult::ChildUnavailable
+                );
+            }
+            timeout(
+                Duration::from_secs(15),
+                fixture.until_message(AdmissionState::ChildRecoveryFailed.message()),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                let status = fixture.status.lock().unwrap();
+                panic!("status still says {:?}", status.admission.snapshot().state)
+            });
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_install_during_a_retry_reports_that_delivery_stopped() {
+    verify_refused_replacement(
+        "[ $count -le 2 ] || exit 1",
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn failed_replacement_after_a_late_retirement_reports_that_delivery_stopped() {
+    verify_refused_replacement(
+        "[ $count -le 2 ] || exit 1",
+        &format!("export {STARTUP_CHILD_MODE}=retires-late"),
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn killed_recovery_child_is_retried_without_help() {
+    verify_slow_recovery("", "[ $count -ne 2 ] || kill -9 $$").await;
+}
+
+/// A replacement that fails at first must still start without help.
+async fn verify_replacement_recovers(child: &str) {
+    let fixture = first_start_fixture("", child);
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            let first = fixture.until_open(0).await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::ChildUnavailable
+            );
+            timeout(Duration::from_secs(15), fixture.until_open(first))
+                .await
+                .expect("the replacement never started");
+            let status = fixture
+                .status
+                .lock()
+                .unwrap()
+                .snapshot(&fixture.intake_fault);
+            assert_eq!(status.running_fingerprint, Some(target));
+            assert!(!status.recovery_pending);
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn replacement_starts_after_the_retired_child_exits_late() {
+    verify_replacement_recovers(&format!(
+        "[ $count -ne 1 ] || export {STARTUP_CHILD_MODE}=exits-late"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn replacement_child_that_exits_before_ready_is_recovered() {
+    verify_replacement_recovers(&format!(
+        "[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=exits-before-ready"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn replacement_children_that_keep_exiting_stop_delivery() {
+    let fixture = first_start_fixture(
+        "",
+        &format!("[ $count -eq 1 ] || export {STARTUP_CHILD_MODE}=exits-before-ready"),
+    );
+    timeout(
+        crate::HANG_GUARD,
+        fixture.supervise(async |installs| {
+            fixture.until_open(0).await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::ChildUnavailable
+            );
+            fixture
+                .until_message(AdmissionState::ChildRecoveryExhausted.message())
+                .await;
+        }),
+    )
+    .await
+    .expect("nothing says that delivery stopped")
+    .unwrap();
+    assert_eq!(fixture.launches("child"), 3);
+}
+
+#[tokio::test]
+async fn retired_child_that_fails_to_exit_cleanly_reports_that_delivery_stopped() {
+    verify_refused_replacement(
+        "",
+        &format!("export {STARTUP_CHILD_MODE}=fails-after-retiring"),
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn install_during_a_retry_starts_the_newer_executable() {
+    let fixture = first_start_fixture(
+        "",
+        &format!("[ $count -ne 2 ] || export {STARTUP_CHILD_MODE}=silent"),
+    );
+    timeout(
+        Duration::from_secs(60),
+        fixture.supervise(async |installs| {
+            fixture.until_open(0).await;
+            let skipped = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &skipped).await,
+                InstallResult::ChildUnavailable
+            );
+            fixture.until_message("admission-start-retrying").await;
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::Activated
+            );
+            let status = fixture
+                .status
+                .lock()
+                .unwrap()
+                .snapshot(&fixture.intake_fault);
+            assert_eq!(status.running_fingerprint, Some(target));
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn replacing_a_steady_child_makes_recovery_available_again() {
+    let fixture = first_start_fixture("", "");
+    timeout(
+        // The clock moves ten minutes ahead below.
+        Duration::from_secs(11 * 60),
+        fixture.supervise(async |installs| {
+            let first = fixture.until_open(0).await;
+            kill_child(first);
+            let second = fixture.until_open(first).await;
+            tokio::time::pause();
+            tokio::time::advance(STEADY_CHILD).await;
+            tokio::time::resume();
+            let target = fixture.select_next_build();
+            assert_eq!(
+                request_install(installs, &target).await,
+                InstallResult::Activated
+            );
+            let third = fixture.until_open(second).await;
+            kill_child(third);
+            timeout(Duration::from_secs(15), fixture.until_open(third))
+                .await
+                .expect("the replaced child's steady run was forgotten");
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stop_during_a_replacement_is_not_a_failed_replacement() {
+    let fixture = Fixture::new();
+    let (child, _peer) = fixture.child();
+    let recovery = Recovery {
+        transition: "transition".into(),
+        target: "next-build".into(),
+        old: child.identity.clone().unwrap(),
+    };
+    let mut pending = None;
+    fixture.activation().follow_up_replacement(
+        None,
+        Some(&recovery),
+        &Err(Error::Stopping),
+        &mut pending,
+    );
+    assert!(pending.is_none());
+    assert_eq!(
+        fixture.status.lock().unwrap().admission.snapshot().state,
+        AdmissionState::AwaitingChild,
+        "the log asks for a restart after an ordinary stop"
+    );
 }
