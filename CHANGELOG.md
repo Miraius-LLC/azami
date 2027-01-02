@@ -71,6 +71,7 @@
   `azami member move` accept a Role or an eight-digit Member reference. This
   also works when you move a Member to the current window, use `--fresh`, or
   look up a move by its Command ID. Use `id=` to select an exact Member ID.
+  Moving a Member to the window its seat already followed now succeeds.
 - **Keep an Antigravity seat to its own conversation.** An agent started from
   an Antigravity window, or a command detached from one, no longer acts from
   that window's seat. Open the agent in its own window to give it a seat.
@@ -95,7 +96,8 @@
 - **Open Codex for seating on macOS and Linux.** Use
   `azami agent create codex` to open or resume a managed conversation.
   Explicit configuration overrides reach both the App Server and TUI.
-  Open Codex directly to use a named profile. See
+  Open Codex directly to use a named profile. A managed Codex paused with
+  Ctrl-Z no longer stops again right after `fg`. See
   [seating](docs/getting-started.md#open-codex-for-seating).
 - **Report from sandboxed Codex.** The Azami skills and
   [setup guide](docs/getting-started.md#let-sandboxed-codex-run-azami) show the
