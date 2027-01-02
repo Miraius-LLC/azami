@@ -1605,7 +1605,7 @@ mod tests {
                 window_id: "window-before".into(),
             },
         }]);
-        let mut windows = Windows {
+        let windows = Windows {
             plain: Some(plain),
             ..Windows::default()
         };
