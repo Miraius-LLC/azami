@@ -13,9 +13,24 @@ mod owned_observation_handshake;
 mod owned_seating;
 mod unreadable_team;
 
+/// Keep log statements enabled while a test reads its own log.
+///
+/// With a single subscriber, the first thread that reaches a statement decides
+/// whether it is enabled. A thread of another test has no subscriber and would
+/// disable it. A second subscriber makes tracing ask both of them instead.
+pub(in crate::workers) fn keep_log_statements_enabled() -> tracing::Dispatch {
+    tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(std::io::sink)
+            .finish(),
+    )
+}
+
 pub(in crate::workers) struct ReceiptRejectionLog {
     file: tempfile::NamedTempFile,
     seen: usize,
+    _every_thread: tracing::Dispatch,
     _subscriber: tracing::subscriber::DefaultGuard,
 }
 
@@ -29,6 +44,7 @@ impl ReceiptRejectionLog {
         Self {
             file,
             seen: 0,
+            _every_thread: keep_log_statements_enabled(),
             _subscriber: tracing::subscriber::set_default(subscriber),
         }
     }

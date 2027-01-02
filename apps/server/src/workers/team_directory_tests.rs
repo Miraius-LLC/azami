@@ -842,6 +842,7 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     use sha2::{Digest as _, Sha256};
 
     let log = tempfile::NamedTempFile::new().unwrap();
+    let _every_thread = super::tests::keep_log_statements_enabled();
     let _capture = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
