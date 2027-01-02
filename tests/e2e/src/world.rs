@@ -2099,6 +2099,10 @@ impl Member {
         .await
     }
 
+    pub(crate) fn input_deadline(&self, wait: Duration) -> Instant {
+        self.deadline.at().min(Instant::now() + wait)
+    }
+
     pub(crate) async fn await_input_before(
         &self,
         matches: impl Fn() -> Result<bool>,
