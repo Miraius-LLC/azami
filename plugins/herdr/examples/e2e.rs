@@ -70,6 +70,7 @@ const PANE_LIST: &str = "pane/list";
 const MEMBER_RESUME: &str = "member/resume-elsewhere";
 const MEMBER_RESUME_STOPPED: &str = "member/resume-while-worker-stopped";
 const MEMBER_RESUME_BESIDE: &str = "member/resume-before-worker-restart";
+const MEMBER_RESUME_SERVER: &str = "member/resume-after-server-restart";
 const MEMBER_NESTED: &str = "member/reject-nested-agent";
 const COORDINATOR_RESUME: &str = "member/resume-coordinator";
 const AGENT_REPLACE: &str = "member/replace-agent";
@@ -129,6 +130,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_RESUME
                     | MEMBER_RESUME_STOPPED
                     | MEMBER_RESUME_BESIDE
+                    | MEMBER_RESUME_SERVER
                     | MEMBER_NESTED
                     | COORDINATOR_RESUME
                     | AGENT_REPLACE
@@ -182,6 +184,10 @@ async fn main() -> azami_e2e::Result<()> {
                 }
                 MEMBER_RESUME_STOPPED => {
                     let reopen = member_show::Reopen::NewPaneWhileWorkerStopped;
+                    member_show::resume(binary, &peer, &herdr, &providers, reopen).await
+                }
+                MEMBER_RESUME_SERVER => {
+                    let reopen = member_show::Reopen::NewPaneAfterServerRestart;
                     member_show::resume(binary, &peer, &herdr, &providers, reopen).await
                 }
                 MEMBER_RESUME_BESIDE => {
@@ -319,6 +325,7 @@ fn list_scenarios() {
     println!("{MEMBER_RESUME}\t@substitute");
     println!("{MEMBER_RESUME_STOPPED}\t@substitute");
     println!("{MEMBER_RESUME_BESIDE}\t@substitute");
+    println!("{MEMBER_RESUME_SERVER}\t@substitute");
     println!("{MEMBER_NESTED}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
     println!("{AGENT_REPLACE}\t@substitute");

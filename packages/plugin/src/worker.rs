@@ -993,6 +993,13 @@ pub fn follow_window<K: Eq + std::hash::Hash>(
         *previous_process = Some(process);
         *recorded = false;
         *ended = changed_binding.then(|| Box::new(old));
+    } else {
+        let current = binding();
+        if previous.window_id != current.window_id {
+            // The host renamed the window of a running agent, so the earlier move is over.
+            *previous = current;
+            *ended = None;
+        }
     }
     ended.clone()
 }

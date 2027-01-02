@@ -247,6 +247,12 @@ fn continuing_a_window_requires_both_a_confirmed_exit_and_a_matching_resume() {
         advance(&mut closed, live, "new", true),
         Some(Box::new(window("old")))
     );
+
+    // A host can rename the window of a running agent. The earlier move is over then.
+    let mut renamed = std::collections::HashMap::new();
+    advance(&mut renamed, ended, "old", true);
+    assert!(advance(&mut renamed, live, "new", true).is_some());
+    assert!(advance(&mut renamed, live, "renamed", true).is_none());
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

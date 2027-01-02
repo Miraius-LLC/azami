@@ -81,7 +81,7 @@ impl HerdrWorkerProvider {
             default_socket,
             refresh: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            recorded: Mutex::default(),
+            history: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             observation: tokio::sync::watch::Sender::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -210,9 +210,9 @@ pub struct HerdrWorkerHost {
     socket: Mutex<Arc<PathBuf>>,
     default_socket: Option<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
-    /// Seats recorded before this Worker started.
+    /// Followed windows, starting from the seats recorded before this Worker started.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    recorded: Mutex<Vec<azami_plugin::worker::RecordedWindow>>,
+    history: crate::observation::WindowHistory,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     observation: tokio::sync::watch::Sender<Option<azami_plugin::worker::AdapterObservation>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1253,33 +1253,32 @@ impl TerminalHost for HerdrWorkerHost {
     }
 
     fn seed_recorded_windows(&self, recorded: Vec<azami_plugin::worker::RecordedWindow>) {
-        *self.recorded.lock().expect("recorded windows") = recorded;
+        let mut history = self.history.lock().expect("window history");
+        for seat in recorded {
+            let session = seat.window.session_id.clone();
+            if let Some(follow) = azami_plugin::worker::WindowFollow::from_record(seat) {
+                history.entry(session).or_insert(follow);
+            }
+        }
     }
 
     fn observe_qualified(
         &self,
         qualifier: Option<Box<dyn PaneQualifier>>,
     ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
-        Box::pin(async move {
-            let recorded = self.recorded.lock().expect("recorded windows").clone();
-            let observed = crate::observation::observe_qualified(
-                self.observation_socket(),
-                Arc::clone(&self.refresh),
-                (
-                    qualifier,
-                    self.owned.get().cloned(),
-                    self.codex_thread,
-                    self.foreground_session,
-                    self.claude_session,
-                ),
-                recorded,
-                self.observation.clone(),
-            )
-            .await?;
-            // Only the first view needs them: a seat that moved since has a newer window.
-            self.recorded.lock().expect("recorded windows").clear();
-            Ok(observed)
-        })
+        Box::pin(crate::observation::observe_qualified(
+            self.observation_socket(),
+            Arc::clone(&self.refresh),
+            (
+                qualifier,
+                self.owned.get().cloned(),
+                self.codex_thread,
+                self.foreground_session,
+                self.claude_session,
+            ),
+            Arc::clone(&self.history),
+            self.observation.clone(),
+        ))
     }
 
     fn pane_at<'a>(

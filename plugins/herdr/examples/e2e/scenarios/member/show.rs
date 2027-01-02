@@ -58,6 +58,8 @@ pub(super) enum Reopen {
     NewPaneWhileWorkerStopped,
     /// The first pane stays open until a Worker that never saw it alone has started.
     BesideOpenPane,
+    /// Only the saved records know the first pane, and the Worker has connected twice since.
+    NewPaneAfterServerRestart,
 }
 
 pub(super) async fn resume(
@@ -70,6 +72,7 @@ pub(super) async fn resume(
     let same_pane = reopen == Reopen::SamePane;
     let worker_stopped = reopen == Reopen::NewPaneWhileWorkerStopped;
     let beside = reopen == Reopen::BesideOpenPane;
+    let server_restarted = reopen == Reopen::NewPaneAfterServerRestart;
     for (index, first) in providers.iter().enumerate() {
         for second in &providers[index + 1..] {
             if second.terminal_agent() == "agy" && (worker_stopped || beside) {
@@ -106,13 +109,16 @@ pub(super) async fn resume(
                 } else if beside {
                     host.workspace_pane(world.root()).await?
                 } else {
-                    if worker_stopped {
+                    if worker_stopped || server_restarted {
                         world.stop_worker().await?;
                     }
                     host.invoke(&["pane", "close", &old.pane]).await?;
-                    if worker_stopped {
+                    if worker_stopped || server_restarted {
                         // The seat must survive another restart before anyone reopens it.
                         world.start_worker().await?;
+                    }
+                    if server_restarted {
+                        world.restart_server().await?;
                     }
                     wait_for_departure(&mut main.lead.member, world.deadline.at(), &old.pane)
                         .await?;
@@ -120,8 +126,8 @@ pub(super) async fn resume(
                 };
 
                 let body = format!("Message {round} sent while the conversation is offline.");
-                if worker_stopped {
-                    // A command from a pane needs the Worker, so send between the two restarts.
+                if worker_stopped || server_restarted {
+                    // A command from a pane needs the Worker, so wait until it has returned.
                     let lead = main.lead.label.clone();
                     main.lead.member.await_target_labels(&[&lead]).await?;
                 }

@@ -26,8 +26,8 @@ use azami_plugin::unix_process::{
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::worker::{
-    EndedWindow, NativeRouteRejection, PaneQualifier, RecordedWindow, TerminalForeground,
-    TerminalInventory, TerminalPane, TerminalPeer, TerminalProcess, WindowFollow, follow_window,
+    EndedWindow, NativeRouteRejection, PaneQualifier, TerminalForeground, TerminalInventory,
+    TerminalPane, TerminalPeer, TerminalProcess, WindowFollow, follow_window,
 };
 use azami_plugin::worker::{NativeSessionIdentity, ReceiptSessionMatch};
 use azami_plugin::{
@@ -135,7 +135,7 @@ pub(crate) async fn observe_terminal(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         None,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Vec::new(),
+        WindowHistory::default(),
     )
     .await
     .map(Updates::into_subscription)
@@ -157,7 +157,7 @@ pub(crate) async fn observe_qualified(
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     sources: ObservationSources,
-    recorded: Vec<RecordedWindow>,
+    history: WindowHistory,
     observation: ObservationSender,
 ) -> Result<ObservationSubscription, HostUnavailable> {
     let updates = subscribe(
@@ -165,7 +165,7 @@ pub(crate) async fn observe_qualified(
         refresh,
         sources,
         Some(observation.clone()),
-        recorded,
+        history,
     )
     .await;
     publish_observation(&observation, &socket, updates.is_ok());
@@ -197,7 +197,7 @@ async fn subscribe(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     (mut qualifier, mut owned, codex_thread, foreground_session, claude_session): ObservationSources,
     #[cfg(any(target_os = "linux", target_os = "macos"))] observation: Option<ObservationSender>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))] recorded: Vec<RecordedWindow>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] history: WindowHistory,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -235,13 +235,7 @@ async fn subscribe(
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut dedicated_codex = DedicatedSessions {
-        history: recorded
-            .into_iter()
-            .filter_map(|seat| {
-                let session = seat.window.session_id.clone();
-                Some((session, WindowFollow::from_record(seat)?))
-            })
-            .collect(),
+        history,
         ..Default::default()
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -534,10 +528,13 @@ async fn verify_window_rebinds(
                 matches && (!requires_verified_window || session.window_rebind_verified);
             let old = dedicated_codex
                 .history
+                .lock()
+                .expect("window history")
                 .get(&session.id.0)
                 .and_then(|history| history.source(process))
-                .filter(|old| can_follow && !duplicate && old.window_id != *window);
-            let blocked = if let Some(old) = old {
+                .filter(|old| can_follow && !duplicate && old.window_id != *window)
+                .cloned();
+            let blocked = if let Some(old) = &old {
                 !old_window_is_clear(
                     read,
                     current,
@@ -563,7 +560,7 @@ async fn verify_window_rebinds(
                 continue;
             }
             let ended = follow_window(
-                &mut dedicated_codex.history,
+                &mut dedicated_codex.history.lock().expect("window history"),
                 session.id.0.clone(),
                 process,
                 || EndedWindow {
@@ -708,6 +705,10 @@ impl DedicatedCodexSession {
     }
 }
 
+/// Last window of each conversation, kept by the host while it subscribes again.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type WindowHistory = Arc<std::sync::Mutex<HashMap<String, WindowFollow>>>;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Default)]
 struct DedicatedSessions {
@@ -715,7 +716,7 @@ struct DedicatedSessions {
     foregrounds: HashMap<String, ForegroundProbe>,
     /// Verified owners of the conversations in the latest view.
     processes: HashMap<String, (u32, std::num::NonZeroU64)>,
-    history: HashMap<String, WindowFollow>,
+    history: WindowHistory,
     sessions: BTreeMap<String, DedicatedCodexSession>,
     waits: BTreeMap<String, (String, SocketProcess, HostFuture<'static, Option<()>>)>,
 }
@@ -3083,7 +3084,7 @@ mod tests {
                 path.clone(),
                 refresh.clone(),
                 (None, None, None, None, None),
-                Vec::new(),
+                WindowHistory::default(),
                 status
             ),
             open
@@ -3211,7 +3212,7 @@ mod tests {
                 None,
             ),
             None,
-            Vec::new(),
+            WindowHistory::default(),
         );
         let (observed, _events) = timeout(Duration::from_secs(2), async {
             tokio::join!(subscribe, fixture)
@@ -3690,7 +3691,7 @@ mod tests {
         let conversation = session_binding("herdr:codex", "codex", "original");
         let mut sessions = DedicatedSessions::default();
         follow_window(
-            &mut sessions.history,
+            &mut sessions.history.lock().unwrap(),
             conversation.0.clone(),
             (pid, NonZeroU64::new(generation.get() - 1).unwrap()),
             || EndedWindow {
@@ -4038,7 +4039,7 @@ mod tests {
             Arc::default(),
             (None, None, None, None, None),
             None,
-            Vec::new(),
+            WindowHistory::default(),
         )
         .await
         .unwrap();
@@ -4947,7 +4948,7 @@ mod tests {
             Arc::default(),
             (None, None, None, None, None),
             None,
-            Vec::new(),
+            WindowHistory::default(),
         )
         .await
         .unwrap();
@@ -5125,7 +5126,7 @@ mod tests {
                 Arc::default(),
                 (Some(Box::new(Qualifier)), Some(owned), None, None, None),
                 None,
-                Vec::new(),
+                WindowHistory::default(),
             )
             .await
             .unwrap();
@@ -5293,7 +5294,7 @@ mod tests {
             Arc::default(),
             (None, None, None, None, None),
             None,
-            Vec::new(),
+            WindowHistory::default(),
         )
         .await
         .unwrap();
@@ -5641,7 +5642,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    async fn a_host_restart_does_not_offer_the_recorded_window_again() {
+    async fn a_recorded_seat_follows_its_conversation_through_later_subscriptions() {
         use azami_plugin::worker::{
             NativeSocket, RecordedProcess, RecordedWindow, TerminalHost as _,
         };
@@ -5670,13 +5671,19 @@ mod tests {
         assert!(host.observe_qualified(None).await.is_err());
 
         let listener = UnixListener::bind(&socket).unwrap();
-        let window = window_identity(&window_namespace(&socket).unwrap(), "terminal");
-        let launch = codex_launch_directory(&window).unwrap();
-        std::fs::create_dir(&launch).unwrap();
-        let (generation, _) =
-            process_stamp(std::process::id(), worker_effective_uid().unwrap()).unwrap();
-        let process = (std::process::id(), generation);
-        let launched = || {
+        let namespace = window_namespace(&socket).unwrap();
+        let windows = ["first", "restarted"].map(|name| window_identity(&namespace, name));
+        let launches = windows.map(|window| codex_launch_directory(&window).unwrap());
+        for launch in &launches {
+            std::fs::create_dir(launch).unwrap();
+        }
+        let uid = worker_effective_uid().unwrap();
+        let mut agent = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let launched = |pid: u32| {
+            let process = (pid, process_stamp(pid, uid).unwrap().0);
             let endpoint = NativeSocket {
                 path: "B".into(),
                 process_id: process.0,
@@ -5692,6 +5699,7 @@ mod tests {
             let resume = Some("original".into());
             Some((endpoint, Some(ManagedForeground { process, resume })))
         };
+        let panes = std::cell::RefCell::new(Vec::new());
         let serve = async {
             let mut subscriptions = Vec::new();
             loop {
@@ -5704,30 +5712,47 @@ mod tests {
                     send(&mut wire, reply).await;
                     subscriptions.push(wire);
                 } else {
-                    let pane = json!({"pane_id": "B", "terminal_id": "terminal"});
-                    reply_snapshot(&mut wire, &request, vec![pane]).await;
+                    let panes = panes.borrow().clone();
+                    reply_snapshot(&mut wire, &request, panes).await;
                 }
             }
         };
-        let observed = DEDICATED_TEST_DISCOVERY.scope(
-            std::cell::RefCell::new((0..8).map(|_| launched()).collect()),
-            async {
-                let mut sources = Vec::new();
-                for _ in 0..2 {
-                    let mut observed = host.observe_qualified(None).await.unwrap();
-                    let session = observed.initial.panes.remove(0).session.unwrap();
-                    assert_eq!(session.id, conversation);
-                    sources.push(session.ended_predecessor.map(|old| old.window_id));
-                }
-                sources
-            },
-        );
-        let sources = tokio::select! {
-            sources = observed => sources,
-            () = serve => unreachable!(),
+        let observe = async |terminal: Option<&str>, pid: u32| {
+            *panes.borrow_mut() = terminal
+                .map(|terminal| json!({"pane_id": "B", "terminal_id": terminal}))
+                .into_iter()
+                .collect();
+            let replies = (0..4).map(|_| launched(pid)).collect();
+            let mut observed = DEDICATED_TEST_DISCOVERY
+                .scope(
+                    std::cell::RefCell::new(replies),
+                    host.observe_qualified(None),
+                )
+                .await
+                .unwrap();
+            let session = observed.initial.panes.pop()?.session.unwrap();
+            assert_eq!(session.id, conversation);
+            session.ended_predecessor.map(|old| old.window_id)
         };
-        std::fs::remove_dir(&launch).unwrap();
-        assert_eq!(sources, [Some("closed".to_owned()), None]);
+        let checks = async {
+            let pid = agent.id();
+            // Every Server reconnect subscribes again, even before the conversation returns.
+            assert_eq!(observe(None, pid).await, None);
+            assert_eq!(observe(Some("first"), pid).await.as_deref(), Some("closed"));
+            // The first report can be lost with its Server, so it must be made again.
+            assert_eq!(observe(Some("first"), pid).await.as_deref(), Some("closed"));
+            // A host restart ends the agent and renames the window that holds the seat.
+            agent.kill().unwrap();
+            agent.wait().unwrap();
+            assert_eq!(observe(Some("restarted"), std::process::id()).await, None);
+        };
+        tokio::select! {
+            () = checks => {},
+            () = serve => unreachable!(),
+        }
+        for launch in &launches {
+            std::fs::remove_dir(launch).unwrap();
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -5788,7 +5813,7 @@ mod tests {
                     Arc::default(),
                     (None, None, None, None, None),
                     None,
-                    Vec::new()
+                    WindowHistory::default()
                 ),
                 async {
                     let host = accept_subscription(&listener).await;
