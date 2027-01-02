@@ -398,11 +398,11 @@ async fn replace_agent(
         .await?;
         lead.invoke(&["task", "close", &task], None).await?;
 
-        let Some(previous) = previous else {
+        let Some(previous) = &previous else {
             return Ok(());
         };
         // The earlier conversation returns without its seat.
-        let mut returned = receiver.resume(&world, "returned", None, &previous).await?;
+        let mut returned = receiver.resume(&world, "returned", None, previous).await?;
         ready_target(&world, &mut returned).await?;
         assert_unseated(&mut returned).await?;
         let body = "Message sent after the earlier conversation returned.";
@@ -415,8 +415,35 @@ async fn replace_agent(
     if let Err(error) = &followed {
         eprintln!("After opening another agent: {error}");
     }
+    let next = match previous {
+        Some(previous) if followed.is_ok() => {
+            return_in_place(&world, (&mut lead, receiver), next, &team, &previous).await?
+        }
+        _ => next,
+    };
     let team_check = verify(world, [lead, next, verifier], team).await;
     followed.and(team_check)
+}
+
+/// Resume the earlier conversation in the window where another agent took its seat.
+async fn return_in_place(
+    world: &World,
+    (lead, receiver): (&mut Member, &Provider),
+    mut next: Member,
+    team: &SeatedTeam,
+    previous: &str,
+) -> Result<Member> {
+    let target = ready_target(world, &mut next).await?;
+    let terminal = next.end_agent().await?;
+    wait_for_departure(lead, world.deadline.at(), &target).await?;
+    let mut back = receiver
+        .resume(world, "back", Some(terminal), previous)
+        .await?;
+    ready_target(world, &mut back).await?;
+    let body = "Message sent after the earlier conversation came back in its window.";
+    let message = send(lead, &team.id, &team.reviewer_id, body).await?;
+    observe_waiting(lead, &back, team, &message, body).await?;
+    Ok(back)
 }
 
 async fn working_team(
