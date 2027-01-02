@@ -516,17 +516,20 @@ fn antigravity_tool_conversation() -> Option<OsString> {
 /// Name the agent whose sandbox may have hidden the caller's window.
 ///
 /// Codex sets its variable only for a command inside the macOS sandbox. Antigravity names its
-/// conversation to every command, so only a missing window suggests its sandbox.
+/// conversation to every command, so only a missing window suggests its sandbox. The second
+/// value names further guidance for an agent whose own settings can also hide the window.
 fn sandboxed_agent(
     reason: azami_cli::DiagnosticReason,
     antigravity: bool,
     codex_sandbox: bool,
-) -> Option<&'static str> {
+) -> Option<(&'static str, Option<&'static str>)> {
     use azami_cli::DiagnosticReason::{MemberBindingRejected, MemberPaneContextMissing};
     match reason {
-        MemberPaneContextMissing if antigravity => Some("Antigravity"),
+        MemberPaneContextMissing if antigravity => {
+            Some(("Antigravity", Some("cli-member-agy-title-check")))
+        }
         // An adapter can name the window while the sandbox hides its Worker.
-        MemberPaneContextMissing | MemberBindingRejected if codex_sandbox => Some("Codex"),
+        MemberPaneContextMissing | MemberBindingRejected if codex_sandbox => Some(("Codex", None)),
         _ => None,
     }
 }
@@ -535,17 +538,29 @@ fn report_failure(failure: Failure, json: bool, language: Language) -> u8 {
     let language = if json { Language::English } else { language };
     let mut report = failure.terminal_report(language);
     let codex_sandbox = std::env::var_os("CODEX_SANDBOX").is_some_and(|name| !name.is_empty());
-    if let Some(agent) = report.diagnostic.as_ref().and_then(|diagnostic| {
+    if let Some((agent, further)) = report.diagnostic.as_ref().and_then(|diagnostic| {
         sandboxed_agent(
             diagnostic.reason,
             antigravity_tool_conversation().is_some(),
             codex_sandbox,
         )
     }) && let Ok(message) = azami_cli::product_catalog(language).and_then(|catalog| {
-        catalog.render(
+        let message = catalog.render(
             "cli-member-unverified-in-sandbox",
             &[("agent", azami_i18n::MessageValue::Text(agent))],
-        )
+        )?;
+        let Some(further) = further else {
+            return Ok(message);
+        };
+        let separator = if language == Language::Japanese {
+            ""
+        } else {
+            " "
+        };
+        Ok(format!(
+            "{message}{separator}{}",
+            catalog.render(further, &[])?
+        ))
     }) {
         report.message = message;
     }
