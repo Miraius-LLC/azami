@@ -7,7 +7,7 @@ use azami_e2e::{
     counts::RESTART_ROUNDS,
     providers::Provider,
     scenarios::{agy, verify_reopened_member},
-    team::await_task_delivery,
+    team::{Seat, TeamCheck, assert_team_alive, await_task_delivery},
     trace::Signal,
     world::{AgentMode, departure::wait_for_departure, formation::starts_team},
 };
@@ -279,6 +279,14 @@ async fn resume_shared(
         &member,
         &target,
         (&message, body),
+    )
+    .await?;
+    assert_team_alive(
+        TeamCheck::new(&team),
+        [
+            Seat::new("lead", "lead", &mut lead.member),
+            Seat::new(&member, "reviewer", &mut reopened),
+        ],
     )
     .await?;
     host.stop().await?;
