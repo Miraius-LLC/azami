@@ -152,6 +152,9 @@ async fn restart(
                         world.finish().await?;
                         return Err(error);
                     }
+                } else if mode == Restart::HerdrManual {
+                    main.await_seats(&team).await?;
+                    neighbor.await_seats(&other).await?;
                 } else {
                     main.await_windows().await?;
                     neighbor.await_windows().await?;

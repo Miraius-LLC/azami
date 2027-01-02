@@ -81,6 +81,15 @@ impl TeamPanes {
     }
 
     pub(super) async fn await_restored_windows(&mut self, team: &FormedTeam) -> Result<()> {
+        self.await_restored(team, true).await
+    }
+
+    /// Wait until every window has its own seat again. Listing a window does not show that.
+    pub(super) async fn await_seats(&mut self, team: &FormedTeam) -> Result<()> {
+        self.await_restored(team, false).await
+    }
+
+    async fn await_restored(&mut self, team: &FormedTeam, allow_unseated: bool) -> Result<()> {
         use tokio::time::{Instant, timeout_at};
 
         let signal = Signal::begin("restored Herdr windows");
@@ -97,7 +106,10 @@ impl TeamPanes {
                     let (member, role) = index.checked_sub(1).map_or(("lead", "lead"), |i| {
                         (team.members[i].as_str(), MEMBER_ROLES[i])
                     });
-                    if !window.restored(&team.id, member, role, index != 0).await? {
+                    if !window
+                        .restored(&team.id, member, role, allow_unseated && index != 0)
+                        .await?
+                    {
                         pending.push(window.label.clone());
                     }
                 }
@@ -111,7 +123,7 @@ impl TeamPanes {
         .await;
         match result {
             Ok(Ok(())) => {
-                signal.seen("the coordinator resumed its seat and the other windows are usable");
+                signal.seen("the seats or windows are usable");
                 Ok(())
             }
             Ok(Err(error)) => Err(error),
