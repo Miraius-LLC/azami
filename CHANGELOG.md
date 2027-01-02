@@ -82,7 +82,8 @@
   seat and its waiting work follow. If a window still looks busy a minute
   after its last update, Azami asks the Antigravity server and delivers once
   no turn is active. A Task that the window has not taken is offered again
-  after `azami worker restart`. These cases and the `quota_exhausted` display
+  after `azami worker restart`. If the new window misses the Task, Azami
+  offers it again after seconds, as in any other window, not after a minute. These cases and the `quota_exhausted` display
   were tested with a substitute for the Antigravity CLI.
 - **Keep a Codex seat to its own conversation.** On macOS and Linux, a Codex or
   Claude Code started inside a seated Codex window no longer acts from that

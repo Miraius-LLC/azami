@@ -415,7 +415,10 @@ impl Storage {
                         blocking_cancellation: None,
                         has_fenced_offer: projection.fenced_delivery_generation(&delivery).is_some(),
                         deferral: projection.delivery_deferral_reason(&delivery),
-                        last_outcome: projection.delivery_recovery_outcome(&delivery),
+                        // Ready allowed the offer that was then refused. It is not a failed check.
+                        last_outcome: projection
+                            .delivery_recovery_outcome(&delivery)
+                            .filter(|outcome| *outcome != DeliveryRecoveryOutcome::Ready),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
                         prior_attempts: projection.delivery_prior_attempts(&delivery),
                         run, root,
