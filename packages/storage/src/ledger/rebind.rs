@@ -669,7 +669,7 @@ impl Storage {
                 return Err(LedgerError::TargetSessionIneligible);
             }
             // A recorded move cannot repeat the current seat. Only its window marker can be stale.
-            if !authority.relocates_coordinator() && &old == request.destination {
+            if &old == request.destination {
                 let recorded = enrolled_seats::current_seats_at(&mut tx.0, &old)
                     .await?
                     .into_iter()
