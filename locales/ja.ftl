@@ -1011,6 +1011,7 @@ cli-codex-launch-exit-code = 終了コード { $code }
 cli-codex-launch-exit-signal = シグナル { $signal }
 cli-codex-launch-exit-unknown = 終了状態は不明
 cli-codex-launch-diagnostic-path = 診断ファイル: { $path }
+cli-codex-not-found = PATH に Codex が見つかりません。インストールしてから azami agent create codex を実行してください。
 cli-error-managed-restart-pending = この席の再起動が保留中です。新しい仕事を渡す前に結果を照会してください。
 cli-service-managed-restart-reserved = 新しい会話への再起動を予約しました。このコマンドを照会すると進み具合が分かります。
 cli-service-managed-restart-claimed = 端末が再起動を引き受けました。このコマンドを照会して結果を確認してください。 親プロセスを失った場合は同じ Command ID で照会し、結果が不明のままなら azami member delete で旧い席を退役できます。

@@ -314,6 +314,36 @@ fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic
 }
 
 #[test]
+fn codex_absent_from_path_is_reported_with_the_way_to_fix_it() {
+    for (language, expected) in [
+        (
+            "en",
+            "agent_launch_failed: Azami could not run the managed agent. Codex was not found on PATH. Install it, then run azami agent create codex again.",
+        ),
+        (
+            "ja",
+            "PATH に Codex が見つかりません。インストールしてから azami agent create codex を実行してください。",
+        ),
+    ] {
+        let directory = FixtureDirectory::new();
+        let mut terminal = pairing_terminal::Terminal::new();
+        let mut supervisor = start_fixture(
+            directory.path(),
+            &terminal,
+            "FIXTURE_FAILURE",
+            "missing",
+            language,
+        );
+        let output = terminal.wait_output(&mut supervisor, "Fixture launcher failed and restored");
+        assert!(output.contains(expected), "{output}");
+        assert!(terminal.finish(supervisor).status.success());
+        let uid = nix::unistd::geteuid().as_raw();
+        let diagnostic = format!("azami-codex-{uid}-last.stderr.log");
+        assert!(!directory.path().join(diagnostic).exists());
+    }
+}
+
+#[test]
 fn failed_diagnostic_archive_does_not_block_the_next_launch() {
     let directory = FixtureDirectory::new();
     let uid = nix::unistd::geteuid().as_raw();
@@ -547,7 +577,7 @@ async fn codex_fixture_supervisor() {
         (true, _, _) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --azami-codex-owner "$FIXTURE_LAUNCH" "$FIXTURE_LANG" fixture"#
         }
-        (false, true, _) | (false, false, Some("fresh")) => {
+        (false, true, _) | (false, false, Some("fresh" | "missing")) => {
             r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex"#
         }
         (false, false, Some("resume")) => {
@@ -555,6 +585,9 @@ async fn codex_fixture_supervisor() {
         }
         _ => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
     };
+    if failure.as_deref() == Some("missing") {
+        fs::remove_file("codex").unwrap();
+    }
     let tty = io::stdin();
     let shell = setsid().unwrap();
     ioctl_tiocsctty(&tty).unwrap();
