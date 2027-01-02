@@ -323,8 +323,8 @@ fn list_scenarios() {
     println!("{MEMBER_SHOW}\t@substitute");
     println!("{PANE_LIST}\t@substitute");
     println!("{MEMBER_RESUME}\t@substitute");
-    println!("{MEMBER_RESUME_STOPPED}\t@substitute");
-    println!("{MEMBER_RESUME_BESIDE}\t@substitute");
+    println!("{MEMBER_RESUME_STOPPED}\t@substitute\t@fixture");
+    println!("{MEMBER_RESUME_BESIDE}\t@substitute\t@fixture");
     println!("{MEMBER_RESUME_SERVER}\t@substitute");
     println!("{MEMBER_NESTED}\t@substitute");
     println!("{COORDINATOR_RESUME}\t@substitute");
