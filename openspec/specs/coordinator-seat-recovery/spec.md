@@ -166,7 +166,7 @@ history is gone. Lookup SHALL write no placement or Delivery.
 #### Scenario: The Worker-to-CLI response is lost after commit
 
 - **WHEN** the write commits but the CLI receives no confirmed result
-- **THEN** the CLI reports the original ID and shows `azami member move --command-id COMMAND-ID`
+- **THEN** the CLI reports the original ID and shows `azami member move MEMBER` with the original Command ID
 - **AND** lookup by the current successor reports the recorded outcome, or that the outcome cannot be confirmed if no result is available
 
 #### Scenario: Another caller or intent uses the same Command ID

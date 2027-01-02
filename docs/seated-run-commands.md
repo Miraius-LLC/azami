@@ -240,7 +240,9 @@ azami member move member-2 replacement-pane
 ```
 
 The destination inherits the Member's Role, Tasks, and access to unexpired
-private Messages. Azami verifies the old and new bindings at the move.
+private Messages. Azami verifies the old and new bindings at the move. If the
+seat already followed its conversation to that window, the command succeeds and
+records no new move.
 
 From the restored Member's seat, run the returned `azami task list` command
 to continue any Tasks whose input was kept without resending. A registered
@@ -260,9 +262,10 @@ From the destination's registered window, run:
 azami member move leader --team 'run:example'
 ```
 
-Use the coordinator's Member ID and the immutable Team ID. Azami can move
-the seat when a current observation establishes that the old conversation
-ended.
+Name the coordinator by Role, eight-digit reference, or Member ID, and use the
+immutable Team ID. Azami can move the seat when a current observation
+establishes that the old conversation ended. If the seat already followed the
+conversation to this window, the command succeeds and records no new move.
 
 If the old machine was lost permanently:
 

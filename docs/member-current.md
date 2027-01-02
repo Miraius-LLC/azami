@@ -1,8 +1,8 @@
 # Discover your Member seats
 
 From an agent pane, run `azami member show`. The local Worker verifies that
-pane and returns its active seats, sorted by Team and Member ID. No Operator
-token is needed. Zero seats is a successful empty list with seating guidance;
+pane and returns its active seats, sorted by Team and Member ID. Zero seats
+is a successful empty list with seating guidance;
 multiple seats are shown separately, never silently selected. Verification
 failure is a typed failure, not an empty successful result.
 

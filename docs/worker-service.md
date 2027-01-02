@@ -148,7 +148,7 @@ To label the current registration, see [Set a Worker display name](configuration
 1. Run `azami node show` in the Worker account. Check the process state,
    running build, and managed delivery status. If the managed Worker is
    stopped, use `azami worker restart`, then check status again. If the
-   supervisor is already recovering or replacing its delivery process,
+   supervisor is still starting, recovering, or replacing its delivery process,
    follow the status and logs until it opens delivery or reports a failure.
 2. On macOS and Linux, use the log command printed by status to check the
    Server connection. Match `worker_reconnected` to the last

@@ -175,7 +175,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_metadata_invalid`, `ledger_history_invalid`, `ledger_schema_incomplete`, `ledger_migration_failed` | 1 | No | Follow the recovery guidance in the diagnostic and the [server deployment guide](../operations/server.md#startup-migrations). |
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
-| `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
+| `team_name_conflict` | 5 | No | Choose a name that no active Team in the current scope uses. See create or rename help. |
 | `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Team directory with `azami team list`. |
 | `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and Server startup help are available through `azami --help` and `azami server start --help`. |
@@ -217,8 +217,8 @@ a new pane to recover a recorded command. A changed intent under the same ID
 conflicts. New syntax does not replay pre-cutover intent versions: resolve those
 with the old CLI before upgrading.
 
-The following shared client classifications describe Operator and Member
-connection diagnostics, the Team create/show/close and membership commands,
+The following shared client classifications describe Member connection
+diagnostics, the Team create/show/close and membership commands,
 and Member reports.
 
 | Client or Team code | Exit status | Retry safe | Next action |
@@ -227,7 +227,7 @@ and Member reports.
 | `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config show` to inspect the resolved origin and settings. |
-| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config show`. For Member connection enrollment guidance, see `azami setup --help`. |
+| `client_authentication_failed` | 12 | No | For Team command diagnostics, use `azami config show`. For Member connection enrollment guidance, see `azami setup --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Server administrator to update the server before sending the request again. |
 | `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config show`. |
 | `team_actor_required` | 6 | No | Check the configured server with `azami config show` and use an actor authorized for the Team. |
@@ -321,11 +321,11 @@ Each is either `null` or an object with `seconds` and `nanos`. Use
 Delivery notices include a stable English `reason_code` in JSON. Pending
 handoff uses `awaiting_handoff`. Admitted input uses
 `awaiting_input_confirmation` until confirmed or expired. A deferral can include
-`non_submission` with `route_code` and `reason_code`. A recorded
-abandonment uses `coordinator_reported_unknown_outcome` or
-`operator_reported_unknown_outcome` for an explicit command. The author's
-original explanation appears separately as `detail`. The existing Operator
-and Member read permissions determine which notices appear.
+`non_submission` with `route_code` and `reason_code`. An abandonment that an
+earlier build recorded by command uses `coordinator_reported_unknown_outcome`
+or `operator_reported_unknown_outcome`. The author's original explanation
+appears separately as `detail`. Member read permissions determine which
+notices appear.
 
 When the native capability is unclear, read `azami team show <team> --json`
 and find the affected Delivery. For `no_eligible_native_route`, check
@@ -608,9 +608,9 @@ including for Teams named `coordinator` or `member`. A private Message to
 that Team resolves its current coordinator.
 
 Add takes `ROLE[@LABEL]` entries and delete takes Member IDs,
-Role IDs, or eight-digit Member references. For Role changes, move takes Member IDs and one `--role ROLE` per Member, paired in
-the same order. Each batch applies atomically within one verb. Open Tasks
-and unresolved Delivery inputs can block membership changes. See
+Role IDs, or eight-digit Member references. For Role changes, move takes the
+same Member selectors and one `--role ROLE` per Member, paired in the same
+order. Each batch applies atomically within one verb. Open Tasks and unresolved Delivery inputs can block membership changes. See
 [membership operations](../seated-run-commands.md).
 
 Task create accepts repeated `--acceptance` criteria. Omit it to leave

@@ -450,8 +450,12 @@ delivery flow.
 
 Tasks and Messages wait while the window is working. If it still looks
 busy a minute after its last update, and that update showed no approval
-prompt, Azami asks the shared server whether a turn is active. `quota_exhausted` in Team status means that the idle window's
-current model has no quota left. The seat still receives work.
+prompt, Azami asks the shared server whether a turn is active.
+`quota_exhausted` in Team status means that the idle window's current model has
+no quota left. The seat still receives work.
+
+Azami refuses commands from a Claude Code or Codex that runs inside an
+Antigravity window unless that agent has its own seat.
 
 If three notices of a Task go unanswered in one window, Azami stops offering
 the Task there and tells the coordinator. Check that the delivery hook is

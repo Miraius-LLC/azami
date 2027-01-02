@@ -124,6 +124,13 @@ under the migration lock on a new connection or the next invocation.
 Follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately)
 to return to the previous Ledger and its original build.
 
+When startup cannot use its settings, it exits with status 78 and names the
+configuration file or setting, with the line where available. It never shows
+the values. Correct the setting and run `azami server show config` with the same
+startup settings. When the API or health check port is in use, startup reports
+`listener_address_in_use` with the port and exits with status 1. Stop the
+program that uses it or choose another port.
+
 When startup reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
