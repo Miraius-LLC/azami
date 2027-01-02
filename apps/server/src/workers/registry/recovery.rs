@@ -894,18 +894,16 @@ impl DeliveryRecovery {
                 }
             }
             let binding = &candidate.destination;
-            let window = binding.window_id.as_deref().filter(|_| {
-                watch_observation
-                    || first_observed_retry
-                    || (early
-                        && due.early_revision.is_some()
-                        && (recoverable_observation_wait
-                            || candidate.last_outcome
-                                == Some(DeliveryRecoveryOutcome::ObservationUnavailable)))
-            });
-            let revision = if waits_for_order
-                || (early && window.is_none() && !first_observed_retry)
-            {
+            // A seat can name no window. Its pane and conversation are still compared.
+            let may_check = watch_observation
+                || first_observed_retry
+                || (early
+                    && due.early_revision.is_some()
+                    && (recoverable_observation_wait
+                        || candidate.last_outcome
+                            == Some(DeliveryRecoveryOutcome::ObservationUnavailable)));
+            let window = binding.window_id.as_deref().filter(|_| may_check);
+            let revision = if waits_for_order || (early && !may_check) {
                 None
             } else {
                 match self.connections.input_binding(

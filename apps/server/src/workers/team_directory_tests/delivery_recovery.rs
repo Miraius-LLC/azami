@@ -5314,6 +5314,140 @@ async fn verify_refused_tasks_slow_down(
         .unwrap();
 }
 
+/// A seat that followed its conversation, or a window seated before its first
+/// turn, names no window. A turn that ends must still wake its refused Task.
+#[tokio::test]
+async fn a_finished_turn_wakes_a_refused_task_whose_seat_names_no_window() {
+    for busy_at_refusal in [false, true] {
+        Fixture::sqlite(async |fixture| {
+            verify_wake_without_a_saved_window(fixture, busy_at_refusal).await;
+        })
+        .await;
+    }
+}
+
+async fn verify_wake_without_a_saved_window(fixture: &Fixture, busy_at_refusal: bool) {
+    use azami_protocol::azami::v1::{DeliveryNativeRoute, DeliveryNonSubmissionReason};
+
+    fixture
+        .seed_team("a", "owner", "a", "node", None, None)
+        .await;
+    let transport = &fixture.transport;
+    let connections = &transport.connections;
+    let credential = digest("directory-worker");
+    let generation = "no-saved-window";
+    connect(
+        fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let observe = |sequence: u64, activity: &str| {
+        connections
+            .report_observations(
+                "node",
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some("observed-window".into()),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    agent_runtime_id: Some("agy".into()),
+                                    activity: Some(activity.into()),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    // With the clock stopped, only the end of a turn can bring the Task back.
+    *connections.recovery_clock.lock().unwrap() = Some(Instant::now());
+    observe(2, "idle");
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, credential),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+    crate::run_commands::create_task_with_authority(
+        &transport.lifecycle,
+        connections,
+        principal(&RunId("a".into())),
+        CreateAssignmentRequest {
+            run_id: "a".into(),
+            command_id: "no-saved-window".into(),
+            member_id: "leader".into(),
+            summary: "Continue when the turn ends".into(),
+            ..Default::default()
+        },
+        None,
+        Some(transport),
+    )
+    .await
+    .unwrap();
+    let offer = timeout(NORMAL_WAIT, stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let refusal = (
+        DeliveryNativeRoute::SessionSocket,
+        DeliveryNonSubmissionReason::Unavailable,
+    );
+    let refused = refuse_task_after(
+        fixture,
+        generation,
+        &mut stream,
+        offer,
+        refusal,
+        async || {
+            if busy_at_refusal {
+                observe(3, "working");
+            }
+        },
+    )
+    .await;
+    await_scheduled(connections, &mut stream, &refused).await;
+    if !busy_at_refusal {
+        observe(3, "working");
+    }
+
+    let reads = &connections.deferred_page_reads;
+    let before = reads.load(std::sync::atomic::Ordering::Relaxed);
+    observe(4, "idle");
+    let woken = timeout(Duration::from_millis(300), stream.next()).await;
+    let idle_reads = reads.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let woken = woken
+        .unwrap_or_else(|_| {
+            panic!(
+                "busy at refusal {busy_at_refusal}: no check after the turn, {idle_reads} page reads"
+            )
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(woken.action.as_known(), Some(DeliveryAction::CheckRecovery));
+    assert_eq!(woken.delivery_id, refused.delivery_id);
+    assert!(idle_reads < 10, "read {idle_reads} pages for one check");
+
+    // One turn gives one early check. The next attempt waits for its time.
+    let refused = refuse_task(fixture, generation, &mut stream, woken, refusal).await;
+    await_scheduled(connections, &mut stream, &refused).await;
+    assert_recovery_parked(connections, &mut stream).await;
+}
+
 /// Wait for the scan that records when a refused Task is next tried.
 /// It runs in its own task and measures the delay from the clock it finds, so
 /// advancing the clock first would postpone that attempt.
