@@ -1167,7 +1167,7 @@ async fn require_postgres_password(psql: &Path, socket: &Path, deadline: Instant
         .env("LC_ALL", "C")
         .env("PGHOST", socket)
         .env("PGUSER", "postgres")
-        .env("PGPASSFILE", "/dev/null")
+        .env("PGPASSFILE", socket.join("absent"))
         .args(["-X", "-w", "-d", "postgres", "-c", "SELECT 1"])
         .kill_on_drop(true);
     let output = timeout_at(deadline, command.output()).await??;
